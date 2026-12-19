@@ -18,7 +18,9 @@ M="$1"; shift; IDS=(); MEDIA=()
 while [ $# -gt 0 ]; do if [ "$1" = "--" ]; then shift; MEDIA=("$@"); break; fi; IDS+=("$1"); shift; done
 R=$(git -C "$(dirname "$0")" rev-parse --show-toplevel); cd "$R"; BRANCH=$(git branch --show-current)
 bash tools/cleanbuild.sh
-"$PY" -m http.server 8765 --bind 127.0.0.1 --directory web > /dev/null 2>&1 & W=$!; trap 'kill $W' EXIT; sleep 2
+# a server left on the port by an earlier run serves an old web/ and makes the page check time out: stop here instead
+if lsof -ti tcp:8765 -sTCP:LISTEN > /dev/null 2>&1; then echo "STOP: port 8765 is in use (lsof -nP -iTCP:8765): stop that server first"; exit 1; fi
+"$PY" -m http.server 8765 --bind 127.0.0.1 --directory web > /dev/null 2>&1 & W=$!; trap 'kill $W 2>/dev/null' EXIT; sleep 2
 [ -n "${IDS[0]}" ] && node tools/pagefig.cjs "${IDS[0]}" build/pagefig '.fig2, figure.fig'
 git add web/index.html web/search.json web/lessons web/fonts web/_headers web/.assetsignore
 [ -d web/stage ] && git add web/stage
@@ -27,7 +29,7 @@ git -c user.email="${GIT_EMAIL:-arunav-bhattacharya@users.noreply.github.com}" c
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>" || echo "nothing new in web/"
 git push -q origin "$BRANCH"
 # the MP4s: the release holds one flat list of files, so a story video gets the prefix story-
-UP=$(mktemp -d); trap 'kill $W; rm -rf "$UP"' EXIT
+UP=$(mktemp -d); trap 'kill $W 2>/dev/null; rm -rf "$UP"' EXIT
 HAVE=$(gh release view videos --repo "$GH_REPO" --json assets -q '.assets[].name')
 for f in web/video/story/*.mp4; do
   [ -f "$f" ] || continue; id=$(basename "$f" .mp4)
