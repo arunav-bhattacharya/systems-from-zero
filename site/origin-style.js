@@ -52,6 +52,19 @@
   // Added for Systems from Zero: the face of the figures of the first look of this site. The site serves it (OriginLocalFonts);
   // Literata and IBM Plex Sans, the text and title faces of that look, are in the list above and are served too.
   FONTS.push(['CMU Serif', 'Serif', '', '"CMU Serif", "Latin Modern Roman", Georgia, serif']);
+  // Seven more faces, asked by the owner. Mandali, Huninn and Sono come from Google Fonts. Comic Mono, Fantasque Sans Mono,
+  // Serious Shanns and Recursive Mono Casual are not there: they come from jsDelivr, pinned to one version, and f[4] holds
+  // their @font-face rules. Like a Google face, each loads only when the reader picks it.
+  var CDN = 'https://cdn.jsdelivr.net/';
+  var faces = function (fam, files) { return files.map(function (x) { return '@font-face{font-family:"' + fam + '";font-style:normal;font-weight:' + x[0] + ';font-display:swap;src:url(' + CDN + x[1] + ')}'; }).join(''); };
+  var SS = 'gh/kaBeech/serious-shanns@017c023cec741bbd24c43956a674a0d02931dc41/SeriousShanns/otf/SeriousShanns-',
+    REC = 'gh/arrowtype/recursive@v1.085/fonts/ArrowType-Recursive-1.085/Recursive_Code/RecMonoCasual/RecMonoCasual-',
+    FSM = 'npm/@fontsource/fantasque-sans-mono@5.2.1/files/fantasque-sans-mono-latin-';
+  FONTS.push(['Mandali', 'Sans', ''], ['Huninn', 'Rounded', ''], ['Sono', 'Mono', 'wght@200..800'],
+    ['Comic Mono', 'Mono', '', '', faces('Comic Mono', [[400, 'npm/comic-mono@0.0.1/ComicMono.ttf'], [700, 'npm/comic-mono@0.0.1/ComicMono-Bold.ttf']])],
+    ['Serious Shanns', 'Mono', '', '', faces('Serious Shanns', [[300, SS + 'Light.otf'], [400, SS + 'Regular.otf'], [700, SS + 'Bold.otf']])],
+    ['Fantasque Sans Mono', 'Mono', '', '', faces('Fantasque Sans Mono', [[400, FSM + '400-normal.woff2'], [700, FSM + '700-normal.woff2']])],
+    ['Recursive Mono Casual', 'Mono', '', '', faces('Recursive Mono Casual', [[400, REC + 'Regular-1.085.ttf'], [700, REC + 'Bold-1.085.ttf']])]);
   var FALLBACK = { Mono: 'ui-monospace, monospace', Sans: 'system-ui, sans-serif', Rounded: 'system-ui, sans-serif', Serif: 'Georgia, serif', Hand: '"Atkinson Hyperlegible Next", system-ui, sans-serif' };
   var info = function (name) { for (var i = 0; i < FONTS.length; i++) if (FONTS[i][0] === name) return FONTS[i]; return null; };
   var stack = function (name) { var f = info(name); return f[3] || '"' + name + '", ' + FALLBACK[f[1]]; };
@@ -124,10 +137,13 @@
     if (!f || f[3] || !document.fonts) return Promise.resolve();
     if (!loaded[name]) {
       loaded[name] = 1;
-      var l = document.createElement('link'); l.rel = 'stylesheet';
-      l.href = 'https://fonts.googleapis.com/css2?family=' + name.replace(/ /g, '+') + (f[2] ? ':' + f[2] : '') + '&display=swap';
-      document.head.appendChild(l);
-      loaded[name] = new Promise(function (res) { l.onload = res; l.onerror = res; });
+      if (f[4]) { var s = document.createElement('style'); s.textContent = f[4]; document.head.appendChild(s); }   // a face from jsDelivr
+      else {
+        var l = document.createElement('link'); l.rel = 'stylesheet';
+        l.href = 'https://fonts.googleapis.com/css2?family=' + name.replace(/ /g, '+') + (f[2] ? ':' + f[2] : '') + '&display=swap';
+        document.head.appendChild(l);
+        loaded[name] = new Promise(function (res) { l.onload = res; l.onerror = res; });
+      }
     }
     return Promise.resolve(loaded[name]).then(function () {
       return Promise.all([400, 500, 600, 700].map(function (w) { return document.fonts.load(w + ' 16px "' + name + '"'); }));
