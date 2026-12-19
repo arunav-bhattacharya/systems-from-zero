@@ -672,6 +672,9 @@ L = {
   {"title": "Instaclustr: Apache Cassandra 6 Accord transactions, what you need to know (2026)", "url": ACCORD}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/txn08_stage.py), added by another agent
+from txn08_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/txn-08.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

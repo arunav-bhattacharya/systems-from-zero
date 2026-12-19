@@ -559,6 +559,9 @@ redis.multi().use { tx ->
   {"title": "Stonebraker et al.: The End of an Architectural Era (It's Time for a Complete Rewrite), VLDB 2007", "url": HSTORE}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/txn06_stage.py), added by another agent
+from txn06_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/txn-06.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

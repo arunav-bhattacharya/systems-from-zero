@@ -559,6 +559,9 @@ L = {
   {"title": "MySQL 8.4: Transaction isolation levels", "url": "https://dev.mysql.com/doc/refman/8.4/en/innodb-transaction-isolation-levels.html"}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/txn05_stage.py), added by another agent
+from txn05_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/txn-05.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

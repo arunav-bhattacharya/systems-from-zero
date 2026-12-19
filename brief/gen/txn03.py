@@ -643,6 +643,9 @@ L = {
   {"title": "MySQL 8.4: Transaction isolation levels", "url": MY + "innodb-transaction-isolation-levels.html"}
  ]
 }
+# the stage: the lesson in five steps, at the top of the page (brief/gen/txn03_stage.py)
+from txn03_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/txn-03.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

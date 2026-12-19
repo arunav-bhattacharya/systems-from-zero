@@ -588,6 +588,9 @@ L = {
   {"title": "Hermitage: testing transaction isolation levels", "url": HERMITAGE}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/txn02_stage.py)
+from txn02_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/txn-02.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)
