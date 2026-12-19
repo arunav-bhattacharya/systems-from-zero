@@ -502,6 +502,10 @@ L = {
   {"title": "KIP-1150: Diskless Topics", "url": "https://cwiki.apache.org/confluence/display/KAFKA/KIP-1150:+Diskless+Topics"}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/found05_stage.py)
+from found05_stage import STAGE
+L["stage"] = STAGE
+
 out = ROOT / "content/lessons/found-05.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

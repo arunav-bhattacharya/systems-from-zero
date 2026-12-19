@@ -439,6 +439,9 @@ L = {
   {"title": "Apache Iceberg: table spec", "url": ICEBERG}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/found01_stage.py)
+from found01_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/found-01.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

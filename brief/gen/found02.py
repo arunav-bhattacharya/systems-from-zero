@@ -433,6 +433,9 @@ L = {
   {"title": "DeCandia and others: Dynamo, Amazon's highly available key-value store (SOSP 2007)", "url": DYNAMO}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/found02_stage.py)
+from found02_stage import STAGE
+L["stage"] = STAGE
 dest = ROOT / "content/lessons/found-02.json"
 dest.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(dest)

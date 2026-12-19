@@ -431,6 +431,10 @@ L = {
   {"title": "Dan Luu: Against essential and accidental complexity", "url": LUU}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/found06_stage.py)
+from found06_stage import STAGE
+L["stage"] = STAGE
+
 out = ROOT / "content/lessons/found-06.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

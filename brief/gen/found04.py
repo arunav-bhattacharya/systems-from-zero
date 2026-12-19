@@ -103,11 +103,11 @@ Next action: run the demo again, and read the row of fan-out on read."""
 
 def fig1(wide):
     return sequence(
-        "Sequence with three parties: Cleo asks the app for her timeline. The app looks up the posts of Ana, of Ben and "
+        "Sequence with three parties: Cleo asks the app for her timeline. The app looks up the posts of Zoe, of Ben and "
         "of Eli in the posts table, three lookups. Then it merges them, newest first, and returns the timeline to Cleo.",
         [("Cleo", "peach"), (("Timeline app", "App"), "sky"), (("posts table", "posts"), "lilac")],
         [("call", 0, 1, ("home timeline", "timeline")),
-         ("call", 1, 2, ("posts of Ana", "Ana")), ("reply", 2, 1, ("recent posts", "posts")),
+         ("call", 1, 2, ("posts of Zoe", "Zoe")), ("reply", 2, 1, ("recent posts", "posts")),
          ("call", 1, 2, ("posts of Ben", "Ben")), ("reply", 2, 1, ("recent posts", "posts")),
          ("call", 1, 2, ("posts of Eli", "Eli")), ("reply", 2, 1, ("recent posts", "posts")),
          ("note", 1, ("3 lookups, then merge", "3 lookups"), "acc", ("one per account followed", "one per followee")),
@@ -116,7 +116,7 @@ def fig1(wide):
 
 FIG1 = figure(
     "A read costs one lookup for each account that the reader follows",
-    "The messages of one read of Cleo, who follows Ana, Ben and Eli, from the top to the bottom.",
+    "The messages of one read of Cleo, who follows Zoe, Ben and Eli, from the top to the bottom.",
     fig1(True), fig1(False),
     "The order of `FanOutOnRead.homeTimeline` in the lab. In the lab network, a read costs 50.8 lookups on average and 4,000 at most.")
 
@@ -140,9 +140,9 @@ Next action: run the demo, and compare the two rows of work per post."""
 
 def mailroom(push):
     def draw(s, x, y):
-        s.card(x + 10, y, 112, 40, "Ana posts", "peach")
+        s.card(x + 10, y, 112, 40, "Zoe posts", "peach")
         s.card(x + 198, y, 112, 40, "Cleo reads", "peach")
-        names = ("Ben", "Cleo", "Eli") if push else ("Ana", "Ben", "Eli")
+        names = ("Ben", "Cleo", "Eli") if push else ("Zoe", "Ben", "Eli")
         for i, n in enumerate(names):
             s.card(x + 10 + i * 104, y + 96, 92, 46, n, "acc" if push and n == "Cleo" else "lilac",
                    sub="timeline" if push else "own posts")
@@ -159,15 +159,15 @@ def mailroom(push):
     return draw
 
 
-L2 = ("Two versions of one post and one read. Fan-out on read: Ana's post goes into Ana's own list, one write, and "
-      "Cleo's read looks up the lists of Ana, Ben and Eli, three lookups. Fan-out on write: Ana's post goes into the "
+L2 = ("Two versions of one post and one read. Fan-out on read: Zoe's post goes into Zoe's own list, one write, and "
+      "Cleo's read looks up the lists of Zoe, Ben and Eli, three lookups. Fan-out on write: Zoe's post goes into the "
       "timelines of her followers Ben, Cleo and Eli, three writes, and Cleo's read is one lookup of her own timeline.")
 V2 = [("Fan-out on read", mailroom(False)), ("Fan-out on write", mailroom(True))]
 FIG2 = figure(
     "Fan-out on write moves the work from each read to each post",
-    "One post of Ana and one read of Cleo in two designs. A solid arrow is a write; a dashed arrow is a lookup.",
+    "One post of Zoe and one read of Cleo in two designs. A solid arrow is a write; a dashed arrow is a lookup.",
     compare(L2, 172, *V2), compare(L2, 172, *V2, wide=False),
-    "Ana has 3 followers, and Cleo follows 3 accounts. In the lab network, work per post was 3,048 on read and 111 on write.")
+    "Zoe has 3 followers, and Cleo follows 3 accounts. In the lab network, work per post was 3,048 on read and 111 on write.")
 
 # ------------------------------------------------------------------ part 4
 S3 = """Do not fan out the posts of an account with more followers than the deadline allows. Store them one time and merge them at read time. The mix is a hybrid.
@@ -394,6 +394,10 @@ L = {
   {"title": "Jaz: When imperfect systems are good, actually: Bluesky's lossy timelines (February 2025)", "url": JAZ}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/found04_stage.py)
+from found04_stage import STAGE
+L["stage"] = STAGE
+
 out = ROOT / "content/lessons/found-04.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

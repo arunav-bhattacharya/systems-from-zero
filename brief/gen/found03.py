@@ -488,6 +488,9 @@ L = {
   {"title": "AWS: Summary of the Amazon S3 service disruption in the Northern Virginia (US-EAST-1) Region", "url": "https://aws.amazon.com/message/41926/"}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/found03_stage.py)
+from found03_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/found-03.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)
