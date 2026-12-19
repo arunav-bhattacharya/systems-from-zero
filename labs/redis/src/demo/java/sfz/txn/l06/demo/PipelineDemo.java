@@ -13,9 +13,10 @@ import java.util.concurrent.TimeUnit;
 /** 5,000 SETs three ways: one round trip each, one Jedis pipeline, and Lettuce futures on one connection. */
 public class PipelineDemo {
     static final int N = 5_000;
+    static final int PORT = Integer.parseInt(System.getenv().getOrDefault("REDIS_PORT", "6379"));   // the port of env/redis.yml
 
     public static void main(String[] args) throws Exception {
-        try (RedisClient jedis = RedisClient.builder().hostAndPort("localhost", 6379).build()) {
+        try (RedisClient jedis = RedisClient.builder().hostAndPort("localhost", PORT).build()) {
             for (int i = 0; i < 2_000; i++) jedis.set("warm:" + i, "1");      // warm up the JIT and the pool
 
             long t0 = System.nanoTime();
@@ -30,7 +31,7 @@ public class PipelineDemo {
             report("one Jedis pipeline", t0);
         }
 
-        io.lettuce.core.RedisClient lettuce = io.lettuce.core.RedisClient.create("redis://localhost:6379");
+        io.lettuce.core.RedisClient lettuce = io.lettuce.core.RedisClient.create("redis://localhost:" + PORT);
         try (StatefulRedisConnection<String, String> conn = lettuce.connect()) {
             RedisAsyncCommands<String, String> redis = conn.async();
             redis.set("warm", "1").get(1, TimeUnit.SECONDS);

@@ -9,6 +9,7 @@ import redis.clients.jedis.RedisClient
 
 /** 5,000 SETs three ways: one round trip each, one Jedis pipeline, and Lettuce coroutines on one connection. */
 private const val N = 5_000
+private val PORT = System.getenv("REDIS_PORT")?.toInt() ?: 6379          // the port of env/redis.yml
 
 private fun report(label: String, t0: Long) {
     val ms = (System.nanoTime() - t0) / 1e6
@@ -17,7 +18,7 @@ private fun report(label: String, t0: Long) {
 
 @OptIn(ExperimentalLettuceCoroutinesApi::class)
 fun main() {
-    RedisClient.builder().hostAndPort("localhost", 6379).build().use { jedis ->
+    RedisClient.builder().hostAndPort("localhost", PORT).build().use { jedis ->
         repeat(2_000) { jedis.set("warm:$it", "1") }                         // warm up the JIT and the pool
 
         var t0 = System.nanoTime()
@@ -32,7 +33,7 @@ fun main() {
         report("one Jedis pipeline", t0)
     }
 
-    val lettuce = io.lettuce.core.RedisClient.create("redis://localhost:6379")
+    val lettuce = io.lettuce.core.RedisClient.create("redis://localhost:$PORT")
     try {
         lettuce.connect().use { conn ->
             val redis = conn.coroutines()
