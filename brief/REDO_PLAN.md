@@ -46,3 +46,9 @@ any render beyond the pilot.
 1. Deploy order: check, then deploy (default).
 2. Go-ahead: a question between batches (default).
 3. Cleanup: a question before each deletion (default).
+
+## Owner answers
+
+- Pilot: "Looks good, go".
+- Concept list (content/concept.json, 148 concept lessons and 10 others): "Approve the concept list and start the next batch".
+- Batches go in course order from Foundations; the Transactions track (batch 1) came first because of the pilot.
