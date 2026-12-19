@@ -324,6 +324,8 @@ def concept_videos():
         out[lid] = {"src": f"video/story/{slug}.mp4", "poster": f"video/story/{slug}.jpg", "vtt": f"video/story/{slug}.vtt",
                     "slug": "concept-" + slug, "secs": json.loads((STORY_MEDIA / f"{slug}.json").read_text())["secs"],
                     "title": inline(v.get("title", "")), "voices": {}, "only": "story", "concept": True}
+        if (STORY_MEDIA / f"{slug}.score.mp3").exists():   # its background score (site/storyscore.py), played beside the video
+            out[lid]["score"] = f"video/story/{slug}.score.mp3"
     return out
 
 

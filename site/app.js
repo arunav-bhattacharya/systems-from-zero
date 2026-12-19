@@ -25,6 +25,20 @@
   let S = blank();
   try { S = Object.assign(blank(), JSON.parse(localStorage.getItem(KEY) || "{}")); } catch (e) { /* private window or blocked storage */ }
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* storage unavailable */ } };
+  /* Audio and video (Style menu, as on AI Engineer from Zero). The video style: "iso" shows the House 3D story video of a
+     lesson, "manim" the Manim videos of its parts. A lesson that has only one of them shows that one, so the Manim videos
+     stay as the backup. The background score of a story video plays beside it, at a level from 12 dB softer to 12 dB
+     louder than the file as made ("As mixed"), and dips under each sentence. */
+  const vstyle = () => (S.vstyle === "manim" ? "manim" : "iso");
+  const scoreOn = () => S.vscore !== "off";
+  const SDB = { min: -12, max: 12 }, SDUCK = 0.35, SBRIDGE = 1.6;   // 0.35: about 9 dB down under speech; gaps under 1.6 s stay down
+  const sdb = () => { const d = Number(S.vsdb); return Number.isInteger(d) && d >= SDB.min && d <= SDB.max ? d : 0; };
+  const sdbName = (d) => (d === 0 ? "As mixed" : `${Math.abs(d)} dB ${d < 0 ? "softer" : "louder"}`);
+  const showVids = (l) => {
+    const manim = (l.videos || []).length + (l.sections || []).filter((s) => s.video).length, iso = vstyle() === "iso";
+    const story = !!l.concept && (iso || !manim), man = manim > 0 && (!iso || !l.concept);
+    return { story, manim: man, n: (story ? 1 : 0) + (man ? manim : 0) };
+  };
 
   /* When lessons move to new ids, carry progress, quiz scores and notes across once. */
   function migrateIds() {
@@ -200,7 +214,7 @@
     const v = verData(v0, ver);
     const vs = vidVoices(v.voices), cur = pickVoice(v.voices), rate = S.vrate || "1";
     const sel = (key, label, opts) => `<label class="vpick"><span>${label}</span><select class="field" data-vset="${key}" aria-label="${label} for all videos">${opts}</select></label>`;
-    return `<figure class="vid" data-slug="${esc(v0.slug)}" data-voices="${esc(JSON.stringify(v.voices || {}))}">
+    return `<figure class="vid" data-slug="${esc(v0.slug)}" data-voices="${esc(JSON.stringify(v.voices || {}))}" data-score="${v0.score ? esc(v0.score) : ""}">
       <video controls preload="none" playsinline poster="${v.poster}">
       <source src="${v.src}" type="video/mp4">${v.vtt ? `<track kind="captions" srclang="en" label="English" src="${v.vtt}"${capsOn() ? " default" : ""}>` : ""}</video>
       <figcaption><b>WATCH · ${mmss(v.secs)}</b><span class="vt">${v.title}</span><span class="vpicks">
@@ -225,6 +239,42 @@
       return true;
     } catch (e) { if (!own) video.muted = true; return false; }
   }
+  // The background score of a story video (site/storyscore.py): a track of its own, played in step with the video at the
+  // level of the Style menu, and dipped under each sentence. The caption cues give the times (they load also when the
+  // captions are hidden); a gap under SBRIDGE s between two sentences stays down, so the score does not pump.
+  function scoreTrack(video, src) {
+    const a = new Audio(); a.preload = "auto"; a.src = src; a.preservesPitch = true;
+    let g = null;
+    try {
+      AC = AC || new (window.AudioContext || window.webkitAudioContext)();
+      const n = AC.createMediaElementSource(a); g = AC.createGain(); g.gain.value = 0; n.connect(g); g.connect(AC.destination);
+    } catch (e) { g = null; }
+    const speaking = (t) => {
+      const tr = [...video.textTracks].find((x) => x.cues && x.cues.length); if (!tr) return false;
+      let prev = null;
+      for (const c of tr.cues) {
+        if (t < c.startTime - 0.15) return !!prev && c.startTime - prev.endTime < SBRIDGE;
+        if (t <= c.endTime + 0.25) return true;
+        prev = c;
+      }
+      return false;
+    };
+    const level = () => (video.muted ? 0 : video.volume * Math.pow(10, sdb() / 20) * (speaking(video.currentTime) ? SDUCK : 1));
+    let last = -1, raf = 0;
+    const tick = () => {
+      const v = level();
+      if (Math.abs(v - last) > 0.001) { last = v; if (g) g.gain.setTargetAtTime(v, AC.currentTime, 0.2); else a.volume = Math.min(1, v); }
+      if (!video.paused) raf = requestAnimationFrame(tick);
+    };
+    const sync = (force) => { if (force || Math.abs(a.currentTime - video.currentTime) > 0.3) { try { a.currentTime = video.currentTime; } catch (e) { /* not ready */ } } };
+    const play = () => { if (AC && AC.resume) AC.resume().catch(() => {}); a.playbackRate = video.playbackRate; sync(true); a.play().catch(() => {}); cancelAnimationFrame(raf); tick(); };
+    const pause = () => { a.pause(); cancelAnimationFrame(raf); };
+    const ev = [["play", play], ["playing", play], ["pause", pause], ["ended", pause], ["waiting", pause], ["seeked", () => sync(true)],
+      ["timeupdate", () => { if (!video.paused) sync(); }], ["ratechange", () => { a.playbackRate = video.playbackRate; }], ["volumechange", tick]];
+    ev.forEach(([k, f]) => video.addEventListener(k, f));
+    if (!video.paused) play();
+    return () => { ev.forEach(([k, f]) => video.removeEventListener(k, f)); pause(); a.src = ""; };
+  }
   let liveVids = [];
   function wireVideo(fig) {
     const video = fig.querySelector("video");
@@ -236,6 +286,7 @@
       if (stop) stop(); stop = null;
       setRate();
       [...video.textTracks].forEach((x) => { x.mode = capsOn() ? "showing" : "hidden"; });
+      stop = fig.dataset.score && scoreOn() ? scoreTrack(video, fig.dataset.score) : null;
       const voices = JSON.parse(fig.dataset.voices || "{}");   // read here: the playlist puts the next video in the same figure
       const voice = pickVoice(voices);
       if (voice === "orig") { if (SRCS.has(video) || video.muted) ownAudio(video, true); return; }
@@ -250,7 +301,8 @@
         ["playing", () => { if (!video.paused) { sync(true); a.play().catch(() => {}); } }]];
       ev.forEach(([k, f]) => video.addEventListener(k, f));
       if (!video.paused) play();
-      stop = () => { ev.forEach(([k, f]) => video.removeEventListener(k, f)); a.pause(); a.src = ""; };
+      const s0 = stop;
+      stop = () => { ev.forEach(([k, f]) => video.removeEventListener(k, f)); a.pause(); a.src = ""; if (s0) s0(); };
     };
     apply();
     return { apply, stop: () => { if (stop) stop(); video.pause(); } };
@@ -530,7 +582,7 @@
     plI = i;
     const box = document.createElement("template"); box.innerHTML = videoFig(v);
     const nf = $("figure", box.content), nv = $("video", nf);
-    Object.assign(fig.dataset, { slug: v.slug, voices: nf.dataset.voices });
+    Object.assign(fig.dataset, { slug: v.slug, voices: nf.dataset.voices, score: nf.dataset.score });
     $("figcaption", fig).replaceWith($("figcaption", nf));
     video.poster = nv.getAttribute("poster"); video.src = $("source", nv).getAttribute("src"); video.replaceChildren(...$$("track", nv));
     liveVids[0].apply(); video.muted = muted;
@@ -545,7 +597,7 @@
     plMark(); plScroll(); plAddress();
   }
   // show one playlist in the side panel (the one of the video that plays, or the tab the reader pressed)
-  let plShown = "concept";
+  let plShown = vstyle() === "manim" ? "lesson" : "concept";
   function plKind(k) {
     plShown = k;
     $$(".pl-list", plEl).forEach((el) => { el.hidden = el.dataset.kind !== k; });
@@ -675,7 +727,8 @@
     const crumb = `<div class="lnav"><button class="lnav-t" data-go="track-${t.id}">${esc(t.title)}</button>
       <span class="lnav-r"><button class="arrow" ${prev ? `data-go="${prev.id}" title="Previous: ${esc(prev.title)}"` : "disabled"} aria-label="Previous lesson">${icon.left}</button><button class="arrow" ${next ? `data-go="${next.id}" title="Next: ${esc(next.title)}"` : "disabled"} aria-label="Next lesson">${icon.right}</button>
       ${l.ready ? `<label class="markdone"><input type="checkbox" data-act="markdone" data-id="${l.id}"${isDone(l.id) ? " checked" : ""}><span>Mark as done</span></label>` : ""}</span></div>`;
-    const meta = `<p class="lmeta">${[l.minutes ? `About ${l.minutes} min` : "", l.sections ? `${l.sections.length} parts` : "", l.vid ? (l.vid === 1 ? "1 video" : `${l.vid} videos`) : ""].filter(Boolean).join(" · ")}</p>`;
+    const sv = showVids(l);
+    const meta = `<p class="lmeta">${[l.minutes ? `About ${l.minutes} min` : "", l.sections ? `${l.sections.length} parts` : "", sv.n ? (sv.n === 1 ? "1 video" : `${sv.n} videos`) : ""].filter(Boolean).join(" · ")}</p>`;
     if (!l.ready) return `<article class="pending lhead">${crumb}<h1>${esc(l.title)}</h1><p class="goal">This lesson is still being written. It will appear here, at the same link, when it is ready.</p></article>${pager(prev, next)}`;
     if (l.remote && !l.sections) {
       loadLesson(l);
@@ -697,9 +750,9 @@
     // the stage: the lesson in steps, as the first thing under the head (site/stage/player.js fills it after the page is drawn)
     if (l.stage && window.JWStage) { contents.push(["stage", "Lesson diagram"]); h += `<div id="stage" data-stage="${l.id}"></div>`; }
     // the concept video: a story video that explains the whole page, after the stage and before the first part. Nothing loads before play
-    if (l.concept) { contents.push(["concept", "Concept video"]); h += `<section class="block concept" id="concept"><span class="label">Concept video</span>${videoFig(l.concept)}</section>`; }
+    if (l.concept && sv.story) { contents.push(["concept", "Concept video"]); h += `<section class="block concept" id="concept"><span class="label">Concept video</span>${videoFig(l.concept)}</section>`; }
     const top = h;
-    h = (l.videos || []).map(videoFig).join("");
+    h = sv.manim ? (l.videos || []).map(videoFig).join("") : "";
     if (l.opening) {
       toc.push(["opening", "Introduction"]);
       h += `<section class="block opening flush" id="opening"><div class="prose lede">${l.opening}</div></section>`;
@@ -713,9 +766,9 @@
       h += `<section class="block" id="warmup"><span class="label">Before you read · guess, no score</span>${mcqCard(l.warmup, "w:" + l.id, 0, { warm: true })}</section>`;
     }
     l.sections.forEach((s, si) => {
-      toc.push([`s${si}`, s.h + (s.video ? `<span class="vbadge" title="Has a video">${icon.video}</span>` : ""), pad(si + 1)]);
+      toc.push([`s${si}`, s.h + (s.video && sv.manim ? `<span class="vbadge" title="Has a video">${icon.video}</span>` : ""), pad(si + 1)]);
       h += `<section class="lsec" id="s${si}"><div class="shead"><span class="sn">${pad(si + 1)}</span><h2>${s.h}</h2></div>
-        ${s.video ? videoFig(s.video) : ""}
+        ${s.video && sv.manim ? videoFig(s.video) : ""}
         <div class="prose">${splitNext(s.html)[0]}</div>
         ${s.aside ? callout("aside", s.aside.title || "You might be wondering", s.aside.html) : ""}
         ${s.uml ? figBlock(s.uml, si, "UML") : ""}
@@ -1273,6 +1326,27 @@
   styleHost.id = "style-host"; styleBtn.type = "button"; styleBtn.setAttribute("aria-label", "Style"); styleBtn.tabIndex = -1;
   styleHost.appendChild(styleBtn); document.body.appendChild(styleHost);
   if (window.OriginStyle) OriginStyle.init({ button: styleBtn, bar: false });
+  // The Audio and video block of the Style card, above its Reset button: the video style, the score and the score level.
+  function avGroup() {
+    const card = document.getElementById("o-style"); if (!card) return;
+    let box = document.getElementById("o-av");
+    if (!box) { box = document.createElement("div"); box.id = "o-av"; card.insertBefore(box, card.querySelector(".o-style__reset")); }
+    const seg = (key, label, opts, cur) => `<div class="o-style__row o-style__row--seg"><span>${label}</span><div class="o-style__seg" role="group" aria-label="${label}">${opts.map(([k, w]) => `<button type="button" data-av="${key}" data-v="${k}" aria-pressed="${cur === k}">${w}</button>`).join("")}</div></div>`;
+    const off = !scoreOn(), d = sdb();
+    box.innerHTML = `<h3>Audio and video</h3>${seg("vstyle", "Video style", [["iso", "House 3D"], ["manim", "Manim"]], vstyle())}${seg("vscore", "Background score", [["on", "On"], ["off", "Off"]], off ? "off" : "on")}
+      <label class="o-style__row${off ? " is-off" : ""}"><span>Score level</span><input type="range" data-avlvl min="${SDB.min}" max="${SDB.max}" step="1" value="${d}" aria-label="Background score level" aria-valuetext="${sdbName(d)}"${off ? " disabled" : ""}><output>${sdbName(d)}</output></label>
+      <p class="o-style__note">House 3D: the story video of a lesson. Manim: the short videos of its parts. A lesson that has one of them only shows that one. The score plays with the House 3D videos.</p>`;
+  }
+  avGroup();
+  document.addEventListener("click", (ev) => {
+    const b = ev.target.closest && ev.target.closest("[data-av]"); if (!b) return;
+    const k = b.dataset.av; S[k] = b.dataset.v; save(); avGroup();
+    if (k === "vstyle") { plShown = vstyle() === "manim" ? "lesson" : "concept"; render(true); } else liveVids.forEach((w) => w.apply());
+  });
+  document.addEventListener("input", (ev) => {
+    const r = ev.target; if (!r.matches || !r.matches("[data-avlvl]")) return;
+    S.vsdb = Number(r.value); const n = sdbName(sdb()); r.nextElementSibling.textContent = n; r.setAttribute("aria-valuetext", n); save();
+  });
   document.documentElement.setAttribute("data-pair", S.code || "both");
   render();
   setTimeout(() => { const nx = nextUp(); if (nx && L[nx].remote && !L[nx].sections) loadLesson(L[nx]); }, 1200);
