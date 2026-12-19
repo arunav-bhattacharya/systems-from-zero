@@ -1,57 +1,53 @@
-/* Systems from Zero: a single-page course reader. No framework, no build step for the script.
+/* Systems from Zero: a single-page course reader (the engine of JVM Workbench, adapted). No framework, no build step for the script.
    State lives in localStorage under one key; every read and write is guarded. */
 (function () {
   "use strict";
   const C = JSON.parse(document.getElementById("course").textContent);
   const L = C.lessons;
   const T = Object.fromEntries(C.tracks.map((t, i) => [t.id, Object.assign(t, { idx: i + 1 })]));
+  // parts group related tracks (course.json "sections"); without them the tracks are one flat list
+  const PARTS = (C.sections || []).map((p, i) => Object.assign(p, { idx: i + 1 }));
+  const partOf = {};
+  PARTS.forEach((p) => p.tracks.forEach((id) => { partOf[id] = p; }));
   const ORDER = C.order;
-  // Parts group tracks ("Part II · Data on one machine"); redirects map old lesson and track ids to new ones
-  const PARTS = C.parts || [];
-  const PART = Object.fromEntries(PARTS.map((p, i) => [p.id, Object.assign(p, { idx: i + 1 })]));
+  // redirects map old lesson and track ids to new ones (course.json "redirects")
   const REDIR = C.redirects || {};
-  const roman = (n) => ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII"][n] || String(n);
+  const PL = [...(C.concepts || []), ...(C.videos || [])];   // the concept videos, then every short video, each in course order, for the Video playlist page
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const pad = (n) => String(n).padStart(2, "0");
 
   /* ---------------- storage ---------------- */
+  // the key of the first site: a reader keeps each lesson done, each quiz score and each note
   const KEY = "sfz-v1";
-  const blank = () => ({ v: 1, theme: null, code: "both", done: {}, undone: {}, paceAt: "", quiz: {}, tquiz: {}, cards: {}, explain: {}, days: {}, pace: 5, open: {}, openPart: {}, tocHidden: false, timer: null, seenSetup: false });
+  const blank = () => ({ v: 1, theme: null, code: "both", done: {}, undone: {}, paceAt: "", quiz: {}, tquiz: {}, explain: {}, days: {}, pace: 5, open: {}, timer: null, seenSetup: false, vseen: {}, vlast: null });
   let S = blank();
   try { S = Object.assign(blank(), JSON.parse(localStorage.getItem(KEY) || "{}")); } catch (e) { /* private window or blocked storage */ }
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* storage unavailable */ } };
 
-  /* When lessons move to new ids, carry progress, quiz scores, notes and review cards across once. */
+  /* When lessons move to new ids, carry progress, quiz scores and notes across once. */
   function migrateIds() {
     const sig = Object.keys(REDIR).length;
     if (!sig || S.migrated === sig) return;
-    const lid = (id) => REDIR[id] || id;
+    const lid = (id) => (L[id] ? id : REDIR[id] || id);
     for (const k of ["done", "undone", "quiz", "explain"]) {
       const out = {};
       for (const [id, v] of Object.entries(S[k] || {})) { const n = lid(id); if (out[n] == null || (k !== "explain" && v > out[n])) out[n] = v; }
       S[k] = out;
     }
     const tq = {};
-    for (const [tid, v] of Object.entries(S.tquiz || {})) { const n = (REDIR["track-" + tid] || "track-" + tid).slice(6); tq[n] = Math.max(tq[n] || 0, v); }
+    for (const [tid, v] of Object.entries(S.tquiz || {})) { const n = T[tid] ? tid : (REDIR["track-" + tid] || "track-" + tid).slice(6); tq[n] = Math.max(tq[n] || 0, v); }
     S.tquiz = tq;
-    const cards = {};
-    for (const [id, c] of Object.entries(S.cards || {})) {
-      const [key, k] = id.split(":");
-      const nk = REDIR[key] || (REDIR["track-" + key] ? REDIR["track-" + key].slice(6) : key);
-      cards[`${nk}:${k}`] = c;
-    }
-    S.cards = cards;
     S.migrated = sig;
     save();
   }
   migrateIds();
 
   /* ---------------- moving progress between devices ----------------
-     Progress lives in this browser. The Plan page copies it out as text and imports it on another
+     Progress lives in this browser. The progress page (#progress, linked from the course map) copies it out as text and imports it on another
      device; importing merges, so nothing done on either device is lost. */
-  const SYNC = ["done", "undone", "quiz", "tquiz", "cards", "days", "explain", "pace", "paceAt"];
+  const SYNC = ["done", "undone", "quiz", "tquiz", "days", "explain", "pace", "paceAt"];
   const syncDoc = () => Object.fromEntries(SYNC.map((k) => [k, S[k]]));
   const later = (a, b) => (!a ? b : !b ? a : a > b ? a : b);
   function mergeInto(x) {
@@ -65,10 +61,6 @@
     }
     S.done = done; S.undone = undone;
     for (const k of ["quiz", "tquiz"]) for (const [id, v] of Object.entries(x[k] || {})) S[k][id] = Math.max(S[k][id] || 0, +v || 0);
-    for (const [id, c] of Object.entries(x.cards || {})) {
-      const cur = S.cards[id];
-      if (!cur || (c.reps || 0) > (cur.reps || 0) || ((c.reps || 0) === (cur.reps || 0) && (c.last || 0) > (cur.last || 0))) S.cards[id] = c;
-    }
     for (const [d, e] of Object.entries(x.days || {})) { const cur = S.days[d] || { l: 0, r: 0 }; S.days[d] = { l: Math.max(cur.l || 0, e.l || 0), r: Math.max(cur.r || 0, e.r || 0) }; }
     for (const [id, t] of Object.entries(x.explain || {})) if (t && !S.explain[id]) S.explain[id] = t;
     if (x.pace && (x.paceAt || "") > (S.paceAt || "")) { S.pace = x.pace; S.paceAt = x.paceAt; }
@@ -87,80 +79,22 @@
     S.days[d] = e;
   }
 
-  /* ---------------- spaced repetition: FSRS-4.5, default weights, target retention 0.9 ---------------- */
-  const W = [0.4872, 1.4003, 3.7145, 13.8206, 5.1618, 1.2298, 0.8975, 0.031, 1.6474, 0.1367, 1.0461, 2.1072, 0.0793, 0.3246, 1.587, 0.2272, 2.8755];
-  const DECAY = -0.5, FACTOR = 19 / 81, TARGET = 0.9;
   const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
-  const recall = (t, s) => Math.pow(1 + FACTOR * t / s, DECAY);
-  const ivlOf = (s) => Math.max(1, Math.round((s / FACTOR) * (Math.pow(TARGET, 1 / DECAY) - 1)));
-  const D0 = (g) => clamp(W[4] - (g - 3) * W[5], 1, 10);
-  const nextD = (d, g) => clamp(W[7] * D0(3) + (1 - W[7]) * (d - W[6] * (g - 3)), 1, 10);
-  const sUp = (d, s, r, g) => s * (Math.exp(W[8]) * (11 - d) * Math.pow(s, -W[9]) * (Math.exp(W[10] * (1 - r)) - 1) * (g === 2 ? W[15] : 1) * (g === 4 ? W[16] : 1) + 1);
-  const sLapse = (d, s, r) => W[11] * Math.pow(d, -W[12]) * (Math.pow(s + 1, W[13]) - 1) * Math.exp(W[14] * (1 - r));
   function hash(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0) / 4294967296; }
-  function schedule(c, g, id, dry) {
-    const now = today();
-    const x = Object.assign({}, c);
-    if (x.s == null) { x.s = W[g - 1]; x.d = D0(g); }
-    else {
-      const r = recall(Math.max(0, now - x.last), x.s);
-      const s = g === 1 ? Math.min(x.s, sLapse(x.d, x.s, r)) : sUp(x.d, x.s, r, g);
-      x.d = nextD(x.d, g); x.s = s;
-      if (g === 1) x.lapses = (x.lapses || 0) + 1;
-    }
-    let ivl = g === 1 ? 1 : ivlOf(x.s);
-    if (ivl > 2) ivl = Math.max(2, Math.round(ivl * (0.95 + 0.1 * hash(id + ":" + now)))); // small fuzz spreads siblings apart
-    x.reps = (x.reps || 0) + 1; x.last = now; x.due = now + ivl; x.ivl = ivl;
-    if ((x.lapses || 0) >= 8) x.leech = true;
-    if (!dry) S.cards[id] = x;
-    return x;
-  }
-  const ivlLabel = (n) => (n < 30 ? `${n}d` : n < 365 ? `${Math.round(n / 30)}mo` : `${(n / 365).toFixed(1)}y`);
-  function addCards(lid) {
-    const l = L[lid]; if (!l || !l.ready) return 0;
-    let n = 0;
-    l.cards.forEach((_, i) => { const id = `${lid}:c${i}`; if (!S.cards[id]) { S.cards[id] = { due: today() + 1, added: today() }; n++; } });
-    return n;
-  }
-  function addMissed(key, qi) {
-    const id = `${key}:q${qi}`;
-    if (!S.cards[id]) S.cards[id] = { due: today() + 1, added: today() };
-  }
-  function cardData(id) {
-    const [key, k] = id.split(":");
-    const i = +k.slice(1);
-    if (k[0] === "c") { const l = L[key]; return l && l.cards && l.cards[i] ? { kind: "flash", lid: key, front: l.cards[i].front, back: l.cards[i].back } : null; }
-    if (k[0] === "q") {
-      if (L[key]) { const q = L[key].quiz && L[key].quiz[i]; return q ? { kind: "mcq", lid: key, q } : null; }
-      const t = T[key]; const q = t && t.quiz[i]; return q ? { kind: "mcq", tid: key, q } : null;
-    }
-    return null;
-  }
-  const dueIds = () => Object.entries(S.cards).filter(([id, c]) => c.due <= today() && cardData(id)).sort((a, b) => a[1].due - b[1].due || hash(a[0]) - hash(b[0])).map(([id]) => id);
-  const DAILY_CAP = 40;
-
   /* ---------------- progress helpers ---------------- */
   const isDone = (id) => !!S.done[id];
   const nextUp = () => ORDER.find((id) => !S.done[id]) || null;
   const doneCount = () => ORDER.filter((id) => S.done[id]).length;
   const trackDone = (t) => t.lessons.filter((id) => S.done[id]).length;
   function setDone(id, on) {
-    if (on && !S.done[id]) { S.done[id] = new Date().toISOString(); const n = addCards(id); logDay("l"); save(); toast(n ? `Done. ${n} cards join your review from tomorrow.` : "Marked done."); }
-    else if (!on && S.done[id]) { delete S.done[id]; S.undone[id] = new Date().toISOString(); for (const k of Object.keys(S.cards)) if (k.startsWith(id + ":c") && !S.cards[k].reps) delete S.cards[k]; save(); toast("Marked not done."); }
+    if (on && !S.done[id]) { S.done[id] = new Date().toISOString(); logDay("l"); save(); toast("Marked done."); }
+    else if (!on && S.done[id]) { delete S.done[id]; S.undone[id] = new Date().toISOString(); save(); toast("Marked not done."); }
     render();
   }
-  // the plan is counted in course weeks and days, never calendar dates: lesson k sits at
-  // week floor(k / pace) + 1, day k % pace + 1, where pace is the study days per week
-  const pace = () => S.pace || 5;
-  const wd = (id) => { const k = ORDER.indexOf(id); return { w: Math.floor(k / pace()) + 1, d: (k % pace()) + 1 }; };
-  const wdLabel = (id) => { const x = wd(id); return `Week ${x.w} · Day ${x.d}`; };
-  const wdShort = (id) => { const x = wd(id); return `W${x.w} · D${x.d}`; };
-  const totalWeeks = () => Math.ceil(ORDER.length / pace());
   function studiedLast7() {
     let n = 0; for (let d = today() - 6; d <= today(); d++) { const e = S.days[ymdOf(d)]; if (e && (e.l || e.r)) n++; }
     return n;
   }
-  const cellState = (id) => (S.done[id] ? "done" : id === nextUp() ? "here" : "");
 
   /* ---------------- tiny UI helpers ---------------- */
   let toastTimer;
@@ -169,29 +103,43 @@
     el.textContent = msg; el.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => (el.hidden = true), 3200);
   }
   async function copyText(text, btn) {
-    try { await navigator.clipboard.writeText(text); if (btn) { btn.textContent = "Copied"; setTimeout(() => (btn.textContent = "Copy"), 1400); } }
+    try { await navigator.clipboard.writeText(text); if (btn) { btn.classList.add("is-done"); setTimeout(() => btn.classList.remove("is-done"), 1400); } }
     catch (e) { toast("Copy is blocked here. Select the text and copy it by hand."); }
   }
+  // the copy button is an icon: two sheets, and a check mark for a moment after a click
+  const copyIcon = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g class="a"><rect x="5.5" y="5.5" width="8" height="8" rx="1.8"/><path d="M3.5 10.5 H3.3 A0.8 0.8 0 0 1 2.5 9.7 V3.3 A0.8 0.8 0 0 1 3.3 2.5 H9.7 A0.8 0.8 0 0 1 10.5 3.3 V3.5"/></g><path class="b" d="M3.5 8.5 L6.5 11.5 L12.5 4.5"/></svg>';
   const icon = {
+    look: '<svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 6h7M14.5 6H17M3 14h2.5M10 14h7"/><circle cx="12.3" cy="6" r="2.2"/><circle cx="7.7" cy="14" r="2.2"/></svg>',
+    close: '<svg width="15" height="15" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
+    pause: '<svg width="15" height="15" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 4.5v11M13 4.5v11" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
+    play: '<svg width="15" height="15" viewBox="0 0 20 20" aria-hidden="true"><path d="M6.5 4.2v11.6L16 10z" fill="currentColor"/></svg>',
+    toc: '<svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 5h13M3.5 10h13M3.5 15h8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+    collapse: '<svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><path d="M8 5l5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    search: '<svg width="17" height="17" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+    video: '<svg width="14" height="14" viewBox="0 0 20 20" aria-hidden="true"><rect x="1.5" y="4.5" width="12" height="11" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M13.5 8.6 18.5 6v8l-5-2.6z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>',
+    left: '<svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 4.5 7 10l5.5 5.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    right: '<svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M7.5 4.5 13 10l-5.5 5.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    prev: '<svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 4.5v11M15 5l-6.5 5 6.5 5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    next: '<svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><path d="M15 4.5v11M5 5l6.5 5L5 15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    lesson: '<svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 2.8h7l3.5 3.5v11H5zM8 9.5h4.5M8 12.8h4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    check: '<svg width="15" height="15" viewBox="0 0 20 20" aria-hidden="true"><path d="M4.8 10.6 8.4 14.2 15.2 6.4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    unfold: '<svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><path d="M6 12.5l4 4 4-4M6 7.5l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    fold: '<svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><path d="M6 16.5l4-4 4 4M6 3.5l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     menu: '<svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
     sun: '<svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10 1.8v2.2M10 16v2.2M1.8 10H4M16 10h2.2M4.2 4.2l1.6 1.6M14.2 14.2l1.6 1.6M4.2 15.8l1.6-1.6M14.2 5.8l1.6-1.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
     moon: '<svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M16.5 12.4A7 7 0 0 1 7.6 3.5a7 7 0 1 0 8.9 8.9z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>',
     timer: '<svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10 7.5V11l2.4 1.6M8 2.2h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
   };
-  const brandMark = '<svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true">' + [[8, 6, 1], [6, 10, 0.78], [4, 14, 0.56], [2, 18, 0.36]].map(([x, w, o], i) => `<rect x="${x}" y="${3 + i * 4.6}" width="${w}" height="2.6" rx="1.3" fill="var(--accent)" fill-opacity="${o}"/>`).join("") + '</svg>';
-  // a small play icon next to any lesson that has a narrated video
-  const vicon = (id) => {
-    const n = (L[id] && L[id].vids) || 0;
-    return n ? `<svg class="vicon" viewBox="0 0 16 12" width="16" height="12" role="img" aria-label="${n === 1 ? "Has a video" : `Has ${n} videos`}"><title>${n === 1 ? "Has a narrated video" : `Has ${n} narrated videos`}</title><rect x=".6" y=".6" width="14.8" height="10.8" rx="2.6" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M6.4 3.5v5L10.5 6z" fill="currentColor"/></svg>` : "";
-  };
-  const cells = (ids, big) => `<span class="draft" aria-hidden="true">${ids.map((id) => `<i class="cell${big ? " lg" : ""} ${cellState(id)}"></i>`).join("")}</span>`;
+  // the mark is the stack under a service: four layers, the top one in the accent
+  const brandMark = '<svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">' + [[7.5, 3, 5, "var(--accent)"], [5.5, 7.3, 9, "var(--ink)"], [3.5, 11.6, 13, "var(--ink)"], [1.5, 15.9, 17, "var(--mark-off)"]].map(([x, y, w, f]) => `<rect x="${x}" y="${y}" width="${w}" height="2.4" rx="1.2" fill="${f}"/>`).join("") + "</svg>";
+  const vbadge = (id) => (L[id] && L[id].vid ? `<span class="vbadge" title="${L[id].vid === 1 ? "Has a video" : `Has ${L[id].vid} videos`}" aria-label="has a video">${icon.video}</span>` : "");
   function codeBox(c, title) {
     if (!c) return "";
-    return `<div class="codebox"><div class="bar"><span class="nm">${esc(title || c.title || c.lang)}</span><span class="label">${esc(c.lang || "")}</span><button class="copy" data-act="copy-code">Copy</button></div>
-      <pre><code>${c.html}</code></pre>${c.run ? `<div class="run"><span>$</span><code>${esc(c.run)}</code><button class="copy" data-act="copy" data-text="${esc(c.run)}">Copy</button></div>` : ""}</div>`;
+    return `<div class="codebox"><div class="bar"><span class="nm">${esc(title || c.title || c.lang)}</span><span class="label">${esc(c.lang || "")}</span><button class="copy" data-act="copy-code" aria-label="Copy code" title="Copy">${copyIcon}</button></div>
+      <pre><code>${c.html}</code></pre>${c.run ? `<div class="run"><span>$</span><code>${esc(c.run)}</code><button class="copy" data-act="copy" data-text="${esc(c.run)}" aria-label="Copy command" title="Copy">${copyIcon}</button></div>` : ""}</div>`;
   }
 
-  // Java and Kotlin versions of one sample; html[data-code] decides which shows
+  // Java and Kotlin versions of one sample; html[data-pair] decides which shows
   const LANGS = { java: "Java", kotlin: "Kotlin" };
   const pairBar = () => `<div class="pairbar" role="group" aria-label="Code language">${[["java", "Java"], ["kotlin", "Kotlin"], ["both", "Both"]].map(([k, v]) => `<button data-act="lang" data-lang="${k}">${v}</button>`).join("")}</div>`;
   function codePair(c, title, side) {
@@ -205,23 +153,25 @@
     const items = [a, b].sort((x) => (x.lang === "java" ? -1 : 1));
     return `<div class="pair">${pairBar()}${items.map((x) => `<div class="pi" data-lang="${x.lang}"><span class="lg">${LANGS[x.lang]}</span><pre class="code"><code>${x.html}</code></pre></div>`).join("")}</div>`;
   }
-  const setCodePref = (v) => { S.code = v; document.documentElement.setAttribute("data-code", v); save(); };
+  const setCodePref = (v) => { S.code = v; document.documentElement.setAttribute("data-pair", v); save(); };
 
   /* ---------------- frame ---------------- */
   const app = $("#app");
   let mobileOpen = false, deskOpen = true;
-  const effectiveTheme = () => S.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"); // the system's theme until the learner picks one
+  // the Style menu (site/origin-style.js) owns the theme, the accent, the paper and the fonts
   function frame() {
-    const due = dueIds().length;
+    const here = route().split("/")[0];
     app.innerHTML = `
     <header class="top">
       <button class="iconbtn" data-act="menu" aria-label="Show or hide contents">${icon.menu}</button>
-      <button class="brand" data-go="home" aria-label="Systems from Zero home">${brandMark}<b>Systems <i>from zero</i></b></button>
-      <nav class="topnav" aria-label="Pages">${[["home", "Today"], ["review", "Review"], ["practice", "Mixed practice"], ["plan", "Plan and progress"], ["sheets", "Cheat sheets"], ["glossary", "Glossary"], ["setup", "Set up the labs"]].map(([go, label]) => `<button data-go="${go}" class="${route() === go ? "on" : ""}">${label}</button>`).join("")}</nav>
+      <button class="brand" data-go="home" aria-label="Systems from Zero home">${brandMark}<b>Systems <i>from Zero</i></b></button>
       <span class="spacer"></span>
-      <button class="chip ${due ? "" : "quiet"}" data-go="review" title="Spaced review"><span class="dot"></span><span class="tnum">${due}</span><span class="hide-sm">&nbsp;due</span></button>
-      <button class="iconbtn" data-act="timer" aria-label="Focus timer" title="40-minute focus timer">${icon.timer}</button>
-      <button class="iconbtn" data-act="theme" role="switch" aria-checked="${effectiveTheme() === "dark"}" aria-label="Dark mode" title="Dark mode">${effectiveTheme() === "dark" ? icon.sun : icon.moon}</button>
+      <nav class="topnav" aria-label="Pages">${[["home", "Course map", "map"], ...(PL.length ? [["videos", "Videos"]] : []), ["cheatsheets", "Cheat sheets"], ["glossary", "Glossary"], ["setup", "Set up the labs"]].map(([go, label, sub]) => `<button data-go="${go}"${sub ? ` data-sub="${sub}"` : ""} class="${here === go ? "on" : ""}">${label}</button>`).join("")}</nav>
+      <div class="gsearch" id="gsearch-box"><span class="gs-ic">${icon.search}</span>
+        <input id="gsearch" type="search" autocomplete="off" spellcheck="false" placeholder="Search everything" aria-label="Search lessons, labs, quizzes, cheat sheets and terms" aria-controls="gres" aria-expanded="false">
+        <kbd class="gs-k hide-sm">/</kbd><div class="gres" id="gres" role="listbox" hidden></div></div>
+      <button class="iconbtn" data-act="timer" aria-label="Focus timer" title="35-minute focus timer: learn 20, practice 15">${icon.timer}</button>
+      <button class="iconbtn" data-act="style" aria-label="Style" title="Style: theme, accent, paper and fonts" aria-haspopup="dialog">${icon.look}</button>
     </header>
     <div class="scrim ${mobileOpen ? "on" : ""}" data-act="close-menu"></div>
     <nav class="side ${(isDesk() ? !deskOpen : !mobileOpen) ? "closed" : ""}" aria-label="Contents" id="side"></nav>
@@ -230,48 +180,243 @@
   }
   const isDesk = () => matchMedia("(min-width: 1024px)").matches;
 
+  const mmss = (t) => `${Math.floor(t / 60)}:${String(Math.round(t % 60)).padStart(2, "0")}`;
+  /* concept videos: the Kokoro track is in the file; other narrators are separate tracks played in sync */
+  const VOICE_LABEL = { "us-f": "American · female", orig: "American · female (original)", "in-m": "Indian · male" };
+  const VOICE_ORDER = ["us-f", "orig", "in-m"];
+  const RATES = ["0.75", "0.9", "1", "1.1", "1.25", "1.5", "2"];
+  const vidVoices = (voices) => VOICE_ORDER.filter((k) => k === "orig" || (voices && voices[k]));
+  const pickVoice = (voices) => { const vs = vidVoices(voices); return vs.includes(S.narrator) ? S.narrator : vs.includes("us-f") ? "us-f" : "orig"; };
+  /* a video can have up to three versions: Story (it continues the lesson diagram and explains the whole page, the
+     version that plays first), Spotlight (flat frames, one calm highlight) and the earlier Manim one. The base record is
+     Manim, or the one version named by "only"; the other versions are its keys "story" and "spot". */
+  const VER_LABEL = { story: "Story", spot: "Spotlight", manim: "Manim" };
+  const capsOn = () => S.vcap !== "off";   // captions are a track that the reader can switch off; on by default
+  const versOf = (v) => ["story", "spot", "manim"].filter((k) => (k === "manim" ? !v.only : v.only === k || v[k]));
+  const verOf = (v) => { const vs = versOf(v); return vs.includes(S.vver) ? S.vver : vs[0]; };
+  const verData = (v0, ver) => (ver === "manim" || ver === v0.only ? v0 : Object.assign({ voices: {} }, v0[ver]));
+  const videoFig = (v0) => {
+    const ver = verOf(v0), vers = versOf(v0);
+    const v = verData(v0, ver);
+    const vs = vidVoices(v.voices), cur = pickVoice(v.voices), rate = S.vrate || "1";
+    const sel = (key, label, opts) => `<label class="vpick"><span>${label}</span><select class="field" data-vset="${key}" aria-label="${label} for all videos">${opts}</select></label>`;
+    return `<figure class="vid" data-slug="${esc(v0.slug)}" data-voices="${esc(JSON.stringify(v.voices || {}))}">
+      <video controls preload="none" playsinline poster="${v.poster}">
+      <source src="${v.src}" type="video/mp4">${v.vtt ? `<track kind="captions" srclang="en" label="English" src="${v.vtt}"${capsOn() ? " default" : ""}>` : ""}</video>
+      <figcaption><b>WATCH · ${mmss(v.secs)}</b><span class="vt">${v.title}</span><span class="vpicks">
+        ${vers.length > 1 ? sel("vver", "Version", vers.map((k) => `<option value="${k}"${k === ver ? " selected" : ""}>${VER_LABEL[k]}</option>`).join("")) : ""}
+        ${vs.length > 1 ? sel("narrator", "Voice", vs.map((k) => `<option value="${k}"${k === cur ? " selected" : ""}>${VOICE_LABEL[k]}</option>`).join("")) : ""}
+        ${v.vtt ? sel("vcap", "Captions", [["on", "On"], ["off", "Off"]].map(([k, w]) => `<option value="${k}"${(capsOn() ? "on" : "off") === k ? " selected" : ""}>${w}</option>`).join("")) : ""}
+        ${sel("vrate", "Speed", RATES.map((r) => `<option value="${r}"${r === rate ? " selected" : ""}>${r}×</option>`).join(""))}</span></figcaption></figure>`;
+  };
+  let AC = null;
+  const SRCS = new WeakMap();
+  // own=true plays the video's own (Kokoro) audio; own=false silences it without touching its mute button
+  function ownAudio(video, own) {
+    try {
+      let n = SRCS.get(video);
+      if (!n) {
+        if (own) { video.muted = false; return true; }
+        AC = AC || new (window.AudioContext || window.webkitAudioContext)();
+        n = AC.createMediaElementSource(video); SRCS.set(video, n);
+      }
+      n.disconnect(); if (own) n.connect(AC.destination);
+      if (AC && AC.resume) AC.resume().catch(() => {});
+      return true;
+    } catch (e) { if (!own) video.muted = true; return false; }
+  }
+  let liveVids = [];
+  function wireVideo(fig) {
+    const video = fig.querySelector("video");
+    const setRate = () => { const r = parseFloat(S.vrate) || 1; video.defaultPlaybackRate = r; video.playbackRate = r; video.preservesPitch = true; };
+    video.addEventListener("loadedmetadata", setRate);
+    ["timeupdate", "pause", "ended"].forEach((k) => video.addEventListener(k, () => seenVideo(fig)));
+    let stop = null;
+    const apply = () => {
+      if (stop) stop(); stop = null;
+      setRate();
+      [...video.textTracks].forEach((x) => { x.mode = capsOn() ? "showing" : "hidden"; });
+      const voices = JSON.parse(fig.dataset.voices || "{}");   // read here: the playlist puts the next video in the same figure
+      const voice = pickVoice(voices);
+      if (voice === "orig") { if (SRCS.has(video) || video.muted) ownAudio(video, true); return; }
+      const a = new Audio(); a.preload = "auto"; a.src = voices[voice];
+      const sync = (force) => { if (force || Math.abs(a.currentTime - video.currentTime) > 0.25) { try { a.currentTime = video.currentTime; } catch (e) { /* not ready */ } } };
+      const vol = () => { a.volume = video.volume; a.muted = video.muted && SRCS.has(video); };
+      const play = () => { ownAudio(video, false); vol(); a.preservesPitch = true; a.playbackRate = video.playbackRate; sync(true); a.play().catch(() => {}); };
+      const pause = () => a.pause();
+      a.addEventListener("loadedmetadata", () => { if (!video.paused) sync(true); });
+      const ev = [["play", play], ["pause", pause], ["ended", pause], ["seeked", () => sync(true)], ["timeupdate", () => { if (!video.paused) sync(); }],
+        ["ratechange", () => { a.playbackRate = video.playbackRate; }], ["volumechange", vol], ["waiting", pause],
+        ["playing", () => { if (!video.paused) { sync(true); a.play().catch(() => {}); } }]];
+      ev.forEach(([k, f]) => video.addEventListener(k, f));
+      if (!video.paused) play();
+      stop = () => { ev.forEach(([k, f]) => video.removeEventListener(k, f)); a.pause(); a.src = ""; };
+    };
+    apply();
+    return { apply, stop: () => { if (stop) stop(); video.pause(); } };
+  }
+  // A video is watched when 90% of it has played. A jump does not count. The video is cut in 50 parts, and the parts that
+  // played stay in this browser (S.vseen), so two visits add up. A watched video keeps only a 1.
+  const SEEN = 50;
+  function seenVideo(fig) {
+    const video = fig.querySelector("video"), slug = fig.dataset.slug, d = video.duration, p = video.played, was = S.vseen[slug];
+    if (!slug || was === 1 || !(d > 0)) return;
+    const played = (t) => { for (let i = 0; i < p.length; i++) if (p.start(i) <= t && t <= p.end(i)) return true; return false; };
+    const parts = Array.from({ length: SEEN }, (_, k) => (was && was[k] === "1") || played((k + 0.5) / SEEN * d) ? "1" : "0").join("");
+    if (parts === was || !parts.includes("1")) return;
+    S.vseen[slug] = parts.split("1").length - 1 >= SEEN * 0.9 ? 1 : parts; save();
+    if (S.vseen[slug] === 1 && plEl) plMark();
+  }
+  // ← and → jump 10 s back or forward in the video that is playing (or the one that has focus).
+  // Runs in the capture phase so the browser's own 5 s step on a focused video doesn't add to it.
+  const SKIP = 10;
+  addEventListener("keydown", (ev) => {
+    if ((ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") || ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+    const t = ev.target;
+    if (t.closest && t.closest("input,textarea,select,[contenteditable],.timer")) return;
+    const video = $$("figure.vid video").find((v) => !v.paused && !v.ended) || (t.tagName === "VIDEO" ? t : null);
+    if (!video) return;
+    ev.preventDefault(); ev.stopPropagation();
+    const back = ev.key === "ArrowLeft", end = isFinite(video.duration) ? video.duration : Infinity;
+    video.currentTime = Math.min(Math.max(0, video.currentTime + (back ? -SKIP : SKIP)), end);
+    const fig = video.closest("figure.vid");
+    let badge = fig && fig.querySelector(".vskip");
+    if (fig && !badge) { badge = document.createElement("span"); badge.className = "vskip"; badge.setAttribute("aria-hidden", "true"); fig.appendChild(badge); }
+    if (badge) {
+      badge.textContent = back ? `« ${SKIP} s` : `${SKIP} s »`;
+      badge.classList.remove("on"); void badge.offsetWidth; badge.classList.add("on");
+    }
+  }, true);
+
   function sidebar(cur) {
     const curTrack = L[cur] ? L[cur].track : cur.startsWith("track-") ? cur.slice(6) : null;
     const nx = nextUp();
     const nxTrack = nx ? L[nx].track : null;
-    const due = dueIds().length;
-    let h = `<div class="navsec"><div class="navrow"><span class="label">Tracks · ${doneCount()} of ${ORDER.length} lessons done</span>
-      <span class="xall"><button data-act="expand-all">Expand all</button><button data-act="collapse-all">Collapse all</button></span></div>
+    let h = `<div class="navsec"><div class="navrow"><span class="label">Contents · ${doneCount()} of ${ORDER.length} done</span>
+      <span class="xall"><button class="iconbtn" data-act="expand-all" aria-label="Expand all" title="Expand all">${icon.unfold}</button><button class="iconbtn" data-act="collapse-all" aria-label="Collapse all" title="Collapse all">${icon.fold}</button></span></div>
     <input class="field filter" id="lesson-filter" type="search" placeholder="Find a lesson" aria-label="Find a lesson" value="${esc(filterText)}"></div>`;
-    let lastPart = null;
+    const hereTrack = curTrack || nxTrack;
+    const partOpen = (p) => filterText ? true : S.open["part-" + p.id] ?? p.tracks.includes(hereTrack);
     for (const t of C.tracks) {
+      const part = partOf[t.id];
+      const hits = (tid) => T[tid].lessons.some((id) => L[id].title.toLowerCase().includes(filterText.toLowerCase()));
+      if (part && part.tracks[0] === t.id && (!filterText || part.tracks.some(hits))) {
+        const pOpen = partOpen(part);
+        h += `<button class="partsec" data-act="toggle-part" data-id="${part.id}" aria-expanded="${pOpen}">
+          <i class="chev" aria-hidden="true"></i><b>${esc(part.title)}</b></button>`;
+      }
+      if (part && !partOpen(part)) continue;
       const open = filterText ? true : S.open[t.id] ?? (t.id === curTrack || (!curTrack && t.id === nxTrack));
       const shown = t.lessons.filter((id) => !filterText || L[id].title.toLowerCase().includes(filterText.toLowerCase()));
       if (filterText && !shown.length) continue;
-      const p = PART[t.part];
-      const partOpen = !p || filterText ? true : (S.openPart || {})[t.part] ?? true;
-      if (p && t.part !== lastPart) {
-        lastPart = t.part;
-        const ids = C.tracks.filter((x) => x.part === t.part).flatMap((x) => x.lessons);
-        h += `<button class="partsec" data-act="toggle-part" data-id="${t.part}" aria-expanded="${partOpen}"><span class="label">Part ${roman(p.idx)} · ${esc(p.title)}</span><span class="pcount tnum">${ids.filter((id) => S.done[id]).length}/${ids.length}</span><span class="chev" aria-hidden="true"></span></button>`;
-      }
-      if (!partOpen) continue;
-      h += `<div class="trk" style="--trk: var(--c${t.idx})"><button data-act="toggle-track" data-id="${t.id}" aria-expanded="${open}">
-          <span class="tn">${pad(t.idx)}</span><span class="tt">${esc(t.title)}</span><span></span>${cells(t.lessons)}</button>
-        ${open ? `<ul><li><button data-go="track-${t.id}" class="${cur === "track-" + t.id ? "on" : ""}"><span class="cell ghost"></span>Track overview</button></li>
-          ${shown.map((id) => `<li><button data-go="${id}" class="${cur === id ? "on" : ""}"><i class="cell ${cellState(id)}"></i><span>${esc(L[id].title)}</span>${vicon(id)}</button></li>`).join("")}</ul>` : ""}
+      h += `<div class="trk"><button data-act="toggle-track" data-id="${t.id}" aria-expanded="${open}">
+          <span class="tn">${pad(t.idx)}</span><span class="tt">${esc(t.title)}</span><span class="tc">${t.lessons.length}</span></button>
+        ${open ? `<ul><li><button data-go="track-${t.id}" class="${cur === "track-" + t.id ? "on" : ""}"><span class="ln"></span>Track overview</button></li>
+          ${shown.map((id) => `<li><button data-go="${id}" class="${cur === id ? "on" : ""}${isDone(id) ? " done" : ""}"><span class="ln">${isDone(id) ? "✓" : L[id].n}</span><span>${esc(L[id].title)}${vbadge(id)}</span></button></li>`).join("")}</ul>` : ""}
       </div>`;
     }
-    h += `<p class="label sidenote">Progress is saved in this browser. Move it between devices from Plan and progress.</p>`;
+    h += `<p class="label sidenote">Progress is saved in this browser. <button class="linkish" data-go="progress">Move it to another device</button>.</p>`;
     $("#side").innerHTML = h;
   }
   let filterText = "";
 
+  /* ---------------- search across everything ---------------- */
+  let IDX = null, idxLoading = null, gsel = 0, gres = [];
+  const loadIndex = () => idxLoading || (idxLoading = fetch("search.json").then((r) => r.json()).then((d) => { IDX = d; d.forEach((e) => { e.lh = e.h.toLowerCase(); e.lx = e.x.toLowerCase(); }); return d; }).catch(() => { IDX = []; }));
+  const KIND_W = { Lesson: 6, Track: 5, "Cheat sheet": 4, Lab: 3, "Worked example": 3, "Java and Kotlin": 3, "Side by side": 3, "Key terms": 4, Quiz: 1, "Track quiz": 1, Drill: 2, "Go deeper": 2, "Explain it back": 1 };
+  const reEsc = (w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  function mark(text, words) {
+    let h = esc(text);
+    words.slice().sort((x, y) => y.length - x.length).forEach((w) => { h = h.replace(new RegExp(`(${reEsc(esc(w))})`, "gi"), "\u0001$1\u0002"); });
+    return h.replace(/\u0001/g, "<mark>").replace(/\u0002/g, "</mark>");
+  }
+  function searchAll(q) {
+    const ql = q.toLowerCase().trim(), words = ql.split(/\s+/).filter(Boolean);
+    if (!words.length || !IDX) return [];
+    const out = [];
+    for (const e of IDX) {
+      if (!words.every((w) => e.lh.includes(w) || e.lx.includes(w))) continue;
+      let sc = KIND_W[e.k] || 1;
+      words.forEach((w) => { if (e.lh.includes(w)) sc += 12; sc += Math.min(6, e.lx.split(w).length - 1); });
+      if (words.length > 1 && (e.lh.includes(ql) || e.lx.includes(ql))) sc += 20;
+      if (e.lh.includes(ql)) sc += 15;
+      out.push([sc, e]);
+    }
+    return out.sort((x, y) => y[0] - x[0]).slice(0, 40).map((x) => x[1]);
+  }
+  function snippet(e, words) {
+    const ql = words.join(" ");
+    let at = e.lx.indexOf(ql); if (at < 0) at = Math.min(...words.map((w) => e.lx.indexOf(w)).filter((i) => i >= 0).concat([0]));
+    const from = Math.max(0, at - 60), text = e.x.slice(from, from + 190);
+    return (from > 0 ? "… " : "") + mark(text, words) + (from + 190 < e.x.length ? " …" : "");
+  }
+  function gsRender() {
+    const box = $("#gres"), inp = $("#gsearch"); if (!box || !inp) return;
+    const q = inp.value.trim();
+    if (!q) { box.hidden = true; inp.setAttribute("aria-expanded", "false"); return; }
+    box.hidden = false; inp.setAttribute("aria-expanded", "true");
+    if (!IDX) { box.innerHTML = `<div class="gs-empty">Loading the search index…</div>`; return; }
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    gres = searchAll(q); gsel = Math.min(gsel, Math.max(0, gres.length - 1));
+    box.innerHTML = gres.length ? `<div class="gs-count">${gres.length === 40 ? "Top 40" : gres.length} result${gres.length === 1 ? "" : "s"} · ↑↓ to move, Enter to open</div>` + gres.map((e, i) => {
+      const tr = L[e.r] ? T[L[e.r].track] : T[e.r.replace(/^track-/, "").replace(/^cheatsheets\//, "")];
+      const where = tr ? esc(tr.title) : "";
+      return `<button class="gs-item ${i === gsel ? "on" : ""}" role="option" aria-selected="${i === gsel}" data-gs="${i}">
+        <span class="gs-meta"><span class="gs-kind">${esc(e.k)}</span>${e.v ? `<span class="vbadge">${icon.video}</span>` : ""}<span class="gs-where">${where}</span></span>
+        <span class="gs-h">${mark(e.h, words)}</span>${e.x ? `<span class="gs-x">${snippet(e, words)}</span>` : ""}</button>`;
+    }).join("") : `<div class="gs-empty">Nothing matches “${esc(q)}”. Try fewer or shorter words.</div>`;
+    const on = box.querySelector(".gs-item.on"); if (on) on.scrollIntoView({ block: "nearest" });
+  }
+  let pendingAnchor = null;
+  function gsOpen(i) {
+    const e = gres[i]; if (!e) return;
+    pendingAnchor = e.a || null;
+    const inp = $("#gsearch"); if (inp) { inp.value = ""; inp.blur(); }
+    mobileOpen = false;
+    go(e.r);
+  }
+  function jumpPending() {
+    if (!pendingAnchor) return;
+    const el = document.getElementById(pendingAnchor);
+    if (!el) return;  // the lesson body is still loading; the next render tries again
+    pendingAnchor = null;
+    requestAnimationFrame(() => { el.scrollIntoView({ block: "start" }); el.classList.add("gs-flash"); setTimeout(() => el.classList.remove("gs-flash"), 1600); });
+  }
+  document.addEventListener("input", (ev) => { if (ev.target.id === "gsearch") { gsel = 0; if (!IDX) loadIndex().then(gsRender); gsRender(); } });
+  document.addEventListener("focusin", (ev) => { if (ev.target.id === "gsearch") { loadIndex(); if (ev.target.value) gsRender(); } });
+  document.addEventListener("keydown", (ev) => {
+    const inp = $("#gsearch");
+    if (ev.target === inp) {
+      if (ev.key === "ArrowDown") { ev.preventDefault(); gsel = Math.min(gsel + 1, gres.length - 1); gsRender(); }
+      else if (ev.key === "ArrowUp") { ev.preventDefault(); gsel = Math.max(gsel - 1, 0); gsRender(); }
+      else if (ev.key === "Enter") { ev.preventDefault(); gsOpen(gsel); }
+      else if (ev.key === "Escape") { inp.value = ""; gsRender(); inp.blur(); }
+      return;
+    }
+    if (ev.target.closest && ev.target.closest("input,textarea,select,[contenteditable]")) return;
+    if ((ev.key === "/" && !ev.metaKey && !ev.ctrlKey) || (ev.key.toLowerCase() === "k" && (ev.metaKey || ev.ctrlKey))) { ev.preventDefault(); if (inp) inp.focus(); }
+  });
+  document.addEventListener("mousedown", (ev) => {
+    const it = ev.target.closest && ev.target.closest("[data-gs]");
+    if (it) { ev.preventDefault(); gsOpen(+it.dataset.gs); return; }
+    if (!ev.target.closest || !ev.target.closest("#gsearch-box")) { const box = $("#gres"); if (box) box.hidden = true; }
+  });
+
   /* ---------------- router ---------------- */
+  /* Old addresses keep working: an old lesson or track id goes to its new id (only ids that no longer exist are
+     redirected: some old ids are the ids of other lessons now), #sheets goes to #cheatsheets, #plan to #progress, and
+     the pages that the site no longer has (#review, #practice) go to the home page. */
+  const GONE = { review: "home", practice: "home", today: "home", plan: "progress", sheets: "cheatsheets" };
   const route = () => {
-    const h = location.hash.slice(1) || "home";
-    // only ids that no longer exist are redirected: some old ids (sql-06 to sql-10) are new lessons' ids now
+    let h = decodeURIComponent(location.hash.slice(1)) || "home";
     const live = L[h] || (h.startsWith("track-") && T[h.slice(6)]);
-    if (REDIR[h] && !live) { history.replaceState(null, "", "#" + REDIR[h]); return REDIR[h]; }
+    let to = !live && (REDIR[h] || GONE[h] || (h.startsWith("sheets/") ? "cheatsheets/" + h.slice(7) : null));
+    if (to) { history.replaceState(null, "", "#" + to); h = to; }
     return h;
   };
   function render(keepScroll) {
     const cur = route();
+    const onPl = PL.length > 0 && cur.split("/")[0] === "videos";
     const y = scrollY;
     frame();
     sidebar(cur);
@@ -279,109 +424,243 @@
     let html;
     if (L[cur]) html = lessonPage(L[cur]);
     else if (cur.startsWith("track-") && T[cur.slice(6)]) html = trackPage(T[cur.slice(6)]);
-    else if (cur === "review") html = reviewPage();
-    else if (cur === "practice") html = practicePage();
-    else if (cur === "plan") html = planPage();
-    else if (cur === "sheets") html = sheetsPage();
+    else if (cur === "progress") html = progressPage();
+    else if (cur.split("/")[0] === "cheatsheets") html = sheetsPage(cur);
     else if (cur === "glossary") html = glossaryPage();
     else if (cur === "setup") html = setupPage();
+    else if (onPl) html = "";
     else html = homePage();
-    // a video the reader has started keeps playing when the page re-renders (quiz answers, hints)
-    const live = {};
-    $$("video[data-vid]").forEach((v) => { if (!v.paused || v.currentTime > 0) live[v.dataset.vid] = v; });
+    if (!(onPl && plEl)) liveVids.forEach((w) => w.stop());   // the playlist plays on while its page is drawn again
     page.innerHTML = html;
-    for (const [id, v] of Object.entries(live)) { const ph = page.querySelector(`video[data-vid="${id}"]`); if (ph) ph.replaceWith(v); }
     page.classList.toggle("is-lesson", !!L[cur]);
+    page.classList.toggle("is-playlist", onPl);
+    // the stage of a lesson keeps its step and its play state while the page is drawn again; each other page stops it
+    if (window.JWStage) {
+      const sg = $("#stage[data-stage]");
+      if (sg && L[cur] && L[cur].stage) JWStage.mount(sg, L[cur].stage, { id: cur, parts: L[cur].sections.map((x) => x.h) });
+      else JWStage.drop();
+    }
     $$(".sim[data-sim]").forEach((el) => simRender(el));
     $$(".stepper[data-stepper]").forEach((el) => stepRender(el));
+    if (onPl) plMount(page, cur.split("/")[1]);
+    else { plEl = null; liveVids = $$("figure.vid").map(wireVideo); }
+    jumpPending();
     timerRender();
-    if (L[cur]) watchToc();
+    if (L[cur] || cur.startsWith("cheatsheets/")) watchToc();
     if (keepScroll) scrollTo(0, y);
-    document.title = L[cur] ? `${L[cur].title} · Systems from Zero` : cur.startsWith("track-") && T[cur.slice(6)] ? `${T[cur.slice(6)].title} · Systems from Zero` : "Systems from Zero";
+    const NAME = C.title;
+    document.title = L[cur] ? `${L[cur].title} · ${NAME}` : cur.startsWith("track-") && T[cur.slice(6)] ? `${T[cur.slice(6)].title} · ${NAME}` : cur.split("/")[0] === "cheatsheets" ? (T[cur.split("/")[1]] && T[cur.split("/")[1]].cheatsheet ? `${T[cur.split("/")[1]].title}: cheat sheet · ${NAME}` : `Cheat sheets · ${NAME}`) : onPl ? `Video playlists · ${NAME}` : cur === "glossary" ? `Glossary · ${NAME}` : cur === "setup" ? `Set up the labs · ${NAME}` : cur === "progress" ? `Your progress · ${NAME}` : NAME;
   }
-  addEventListener("hashchange", () => { mobileOpen = false; resetPageState(); render(); scrollTo(0, 0); });
+  addEventListener("hashchange", () => {
+    mobileOpen = false; resetPageState();
+    const r = route(), tid = L[r] ? L[r].track : r.startsWith("track-") ? r.slice(6) : null;
+    if (tid && partOf[tid] && S.open["part-" + partOf[tid].id] === false) { delete S.open["part-" + partOf[tid].id]; save(); }
+    render(); scrollTo(0, 0);
+  });
   const go = (id) => { if (route() === id) { render(); scrollTo(0, 0); } else location.hash = id; };
+
+  /* ---------------- video playlist ----------------
+     Every video in course order, one after the other: #videos, or #videos/<slug> for one video. The page is one element
+     (plEl) that stays while the frame is drawn again, so the video plays on. One figure shows every video: the browser
+     lets a video that the reader started go on to the next one, also in full screen. The last place is S.vlast. */
+  let plEl = null, plI = -1, plSaved = 0;
+  const span = (t) => { const m = Math.round(t / 60); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
+  const plSecs = (v) => verData(v, verOf(v)).secs;
+  const plTime = (vs) => span(vs.reduce((n, v) => n + plSecs(v), 0));
+  const plWatched = (vs) => vs.filter((v) => S.vseen[v.slug] === 1).length;
+  const plCount = (vs) => `${vs.length} video${vs.length === 1 ? "" : "s"}`;
+  // two playlists: the concept videos (one story for each concept lesson) and the lesson videos (the short videos of the
+  // parts). Each one plays on to its own end, and each one keeps its own last video (S.vk)
+  const KINDS = [["concept", "Concept videos"], ["lesson", "Lesson videos"]];
+  const kindOf = (v) => (v.concept ? "concept" : "lesson");
+  const plOf = (k) => PL.filter((v) => kindOf(v) === k);
+  function playlistPage() {
+    const row = (v) => {
+      const i = PL.indexOf(v), same = PL.filter((x) => x.lid === v.lid && !x.concept), title = L[v.lid].title + (!v.concept && same.length > 1 ? ` (${same.indexOf(v) + 1} of ${same.length})` : "");
+      return `<li><button data-act="pl-play" data-i="${i}"><span class="pl-ic"></span><span class="pl-t">${esc(title)}${v.concept ? `<small class="pl-claim">${v.title}</small>` : ""}</span><span class="pl-len tnum"></span></button>
+        <a href="#${v.lid}" aria-label="Open the lesson: ${esc(L[v.lid].title)}" title="Open the lesson">${icon.lesson}</a></li>`;
+    };
+    const list = (k) => C.tracks.map((t) => {
+      const vs = PL.filter((v) => kindOf(v) === k && L[v.lid].track === t.id), part = partOf[t.id];
+      const head = part && part.tracks.find((id) => PL.some((v) => kindOf(v) === k && L[v.lid].track === id)) === t.id ? `<h2 class="label">${esc(part.title)}</h2>` : "";
+      return vs.length ? head + `<details><summary><b><span class="tn">${pad(t.idx)}</span> ${esc(t.title)}</b><span class="pl-sum" data-kind="${k}" data-track="${t.id}"></span></summary><ul>${vs.map(row).join("")}</ul></details>` : "";
+    }).join("");
+    const kinds = KINDS.filter(([k]) => plOf(k).length);
+    return `<header class="lhead"><h1>Video playlists</h1><p class="goal">${kinds.length > 1 ? "Two playlists. Concept videos: one story that explains the whole idea of a lesson. Lesson videos: the short videos of the parts of each lesson. Each playlist keeps your place." : "The short videos of the parts of each lesson, in course order. The playlist keeps your place. Concept videos, one story for the whole idea of a lesson, join here as they are made."}</p></header>
+      <div class="pl"><section class="pl-main" aria-label="Player"><div class="pl-head"><div class="pl-now"></div>
+        <button class="iconbtn" data-act="pl-step" data-step="-1" aria-label="Previous video" title="Previous video">${icon.prev}</button>
+        <button class="iconbtn" data-act="pl-step" data-step="1" aria-label="Next video" title="Next video">${icon.next}</button></div>${videoFig(PL[plI])}</section>
+      <aside class="pl-side" aria-label="Playlists">${kinds.length > 1 ? `<div class="pl-tabs" role="tablist">${kinds.map(([k, n]) => `<button role="tab" data-act="pl-kind" data-kind="${k}">${n}<small class="tnum">${plOf(k).length}</small></button>`).join("")}</div>` : ""}
+        <div class="pl-bar"><b class="pl-name"></b>
+        <button class="iconbtn" data-act="pl-folds" data-open="1" aria-label="Expand all" title="Expand all">${icon.unfold}</button>
+        <button class="iconbtn" data-act="pl-folds" data-open="0" aria-label="Collapse all" title="Collapse all">${icon.fold}</button></div>
+        ${kinds.map(([k]) => `<div class="pl-list" data-kind="${k}">${list(k)}</div>`).join("")}<div class="pl-total"></div></aside></div>`;
+  }
+  // slug: the video that the address names. The address follows the video, so a copied link opens the same one.
+  function plMount(page, slug) {
+    let i = PL.findIndex((v) => v.slug === slug);
+    const last = S.vlast, li = last ? PL.findIndex((v) => v.slug === last.slug) : -1;
+    if (i < 0 && (slug === "concept" || slug === "lessons")) i = plStart(slug === "concept" ? "concept" : "lesson");
+    if (i < 0) i = plEl ? plI : Math.max(li, 0);
+    const first = !plEl;
+    if (first) {
+      plI = i; plEl = document.createElement("div"); plEl.innerHTML = playlistPage();
+      const video = $("video", plEl), fig = $("figure.vid", plEl);
+      const keep = () => { if (video.readyState) { S.vlast = { slug: fig.dataset.slug, t: video.ended ? 0 : video.currentTime }; plSaved = Date.now(); save(); } };
+      video.addEventListener("timeupdate", () => { if (Date.now() - plSaved > 3000) keep(); });
+      video.addEventListener("pause", keep);
+      video.addEventListener("ended", () => { const n = plNext(1); if (n >= 0) plShow(n, 0, true); });   // a playlist plays on to its own end
+      video.addEventListener("error", () => toast("This video did not load. Press it in the list to try again, or go to the next one."));
+      liveVids = [wireVideo(fig)];
+    }
+    page.appendChild(plEl);
+    if (first || i !== plI) plShow(i, i === li ? last.t : 0, false);
+    else { plScroll(); plAddress(); }
+  }
+  // the video where a playlist starts: its last video, else its first
+  const plStart = (k) => { const s = (S.vk || {})[k], i = s ? PL.findIndex((v) => v.slug === s) : -1; return i >= 0 ? i : PL.indexOf(plOf(k)[0]); };
+  // the video before or after the current one, in the same playlist (-1 at its end)
+  const plNext = (d) => { const vs = plOf(kindOf(PL[plI])), k = vs.indexOf(PL[plI]) + d; return k >= 0 && k < vs.length ? PL.indexOf(vs[k]) : -1; };
+  const plAddress = () => history.replaceState(history.state, "", "#videos/" + PL[plI].slug);
+  // put video i in the figure at time t. The new src does not load before the reader plays (preload is "none"). load() would start it at once.
+  function plShow(i, t, play) {
+    const v = PL[i], fig = $("figure.vid", plEl), video = $("video", fig), muted = video.muted;
+    if (!v) return;
+    seenVideo(fig); video.pause();
+    plI = i;
+    const box = document.createElement("template"); box.innerHTML = videoFig(v);
+    const nf = $("figure", box.content), nv = $("video", nf);
+    Object.assign(fig.dataset, { slug: v.slug, voices: nf.dataset.voices });
+    $("figcaption", fig).replaceWith($("figcaption", nf));
+    video.poster = nv.getAttribute("poster"); video.src = $("source", nv).getAttribute("src"); video.replaceChildren(...$$("track", nv));
+    liveVids[0].apply(); video.muted = muted;
+    video.currentTime = t < plSecs(v) - 1 ? t : 0;   // before the file is there, this is the place where it starts. The other version can be shorter
+    S.vk = Object.assign(S.vk || {}, { [kindOf(v)]: v.slug });
+    if (play) { S.vlast = { slug: v.slug, t }; save(); video.play().catch(() => { /* blocked, or the next choice came first */ }); }
+    const l = L[v.lid];
+    const k = kindOf(v), vs = plOf(k), name = KINDS.find((x) => x[0] === k)[1];
+    $(".pl-now", plEl).innerHTML = `<span class="label">${name.replace(/s$/, "")} ${vs.indexOf(v) + 1} of ${vs.length} · ${esc(T[l.track].title)}</span><a href="#${l.id}" title="Open the lesson">${esc(l.title)}</a>`;
+    $('[data-step="-1"]', plEl).disabled = plNext(-1) < 0; $('[data-step="1"]', plEl).disabled = plNext(1) < 0;
+    plKind(k);
+    plMark(); plScroll(); plAddress();
+  }
+  // show one playlist in the side panel (the one of the video that plays, or the tab the reader pressed)
+  let plShown = "concept";
+  function plKind(k) {
+    plShown = k;
+    $$(".pl-list", plEl).forEach((el) => { el.hidden = el.dataset.kind !== k; });
+    $$(".pl-tabs [data-kind]", plEl).forEach((b) => { const on = b.dataset.kind === k; b.classList.toggle("on", on); b.setAttribute("aria-selected", String(on)); });
+    $(".pl-name", plEl).textContent = KINDS.find((x) => x[0] === k)[1];
+    if ($(".pl-total", plEl).innerHTML) plMark();
+  }
+  // the marks of the list: the current video, the watched ones, the lengths of the version that plays, and the sums
+  function plMark() {
+    $$(".pl-list [data-i]", plEl).forEach((b) => {
+      const i = +b.dataset.i, now = i === plI, seen = S.vseen[PL[i].slug] === 1;
+      b.parentNode.classList.toggle("on", now); b.parentNode.classList.toggle("seen", seen);
+      if (now) b.setAttribute("aria-current", "true"); else b.removeAttribute("aria-current");
+      $(".pl-len", b).textContent = mmss(plSecs(PL[i]));
+      $(".pl-ic", b).innerHTML = seen && !now ? icon.check + '<span class="sr">Watched: </span>' : icon.play;
+    });
+    $$(".pl-sum", plEl).forEach((el) => { const vs = PL.filter((v) => kindOf(v) === el.dataset.kind && L[v.lid].track === el.dataset.track); el.textContent = `${plCount(vs)} · ${plTime(vs)} · ${plWatched(vs)} watched`; });
+    const all = plOf(plShown);
+    $(".pl-total", plEl).innerHTML = `<span>${plCount(all)} · ${plWatched(all)} watched</span><b>${plTime(all)}</b>`;
+  }
+  // the list scrolls to the current video, the page does not
+  function plScroll() {
+    const list = $(`.pl-list[data-kind="${plShown}"]`, plEl), on = $("li.on", list); if (!on) return; on.closest("details").open = true;
+    const r = on.getBoundingClientRect(), box = list.getBoundingClientRect();
+    list.scrollTop += r.top - box.top - (box.height - r.height) / 2;
+  }
+  // F: full screen, C: captions. Only on this page.
+  addEventListener("keydown", (ev) => {
+    if (!plEl || ev.altKey || ev.ctrlKey || ev.metaKey || ev.target.closest("input,textarea,select,[contenteditable],.o-style")) return;
+    const video = $("video", plEl), k = ev.key.toLowerCase();
+    if (k === "f" && video.requestFullscreen) { ev.preventDefault(); if (document.fullscreenElement) document.exitFullscreen(); else video.requestFullscreen().catch(() => {}); }
+    else if (k === "c" && video.textTracks[0]) { ev.preventDefault(); const x = video.textTracks[0]; x.mode = x.mode === "showing" ? "hidden" : "showing"; }
+  });
 
   /* ---------------- home ---------------- */
   function homePage() {
-    const nx = nextUp();
-    const due = dueIds().length;
-    const l = nx ? L[nx] : null;
-    const started = doneCount() > 0;
+    const nx = nextUp(), l = nx ? L[nx] : null, done = doneCount();
+    const pct = Math.round((done / ORDER.length) * 100);
+    const seen = PL.filter((v) => S.vseen[v.slug] === 1).length;
+    const bar = (n, of) => `<span class="pbar"><i style="width:${of ? (n / of) * 100 : 0}%"></i></span>`;
+    const lessonsIn = (p) => p.tracks.reduce((n, id) => n + T[id].lessons.length, 0);
     return `
-    <section class="hero">
-      <div class="row between"><span class="label">${ORDER.length} lessons · ${C.tracks.length} tracks · about 40 minutes a day</span><span class="label">${totalWeeks()} weeks at ${pace()} days a week</span></div>
-      <h1>Systems, <i>from zero</i></h1>
-      <p>${esc(C.tagline)} Every lesson ends with a lab you run on your own laptop, and tests or checks that tell you when it works.</p>
-      <div class="plate-wrap">${weekPlate()}</div>
-      <div class="plate-legend">
-        <span><svg width="14" height="14" viewBox="-7 -7 14 14"><circle r="3.4" fill="var(--accent)"/></svg>Done</span>
-        <span><svg width="18" height="18" viewBox="-9 -9 18 18"><circle r="6" fill="none" stroke="var(--here)" stroke-width="1.2" class="pulse"/><circle r="2.2" fill="var(--here)"/></svg>Next</span>
-        <span><svg width="14" height="14" viewBox="-7 -7 14 14"><circle r="2.2" fill="var(--mark-off)"/></svg>Later</span>
-        <span>One column per week, one dot per study day. Tap a dot to open that lesson.</span>
+    <section class="hero2">
+      <div class="hero2-text">
+        <span class="eyebrow">For backend engineers</span>
+        <h1>Systems <mark>from Zero</mark></h1>
+        <p class="hero2-lede">How data systems work, from first principles: one machine, many machines, and data in motion. PostgreSQL, Cassandra, Kafka, Redis and Spark are the worked examples. Each lesson ends with a lab you run on your laptop and tests that tell you when it works.</p>
+        <div class="hero2-cta">
+          ${l ? `<button class="btn" data-go="${l.id}">${done ? "Continue" : "Start"}: ${esc(l.title)}</button>` : `<button class="btn" data-go="progress">Every lesson is done: see your progress</button>`}
+          <button class="btn ghost" data-go="home" data-sub="map">See the course map</button>
+          ${!S.seenSetup ? `<button class="btn ghost" data-go="setup">Set up the labs</button>` : ""}
+        </div>
+        <p class="hero2-note">${ORDER.length} lessons in ${C.tracks.length} tracks. Every lab runs on your own machine with JDK 25, Gradle and Docker. Progress stays in this browser.</p>
+      </div>
+      <figure class="specimen">${specimen()}<figcaption>Each mark is one lesson, each column one track, each band one part. Filled marks are done.</figcaption></figure>
+    </section>
+
+    <section class="prog">
+      <div class="prog-main"><h2>Your progress</h2>
+        <div class="prog-big"><b class="tnum">${pct}%</b><span>${done} of ${ORDER.length} lessons done</span></div>${bar(done, ORDER.length)}</div>
+      <div class="prog-side">
+        ${PL.length ? `<button class="prog-row" data-go="videos"><span>Videos watched</span><b class="tnum">${seen} of ${PL.length}</b></button>${bar(seen, PL.length)}` : ""}
+        <button class="prog-row" data-go="progress"><span>Move progress to another device</span><b>›</b></button>
       </div>
     </section>
 
-    <div class="sechead"><h2>Today</h2>${l ? `<span class="label">${wdLabel(l.id)} of ${totalWeeks()} weeks</span>` : ""}</div>
-    <section class="today">
-      <div class="panel step ${due ? "now" : ""}">
-        <span class="n">1 · Review · about 10 min</span>
-        <h3>${due ? `${due} card${due === 1 ? "" : "s"} due` : started ? "Nothing due" : "Your deck starts here"}</h3>
-        <p class="note">${due ? "Answer from memory first, then check. This is the part that makes lessons stick. Short on time? Do only this." : started ? "Cards come back just before you would forget them. Check again tomorrow." : "Each finished lesson adds 5 to 7 cards. They come back on a schedule, just before you would forget them."}</p>
-        <div class="row">${due ? `<button class="btn hold" data-go="review">Start review</button>` : `<button class="btn ghost" data-go="practice" ${started ? "" : "disabled"}>Mixed practice</button>`}</div>
-      </div>
-      <div class="panel step ${!due && l ? "now" : ""}">
-        <span class="n">2 · Learn and practice · about 30 min</span>
-        ${l ? `<h3>${esc(l.title)}</h3>
-          <span class="label">${wdLabel(l.id)} · ${esc(T[l.track].title)} · lesson ${l.n} of ${T[l.track].lessons.length}${l.minutes ? ` · ${l.minutes} min` : ""}</span>
-          ${l.ready ? `<p class="goalline">${l.goal}</p>` : `<p class="note">This lesson is still being written.</p>`}
-          <div class="row"><button class="btn" data-go="${l.id}">${started ? "Open lesson" : "Start the first lesson"}</button>${!S.seenSetup ? `<button class="btn ghost" data-go="setup">Set up the labs first</button>` : ""}</div>`
-        : `<h3>Every lesson is done</h3><p class="note">Keep your reviews going. Five minutes a day keeps all of it.</p>`}
-      </div>
-      <div class="panel step">
-        <span class="n">3 · Progress</span>
-        <div class="stat tnum">${doneCount()}<small>of ${ORDER.length} done</small></div>
-        <div class="note">Studied <b class="tnum">${studiedLast7()}</b> of the last 7 days. ${l ? `You are in week <b class="tnum">${wd(l.id).w}</b> of ${totalWeeks()} at ${pace()} days a week.` : "Course finished."}</div>
-        <div class="row"><button class="btn ghost sm" data-go="plan">See the plan</button></div>
-      </div>
+    <section class="how2"><h2>How a lesson works</h2>
+      <p class="sub">Every lesson has the same parts, so you always know where you are.</p>
+      <ol class="how2-cards">
+        <li><span class="n">1</span><b>Guess</b><span>One question before you read, with no score</span></li>
+        <li><span class="n">2</span><b>Read</b><span>Short parts, each with a figure or a diagram you step through</span></li>
+        <li><span class="n">3</span><b>Watch</b><span>A short video for the hardest mechanism</span></li>
+        <li><span class="n">4</span><b>Practice</b><span>Try-it boxes, then a lab with tests</span></li>
+        <li><span class="n">5</span><b>Check</b><span>A short quiz at the end of each lesson and each track</span></li>
+      </ol>
     </section>
 
-    <div class="sechead"><h2>Tracks</h2><span class="label">Do them in order, or jump to the one you need</span></div>
-    ${(PARTS.length ? PARTS.map((p) => ({ p, ts: C.tracks.filter((t) => t.part === p.id) })) : [{ p: null, ts: C.tracks }]).map(({ p, ts }) => `
-    ${p ? `<div class="parthead"><span class="label">Part ${roman(p.idx)}</span><h3>${esc(p.title)}</h3>${p.short ? `<p class="mute">${p.short}</p>` : ""}</div>` : ""}
-    <section class="tracks">
-      ${ts.map((t) => `<button class="panel tcard" style="--trk: var(--c${t.idx})" data-go="track-${t.id}">
-        <span class="label">Track ${pad(t.idx)} · ${t.lessons.length} lessons · ${(t.labs || [t.lab]).map((m) => "labs/" + esc(m)).join(", ")}</span>
-        <h3>${esc(t.title)}</h3><p>${esc(t.short)}</p>
-        ${cells(t.lessons, true)}
-        <span class="foot"><span>${trackDone(t)} of ${t.lessons.length} done</span><span>${t.lessons.filter((id) => L[id].ready).length < t.lessons.length ? `${t.lessons.filter((id) => L[id].ready).length} written` : ""}</span></span>
-      </button>`).join("")}
-    </section>`).join("")}
-
-    <div class="sechead"><h2>How a session works</h2></div>
-    <section class="how">
-      <div><b>Review first</b><span>Ten minutes of cards from earlier lessons. Recalling something just before you forget it is what moves it into long-term memory.</span></div>
-      <div><b>Predict, then read</b><span>Each lesson opens with one question you answer before reading. A wrong guess still helps: you read the answer looking for it.</span></div>
-      <div><b>Run it, then build it</b><span>Short "Try it" steps make each idea visible on your laptop. Then a lab with tests in the <code>labs</code> project, and a drill you do from memory.</span></div>
-      <div><b>Check, then let it go</b><span>A five-question quiz with one question from an earlier lesson. Anything you miss comes back in your review deck.</span></div>
+    <section class="cmap" id="map"><h2>The course map</h2>
+      <p class="sub">${PARTS.length} parts, in course order. Do them in order, or open the track you need.</p>
+      ${(PARTS.length ? PARTS : [{ idx: 0, title: "All tracks", short: "", tracks: C.tracks.map((t) => t.id) }]).map((p) => `
+      <div class="cmap-part">
+        <div class="cmap-head"><h3>${p.idx ? `<span class="tn">Part ${["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII"][p.idx] || p.idx}</span> ` : ""}${esc(p.title)}</h3><span class="lmeta">${lessonsIn(p)} lessons</span>${p.short ? `<p>${p.short}</p>` : ""}</div>
+        <div class="cmap-rows">${p.tracks.map((id) => T[id]).map((t) => `<button class="cmap-row" data-go="track-${t.id}">
+          <span class="tn">${pad(t.idx)}</span><span class="tt"><b>${esc(t.title)}</b><span>${esc(t.short)}</span></span>
+          <span class="tc">${trackDone(t) ? `${trackDone(t)} of ${t.lessons.length}` : `${t.lessons.length} lessons`}</span></button>`).join("")}</div>
+      </div>`).join("")}
     </section>`;
   }
 
-  // one column per course week, one row per study day; each dot is a lesson
-  function weekPlate() {
-    const weeks = totalWeeks(), days = pace(), sx = 36, sy = 24, x0 = 46, y0 = 30;
-    const W = x0 + (weeks - 1) * sx + 20, H = y0 + (days - 1) * sy + 14;
-    const nx = nextUp();
-    let g = "";
-    for (let w = 0; w < weeks; w++) g += `<text class="wk" x="${x0 + w * sx}" y="12" text-anchor="middle">${w + 1}</text>`;
-    for (let d = 0; d < days; d++) g += `<text class="wk" x="0" y="${y0 + d * sy + 4}">D${d + 1}</text>`;
-    ORDER.forEach((id, k) => {
-      const x = x0 + Math.floor(k / days) * sx, y = y0 + (k % days) * sy;
-      const st = S.done[id] ? "done" : id === nx ? "next" : "later";
-      const mark = st === "done" ? `<circle r="3.6" fill="var(--accent)"/>` : st === "next" ? `<circle r="7.4" fill="none" stroke="var(--here)" stroke-width="1.3" class="pulse"/><circle r="3.2" fill="var(--here)"/>` : `<circle r="2.8" fill="var(--mark-off)"/>`;
-      g += `<g transform="translate(${x} ${y})" data-go="${id}" role="link" aria-label="${wdLabel(id)}: ${esc(L[id].title)}"><title>${wdLabel(id)}: ${esc(L[id].title)}</title><circle r="11" fill="transparent"/>${mark}</g>`;
+  // The course as one specimen sheet: a column of marks for each track, a band for each part, and the next lesson in the
+  // accent. Drawn from the course, so it stays true when a lesson moves. Each mark opens its lesson.
+  function specimen() {
+    const parts = PARTS.length ? PARTS : [{ idx: 1, tracks: C.tracks.map((t) => t.id) }];
+    const cw = 14, gap = 20, mh = 12, my = 17, top = 28, nx = nextUp();
+    const tallest = Math.max(...C.tracks.map((t) => t.lessons.length));
+    let x = 10, g = "";
+    const roman = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII"];
+    parts.forEach((p, pi) => {
+      const x0 = x;
+      p.tracks.forEach((id) => {
+        const t = T[id];
+        t.lessons.forEach((lid, k) => {
+          const y = top + (tallest - 1 - k) * my, st = S.done[lid] ? "done" : lid === nx ? "next" : "";
+          g += `<rect class="sp-m ${st}" x="${x}" y="${y}" width="${cw}" height="${mh}" rx="2" data-go="${lid}"><title>${esc(L[lid].title)}</title></rect>`;
+        });
+        x += cw + 7;
+      });
+      const x1 = x - 7;
+      g += `<line class="sp-base" x1="${x0}" x2="${x1}" y1="${top + tallest * my + 8}" y2="${top + tallest * my + 8}"/>`;
+      g += `<text class="sp-num" x="${(x0 + x1) / 2}" y="${top + tallest * my + 26}" text-anchor="middle">${roman[pi] || pi + 1}</text>`;
+      g += `<text class="sp-count" x="${x0}" y="14">${p.tracks.reduce((n, id) => n + T[id].lessons.length, 0)}</text>`;
+      x = x1 + gap;
     });
-    return `<svg class="plate-svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Course plan: ${doneCount()} of ${ORDER.length} lessons done">${g}</svg>`;
+    const W = x - gap + 10, H = top + tallest * my + 34;
+    return `<svg class="sp-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="The course: ${ORDER.length} lessons, ${doneCount()} done">${g}</svg>`;
   }
 
   /* ---------------- lesson ---------------- */
@@ -393,51 +672,73 @@
     const t = T[l.track];
     const i = ORDER.indexOf(l.id);
     const prev = i > 0 ? L[ORDER[i - 1]] : null, next = i < ORDER.length - 1 ? L[ORDER[i + 1]] : null;
-    const crumb = `<div class="crumb" style="--trk: var(--c${t.idx})"><span class="label when">${wdLabel(l.id)}</span><button data-go="track-${t.id}">Track ${pad(t.idx)} · ${esc(t.title)}</button><span class="label">Lesson ${l.n} of ${t.lessons.length}${l.minutes ? ` · about ${l.minutes} min` : ""}</span></div>`;
+    const crumb = `<div class="lnav"><button class="lnav-t" data-go="track-${t.id}">${esc(t.title)}</button>
+      <span class="lnav-r"><button class="arrow" ${prev ? `data-go="${prev.id}" title="Previous: ${esc(prev.title)}"` : "disabled"} aria-label="Previous lesson">${icon.left}</button><button class="arrow" ${next ? `data-go="${next.id}" title="Next: ${esc(next.title)}"` : "disabled"} aria-label="Next lesson">${icon.right}</button>
+      ${l.ready ? `<label class="markdone"><input type="checkbox" data-act="markdone" data-id="${l.id}"${isDone(l.id) ? " checked" : ""}><span>Mark as done</span></label>` : ""}</span></div>`;
+    const meta = `<p class="lmeta">${[l.minutes ? `About ${l.minutes} min` : "", l.sections ? `${l.sections.length} parts` : "", l.vid ? (l.vid === 1 ? "1 video" : `${l.vid} videos`) : ""].filter(Boolean).join(" · ")}</p>`;
     if (!l.ready) return `<article class="pending lhead">${crumb}<h1>${esc(l.title)}</h1><p class="goal">This lesson is still being written. It will appear here, at the same link, when it is ready.</p></article>${pager(prev, next)}`;
     if (l.remote && !l.sections) {
       loadLesson(l);
       return `<article class="lhead">${crumb}<h1>${esc(l.title)}</h1><p class="goal">${l.goal}</p><p class="label">${l.failed ? "Couldn't load this lesson. Check your connection, then reload the page." : "Loading the lesson…"}</p></article>`;
     }
     const done = isDone(l.id);
-    const toc = [];
-    let h = `<div class="lgrid${S.tocHidden ? " toc-off" : ""}"><article>
-      <header class="lhead">${crumb}<h1>${esc(l.title)}</h1><p class="goal">${l.goal}</p>
-        <div class="donebar">${done ? `<span class="done-pill">■ Done</span><button class="btn ghost sm" data-act="undone" data-id="${l.id}">Mark not done</button>` : `<button class="btn ghost sm" data-act="done" data-id="${l.id}">Mark lesson done</button>`}
-        <button class="btn ghost sm" data-act="timer">Start a 40-minute session</button></div>
-      </header>`;
-    if (l.videos && l.videos.length) h += l.videos.map(videoCard).join("");
+    // the page in groups: the lesson diagram (the stage), the lesson and its practice, then the recap and the references.
+    // A block puts [id, label, number] in toc; group() closes a group and moves its blocks to contents.
+    let toc = [];
+    const contents = [];
+    const group = (id, title, counts, body) => {
+      if (!body) return "";
+      contents.push({ id, title, items: toc }); toc = [];
+      const meta = counts.filter(([n]) => n).map(([n, w]) => `${n} ${w}${n === 1 ? "" : "s"}`).join(" · ");
+      return `<section class="group" id="${id}" aria-labelledby="${id}-h"><div class="group__head"><h2 class="group__title" id="${id}-h">${title}</h2><span class="group__meta">${meta}</span></div>${body}</section>`;
+    };
+    let h = `<div class="lgrid ${S.tocHide ? "toc-off" : ""}"><article>
+      <header class="lhead">${crumb}<h1>${esc(l.title)}</h1>${meta}<p class="goal">${l.goal}</p></header>`;
+    // the stage: the lesson in steps, as the first thing under the head (site/stage/player.js fills it after the page is drawn)
+    if (l.stage && window.JWStage) { contents.push(["stage", "Lesson diagram"]); h += `<div id="stage" data-stage="${l.id}"></div>`; }
+    // the concept video: a story video that explains the whole page, after the stage and before the first part. Nothing loads before play
+    if (l.concept) { contents.push(["concept", "Concept video"]); h += `<section class="block concept" id="concept"><span class="label">Concept video</span>${videoFig(l.concept)}</section>`; }
+    const top = h;
+    h = (l.videos || []).map(videoFig).join("");
     if (l.opening) {
       toc.push(["opening", "Introduction"]);
-      h += `<section class="block opening" id="opening"><div class="prose lede">${l.opening}</div></section>`;
+      h += `<section class="block opening flush" id="opening"><div class="prose lede">${l.opening}</div></section>`;
+    }
+    if (l.before && l.before.length) {
+      toc.push(["before", "Before you start"]);
+      h += `<section class="block" id="before"><span class="label">Before you start</span><ul class="before">${l.before.map((b) => `<li><button class="linkish" data-go="${b.id}">${esc(b.title)}</button><span>${b.idea}</span></li>`).join("")}</ul></section>`;
     }
     if (l.warmup) {
       toc.push(["warmup", "Before you read"]);
       h += `<section class="block" id="warmup"><span class="label">Before you read · guess, no score</span>${mcqCard(l.warmup, "w:" + l.id, 0, { warm: true })}</section>`;
     }
     l.sections.forEach((s, si) => {
-      toc.push([`s${si}`, s.h, pad(si + 1)]);
+      toc.push([`s${si}`, s.h + (s.video ? `<span class="vbadge" title="Has a video">${icon.video}</span>` : ""), pad(si + 1)]);
       h += `<section class="lsec" id="s${si}"><div class="shead"><span class="sn">${pad(si + 1)}</span><h2>${s.h}</h2></div>
-        ${s.video ? videoCard(s.video) : ""}
-        <div class="prose">${s.html}</div>
+        ${s.video ? videoFig(s.video) : ""}
+        <div class="prose">${splitNext(s.html)[0]}</div>
         ${s.aside ? callout("aside", s.aside.title || "You might be wondering", s.aside.html) : ""}
-        ${s.figure ? `<figure class="fig"><div class="svg">${s.figure.svg}</div><figcaption><b>FIG ${pad(si + 1)}</b>${s.figure.caption}</figcaption></figure>` : ""}
+        ${s.uml ? figBlock(s.uml, si, "UML") : ""}
+        ${s.figure ? figBlock(s.figure, si) : ""}
         ${s.sim ? `<div class="sim" data-sim="${l.id}-${si}"></div>` : ""}
         ${s.stepper ? `<div class="stepper" data-stepper="${l.id}-${si}" tabindex="-1"></div>` : ""}
+        ${splitNext(s.html)[1] ? `<div class="prose">${splitNext(s.html)[1]}</div>` : ""}
         ${si === 0 && l.analogy ? callout("analogy", "Picture it", l.analogy) : ""}
-        ${si === Math.min(1, l.sections.length - 1) && l.world ? callout("world", "In your services", l.world) : ""}
+        ${si === Math.min(1, l.sections.length - 1) && l.world ? callout("world", l.format === 2 ? "In real work" : "In your services", l.world) : ""}
         ${si === l.sections.length - 1 && l.mistake ? callout("mistake", "Common mistake", l.mistake) : ""}
         ${s.try ? tryIt(s.try) : ""}
         ${s.refs && s.refs.length ? `<div class="refs">${s.refs.map((r) => `<div><span class="kind">${esc(r.kind)}</span><a href="${esc(r.url)}" target="_blank" rel="noopener">${r.title}</a></div>`).join("")}</div>` : ""}
       </section>`;
     });
     if (l.compare) {
+      // three shapes: Java and Kotlin, two samples (a and b), or a table (format 2)
       const cm = l.compare, jk = !!(cm.java && cm.kotlin);
       toc.push(["compare", jk ? "Java and Kotlin" : "Side by side"]);
-      h += `<section class="block" id="compare"><span class="label">${jk ? "Java and Kotlin, side by side" : `Side by side · ${esc(cm.a.label)} and ${esc(cm.b.label)}`}</span><h2>${cm.title}</h2>
-        <div class="cmp">${jk ? codePair({ lang: "java", html: cm.java.html, title: cm.java.title, alt: { lang: "kotlin", html: cm.kotlin.html, title: cm.kotlin.title } }, cm.java.title, true)
-          : `<div class="duo">${[cm.a, cm.b].map((x) => `<div class="duo-i"><span class="lg">${esc(x.label)}</span>${codeBox(x, x.title || x.label)}</div>`).join("")}</div>`}
-        <div class="prose">${cm.note}</div></div></section>`;
+      const body = jk ? codePair({ lang: "java", html: cm.java.html, title: cm.java.title, alt: { lang: "kotlin", html: cm.kotlin.html, title: cm.kotlin.title } }, cm.java.title, true)
+        : cm.rows ? `<div class="tablewrap"><table><thead><tr>${cm.head.map((x) => `<th>${x}</th>`).join("")}</tr></thead><tbody>${cm.rows.map((r) => `<tr>${r.map((x) => `<td>${x}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`
+        : `<div class="duo">${[cm.a, cm.b].map((x) => `<div class="duo-i"><span class="lg">${esc(x.label)}</span>${codeBox(x, x.title || x.label)}</div>`).join("")}</div>`;
+      h += `<section class="block" id="compare"><span class="label">${jk ? "Java and Kotlin, side by side" : cm.a ? `Side by side · ${esc(cm.a.label)} and ${esc(cm.b.label)}` : "Side by side"}</span><h2>${cm.title}</h2>
+        <div class="cmp">${body}<div class="prose${cm.rows ? "" : ""}">${cm.note}</div></div></section>`;
     }
     if (l.worked) {
       toc.push(["worked", "Worked example"]);
@@ -448,7 +749,7 @@
       toc.push(["lab", "Lab"]);
       const shown = pageState.hints[l.id] || 0;
       const lb = l.lab;
-      h += `<section class="block" id="lab"><div class="lab"><span class="label">Hands-on lab · about ${lb.minutes} min · labs/${esc(t.lab)}</span><h3>${lb.title}</h3>
+      h += `<section class="block" id="lab"><div class="lab"><span class="label">Hands-on lab · about ${lb.minutes} min · labs/${esc(lb.module || t.lab)}</span><h3>${lb.title}</h3>
         ${lb.needs && lb.needs.length ? `<div class="needs"><span class="label">Needs</span>${lb.needs.map((x) => `<span class="tag">${esc(x)}</span>`).join("")}</div>` : ""}
         <div class="files">${lb.files.map((f) => `<span>${esc(f)}</span>`).join("")}</div>
         ${codeBox({ html: esc(lb.run), lang: "bash", run: "" }, "Run the tests (from the labs folder)")}
@@ -462,10 +763,8 @@
     if (l.drill) {
       toc.push(["drill", "From memory"]);
       h += `<section class="block" id="drill"><span class="label">Drill · from memory · ${l.drill.minutes} min</span><h2>${l.drill.title}</h2><div class="prose">${l.drill.prompt}</div>
-        <details class="reveal"><summary>Show the answer</summary><div class="reveal-body">${codePair(l.drill.answer, "Answer")}</div></details></section>`;
+        <details class="reveal"><summary>Show the answer</summary><div class="reveal-body">${l.drill.answer ? codePair(l.drill.answer, "Answer") : ""}</div></details></section>`;
     }
-    if (l.recap.length) h += `<section class="block"><div class="recap"><span class="label">Remember</span><ul class="prose">${l.recap.map((r) => `<li>${r}</li>`).join("")}</ul></div></section>`;
-    if (l.closing) { toc.push(["closing", "Where we go next"]); h += `<section class="block" id="closing"><aside class="call next"><span class="label">Where we go next</span><div class="prose">${l.closing}</div></aside></section>`; }
     toc.push(["quiz", "Quiz"]);
     h += `<section class="block" id="quiz"><span class="label">Exit quiz · ${l.quiz.length} questions · ${Math.ceil(l.quiz.length * 0.8)} right marks the lesson done</span><h2>Check what stuck</h2>${quizBlock(l.quiz, l.id, "lesson")}</section>`;
     if (l.explain) {
@@ -474,25 +773,35 @@
         <textarea class="field" id="explain-${l.id}" rows="5" data-explain="${l.id}" placeholder="Write it in your own words. Rough is fine. It stays in this browser.">${esc(S.explain[l.id] || "")}</textarea>
         <details class="reveal"><summary>Compare with a model answer</summary><div class="call analogy reveal-body"><div class="prose">${l.explain.answer}</div></div></details></section>`;
     }
+    const lesson = group("g-lesson", "Lesson and practice", [[l.sections.length, "part"], [l.sections.filter((s) => s.video).length, "video"], [l.lab ? 1 : 0, "lab"], [l.quiz.length, "question"]], h);
+    h = "";
+    if (l.recap.length) {
+      toc.push(["recap", "Remember"]);
+      h += `<section class="block" id="recap"><div class="recap"><span class="label">Remember</span><ul class="prose">${l.recap.map((r) => `<li>${r}</li>`).join("")}</ul></div></section>`;
+    }
     if (l.terms.length) {
       toc.push(["terms", "Key terms"]);
       h += `<section class="block" id="terms"><span class="label">Key terms</span><dl class="terms">${l.terms.map((x) => `<div><dt>${x.term}</dt><dd>${x.plain}</dd></div>`).join("")}</dl></section>`;
     }
-    if (l.cards.length) h += `<section class="block"><span class="label">${done ? "In your review deck" : "These cards join your review deck when you finish"}</span><div class="cards-preview">${l.cards.map((c) => `<div>${c.front}</div>`).join("")}</div></section>`;
     if (l.deeper || l.sources.length) {
-      toc.push(["deeper", "Go deeper"]);
-      h += `<section class="block" id="deeper"><details class="reveal"><summary>Go deeper${l.deeper ? ` · optional · about ${l.deeper.minutes} min` : ""}</summary><div class="reveal-body stack">
+      const name = !l.deeper ? "Sources" : l.sources.length ? "Go deeper and sources" : "Go deeper";
+      toc.push(["deeper", name]);
+      h += `<section class="block" id="deeper"><details class="reveal"><summary>${name}${l.deeper ? ` · optional · about ${l.deeper.minutes} min` : ""}</summary><div class="reveal-body stack">
         ${l.deeper ? `<div class="prose">${l.deeper.html}</div>` : ""}
         ${l.sources.length ? `<div class="refs"><span class="label">Sources</span>${l.sources.map((s) => `<a href="${esc(s.url)}" target="_blank" rel="noopener">${s.title}</a>`).join("")}</div>` : ""}</div></details></section>`;
     }
-    h += `<section class="block"><div class="score"><div><span class="label">Finished?</span><div class="say">${done ? "This lesson is done." : "Tick it off. The plan moves with you."}</div></div>
+    if (l.closing) {
+      toc.push(["closing", "Where we go next"]);
+      h += `<section class="block" id="closing"><aside class="call next"><span class="label">Where we go next</span><div class="prose">${l.closing}</div></aside></section>`;
+    }
+    h = top + lesson + group("g-recap", "Recap and references", [[l.recap.length, "point"], [l.terms.length, "term"], [l.sources.length, "source"]], h);
+    h += `<section class="block"><div class="score"><div><span class="label">Finished?</span><div class="say">${done ? "This lesson is done." : "Tick it off. The course map moves with you."}</div></div>
       ${done ? `<button class="btn ghost" data-act="undone" data-id="${l.id}">Mark not done</button>` : `<button class="btn" data-act="done" data-id="${l.id}">Mark lesson done</button>`}</div></section>`;
+    h += `<p class="checked">Facts checked: ${esc(C.checked || "")}</p>`;
+    const tocItem = ([id, label, n]) => `<li data-toc="${id}"><button data-act="scroll" data-id="${id}"><span class="label">${n || "•"}</span><span>${label}</span></button></li>`;
     h += pager(prev, next) + `</article>
-      <aside class="toc" aria-label="On this page">
-        <div class="toc-full"><div class="toc-head"><span class="label">On this page</span><button class="toc-btn" data-act="toc" aria-expanded="${!S.tocHidden}" aria-label="Hide the contents and widen the lesson" title="Hide contents"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
-        <ul>${toc.map(([id, label, n]) => `<li data-toc="${id}"><button data-act="scroll" data-id="${id}">${n ? `<span class="label">${n}</span>` : ""}${label}</button></li>`).join("")}</ul></div>
-        <button class="toc-btn toc-open" data-act="toc" aria-expanded="${!S.tocHidden}" aria-label="Show the contents" title="Show contents"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2.5 4h7M2.5 8h7M2.5 12h7M14 4.5 11.5 8l2.5 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
-      </aside></div>`;
+      <button class="toc-open" data-act="toc-toggle" aria-label="Show the contents of this page" title="Show contents">${icon.toc}<span>Contents</span></button>
+      <aside class="toc" aria-label="On this page"><div class="toc-h"><span class="label">On this page</span><button class="toc-x" data-act="toc-toggle" aria-label="Hide the contents and widen the lesson" title="Hide contents">${icon.collapse}</button></div><ul>${contents.map((c) => (c.items ? `<li class="toc-g"><button data-act="scroll" data-id="${c.id}">${c.title}</button><ul>${c.items.map(tocItem).join("")}</ul></li>` : tocItem(c))).join("")}</ul></aside></div>`;
     return h;
   }
   // the web build ships lesson bodies as separate files (lessons/<id>.json); the preview inlines them
@@ -503,13 +812,12 @@
       .then((b) => { Object.assign(l, b); if (route() === l.id) render(true); })
       .catch(() => { l.failed = true; delete loading[l.id]; if (route() === l.id) render(true); });
   }
-  const mmss = (s) => `${Math.floor(s / 60)}:${pad(Math.round(s % 60))}`;
-  function videoCard(v) {
-    const s = esc(v.slug);
-    return `<figure class="vid"><div class="vframe"><video controls preload="none" playsinline data-vid="${s}" poster="video/${s}.jpg" aria-label="${esc(v.title)}">
-      <source src="video/${s}.mp4" type="video/mp4"><track kind="captions" srclang="en" label="English" src="video/${s}.vtt"></video></div>
-      <figcaption><span class="label">Watch${v.seconds ? ` · ${mmss(v.seconds)}` : ""} · narrated animation · captions in the player menu</span><b>${esc(v.title)}</b></figcaption></figure>`;
-  }
+  const figBlock = (f, si, tag) => (f.title
+    ? `<figure class="fig2${tag ? " uml" : ""}"><div class="ft"><b>${tag || "FIG " + pad(si + 1)}</b><span>${f.title}</span></div>${f.lead ? `<p class="fl">${f.lead}</p>` : ""}
+        <div class="svg wide">${figTint(f.svg)}</div><div class="svg phone">${figTint(f.phone || f.svg)}</div>${f.legend ? `<ol class="o-legend">${f.legend.map((x) => `<li${x.on ? ' class="is-on"' : ""}><i>${x.n}</i>${x.text}</li>`).join("")}</ol>` : ""}<figcaption>${f.caption}</figcaption></figure>`
+    : `<figure class="fig"><div class="svg">${f.svg}</div><figcaption><b>FIG ${pad(si + 1)}</b>${f.caption}</figcaption></figure>`);
+  // a format 2 part ends with one "Next action" line; it goes after the figure and before the box to do
+  const splitNext = (html) => { const k = html.lastIndexOf('<p class="nextact">'); return k < 0 ? [html, ""] : [html.slice(0, k), html.slice(k)]; };
   const callout = (kind, title, html) => `<aside class="call ${kind}"><span class="label">${title}</span><div class="prose">${html}</div></aside>`;
   function tryIt(t) {
     return `<aside class="tryit"><div class="th"><span class="label">Try it</span><b>${t.title}</b><span class="mins">${t.minutes} min</span></div>
@@ -520,39 +828,57 @@
   }
   function pager(prev, next) {
     return `<nav class="pager">${prev ? `<button data-go="${prev.id}"><span class="label">← Previous</span><b>${esc(prev.title)}</b></button>` : "<span></span>"}
-      ${next ? `<button class="nx" data-go="${next.id}"><span class="label">Next · ${wdLabel(next.id)} →</span><b>${esc(next.title)}</b><span class="label">${esc(T[next.track].title)}</span></button>` : "<span></span>"}</nav>`;
+      ${next ? `<button class="nx" data-go="${next.id}"><span class="label">Next →</span><b>${esc(next.title)}</b><span class="label">${esc(T[next.track].title)}</span></button>` : "<span></span>"}</nav>`;
   }
-  let tocObs;
+  // the contents of the page mark the last block that starts above the reading line, under the top bar. The first block of
+  // a group starts at the name of the group. At the end of the page the last block is marked, also when it is short.
+  let tocMarks = [], tocFrame = 0;
   function watchToc() {
-    if (tocObs) tocObs.disconnect();
-    const items = $$(".toc li");
-    if (!items.length || !("IntersectionObserver" in window)) return;
-    tocObs = new IntersectionObserver((es) => {
-      const vis = es.filter((e) => e.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
-      if (vis) items.forEach((li) => li.classList.toggle("on", li.dataset.toc === vis.target.id));
-    }, { rootMargin: "-80px 0px -65% 0px" });
-    items.forEach((li) => { const el = document.getElementById(li.dataset.toc); if (el) tocObs.observe(el); });
+    tocMarks = $$(".toc [data-toc]").map((li) => ({ li, el: document.getElementById(li.dataset.toc) }));
+    $$(".toc .toc-g").forEach((g) => { tocMarks.find((m) => m.li === $("li", g)).el = document.getElementById($("button", g).dataset.id); });
+    tocSpy();
   }
+  function tocSpy() {
+    if (!tocFrame) tocFrame = requestAnimationFrame(() => {
+      tocFrame = 0;
+      const toc = $(".toc");
+      if (!toc || !tocMarks.length) return;
+      const line = $(".top").getBoundingClientRect().bottom + 64, end = scrollY > 0 && innerHeight + scrollY >= document.documentElement.scrollHeight - 4;
+      const above = tocMarks.filter((m) => m.el.getBoundingClientRect().top <= line);
+      const now = end ? tocMarks[tocMarks.length - 1] : above.pop() || tocMarks[0];
+      if (now.li.classList.contains("on")) return;
+      tocMarks.forEach((m) => { m.li.classList.toggle("on", m === now); $("button", m.li).setAttribute("aria-current", String(m === now)); });
+      // when the contents are higher than the window, they follow the mark
+      const box = toc.getBoundingClientRect(), r = now.li.getBoundingClientRect();
+      if (r.top < box.top || r.bottom > box.bottom) toc.scrollTop += r.top - box.top - box.height / 2;
+    });
+  }
+  // a side column shows its scroll bar only while it scrolls
+  const barTimers = new WeakMap();
+  document.addEventListener("scroll", (ev) => {
+    const el = ev.target;
+    if (el === document) return tocSpy();
+    if (!el.matches(".side, .toc")) return;
+    el.classList.add("is-scrolling"); clearTimeout(barTimers.get(el));
+    barTimers.set(el, setTimeout(() => el.classList.remove("is-scrolling"), 900));
+  }, { capture: true, passive: true });
 
   /* ---------------- quiz ---------------- */
-  // key: lesson id, "t:<track>" for a track quiz, "mix" for mixed practice
+  // key: lesson id, or "t:<track>" for a track quiz
   function mcqCard(q, key, qi, opt = {}) {
     const st = pageState.quiz[key] || (pageState.quiz[key] = {});
     const pick = st[qi];
     const answered = pick !== undefined;
     const src = q.from && L[q.from] ? `<span class="tag from">From: ${esc(L[q.from].title)}</span>` : "";
-    // every question's options are a calm radio group: one ring per answer, no boxes
-    const warm = !!opt.warm;
-    // the number shares the question's first line; tags (an earlier lesson, the source lesson) sit under the answers
-    const tags = `${src}${opt.lessonTag || ""}`;
-    return `<div class="qcard${warm ? " warm" : ""}" id="q-${esc(key)}-${qi}">
-      <div class="qhead${opt.num ? " num" : ""}">${opt.num ? `<span class="qnum">Q${qi + 1}</span>` : ""}<div class="q prose full">${q.q}</div></div>
-      <div class="opts radio${answered ? " done" : ""}" role="radiogroup" aria-label="${warm ? "Your guess" : "Your answer"}">${q.options.map((o, k) => {
-        const cls = answered ? (k === q.answer ? "right" : k === pick ? "wrong" : "") : "";
-        return `<button class="opt ${cls}" data-act="answer" data-key="${esc(key)}" data-qi="${qi}" data-k="${k}" role="radio" aria-checked="${pick === k}" ${answered ? "disabled" : ""}><span class="ring" aria-hidden="true"></span><span class="key">${"ABCD"[k]}</span><span>${o}</span></button>`;
+    const tags = src + (opt.lessonTag || "");
+    return `<div class="qcard ${opt.num ? "numbered" : ""}" id="q-${esc(key)}-${qi}">
+      <div class="qhead">${opt.num ? `<span class="qno" aria-label="Question ${qi + 1}">${qi + 1}</span>` : ""}<div class="q prose full">${q.q}${tags ? `<span class="qtags">${tags}</span>` : ""}</div></div>
+      <div class="opts" role="radiogroup" aria-label="Answers">${q.options.map((o, k) => {
+        const cls = answered ? (k === q.answer ? "right" : k === pick ? "wrong" : "fade") : "";
+        const state = answered ? (k === q.answer ? (k === pick ? ", your answer, right" : ", the right answer") : k === pick ? ", your answer, wrong" : "") : "";
+        return `<button class="opt ${cls}" role="radio" aria-checked="${k === pick}" data-act="answer" data-key="${esc(key)}" data-qi="${qi}" data-k="${k}" ${answered ? "disabled" : ""}><span class="ring" aria-hidden="true"></span><span class="ot">${o}<span class="sr">${state}</span></span></button>`;
       }).join("")}</div>
-      ${tags ? `<div class="qn">${tags}</div>` : ""}
-      ${answered ? `<div class="why"><b>${pick === q.answer ? (opt.warm ? "Good guess." : "Right.") : opt.warm ? `Not quite. The answer is ${"ABCD"[q.answer]}.` : `Not this one. The answer is ${"ABCD"[q.answer]}.`}</b> ${q.why}${opt.warm ? " Keep it in mind as you read." : ""}</div>` : ""}
+      ${answered ? `<div class="why"><b>${pick === q.answer ? (opt.warm ? "Good guess." : "Right.") : opt.warm ? "Not quite. The right answer is marked." : "Not this one. The right answer is marked."}</b> ${q.why}${opt.warm ? " Keep it in mind as you read." : ""}</div>` : ""}
     </div>`;
   }
   function quizBlock(qs, key, kind) {
@@ -566,7 +892,7 @@
       const missed = qs.map((q, i) => (st[i] !== q.answer ? i : -1)).filter((i) => i >= 0);
       const need = Math.ceil(n * 0.8);
       h += `<div class="score"><div><span class="label">Score</span><div><b class="tnum">${right} / ${n}</b></div></div>
-        <div class="note">${missed.length ? `Missed ${missed.length}. They come back in tomorrow's review. Try them once more below while the explanation is fresh.` : "All right. Clean."}${kind === "lesson" ? (right >= need ? " The lesson is marked done." : ` You need ${need} to mark the lesson done. Reread the sections behind the ones you missed, then retake it.`) : ""}</div>
+        <div class="note">${missed.length ? `Missed ${missed.length}. Try them once more below while the explanation is fresh.` : "All right. Clean."}${kind === "lesson" ? (right >= need ? " The lesson is marked done." : ` You need ${need} to mark the lesson done. Reread the sections behind the ones you missed, then retake it.`) : ""}</div>
         <button class="btn ghost sm" data-act="retake" data-key="${esc(key)}">Retake</button></div>`;
       if (missed.length) {
         const rs = pageState.quiz[retryKey] || (pageState.quiz[retryKey] = {});
@@ -584,16 +910,14 @@
     if (key.startsWith("w:")) return render(true);
     if (key.endsWith(":retry")) return render(true);
     let qs, cardKey;
-    if (key === "mix") { const item = pageState.mix[qi]; qs = null; if (k !== item.q.answer) addMissed(item.key, item.qi); }
-    else if (key.startsWith("t:")) { qs = T[key.slice(2)].quiz; cardKey = key.slice(2); }
+    if (key.startsWith("t:")) { qs = T[key.slice(2)].quiz; cardKey = key.slice(2); }
     else { qs = L[key].quiz; cardKey = key; }
-    if (qs && k !== qs[qi].answer) addMissed(cardKey, qi);
     if (qs && qs.every((_, i) => st[i] !== undefined)) {
       const right = qs.filter((q, i) => st[i] === q.answer).length;
       if (key.startsWith("t:")) { S.tquiz[cardKey] = Math.max(S.tquiz[cardKey] || 0, right); }
       else {
         S.quiz[key] = Math.max(S.quiz[key] || 0, right);
-        if (right >= Math.ceil(qs.length * 0.8) && !S.done[key]) { S.done[key] = new Date().toISOString(); const n = addCards(key); logDay("l"); toast(`Lesson done. ${n} cards join your review from tomorrow.`); }
+        if (right >= Math.ceil(qs.length * 0.8) && !S.done[key]) { S.done[key] = new Date().toISOString(); logDay("l"); toast("Lesson done."); }
       }
     }
     save();
@@ -657,15 +981,15 @@
       ${st.log.length ? `<div class="log">${st.log.map(esc).join("<br>")}</div>` : ""}`;
   }
 
-  /* ---------------- stepper: a mechanism, one frame at a time ---------------- */
+  /* ---------------- stepper: a mechanism, one frame at a time (format 1 lessons) ---------------- */
   const steps = {};
-  function stepFind(id) { const k = id.lastIndexOf("-"); const lid = id.slice(0, k), si = +id.slice(k + 1); return L[lid] && L[lid].sections[si] && L[lid].sections[si].stepper; }
+  function stepFind(id) { const k = id.lastIndexOf("-"); const lid = id.slice(0, k), si = +id.slice(k + 1); return L[lid] && L[lid].sections && L[lid].sections[si] && L[lid].sections[si].stepper; }
   function stepRender(el, focus) {
     const id = el.dataset.stepper; const def = stepFind(id); if (!def) return;
     const n = def.frames.length; const i = clamp(steps[id] || 0, 0, n - 1); const f = def.frames[i];
     el.innerHTML = `<div class="simh"><span class="label">Interactive · step through it</span><b>${esc(def.title)}</b></div>
-      ${def.intro ? `<p class="mute stepintro">${def.intro}</p>` : ""}
-      <div class="svg stepsvg">${f.svg}</div>
+      ${def.intro ? `<p class="stepintro">${def.intro}</p>` : ""}
+      <div class="fig stepfig"><div class="svg">${f.svg}</div></div>
       <div class="stepsay" aria-live="polite"><span class="label">Step ${i + 1} of ${n}</span><div class="prose">${f.say}</div></div>
       <div class="stepnav"><button class="btn ghost sm" data-act="step" data-id="${id}" data-d="-1" ${i === 0 ? "disabled" : ""}>← Back</button>
         <span class="dots">${def.frames.map((_, k) => `<button class="${k === i ? "on" : k < i ? "seen" : ""}" data-act="step-to" data-id="${id}" data-k="${k}" aria-label="Go to step ${k + 1}"></button>`).join("")}</span>
@@ -680,121 +1004,27 @@
   /* ---------------- track ---------------- */
   function trackPage(t) {
     const best = S.tquiz[t.id];
-    const nv = t.lessons.filter((id) => L[id].vids).length;
-    return `<header class="lhead" style="--trk: var(--c${t.idx})"><div class="crumb"><span class="label trk-l">Track ${pad(t.idx)} · ${t.lessons.length} lessons${nv ? ` · ${nv} with video` : ""} · ${(t.labs || [t.lab]).map((m) => "labs/" + esc(m)).join(", ")}</span></div>
-      <h1>${esc(t.title)}</h1><p class="goal">${esc(t.short)}</p>${cells(t.lessons, true)}</header>
+    return `<header class="lhead"><div class="lnav"><span class="lnav-t">${partOf[t.id] ? esc(partOf[t.id].title) : "Track"}</span></div>
+      <h1>${esc(t.title)}</h1><p class="lmeta">${t.lessons.length} lessons · ${(t.labs || [t.lab]).map((m) => "labs/" + esc(m)).join(", ")}</p><p class="goal">${esc(t.short)}</p></header>
       ${t.intro ? `<div class="prose intro">${t.intro}</div>` : ""}
       <section class="block flush"><span class="label">Lessons</span><div class="plan-list">
-        ${t.lessons.map((id) => { const l = L[id]; return `<div class="pr"><span class="d">${wdShort(id)}</span><i class="cell ${cellState(id)}"></i><button data-go="${id}">${esc(l.title)}${vicon(id)}${l.ready ? "" : ' <span class="label">being written</span>'}</button><span class="label">${S.quiz[id] != null ? `quiz ${S.quiz[id]}/5` : ""}</span></div>`; }).join("")}
+        ${t.lessons.map((id) => { const l = L[id]; return `<div class="pr"><span class="d">${isDone(id) ? "✓" : l.n}</span><button data-go="${id}">${esc(l.title)}${vbadge(id)}${l.ready ? "" : ' <span class="label">being written</span>'}</button><span class="label">${S.quiz[id] != null ? `quiz ${S.quiz[id]}/5` : ""}</span></div>`; }).join("")}
       </div></section>
-      ${t.cheatsheet ? `<section class="block"><span class="label">Cheat sheet</span><h2>The track on one page</h2><div class="prose full">${t.cheatsheet}</div></section>` : ""}
+      ${t.cheatsheet ? `<section class="block"><span class="label">Cheat sheet</span><h2>The track on one page</h2><p class="note">${sheetTopics(t).length} topics. <button class="linkish" data-go="cheatsheets/${t.id}">Open the cheat sheet</button></p></section>` : ""}
       ${t.recap.length ? `<section class="block"><div class="recap"><span class="label">Remember from this track</span><ul class="prose">${t.recap.map((r) => `<li>${r}</li>`).join("")}</ul></div></section>` : ""}
-      ${t.quiz.length ? `<section class="block"><span class="label">Track quiz · ${t.quiz.length} questions${best != null ? ` · best ${best}/${t.quiz.length}` : ""}</span><h2>Mix it all together</h2><p class="note">Take it when you finish the track, and again a week later. Missed questions join your review deck.</p>${quizBlock(t.quiz, "t:" + t.id, "track")}</section>` : ""}`;
-  }
-
-  /* ---------------- review ---------------- */
-  function reviewPage() {
-    const ids = dueIds();
-    const rs = pageState.review || (pageState.review = { queue: ids.slice(0, DAILY_CAP), i: 0, shown: false, done: 0, again: 0, pick: undefined });
-    if (rs.i >= rs.queue.length) {
-      const nextDue = Object.values(S.cards).filter((c) => c.due > today()).map((c) => c.due).sort((a, b) => a - b)[0];
-      const total = Object.keys(S.cards).length;
-      return `<div class="rv"><span class="label">Spaced review</span><h1>${rs.done ? "Review done" : "Nothing due right now"}</h1>
-        ${rs.done ? `<p class="mute">You reviewed ${rs.done} card${rs.done === 1 ? "" : "s"}${rs.again ? `, and ${rs.again} will come back tomorrow` : ""}. That is the most valuable ten minutes of the day.</p>` : ""}
-        <div class="empty">${total ? `You have ${total} cards in your deck. ${nextDue ? `The next one is due ${inDays(nextDue - today())}.` : ""} Cards come back just before you would forget them, so an empty queue is the system working.` : "Your deck is empty. Each finished lesson adds 5 to 7 cards, and every quiz question you miss joins them. They start coming back the day after."}</div>
-        <div class="row">${nextUp() ? `<button class="btn" data-go="${nextUp()}">Go to the next lesson</button>` : ""}${doneCount() ? `<button class="btn ghost" data-go="practice">Mixed practice</button>` : ""}</div></div>`;
-    }
-    const id = rs.queue[rs.i];
-    const c = S.cards[id], d = cardData(id);
-    const src = d.lid ? L[d.lid] : null;
-    const meta = `<div class="row between"><span class="label">Card ${rs.i + 1} of ${rs.queue.length}${ids.length > rs.queue.length ? ` · ${ids.length - rs.queue.length} more wait for tomorrow` : ""}</span>${src ? `<button class="tag go" data-go="${src.id}">${esc(src.title)}</button>` : d.tid ? `<span class="tag">${esc(T[d.tid].title)} quiz</span>` : ""}</div>
-      <div class="meter"><i style="width:${Math.round((rs.i / rs.queue.length) * 100)}%"></i></div>`;
-    if (d.kind === "mcq") {
-      const answered = rs.pick !== undefined;
-      return `<div class="rv">${meta}<div class="qcard"><span class="label">A question you missed before</span><div class="q prose full">${d.q.q}</div>
-        <div class="opts radio${answered ? " done" : ""}" role="radiogroup" aria-label="Your answer">${d.q.options.map((o, k) => `<button class="opt ${answered ? (k === d.q.answer ? "right" : k === rs.pick ? "wrong" : "") : ""}" data-act="rv-pick" data-k="${k}" role="radio" aria-checked="${answered && rs.pick === k}" ${answered ? "disabled" : ""}><span class="ring" aria-hidden="true"></span><span class="key">${"ABCD"[k]}</span><span>${o}</span></button>`).join("")}</div>
-        ${answered ? `<div class="why"><b>${rs.pick === d.q.answer ? "Right." : `The answer is ${"ABCD"[d.q.answer]}.`}</b> ${d.q.why}</div>` : ""}</div>
-        ${answered ? `<div class="row"><button class="btn" data-act="rv-grade" data-g="${rs.pick === d.q.answer ? 3 : 1}">Next card</button></div>` : ""}</div>`;
-    }
-    const opts = [1, 2, 3, 4].map((g) => schedule(c, g, id, true).ivl);
-    return `<div class="rv">${meta}
-      <div class="flash"><div class="front">${d.front}</div>${rs.shown ? `<div class="back prose full">${d.back}</div>` : ""}</div>
-      ${rs.shown ? `<div class="grades">
-        <button class="g1" data-act="rv-grade" data-g="1">Forgot<small>${ivlLabel(opts[0])}</small></button>
-        <button data-act="rv-grade" data-g="2">Hard<small>${ivlLabel(opts[1])}</small></button>
-        <button class="g3" data-act="rv-grade" data-g="3">Got it<small>${ivlLabel(opts[2])}</small></button>
-        <button data-act="rv-grade" data-g="4">Easy<small>${ivlLabel(opts[3])}</small></button></div>
-        <p class="note">Be honest. "Got it" means you recalled it without peeking. The number is when you'll see the card again.</p>`
-        : `<div class="row"><button class="btn hold" data-act="rv-show">Show answer</button><span class="note">Say or write your answer first.</span></div>`}
-    </div>`;
-  }
-  function rvGrade(g) {
-    const rs = pageState.review; const id = rs.queue[rs.i];
-    schedule(S.cards[id], g, id);
-    rs.done++; if (g === 1) rs.again++;
-    logDay("r"); save();
-    rs.i++; rs.shown = false; rs.pick = undefined;
-    render(); scrollTo(0, 0);
-  }
-
-  /* ---------------- mixed practice ---------------- */
-  function practicePage() {
-    const doneIds = ORDER.filter((id) => S.done[id] && L[id].ready);
-    if (!doneIds.length) return `<div class="rv"><span class="label">Mixed practice</span><h1>Mixed practice</h1><div class="empty">Finish a lesson or two first. This page mixes quiz questions from everything you have finished, so you practice telling similar ideas apart.</div></div>`;
-    if (!pageState.mix) {
-      const pool = [];
-      for (const id of doneIds) L[id].quiz.forEach((q, qi) => pool.push({ key: id, qi, q, w: 1 + (today() - dayNum(new Date(S.done[id]))) / 7 }));
-      const pick = [];
-      while (pick.length < Math.min(10, pool.length)) {
-        const tot = pool.reduce((a, b) => a + b.w, 0); let r = Math.random() * tot;
-        const k = pool.findIndex((x) => (r -= x.w) <= 0);
-        pick.push(pool.splice(k < 0 ? 0 : k, 1)[0]);
-      }
-      pageState.mix = pick;
-    }
-    const st = pageState.quiz.mix || {};
-    const all = pageState.mix.every((_, i) => st[i] !== undefined);
-    const right = pageState.mix.filter((x, i) => st[i] === x.q.answer).length;
-    return `<div class="rv wider"><span class="label">Mixed practice · ${pageState.mix.length} questions from ${doneIds.length} finished lesson${doneIds.length === 1 ? "" : "s"}</span>
-      <h1>Tell similar ideas apart</h1>
-      <p class="mute">Questions come from all your finished lessons, older ones more often. Mixing topics feels harder than practicing one at a time. That difficulty is what helps you pick the right tool later.</p>
-      <div class="quiz">${pageState.mix.map((x, i) => mcqCard(x.q, "mix", i, { num: true, lessonTag: `<span class="tag">${esc(L[x.key].title)}</span>` })).join("")}
-      ${all ? `<div class="score"><div><span class="label">Score</span><div><b>${right} / ${pageState.mix.length}</b></div></div><span class="note">Missed questions join your review deck.</span><button class="btn" data-act="new-mix">New set</button></div>` : ""}</div></div>`;
+      ${t.quiz.length ? `<section class="block"><span class="label">Track quiz · ${t.quiz.length} questions${best != null ? ` · best ${best}/${t.quiz.length}` : ""}</span><h2>Mix it all together</h2><p class="note">Take it when you finish the track, and again some days later.</p>${quizBlock(t.quiz, "t:" + t.id, "track")}</section>` : ""}`;
   }
 
   /* ---------------- plan ---------------- */
-  function planPage() {
-    const nx = nextUp();
-    const weeks = totalWeeks();
-    let grid = "";
-    for (let w = 1; w <= weeks; w++) {
-      const ids = ORDER.slice((w - 1) * pace(), w * pace());
-      const cur = ids.includes(nx);
-      grid += `<div class="wk ${cur ? "cur" : ""}"><span class="label">Week ${w}</span><span class="wkcells">${ids.map((id) => `<button class="cell lg ${cellState(id)}" data-go="${id}" title="${wdLabel(id)}: ${esc(L[id].title)}" aria-label="${wdLabel(id)}: ${esc(L[id].title)}"></button>`).join("")}</span></div>`;
-    }
-    const leeches = Object.entries(S.cards).filter(([, c]) => c.leech).map(([id]) => id);
-    const cardsTotal = Object.keys(S.cards).length;
-    const mature = Object.values(S.cards).filter((c) => (c.ivl || 0) >= 21).length;
-    const left = ORDER.length - doneCount();
-    return `<header class="lhead"><span class="label">Plan and progress</span><h1>Your plan</h1>
-      <p class="goal">The plan counts course weeks and days, not dates. Skip a day and nothing is "late": you pick up at the next lesson. Change how many days a week you study and the weeks rearrange around it.</p></header>
+  function progressPage() {
+    return `<header class="lhead"><div class="lnav"><span class="lnav-t">Progress</span></div><h1>Your progress</h1>
+      <p class="goal">Your progress is saved in this browser. Nothing is late: you pick up at the next lesson.</p></header>
       <section class="kv">
         <div class="panel"><span class="label">Lessons done</span><div class="stat tnum">${doneCount()}<small>of ${ORDER.length}</small></div></div>
-        <div class="panel"><span class="label">Current week</span><div class="stat tnum">${nx ? wd(nx).w : "Done"}<small>${nx ? `of ${weeks} · day ${wd(nx).d}` : ""}</small></div></div>
-        <div class="panel"><span class="label">Still to go</span><div class="stat tnum">${Math.ceil(left / pace())}<small>weeks · ${left} lessons</small></div></div>
-        <div class="panel"><span class="label">Cards in deck</span><div class="stat tnum">${cardsTotal}<small>${mature} long-term</small></div></div>
+        <div class="panel"><span class="label">Studied</span><div class="stat tnum">${studiedLast7()}<small>of the last 7 days</small></div></div>
       </section>
-      <section class="block flush"><div class="row between"><span class="label">${weeks} weeks · one row per week · one cell per study day</span>
-        <label class="row" for="pace">Days a week <select class="field" id="pace" data-act="pace">${[3, 4, 5, 6, 7].map((n) => `<option value="${n}" ${pace() === n ? "selected" : ""}>${n}</option>`).join("")}</select></label></div>
-        <div class="weeks">${grid}</div>
-        <span class="note">Filled cells are done, the saffron cell is your next lesson. Studied ${studiedLast7()} of the last 7 days. Aim for most days, not every day: one missed day costs almost nothing.</span></section>
-      ${leeches.length ? `<section class="block"><span class="label">Cards that keep slipping</span><p class="note">You've forgotten these 8 or more times. That usually means a gap in the lesson behind them. Reread the section, then keep going.</p>
-        <div class="plan-list">${leeches.map((id) => { const d = cardData(id); return d ? `<div class="pr"><span class="d">card</span><i class="cell"></i><button data-go="${d.lid || "track-" + d.tid}">${d.kind === "flash" ? d.front : d.q.q}</button><span></span></div>` : ""; }).join("")}</div></section>` : ""}
-      <section class="block"><span class="label">Schedule</span><div class="plan-list">
-        ${Array.from({ length: weeks }, (_, k) => k + 1).map((w) => `<div class="ptrack">Week ${w}</div>` + ORDER.slice((w - 1) * pace(), w * pace()).map((id) => `<div class="pr"><span class="d">Day ${wd(id).d}</span><i class="cell ${cellState(id)}"></i><button data-go="${id}">${esc(L[id].title)} <span class="label gap">${esc(T[L[id].track].title)}</span></button><span class="label">${S.quiz[id] != null ? `quiz ${S.quiz[id]}/5` : ""}</span></div>`).join("")).join("")}
-      </div></section>
       <section class="block"><span class="label">Move your progress</span><h2>Phone and laptop</h2>
-        <p class="note">Progress lives in this browser. To move it, copy it here, then paste it on the other device and import. Importing merges: nothing you've done on either device is lost.</p>
+        <p class="note">To move your progress, copy it here, then paste it on the other device and import. Importing merges: nothing you've done on either device is lost.</p>
         <textarea class="field" id="sync-box" rows="4" placeholder="Paste progress from another device here"></textarea>
         <div class="row"><button class="btn ghost sm" data-act="export">Copy my progress</button><button class="btn sm" data-act="import">Import pasted progress</button></div></section>`;
   }
@@ -805,10 +1035,30 @@
   }
 
   /* ---------------- reference pages ---------------- */
-  function sheetsPage() {
-    const have = C.tracks.filter((t) => t.cheatsheet);
-    return `<header class="lhead"><span class="label">Reference</span><h1>Cheat sheets</h1><p class="goal">One page per track. Come back to these when you need the answer, not the lesson.</p></header>
-      ${have.length ? have.map((t) => `<section class="sheet" id="sheet-${t.id}"><span class="label">Track ${pad(t.idx)}</span><h2>${esc(t.title)}</h2><div class="prose full">${t.cheatsheet}</div></section>`).join("") : `<div class="empty">Cheat sheets appear here as tracks are written.</div>`}`;
+  // cheat sheets: a home with each sheet and its topics (#cheatsheets), and one page for each track (#cheatsheets/<track>,
+  // and #cheatsheets/<track>/<topic> to open it at a topic), with its contents on the right as on a lesson page
+  const SHEETS = C.tracks.filter((t) => t.cheatsheet);
+  const sheetTopics = (t) => [...t.cheatsheet.matchAll(/<h2 id="([^"]+)">(.*?)<\/h2>/g)].map((m) => [m[1], m[2]]);
+  function sheetsPage(cur) {
+    const [, tid, at] = cur.split("/");
+    if (tid && T[tid] && T[tid].cheatsheet) { if (at) pendingAnchor = at; return sheetPage(T[tid]); }
+    const groups = (PARTS.length ? PARTS : [{ title: "", tracks: C.tracks.map((t) => t.id) }]).map((p) => ({ p, ts: p.tracks.map((id) => T[id]).filter((t) => t.cheatsheet) })).filter((x) => x.ts.length);
+    const card = (t) => `<div class="cs-card"><button class="cs-title" data-go="cheatsheets/${t.id}"><span class="tn">${pad(t.idx)}</span><b>${esc(t.title)}</b></button>
+      <ul>${sheetTopics(t).map(([id, h]) => `<li><button data-go="cheatsheets/${t.id}/${id}">${h}</button></li>`).join("")}</ul></div>`;
+    return `<header class="lhead"><div class="lnav"><span class="lnav-t">Reference</span></div><h1>Cheat sheets</h1><p class="goal">One sheet for each track. Open a sheet, or go straight to one topic. Come back to these when you need the answer, not the lesson.</p></header>
+      ${SHEETS.length ? groups.map(({ p, ts }) => `<section class="cs-part">${p.title ? `<h2 class="label">${esc(p.title)}</h2>` : ""}<div class="cs-grid">${ts.map(card).join("")}</div></section>`).join("") : `<div class="empty">Cheat sheets appear here as tracks are written.</div>`}`;
+  }
+  function sheetPage(t) {
+    const i = SHEETS.indexOf(t), prev = SHEETS[i - 1], next = SHEETS[i + 1], tops = sheetTopics(t);
+    const pg = (x, cls, lab) => x ? `<button class="${cls}" data-go="cheatsheets/${x.id}"><span class="label">${lab}</span><b>${esc(x.title)}</b></button>` : "<span></span>";
+    return `<div class="lgrid ${S.tocHide ? "toc-off" : ""}"><article>
+      <header class="lhead"><div class="lnav"><button class="lnav-t" data-go="cheatsheets">Cheat sheets</button></div><h1>${esc(t.title)}</h1>
+        <p class="lmeta">${partOf[t.id] ? esc(partOf[t.id].title) + " · " : ""}${tops.length} topics · <button class="linkish" data-go="track-${t.id}">Open the track</button></p></header>
+      <div class="prose full cs-body">${t.cheatsheet}</div>
+      <nav class="pager">${pg(prev, "", "← Previous sheet")}${pg(next, "nx", "Next sheet →")}</nav></article>
+      <button class="toc-open" data-act="toc-toggle" aria-label="Show the contents of this page" title="Show contents">${icon.toc}<span>Contents</span></button>
+      <aside class="toc" aria-label="On this page"><div class="toc-h"><span class="label">On this page</span><button class="toc-x" data-act="toc-toggle" aria-label="Hide the contents and widen the page" title="Hide contents">${icon.collapse}</button></div>
+        <ul>${tops.map(([id, h], k) => `<li data-toc="${id}"><button data-act="scroll" data-id="${id}"><span class="label">${pad(k + 1)}</span><span>${h}</span></button></li>`).join("")}</ul></aside></div>`;
   }
   function glossaryPage() {
     const all = [];
@@ -862,94 +1112,115 @@
       </div>`;
   }
 
-  /* ---------------- focus timer: review 10, learn 15, practice 15 ---------------- */
-  const PHASES = [["Review", 10], ["Learn", 15], ["Practice", 15]];
+  /* ---------------- focus timer: learn 20, practice 15 ---------------- */
+  const PHASES = [["Learn", 20], ["Practice", 15]];
   const TOTAL = PHASES.reduce((a, b) => a + b[1], 0) * 60000;
   let tick;
   function elapsed() { const tm = S.timer; if (!tm) return 0; return Math.min(TOTAL, tm.acc + (tm.run ? Date.now() - tm.run : 0)); }
-  // A small floating pill. Drag it anywhere by its body (buttons still click); the spot is remembered,
-  // kept on screen when the window resizes, and a double-click on the grip sends it back to the corner.
-  const TI = {
-    pause: '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M4.5 3v8M9.5 3v8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
-    play: '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M4.5 2.8v8.4L11 7z" fill="currentColor"/></svg>',
-    close: '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3.5 3.5l7 7M10.5 3.5l-7 7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
-  };
-  function placeTimer(box) {
-    const p = S.timerPos;
-    if (!p) { box.style.left = box.style.top = ""; box.style.right = box.style.bottom = ""; return; }
-    const r = box.getBoundingClientRect();
-    const x = clamp(p.x, 8, Math.max(8, innerWidth - r.width - 8)), y = clamp(p.y, 8, Math.max(8, innerHeight - r.height - 8));
-    Object.assign(box.style, { left: x + "px", top: y + "px", right: "auto", bottom: "auto" });
+  /* a small floating pill you can drag anywhere; its place is remembered */
+  function placeTimer(el, x, y) {
+    const r = el.getBoundingClientRect(), m = 8;
+    const nx = clamp(x, m, Math.max(m, innerWidth - r.width - m)), ny = clamp(y, m, Math.max(m, innerHeight - r.height - m));
+    Object.assign(el.style, { left: nx + "px", top: ny + "px", right: "auto", bottom: "auto" });
+    return [nx, ny];
   }
-  function dragTimer(box) {
-    box.addEventListener("pointerdown", (ev) => {
-      if (ev.button !== 0 || ev.target.closest("button")) return;
-      const r = box.getBoundingClientRect(), dx = ev.clientX - r.left, dy = ev.clientY - r.top;
-      box.setPointerCapture(ev.pointerId); box.classList.add("drag"); ev.preventDefault();
-      const move = (e) => { S.timerPos = { x: e.clientX - dx, y: e.clientY - dy }; placeTimer(box); };
-      const up = () => { box.removeEventListener("pointermove", move); box.removeEventListener("pointerup", up); box.removeEventListener("pointercancel", up); box.classList.remove("drag"); save(); };
-      box.addEventListener("pointermove", move); box.addEventListener("pointerup", up); box.addEventListener("pointercancel", up);
-    });
-    box.querySelector(".grip").addEventListener("dblclick", () => { S.timerPos = null; save(); placeTimer(box); });
-  }
-  addEventListener("resize", () => { const b = $("#timer-slot .timer"); if (b) placeTimer(b); });
   function timerRender() {
     const slot = $("#timer-slot"); if (!slot) return;
     clearInterval(tick);
     if (!S.timer) { slot.innerHTML = ""; return; }
-    let box = slot.querySelector(".timer");
-    if (!box) {   // build the frame once, so a drag survives the one-second redraws of its contents
-      slot.innerHTML = `<div class="timer" role="timer" aria-label="Focus timer"><span class="grip" title="Drag to move. Double-click to send back to the corner." aria-hidden="true"></span><div class="tbody"></div></div>`;
-      box = slot.querySelector(".timer"); dragTimer(box);
+    if (!slot.querySelector(".timer")) {
+      slot.innerHTML = `<div class="timer" role="timer" tabindex="0" aria-label="Focus timer. Drag, or use the arrow keys, to move it." title="Drag to move">
+        <span class="grip" aria-hidden="true"></span>
+        <span class="tph"><i class="dot"></i><span class="lbl"></span></span>
+        <span class="big tnum"></span>
+        <button class="ibtn tp" data-act="timer-pause"></button>
+        <button class="ibtn" data-act="timer-stop" aria-label="Close the timer" title="Close">${icon.close}</button>
+        <span class="tbar" style="grid-template-columns:${PHASES.map((p) => p[1] + "fr").join(" ")}">${PHASES.map(([n, m]) => `<i title="${n}, ${m} min"><b></b></i>`).join("")}</span></div>`;
     }
+    const el = slot.querySelector(".timer");
     const draw = () => {
       const e = elapsed(); const left = Math.max(0, TOTAL - e);
       let acc = 0, cur = PHASES.length - 1;
-      const bars = PHASES.map(([n, m], i) => { const a = acc; acc += m * 60000; const f = clamp((e - a) / (m * 60000), 0, 1); if (e >= a && e < acc) cur = i; return { n, f, i }; });
-      box.querySelector(".tbody").innerHTML = `<div class="tt"><span class="ph">${left ? PHASES[cur][0] : "Done"}</span><span class="big tnum">${Math.floor(left / 60000)}:${pad(Math.floor((left % 60000) / 1000))}</span>
-        ${left ? `<button class="tb" data-act="timer-pause" aria-label="${S.timer.run ? "Pause" : "Resume"} the timer" title="${S.timer.run ? "Pause" : "Resume"}">${S.timer.run ? TI.pause : TI.play}</button>` : ""}<button class="tb" data-act="timer-stop" aria-label="Close the timer" title="Close">${TI.close}</button></div>
-        <div class="phases" title="${PHASES.map((p) => `${p[0]} ${p[1]} min`).join(" · ")}" style="grid-template-columns:${PHASES.map((p) => p[1] + "fr").join(" ")}">${bars.map((b) => `<div class="${b.i === cur && left ? "cur" : ""}"><i><b style="width:${Math.round(b.f * 100)}%"></b></i></div>`).join("")}</div>`;
+      const fills = PHASES.map(([, m], i) => { const a0 = acc; acc += m * 60000; if (e >= a0 && e < acc) cur = i; return clamp((e - a0) / (m * 60000), 0, 1); });
+      el.querySelector(".lbl").textContent = left ? PHASES[cur][0] : "Done";
+      el.querySelector(".big").textContent = `${Math.floor(left / 60000)}:${pad(Math.floor((left % 60000) / 1000))}`;
+      el.classList.toggle("paused", !!left && !S.timer.run);
+      const pb = el.querySelector(".tp");
+      pb.hidden = !left;
+      pb.innerHTML = S.timer.run ? icon.pause : icon.play;
+      pb.setAttribute("aria-label", S.timer.run ? "Pause the timer" : "Resume the timer"); pb.title = S.timer.run ? "Pause" : "Resume";
+      el.querySelectorAll(".tbar b").forEach((b, i) => { b.style.width = Math.round(fills[i] * 100) + "%"; b.classList.toggle("cur", i === cur && !!left); });
       if (!left && S.timer.run) { S.timer.acc = TOTAL; S.timer.run = null; save(); }
     };
     draw();
-    placeTimer(box);
+    if (S.timerPos) placeTimer(el, S.timerPos.x, S.timerPos.y);
     if (S.timer.run) tick = setInterval(draw, 1000);
   }
+  let tdrag = null;
+  document.addEventListener("pointerdown", (ev) => {
+    const t = ev.target.closest && ev.target.closest(".timer");
+    if (!t || ev.target.closest("button") || ev.button > 0) return;
+    const r = t.getBoundingClientRect();
+    tdrag = { el: t, dx: ev.clientX - r.left, dy: ev.clientY - r.top, id: ev.pointerId };
+    try { t.setPointerCapture(ev.pointerId); } catch (e) { /* not capturable */ }
+    t.classList.add("dragging"); ev.preventDefault();
+  });
+  document.addEventListener("pointermove", (ev) => { if (tdrag && ev.pointerId === tdrag.id) placeTimer(tdrag.el, ev.clientX - tdrag.dx, ev.clientY - tdrag.dy); });
+  const endTimerDrag = () => {
+    if (!tdrag) return;
+    tdrag.el.classList.remove("dragging");
+    const r = tdrag.el.getBoundingClientRect(); S.timerPos = { x: Math.round(r.left), y: Math.round(r.top) }; save(); tdrag = null;
+  };
+  document.addEventListener("pointerup", endTimerDrag);
+  document.addEventListener("pointercancel", endTimerDrag);
+  document.addEventListener("keydown", (ev) => {
+    const t = ev.target.classList && ev.target.classList.contains("timer") ? ev.target : null;
+    if (!t || !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home"].includes(ev.key)) return;
+    ev.preventDefault();
+    if (ev.key === "Home") { S.timerPos = null; save(); Object.assign(t.style, { left: "", top: "", right: "", bottom: "" }); return; }
+    const r = t.getBoundingClientRect(), step = ev.shiftKey ? 80 : 20;
+    const [x, y] = placeTimer(t, r.left + (ev.key === "ArrowLeft" ? -step : ev.key === "ArrowRight" ? step : 0), r.top + (ev.key === "ArrowUp" ? -step : ev.key === "ArrowDown" ? step : 0));
+    S.timerPos = { x, y }; save();
+  });
+  addEventListener("resize", () => { const t = $(".timer"); if (t && S.timerPos) placeTimer(t, S.timerPos.x, S.timerPos.y); });
 
   /* ---------------- events ---------------- */
   document.addEventListener("click", (ev) => {
     const g = ev.target.closest("[data-go]");
-    if (g) { ev.preventDefault(); mobileOpen = false; go(g.dataset.go); return; }
+    if (g) {
+      ev.preventDefault(); mobileOpen = false; go(g.dataset.go);
+      // a link to a place on a page (the course map on the home page) scrolls to it after the page is drawn
+      if (g.dataset.sub) requestAnimationFrame(() => { const el = document.getElementById(g.dataset.sub); if (el) el.scrollIntoView({ block: "start" }); });
+      return;
+    }
     const a = ev.target.closest("[data-act]");
     if (!a) return;
     const act = a.dataset.act, id = a.dataset.id;
     switch (act) {
       case "menu": if (isDesk()) deskOpen = !deskOpen; else mobileOpen = !mobileOpen; render(true); break;
       case "close-menu": mobileOpen = false; render(true); break;
-      case "theme": S.theme = effectiveTheme() === "dark" ? "light" : "dark"; document.documentElement.setAttribute("data-theme", S.theme); save(); render(true); break;
-      case "toggle-track": { const el = a.closest(".trk"); const open = a.getAttribute("aria-expanded") === "true"; S.open[id] = !open; save(); sidebar(route()); void el; break; }
-      case "toggle-part": { S.openPart = S.openPart || {}; S.openPart[id] = a.getAttribute("aria-expanded") !== "true"; save(); sidebar(route()); break; }
+      case "style": ev.stopImmediatePropagation(); styleBtn.click(); break;   // the menu must not see this click as a click outside it
+      case "toc-toggle": {
+        S.tocHide = !S.tocHide; save();
+        const g = $(".lgrid"); if (g) g.classList.toggle("toc-off", !!S.tocHide);
+        const f = $(S.tocHide ? ".toc-open" : ".toc-x"); if (f) f.focus({ preventScroll: true });
+        break;
+      }
       case "expand-all": case "collapse-all": {
         const on = act === "expand-all";
-        S.openPart = Object.fromEntries(PARTS.map((p) => [p.id, on]));
-        S.open = Object.fromEntries(C.tracks.map((t) => [t.id, on]));
+        for (const t of C.tracks) S.open[t.id] = on;
+        for (const p of PARTS) S.open["part-" + p.id] = on;
         save(); sidebar(route()); break;
       }
+      case "toggle-part": { const open = a.getAttribute("aria-expanded") === "true"; S.open["part-" + id] = !open; save(); sidebar(route()); break; }
+      case "toggle-track": { const el = a.closest(".trk"); const open = a.getAttribute("aria-expanded") === "true"; S.open[id] = !open; save(); sidebar(route()); void el; break; }
       case "done": setDone(id, true); break;
+      case "markdone": setDone(id, a.checked); break;
       case "undone": setDone(id, false); break;
       case "hint": pageState.hints[id] = (pageState.hints[id] || 0) + 1; render(true); break;
       case "lang": { const top = a.getBoundingClientRect().top; setCodePref(a.dataset.lang); scrollBy(0, a.getBoundingClientRect().top - top); break; }
       case "answer": onAnswer(a.dataset.key, +a.dataset.qi, +a.dataset.k); break;
       case "retake": delete pageState.quiz[a.dataset.key]; delete pageState.quiz[a.dataset.key + ":retry"]; render(true); break;
-      case "toc": {
-        // hide or show the contents column; the lesson takes the space, and the choice is remembered
-        S.tocHidden = !S.tocHidden; save();
-        const g = a.closest(".lgrid");
-        if (g) { g.classList.toggle("toc-off", S.tocHidden); $$("[data-act=toc]", g).forEach((b) => b.setAttribute("aria-expanded", String(!S.tocHidden))); }
-        const next = g && $(S.tocHidden ? ".toc-open" : ".toc-full .toc-btn", g);
-        if (next) next.focus({ preventScroll: true });
-        break;
-      }
       case "scroll": { const el = document.getElementById(id); if (el) el.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" }); break; }
       case "copy": copyText(a.dataset.text, a); break;
       case "copy-code": { const pre = a.closest(".codebox").querySelector("pre"); copyText(pre.innerText, a); break; }
@@ -957,12 +1228,12 @@
       case "sim-reset": simReset(id); simRender(a.closest(".sim")); break;
       case "step": stepMove(id, (steps[id] || 0) + +a.dataset.d, a.dataset.d); break;
       case "step-to": stepMove(id, +a.dataset.k); break;
-      case "rv-show": pageState.review.shown = true; render(); break;
-      case "rv-pick": pageState.review.pick = +a.dataset.k; render(); break;
-      case "rv-grade": rvGrade(+a.dataset.g); break;
-      case "new-mix": delete pageState.mix; delete pageState.quiz.mix; render(); scrollTo(0, 0); break;
       case "export": copyText(JSON.stringify(syncDoc()), null).then(() => toast("Progress copied. Paste it on the other device.")); break;
       case "import": importProgress($("#sync-box").value); break;
+      case "pl-play": plShow(+a.dataset.i, 0, true); break;
+      case "pl-step": { const n = plNext(+a.dataset.step); if (n >= 0) plShow(n, 0, true); break; }
+      case "pl-kind": if (kindOf(PL[plI]) === a.dataset.kind) plKind(a.dataset.kind); else plShow(plStart(a.dataset.kind), 0, false); break;
+      case "pl-folds": $$(`.pl-list[data-kind="${plShown}"] details`, plEl).forEach((d) => { d.open = a.dataset.open === "1"; }); break;
       case "timer": if (!S.timer) S.timer = { acc: 0, run: Date.now() }; save(); timerRender(); break;
       case "timer-pause": if (S.timer.run) { S.timer.acc += Date.now() - S.timer.run; S.timer.run = null; } else S.timer.run = Date.now(); save(); timerRender(); break;
       case "timer-stop": S.timer = null; save(); timerRender(); break;
@@ -970,7 +1241,17 @@
     }
   });
   document.addEventListener("change", (ev) => {
-    if (ev.target.id === "pace") { S.pace = +ev.target.value; S.paceAt = new Date().toISOString(); save(); render(true); }
+    const vset = ev.target.dataset && ev.target.dataset.vset;
+    if (vset) {
+      S[vset] = ev.target.value; save();
+      if (vset === "vver") {
+        if (!plEl) { render(true); return; }
+        plShow(plI, 0, !$("video", plEl).paused); $('[data-vset="vver"]', plEl).focus(); return;
+      }
+      $$(`select[data-vset="${vset}"]`).forEach((el) => { if ([...el.options].some((o) => o.value === S[vset])) el.value = S[vset]; });
+      liveVids.forEach((w) => w.apply());
+      return;
+    }
   });
   let explainTimer;
   document.addEventListener("input", (ev) => {
@@ -981,21 +1262,18 @@
   });
   addEventListener("keydown", (ev) => {
     if (ev.key === "Escape" && mobileOpen) { mobileOpen = false; render(true); }
+    // ← and → move a stepper that has the focus
     const stp = ev.target.closest && ev.target.closest(".stepper[data-stepper]");
     if (stp && (ev.key === "ArrowRight" || ev.key === "ArrowLeft")) { ev.preventDefault(); const d = ev.key === "ArrowRight" ? 1 : -1; stepMove(stp.dataset.stepper, (steps[stp.dataset.stepper] || 0) + d, String(d)); }
-    if (route() === "review" && pageState.review && !ev.target.closest("input,textarea,select")) {
-      const rs = pageState.review;
-      if (rs.i < rs.queue.length && cardData(rs.queue[rs.i]).kind === "flash") {
-        if (!rs.shown && (ev.key === " " || ev.key === "Enter")) { ev.preventDefault(); rs.shown = true; render(); }
-        else if (rs.shown && "1234".includes(ev.key) && ev.key.length === 1) rvGrade(+ev.key);
-      }
-    }
   });
   let wasDesk = isDesk();
   addEventListener("resize", () => { if (isDesk() !== wasDesk) { wasDesk = isDesk(); render(true); } });
-  if (S.theme) document.documentElement.setAttribute("data-theme", S.theme);
-  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (!S.theme) render(true); });
-  document.documentElement.setAttribute("data-code", S.code || "both");
+  // The Style menu hangs from a button that the page does not draw again; the button in the top bar clicks it.
+  const styleHost = document.createElement("div"), styleBtn = document.createElement("button");
+  styleHost.id = "style-host"; styleBtn.type = "button"; styleBtn.setAttribute("aria-label", "Style"); styleBtn.tabIndex = -1;
+  styleHost.appendChild(styleBtn); document.body.appendChild(styleHost);
+  if (window.OriginStyle) OriginStyle.init({ button: styleBtn, bar: false });
+  document.documentElement.setAttribute("data-pair", S.code || "both");
   render();
   setTimeout(() => { const nx = nextUp(); if (nx && L[nx].remote && !L[nx].sections) loadLesson(L[nx]); }, 1200);
 })();

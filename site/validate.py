@@ -2,11 +2,11 @@
 """Check lesson and track files against the brief.
 
 Usage:
-  python3 site/validate.py content/lessons/conc-03.json [more files...]
-  python3 site/validate.py --track conc          # every lesson in a track, plus its track file
+  python3 site/validate.py content/lessons/txn-07.json [more files...]
+  python3 site/validate.py --track txn           # every lesson in a track, plus its track file
   python3 site/validate.py --all                 # everything that exists so far
 """
-import json, pathlib, re, sys
+import json, pathlib, re, subprocess, sys, tempfile
 import xml.etree.ElementTree as ET
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -22,8 +22,13 @@ BANNED = ["delve", "crucial", "pivotal", "leverage", "seamless", "tapestry", "la
           "additionally", "moreover", "furthermore", "enhance", "valuable", "transformative", "intricate", "interplay"]
 SVG_CLASSES = {"box", "box-a", "box-b", "box-ok", "box-bad", "box-dim", "t", "t-s", "t-m", "t-a", "t-b", "t-ok", "t-bad", "t-code",
                "ln", "ln-d", "ln-a", "ln-bad"}
+# Format 2 (lessons redone with the lesson-writer method, see brief/LESSON2.md): figures are flat, follow the
+# page theme, and use one accent. Hue roles: sky = your code, mint = a worker or the good path, peach = input,
+# lilac = stored data, butter = cache and memory, stone = ground. "acc" marks the one thing the text talks about.
+SVG2_CLASSES = {"card", "sky", "mint", "peach", "lilac", "butter", "stone", "acc", "bad", "ghost",
+                "lbl", "cap", "num", "code", "sm", "mute", "on-acc", "ln", "ln-r", "ln-b", "axis", "bar", "ah"}
 OPS = {"read", "add", "write", "set", "lock", "unlock", "check", "note"}
-CODE_KEYS = {"src", "code", "svg", "run", "file", "files", "url", "lang", "id", "op", "alt_code", "alt_lang", "needs", "label"}
+CODE_KEYS = {"src", "code", "svg", "phone", "run", "file", "files", "url", "lang", "id", "op", "alt_code", "alt_lang", "needs", "label"}
 # Java and Kotlin side by side: every lesson of a track marked "pairs", or a single lesson marked "pairs"
 PAIR_LESSONS = {l["id"] for t in COURSE["tracks"] for l in t["lessons"] if t.get("pairs") or l.get("pairs")}
 FIRSTS = {t["lessons"][0]["id"] for t in COURSE["tracks"] if t["lessons"]}
@@ -146,7 +151,7 @@ def check_mcq(q, where, r, n_opts=(3, 4)):
         r.err(f"{where}: duplicate options")
 
 
-def check_svg(svg, where, r):
+def check_svg(svg, where, r, classes=SVG_CLASSES):
     try:
         root = ET.fromstring(svg)
     except ET.ParseError as e:
@@ -159,6 +164,8 @@ def check_svg(svg, where, r):
         r.warn(f"{where}: drop width/height on <svg>, the viewBox sizes it")
     if "aria-label" not in root.attrib:
         r.warn(f"{where}: add aria-label to <svg>")
+    if "o-svg" in root.attrib.get("class", "").split():
+        return check_kit_svg(root, where, r)
     for el in root.iter():
         tag = el.tag.split("}")[-1]
         if tag in ("script", "foreignObject", "filter", "linearGradient", "radialGradient", "image", "style"):
@@ -170,8 +177,29 @@ def check_svg(svg, where, r):
             if attr == "style" and v:
                 r.err(f"{where}: <{tag} style=...> is not allowed; use a class")
         for c in el.attrib.get("class", "").split():
-            if c not in SVG_CLASSES:
+            if c not in classes:
                 r.err(f"{where}: unknown SVG class '{c}'")
+
+
+def check_kit_svg(root, where, r):
+    """A drawing from the diagram kit of Origin (site/isofig.cjs): an isometric scene. The kit writes each colour as
+    a token, and it needs a gradient and a mask for the floor. Each id must have the name of its scene."""
+    for el in root.iter():
+        tag = el.tag.split("}")[-1]
+        if tag in ("script", "foreignObject", "filter", "image", "style", "title"):
+            r.err(f"{where}: <{tag}> is not allowed in a kit drawing")
+        for attr in ("fill", "stroke", "stop-color", "color"):
+            v = el.attrib.get(attr)
+            if v and v not in ("none", "currentColor", "#fff", "#000", "white", "black") and not re.fullmatch(r"var\(--[a-z0-9-]+\)|url\(#[A-Za-z0-9_-]+\)", v):
+                r.err(f"{where}: <{tag} {attr}=\"{v}\"> is not a token")
+        if el.attrib.get("style"):
+            r.err(f"{where}: <{tag} style=...> is not allowed; use a class")
+        for c in el.attrib.get("class", "").split():
+            if not c.startswith("o-"):
+                r.err(f"{where}: unknown class '{c}' in a kit drawing")
+        i = el.attrib.get("id")
+        if i and not re.match(r"(o-head(-q)?|og)-[a-z0-9]+-\d+", i):
+            r.err(f"{where}: id '{i}' does not have the name of its scene; draw it with site/isofig.cjs")
 
 
 def check_sim(sim, where, r):
@@ -216,6 +244,13 @@ def check_stepper(st, where, r):
 
 
 def check_compare(c, where, r, pairs):
+    if c.get("rows") is not None:   # format 2: a table
+        need(c, ["title", "head", "rows"], where, r)
+        n = len(c.get("head", []))
+        for i, row in enumerate(c.get("rows", [])):
+            if not isinstance(row, list) or len(row) != n:
+                r.err(f"{where}.rows[{i}]: needs {n} cells, one for each head")
+        return
     if c.get("java") or c.get("kotlin"):
         need(c, ["title", "java", "kotlin", "note"], where, r)
         for side in ("java", "kotlin"):
@@ -234,6 +269,41 @@ def need(d, keys, where, r):
     for k in keys:
         if k not in d or d[k] in ("", None, [], {}):
             r.err(f"{where}: missing '{k}'")
+
+
+def to_record(L):
+    """The lesson as a lesson-writer record (assets/lesson-record.json), so site/lessoncheck.py can read it:
+    warmup -> guess, quiz -> check, lab -> task, figure -> fig. Drawings and code are left out."""
+    secs = []
+    for s in L.get("sections", []):
+        f = s.get("figure") or ({"title": s["sim"].get("title", ""), "caption": s["sim"].get("intro", "")} if s.get("sim") else None)
+        t = s.get("try") or {}
+        secs.append({"h": s.get("h", ""), "body": s.get("body", ""),
+                     "fig": {k: f.get(k, "") for k in ("title", "lead", "caption")} if f else None,
+                     "try": {"title": t.get("title", ""), "steps": t.get("steps", []), "expect": t.get("expect", "")} if t else None})
+    lab = L.get("lab") or {}
+    rec = {"goal": L.get("goal", ""), "before": [b.get("idea", "") for b in L.get("before", [])], "guess": L.get("warmup"),
+           "terms": L.get("terms", []), "sections": secs, "analogy": L.get("analogy", ""),
+           "worked": {"title": (L.get("worked") or {}).get("title", ""), "steps": [{"say": w.get("say", "")} for w in (L.get("worked") or {}).get("steps", [])]},
+           "mistake": L.get("mistake", ""), "tie_in": L.get("in_your_world", ""),
+           "compare_note": (L.get("compare") or {}).get("note", ""),
+           "task": {"title": lab.get("title", ""), "steps": lab.get("steps", []), "hints": lab.get("hints", []), "done_when": lab.get("done_when", "")},
+           "drill": {"title": (L.get("drill") or {}).get("title", ""), "prompt": (L.get("drill") or {}).get("prompt", "")},
+           "explain_back": L.get("explain_back", {}), "recap": L.get("recap", []), "check": L.get("quiz", []),
+           "deeper": {"body": (L.get("deeper") or {}).get("body", "")}}
+    if isinstance(L.get("stage"), dict):   # the words of the stage follow the same text rules
+        rec["stage"] = stage_words(L["stage"])
+    return rec
+
+
+def lessoncheck(L):
+    """Run the lesson-writer word and structure check. Returns its problem lines and its info line."""
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+        json.dump(to_record(L), f, ensure_ascii=False)
+    out = subprocess.run([sys.executable, str(ROOT / "site/lessoncheck.py"), f.name], capture_output=True, text=True).stdout.splitlines()
+    pathlib.Path(f.name).unlink()
+    info = next((x for x in out if x.startswith("info ")), "")
+    return [x for x in out if x and not x.startswith("info ") and not re.fullmatch(r"\d+ problems?", x)], info
 
 
 def check_lesson(path):
@@ -259,9 +329,23 @@ def check_lesson(path):
     tid = track["id"]
     # Book-voice lessons (with an `opening`, see brief/VOICE.md) weave the analogy, the link to the
     # reader's world and the common mistake into the prose, so those three callouts become optional.
+    # Format 2 (brief/LESSON2.md) has no opening and no closing: it has "before" and the three callouts.
+    F2 = L.get("format") == 2
     callouts = [] if L.get("opening") else ["analogy", "in_your_world", "mistake"]
+    if F2:
+        if ORDER.index(lid) > 0:              # the first lesson of the course has nothing before it
+            callouts.append("before")
+        for k in ("opening", "closing"):
+            if L.get(k):
+                r.err(f"a format 2 lesson has no '{k}': the first part starts with the action or the answer")
+        if not (1 <= len(L.get("before", [])) <= 3) and ORDER.index(lid) > 0:
+            r.err("before needs 1-3 ideas from earlier lessons")
+        for i, b in enumerate(L.get("before", [])):
+            if b.get("id") not in ORDER or ORDER.index(b["id"]) >= ORDER.index(lid) or not b.get("idea"):
+                r.err(f"before[{i}]: needs the id of an earlier lesson and its idea in one sentence")
+    # no review cards on the site (the owner's choice): a lesson needs no flashcards, and the build ignores them
     need(L, ["minutes", "goal", "warmup", "sections", *callouts, "worked", "lab", "drill",
-             "recap", "quiz", "flashcards", "terms", "explain_back", "sources"], "lesson", r)
+             "recap", "quiz", "terms", "explain_back", "sources"], "lesson", r)
     if L.get("opening"):
         n_open = len(strip_code(L["opening"]).split())
         if not (80 <= n_open <= 200):
@@ -275,13 +359,17 @@ def check_lesson(path):
             need(s["aside"], ["title", "body"], f"sections[{i}].aside", r)
     if sum(1 for s in L.get("sections", []) if s.get("aside")) > 1:
         r.warn("more than one aside; keep at most one per lesson")
-    if not (25 <= L.get("minutes", 0) <= 45):
+    if F2:   # the minutes are an estimate: read time at 130 words a minute + try boxes + task + questions + videos
+        if not (25 <= L.get("minutes", 0) <= 90):
+            r.warn("minutes should be 25-90")
+    elif not (25 <= L.get("minutes", 0) <= 45):
         r.warn("minutes should be 30-40")
     check_mcq(L.get("warmup", {}), "warmup", r)
 
     secs = L.get("sections", [])
-    if not (3 <= len(secs) <= 5):
-        r.err(f"needs 3-5 sections, has {len(secs)}")
+    lo, hi = (4, 8) if F2 else (3, 5)
+    if not (lo <= len(secs) <= hi):
+        r.err(f"needs {lo}-{hi} sections, has {len(secs)}")
     no_try = 0
     visuals = 0
     words = 0
@@ -289,6 +377,15 @@ def check_lesson(path):
         w = f"sections[{i}]"
         need(s, ["h", "body"], w, r)
         words += len(strip_code(s.get("body", "")).split())
+        if F2:
+            n = len(strip_code(s.get("body", "")).split())
+            if not (150 <= n <= 420):
+                r.warn(f"{w}: {n} words of prose; a part has 250-400 (one concept)")
+            why = s.get("no_figure")   # the reason that the text of this part needs no figure (brief/LESSON2.md, "Choose the figure")
+            if not any(k in s for k in ("figure", "sim", "stepper")) and not why:
+                r.err(f"{w}: a part needs one figure (or a sim or a stepper), or the key no_figure with the reason that its text needs none")
+            if "figure" in s and why:
+                r.err(f"{w}: it has a figure and no_figure")
         first = (s.get("h") or " ").split()[0]
         if first[0].islower() and first.isalpha() and first not in KEYWORDS:
             r.warn(f"{w}.h: headings start with a capital (unless it is a keyword)")
@@ -296,8 +393,24 @@ def check_lesson(path):
             r.warn(f"{w}.h: looks like Title Case; use sentence case")
         if "figure" in s:
             visuals += 1
-            need(s["figure"], ["svg", "caption"], f"{w}.figure", r)
-            check_svg(s["figure"].get("svg", "<x/>"), f"{w}.figure.svg", r)
+            if s["figure"].get("title") or F2:   # a format 2 figure: title, lead, a wide and a phone drawing
+                need(s["figure"], ["title", "lead", "svg", "phone", "caption"], f"{w}.figure", r)
+                for li, item in enumerate(s["figure"].get("legend") or []):   # the words of the numbered links, under the phone drawing
+                    if not (isinstance(item, dict) and item.get("n") == li + 1 and isinstance(item.get("text"), str) and item["text"]):
+                        r.err(f"{w}.figure.legend[{li}]: needs n = {li + 1} and a text")
+                for kind, width in (("svg", 700), ("phone", 340)):
+                    v = s["figure"].get(kind, "<x/>")
+                    check_svg(v, f"{w}.figure.{kind}", r, SVG2_CLASSES)
+                    if not re.search(rf'viewBox="0 0 {width} \d+"', v):
+                        r.err(f"{w}.figure.{kind}: viewBox must be 0 0 {width} <height>")
+                    n_acc = len(re.findall(r'class="(?:[^"]* )?acc(?: [^"]*)?"', v))
+                    if 'class="o-svg"' in v:   # a kit drawing: the accent is the one step mark that is not quiet, or one accent tag
+                        n_acc = len(re.findall(r'class="o-step"', v)) + len(re.findall(r'class="o-tag o-tag--accent"', v))
+                    if n_acc != 1:
+                        r.err(f"{w}.figure.{kind}: the accent appears {n_acc} times; it marks one thing")
+            else:
+                need(s["figure"], ["svg", "caption"], f"{w}.figure", r)
+                check_svg(s["figure"].get("svg", "<x/>"), f"{w}.figure.svg", r)
         if "sim" in s:
             visuals += 1
             check_sim(s["sim"], f"{w}.sim", r)
@@ -327,9 +440,11 @@ def check_lesson(path):
         r.err(f"{no_try} sections have no 'try'; at most one may skip it")
     if visuals == 0:
         r.err("add at least one figure or sim")
-    if words < 1000:
+    if F2:
+        pass
+    elif words < 1000:
         r.warn(f"section prose is short ({words} words); aim for 1,200-2,200 and build the idea up from first principles")
-    if words > 2800:
+    if not F2 and words > 2800:
         r.warn(f"section prose is long ({words} words); trim breadth to fit a 40-minute session")
 
     pairs = lid in PAIR_LESSONS
@@ -406,13 +521,6 @@ def check_lesson(path):
             r.err(f"quiz 'from': {f} must be an earlier lesson id")
     if not froms and lid not in FIRSTS:
         r.err("one quiz question must revisit an earlier lesson of this track (set 'from')")
-    fc = L.get("flashcards", [])
-    if not (5 <= len(fc) <= 7):
-        r.err(f"flashcards needs 5-7, has {len(fc)}")
-    for i, c in enumerate(fc):
-        need(c, ["front", "back"], f"flashcards[{i}]", r)
-        if len(c.get("back", "")) > 420:
-            r.warn(f"flashcards[{i}].back is long; keep cards atomic")
     if not (4 <= len(L.get("terms", [])) <= 8):
         r.err("terms needs 4-8 entries")
     need(L.get("explain_back", {}), ["prompt", "answer"], "explain_back", r)
@@ -423,7 +531,242 @@ def check_lesson(path):
         if not str(s.get("url", "")).startswith("https://"):
             r.err(f"sources[{i}]: url must start with https://")
     check_prose(L, r)
+    if F2:
+        if len(lb.get("steps", [])) > 5:
+            r.err(f"lab has {len(lb['steps'])} steps; a task has 5 or fewer")
+        problems, info = lessoncheck(L)
+        for p in problems:
+            r.err("lessoncheck: " + p)
+        if info:
+            r.warn(info)
+    if L.get("stage") is not None:
+        check_stage(L, r)
     return r
+
+
+# ---------------------------------------------------------------- the stage (brief/LESSON2.md, "The stage")
+STAGE_LINKS = {"solid", "dashed", "off", "beat", "cut", "hide"}
+STAGE_PACKETS = {"req", "back", "heavy", "slow", "mine", "msg", "poison", "write", "ping", "kill", "empty"}
+STAGE_TONES = {"plain", "violet", "danger", "sand", "mint"}
+STAGE_CALLOUTS = {"next", "insight", "tip", "warn"}
+NUMBER = re.compile(r"(?<![\w.])\d[\d,]*(?:\.\d+)?(?!\w)")
+
+
+def stage_kinds():
+    """The things that a stage can show: the catalog of site/stage/library.js and of each things-*.js (an entry with an outline)."""
+    kinds = {"Block"}
+    for f in ("library.js", *sorted(p.name for p in (ROOT / "site/stage").glob("things-*.js"))):
+        src = (ROOT / "site/stage" / f).read_text()
+        for m in re.finditer(r"\{ name: '(\w+)', geo: '\w+'(, kind: '(\w+)')?", src):
+            if m.group(3) != "flat":
+                kinds.add(m.group(1))
+    return kinds
+
+
+def stage_words(S):
+    """Each string of a stage that the learner reads."""
+    out = [x for x in S.get("labels", []) if isinstance(x, str)] + [S.get("alt", "")]
+    out += [g[0] for g in S.get("legend", []) if isinstance(g, list) and g]
+    out += [t.get("name", "") for t in (S.get("things") or {}).values() if isinstance(t, dict)]
+    for st in S.get("steps", []):
+        if not isinstance(st, dict):
+            continue
+        out.append(st.get("title", ""))
+        out += [c[0] if isinstance(c, list) else c for c in st.get("chips", [])]
+        if isinstance(st.get("callout"), list) and len(st["callout"]) == 3:
+            out += st["callout"][1:]
+        for b in st.get("beats", []):
+            out.append(b.get("say", ""))
+            out.append(b.get("voice", ""))   # the same text as the voice says it
+            out += [n[1] for n in b.get("notes", []) if isinstance(n, list) and len(n) > 1]
+    return [x for x in out if isinstance(x, str) and x]
+
+
+STAGE_SENT = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"'`])")   # the same rule as site/stagevoice.py and site/stage/player.js
+
+
+def stage_sentences(text):
+    return [x.strip() for x in STAGE_SENT.split(re.sub(r"\s+", " ", str(text).strip())) if x.strip()]
+
+
+def check_stage_voice(L, r):
+    """The narration of a stage: the text for the voice, and the audio in content/stage/<id>/ (site/stagevoice.py)."""
+    S = L["stage"]
+    steps = [st for st in S.get("steps") or [] if isinstance(st, dict)]
+    beats = [(i, k, b) for i, st in enumerate(steps) for k, b in enumerate(st.get("beats") or []) if isinstance(b, dict) and b.get("say")]
+    vdir = ROOT / "content/stage" / str(L.get("id"))
+    vfile = vdir / "voice.json"
+    if not vfile.exists() and not any("voice" in b for _, _, b in beats):
+        return   # a stage with no narration
+    script = []
+    for i, k, b in beats:
+        w = f"stage.steps[{i}].beats[{k}]"
+        say, voice = stage_sentences(b["say"]), stage_sentences(b.get("voice") or b["say"])
+        if len(say) != len(voice):
+            r.err(f"{w}.voice: {len(voice)} sentences for {len(say)} sentences of 'say' (the voice says the caption, sentence for sentence)")
+        for x in voice:
+            # the rules of text for a voice, as lessoncheck.py --spoken
+            if re.search(r"\d", x):
+                r.err(f"{w}: a digit in text for the voice (write the number in words in 'voice'): {x[:60]!r}")
+            if re.search(r"[`$%#*+=<>(){}\[\]_/\\]|https?:", x):
+                r.err(f"{w}: a symbol or code in text for the voice (write it as it is said in 'voice'): {x[:60]!r}")
+            if re.search(r"\b(Here|There) (is|are)\b", x):
+                r.err(f"{w}: 'Here is' or 'There is' in text for the voice (start with the subject): {x[:60]!r}")
+        while len(script) <= i:
+            script.append([])
+        script[i].append(voice)
+    if not vfile.exists():
+        return r.warn("stage: the narration has no audio yet (python3 site/stagevoice.py " + str(L.get("id")) + ")")
+    try:
+        V = json.loads(vfile.read_text())
+    except ValueError:
+        return r.err(f"stage: {vfile.relative_to(ROOT)} is not JSON")
+    vs = V.get("steps") or []
+    if len(vs) != len(steps):
+        return r.err(f"stage: audio for {len(vs)} steps, and the stage has {len(steps)} steps (run site/stagevoice.py again)")
+    for i, a in enumerate(vs):
+        w = f"stage voice step {i + 1}"
+        if not isinstance(a, dict) or not (vdir / str(a.get("file"))).exists():
+            r.err(f"{w}: the audio file is not in {vdir.relative_to(ROOT)}")
+            continue
+        if a.get("text") != (script[i] if i < len(script) else None):
+            r.err(f"{w}: the audio does not say the script of the record (run site/stagevoice.py again)")
+            continue
+        bt = a.get("beats") or []
+        if [len(x.get("s") or []) for x in bt] != [len(x) for x in script[i]]:
+            r.err(f"{w}: the times do not fit the beats and the sentences of the step")
+            continue
+        times = [t for x in bt for t in [x["t"]] + [y[0] for y in x["s"]]]
+        if any(q < p for p, q in zip(times, times[1:])) or not (0 < a.get("dur", 0) <= 45) or times[-1] > a["dur"]:
+            r.err(f"{w}: the times are out of order, or the step is longer than 45 seconds ({a.get('dur')} s)")
+        elif not (12 <= a["dur"] <= 42):
+            r.warn(f"{w}: {a['dur']} s (a step is about 15 to 30 seconds)")
+
+
+def check_stage(L, r):
+    S, w = L["stage"], "stage"
+    if not isinstance(S, dict):
+        return r.err("stage: must be an object")
+    need(S, ["labels", "alt", "view", "things", "steps"], w, r)
+    if len(S.get("labels", [])) != 3:
+        r.err("stage.labels: needs the 3 questions of the fact chips")
+    for k, width in (("wide", 700), ("phone", 340)):
+        v = (S.get("view") or {}).get(k)
+        if not (isinstance(v, list) and len(v) == 4 and v[2] == width):
+            r.err(f"stage.view.{k}: needs [x, y, {width}, height] (the {k} drawing is {width} units)")
+    kinds, things = stage_kinds(), S.get("things") or {}
+    cell = lambda c: isinstance(c, list) and len(c) == 2 and all(isinstance(x, int) for x in c)
+    for tid, t in things.items():
+        if not isinstance(t, dict) or t.get("kind") not in kinds:
+            r.err(f"stage.things.{tid}: kind must be a thing of site/stage/library.js or of a site/stage/things-*.js")
+            continue
+        if not cell(t.get("at")):
+            r.err(f"stage.things.{tid}.at: needs [u, v], cells along the two axes (whole numbers)")
+        if "phone" in t and t["phone"] is not None and not cell(t["phone"]):
+            r.err(f"stage.things.{tid}.phone: needs [u, v], or null to leave the thing out of the phone drawing")
+    links, slots = S.get("links") or {}, S.get("slots") or {}
+    for lid, l in links.items():
+        if not (isinstance(l, list) and len(l) >= 2 and l[0] in things and l[1] in things):
+            r.err(f"stage.links.{lid}: needs [from, to] with two things of the stage")
+    for sid, sl in slots.items():
+        if not (isinstance(sl, dict) and all(isinstance(sl.get(k), list) and len(sl[k]) == 2 for k in ("wide", "phone"))):
+            r.err(f"stage.slots.{sid}: needs wide [x, y] and phone [x, y]")
+    for g in S.get("legend", []):
+        if not (isinstance(g, list) and len(g) == 2 and g[1] in STAGE_PACKETS):
+            r.err(f"stage.legend: each entry is [words, packet kind]; {g!r}")
+    secs, steps = L.get("sections", []), S.get("steps") or []
+    if len(steps) != len(secs):
+        r.err(f"stage: {len(steps)} steps for {len(secs)} parts (one step for each part, in the order of the parts)")
+    calls = 0
+    for i, st in enumerate(steps):
+        w = f"stage.steps[{i}]"
+        if not isinstance(st, dict):
+            r.err(f"{w}: must be an object")
+            continue
+        need(st, ["title", "chips", "show", "beats"], w, r)
+        if st.get("part") != i:
+            r.err(f"{w}.part: must be {i} (step {i + 1} is the summary of part {i + 1})")
+        title = st.get("title", "")
+        if len(title.replace("`", "")) > 64:
+            r.err(f"{w}.title: {len(title)} characters (64 or fewer, so it takes two lines)")
+        if i < len(secs) and " ".join(title.lower().split()) == " ".join(secs[i].get("h", "").lower().split()):
+            r.err(f"{w}.title: only repeats the title of the part (write the claim of the picture)")
+        if len(st.get("chips", [])) != 3:
+            r.err(f"{w}.chips: needs 3 values, one for each question of stage.labels")
+        if st.get("callout") is not None:
+            calls += 1
+            c = st["callout"]
+            if not (isinstance(c, list) and len(c) == 3 and c[0] in STAGE_CALLOUTS and c[1] and c[2]):
+                r.err(f"{w}.callout: needs [kind, label, text] with kind one of {sorted(STAGE_CALLOUTS)}")
+        ids = lambda key, src: [x for x in (src.get(key) or []) if x not in things]
+        for key in ("show",):
+            if ids(key, st):
+                r.err(f"{w}.{key}: unknown thing {ids(key, st)}")
+        beats = st.get("beats") or []
+        if not (1 <= len(beats) <= 5):
+            r.err(f"{w}.beats: {len(beats)} beats (1 to 5; a beat is one or two sentences and the picture for them)")
+        for src, ww in [(st, w)] + [(b, f"{w}.beats[{k}]") for k, b in enumerate(beats) if isinstance(b, dict)]:
+            for tid, o in (src.get("set") or {}).items():
+                if tid not in things:
+                    r.err(f"{ww}.set: unknown thing '{tid}'")
+                elif things[tid].get("kind") == "Tally" and len(str((o or {}).get("total", ""))) > 5:
+                    r.err(f"{ww}.set.{tid}.total: {o['total']!r} is too long for the tally (5 characters or fewer; put a long number in a note)")
+            for lid, v in (src.get("links") or {}).items():
+                if lid not in links or v not in STAGE_LINKS:
+                    r.err(f"{ww}.links.{lid}: needs a link of the stage and one of {sorted(STAGE_LINKS)}")
+        for k, b in enumerate(beats):
+            ww = f"{w}.beats[{k}]"
+            if not isinstance(b, dict) or not str(b.get("say", "")).strip():
+                r.err(f"{ww}: needs 'say', the sentence of this beat")
+                continue
+            sents = stage_sentences(b["say"])
+            if not (1 <= len(sents) <= 2) or not re.search(r"[.!?]$", b["say"].strip()):
+                r.err(f"{ww}.say: must be one or two sentences")
+            for x in sents + (stage_sentences(b["voice"]) if isinstance(b.get("voice"), str) else []):
+                if len(x.replace("`", "").split()) > 20:
+                    r.err(f"{ww}: a sentence of {len(x.split())} words (20 or fewer): {x[:60]!r}")
+            if "voice" in b and not (isinstance(b["voice"], str) and b["voice"].strip()):
+                r.err(f"{ww}.voice: must be text (the caption as the voice says it), or leave it out")
+            for key in ("add", "remove", "mark", "dim"):
+                if ids(key, b):
+                    r.err(f"{ww}.{key}: unknown thing {ids(key, b)}")
+            if b.get("uml") is not None:   # an "In the code" beat that shows the UML picture of its step (brief/gen/flat.py)
+                if not (st.get("uml") or {}).get("svg"):
+                    r.err(f"{ww}.uml: the step has no key uml with the picture")
+                for k in b["uml"]:
+                    for kind in ("svg", "phone"):
+                        if f'data-hi="{k}"' not in (st.get("uml") or {}).get(kind, ""):
+                            r.err(f"{ww}.uml: '{k}' is not a part of the {kind} picture")
+            if len(b.get("mark") or []) > 2:
+                r.err(f"{ww}.mark: {len(b['mark'])} things (mark at most two; the mark is the accent)")
+            for m in b.get("move") or []:
+                if not (isinstance(m, list) and len(m) >= 2 and m[0] in links and m[1] in STAGE_PACKETS
+                        and (len(m) < 3 or isinstance(m[2], (int, float))) and (len(m) < 4 or m[3] == "back")):
+                    r.err(f"{ww}.move: each entry is [link, packet kind, delay in ms, \"back\"]; {m!r}")
+            per = {}
+            for n in b.get("notes") or []:
+                if not (isinstance(n, list) and len(n) == 3 and n[0] in slots and n[2] in STAGE_TONES and isinstance(n[1], str)):
+                    r.err(f"{ww}.notes: each entry is [slot, text, tone] with a slot of stage.slots and a tone of {sorted(STAGE_TONES)}; {n!r}")
+                    continue
+                per[n[0]] = per.get(n[0], 0) + 1
+                if len(n[1]) > 44:
+                    r.err(f"{ww}.notes: {len(n[1])} characters in {n[1]!r} (44 or fewer, so the note fits the phone drawing)")
+            for sid, c in per.items():
+                if c > 2:
+                    r.err(f"{ww}.notes: {c} notes in the slot '{sid}' (two or fewer)")
+    if steps and not (1 <= calls <= 2):
+        r.err(f"stage: {calls} steps have a callout (one or two steps give the rule)")
+    check_stage_voice(L, r)
+    # each number of the stage is a number of the lesson text
+    rest = {k: v for k, v in L.items() if k != "stage"}
+    known = {m.group(0).rstrip(",") for m in NUMBER.finditer(json.dumps(rest, ensure_ascii=False))}
+    for s in stage_words(S) + [str(o.get("total", "")) for st in steps if isinstance(st, dict)
+                               for src in [st] + [b for b in st.get("beats", []) if isinstance(b, dict)]
+                               for o in (src.get("set") or {}).values() if isinstance(o, dict)]:
+        for m in NUMBER.finditer(s):
+            n = m.group(0).rstrip(",")
+            if n not in known:
+                r.err(f"stage: the number {n} in {s[:60]!r} is not in the lesson text (a stage adds no new fact)")
 
 
 def check_track(tid):
@@ -526,3 +869,4 @@ def main(argv):
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))
+
