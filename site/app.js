@@ -123,6 +123,14 @@
   // the copy button is an icon: two sheets, and a check mark for a moment after a click
   const copyIcon = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g class="a"><rect x="5.5" y="5.5" width="8" height="8" rx="1.8"/><path d="M3.5 10.5 H3.3 A0.8 0.8 0 0 1 2.5 9.7 V3.3 A0.8 0.8 0 0 1 3.3 2.5 H9.7 A0.8 0.8 0 0 1 10.5 3.3 V3.5"/></g><path class="b" d="M3.5 8.5 L6.5 11.5 L12.5 4.5"/></svg>';
   const icon = {
+    map: '<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.8 5.2 7.4 3.4l5.2 1.9 4.6-1.8v11.3l-4.6 1.8-5.2-1.9-4.6 1.8z"/><path d="M7.4 3.4v11.3M12.6 5.3v11.3"/></svg>',
+    films: '<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="4" width="15" height="12" rx="2.2"/><path d="M8.4 7.4v5.2l4.4-2.6z" fill="currentColor"/></svg>',
+    sheet: '<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 2.8h10v14.4H5z"/><path d="M7.8 6.4h4.4M7.8 9.6h4.4M7.8 12.8h2.6"/></svg>',
+    glossary: '<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 4.2c2.4-.9 4.6-.6 6.5.8v11.5c-1.9-1.4-4.1-1.7-6.5-.8zM16.5 4.2c-2.4-.9-4.6-.6-6.5.8v11.5c1.9-1.4 4.1-1.7 6.5-.8z"/></svg>',
+    setup: '<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="13" rx="2.2"/><path d="M6 8.2l2.4 2.1L6 12.4M10.4 12.4h3.6"/></svg>',
+    info: '<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="7.3"/><path d="M10 9.2v4.6"/><circle cx="10" cy="6.4" r=".5" fill="currentColor"/></svg>',
+    road: '<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2.5v15"/><rect x="7" y="4.4" width="6" height="3.4" rx="1" fill="currentColor" stroke="none"/><rect x="7" y="12.2" width="6" height="3.4" rx="1" fill="currentColor" stroke="none"/><path d="M2.5 6.1h3M14.5 6.1h3M2.5 13.9h3M14.5 13.9h3"/></svg>',
+    list: '<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 5h13M3.5 10h13M3.5 15h13"/></svg>',
     look: '<svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 6h7M14.5 6H17M3 14h2.5M10 14h7"/><circle cx="12.3" cy="6" r="2.2"/><circle cx="7.7" cy="14" r="2.2"/></svg>',
     close: '<svg width="15" height="15" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
     pause: '<svg width="15" height="15" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 4.5v11M13 4.5v11" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
@@ -171,7 +179,9 @@
 
   /* ---------------- frame ---------------- */
   const app = $("#app");
-  let mobileOpen = false, deskOpen = true;
+  let mobileOpen = false, deskOpen = true, homeSide = false;
+  const onHome = () => !L[route()] && !route().startsWith("track-") && !["progress", "glossary", "setup", "videos", "cheatsheets"].includes(route().split("/")[0]);
+  const sideOpen = () => (onHome() ? homeSide : deskOpen);
   // the Style menu (site/origin-style.js) owns the theme, the accent, the paper and the fonts
   function frame() {
     const here = route().split("/")[0];
@@ -180,16 +190,16 @@
       <button class="iconbtn" data-act="menu" aria-label="Show or hide contents">${icon.menu}</button>
       <button class="brand" data-go="home" aria-label="Systems from Zero home">${brandMark}<b>Systems <i>from Zero</i></b></button>
       <span class="spacer"></span>
-      <nav class="topnav" aria-label="Pages">${[["home", "Course map", "map"], ...(PL.length ? [["videos", "Videos"]] : []), ["cheatsheets", "Cheat sheets"], ["glossary", "Glossary"], ["setup", "Set up the labs"]].map(([go, label, sub]) => `<button data-go="${go}"${sub ? ` data-sub="${sub}"` : ""} class="${here === go ? "on" : ""}">${label}</button>`).join("")}</nav>
-      <div class="gsearch" id="gsearch-box"><span class="gs-ic">${icon.search}</span>
+      <nav class="topnav" aria-label="Pages">${[["home", "Course map", "map", "map"], ...(PL.length ? [["videos", "Videos", "films"]] : []), ["cheatsheets", "Cheat sheets", "sheet"], ["glossary", "Glossary", "glossary"], ["setup", "Set up the labs", "setup"], ["home", "About this course", "info", "about"]].map(([go, label, ic, sub]) => `<button class="tip${here === go && !sub ? " on" : ""}" data-go="${go}"${sub ? ` data-sub="${sub}"` : ""} aria-label="${label}" data-tip="${label}">${icon[ic]}</button>`).join("")}</nav>
+      <div class="gsearch tip" id="gsearch-box" data-tip="Search (/)"><span class="gs-ic">${icon.search}</span>
         <input id="gsearch" type="search" autocomplete="off" spellcheck="false" placeholder="Search everything" aria-label="Search lessons, labs, quizzes, cheat sheets and terms" aria-controls="gres" aria-expanded="false">
         <kbd class="gs-k hide-sm">/</kbd><div class="gres" id="gres" role="listbox" hidden></div></div>
-      <button class="iconbtn" data-act="timer" aria-label="Focus timer" title="35-minute focus timer: learn 20, practice 15">${icon.timer}</button>
-      <button class="iconbtn" data-act="style" aria-label="Style" title="Style: theme, accent, paper and fonts" aria-haspopup="dialog">${icon.look}</button>
+      <button class="iconbtn tip hide-xs" data-act="timer" aria-label="Focus timer" data-tip="Focus timer: learn 20, practice 15">${icon.timer}</button>
+      <button class="iconbtn tip" data-act="style" aria-label="Style" data-tip="Style: theme, accent, fonts, video" aria-haspopup="dialog">${icon.look}</button>
     </header>
     <div class="scrim ${mobileOpen ? "on" : ""}" data-act="close-menu"></div>
-    <nav class="side ${(isDesk() ? !deskOpen : !mobileOpen) ? "closed" : ""}" aria-label="Contents" id="side"></nav>
-    <main class="main ${isDesk() && !deskOpen ? "wide" : ""}" id="main"><div class="wrap" id="page"></div></main>
+    <nav class="side ${(isDesk() ? !sideOpen() : !mobileOpen) ? "closed" : ""}" aria-label="Contents" id="side"></nav>
+    <main class="main ${isDesk() && !sideOpen() ? "wide" : ""}" id="main"><div class="wrap" id="page"></div></main>
     <div id="timer-slot"></div>`;
   }
   const isDesk = () => matchMedia("(min-width: 1024px)").matches;
@@ -492,6 +502,7 @@
       if (sg && L[cur] && L[cur].stage) JWStage.mount(sg, L[cur].stage, { id: cur, parts: L[cur].sections.map((x) => x.h) });
       else JWStage.drop();
     }
+    if ($("#hero-fig")) heroMount(); else clearInterval(heroTimer);
     $$(".sim[data-sim]").forEach((el) => simRender(el));
     $$(".stepper[data-stepper]").forEach((el) => stepRender(el));
     if (onPl) plMount(page, cur.split("/")[1]);
@@ -652,7 +663,7 @@
         </div>
         <p class="hero2-note">${ORDER.length} lessons in ${C.tracks.length} tracks. Every lab runs on your own machine with JDK 25, Gradle and Docker. Progress stays in this browser.</p>
       </div>
-      <figure class="specimen">${specimen()}<figcaption>Each mark is one lesson, each column one track, each band one part. Filled marks are done.</figcaption></figure>
+      <figure class="hero2-fig fig2"><div class="o-sheet" id="hero-fig" role="img" aria-label="${esc(HERO_TELL)}"></div><figcaption>Your service sits between the users, a cache, a database and an event log. Most tracks open one part of this picture.</figcaption></figure>
     </section>
 
     <section class="prog">
@@ -667,16 +678,23 @@
     <section class="how2"><h2>How a lesson works</h2>
       <p class="sub">Every lesson has the same parts, so you always know where you are.</p>
       <ol class="how2-cards">
-        <li><span class="n">1</span><b>Guess</b><span>One question before you read, with no score</span></li>
-        <li><span class="n">2</span><b>Read</b><span>Short parts, each with a figure or a diagram you step through</span></li>
-        <li><span class="n">3</span><b>Watch</b><span>A short video for the hardest mechanism</span></li>
-        <li><span class="n">4</span><b>Practice</b><span>Try-it boxes, then a lab with tests</span></li>
-        <li><span class="n">5</span><b>Check</b><span>A short quiz at the end of each lesson and each track</span></li>
+        <li><span class="n">1</span><b>Diagram</b><span>The lesson as one story, step by step, with a voice</span></li>
+        <li><span class="n">2</span><b>Read</b><span>Short parts, each with the figure that fits it</span></li>
+        <li><span class="n">3</span><b>Watch</b><span>A concept video, in Iso-3D or Manim style</span></li>
+        <li><span class="n">4</span><b>Try</b><span>Commands to run, then a Kotlin lab with tests</span></li>
+        <li><span class="n">5</span><b>Check</b><span>A short quiz at the end of the lesson</span></li>
       </ol>
     </section>
 
     <section class="cmap" id="map"><h2>The course map</h2>
-      <p class="sub">${PARTS.length} parts, in course order. Do them in order, or open the track you need.</p>
+      <p class="sub">The roadmap shows the tracks in course order. The lessons of a track are on its two sides. Select a lesson to open it.</p>
+      <p class="rm-parts">${(PARTS.length ? PARTS : []).map((p) => `<span style="--stg:${partCol(p.idx)}">${esc(p.title)}</span>`).join("")}</p>
+      <div class="mv" data-view="${S.mapView === "list" ? "list" : "road"}">
+        <div class="mv-bar"><div class="mv-seg" role="group" aria-label="View of the map">
+          <button class="tip" data-act="mapview" data-id="road" aria-pressed="${S.mapView !== "list"}" aria-label="Roadmap" data-tip="Roadmap">${icon.road}</button><button class="tip" data-act="mapview" data-id="list" aria-pressed="${S.mapView === "list"}" aria-label="List" data-tip="List">${icon.list}</button></div>
+          <p class="rm-legend"><span class="rm-key rm-key--done">Done</span><span class="rm-key rm-key--next">Next lesson</span></p></div>
+        <div class="mv-road">${roadmap()}</div>
+        <div class="mv-list">
       ${(PARTS.length ? PARTS : [{ idx: 0, title: "All tracks", short: "", tracks: C.tracks.map((t) => t.id) }]).map((p) => `
       <div class="cmap-part">
         <div class="cmap-head"><h3>${p.idx ? `<span class="tn">Part ${["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII"][p.idx] || p.idx}</span> ` : ""}${esc(p.title)}</h3><span class="lmeta">${lessonsIn(p)} lessons</span>${p.short ? `<p>${p.short}</p>` : ""}</div>
@@ -684,35 +702,91 @@
           <span class="tn">${pad(t.idx)}</span><span class="tt"><b>${esc(t.title)}</b><span>${esc(t.short)}</span></span>
           <span class="tc">${trackDone(t) ? `${trackDone(t)} of ${t.lessons.length}` : `${t.lessons.length} lessons`}</span></button>`).join("")}</div>
       </div>`).join("")}
+        </div>
+      </div>
+    </section>
+
+    ${aboutSection()}`;
+  }
+
+  // The colour of a part: the same light material in the two themes, with dark ink on it
+  const partCol = (i) => ["", "var(--m-butter-2)", "var(--m-lilac-2)", "var(--m-sky-2)", "var(--m-peach-2)", "var(--m-mint-2)"][i] || "var(--m-stone-2)";
+
+  // The roadmap: one centre line from start to finish, a node for each track in course order, and the lessons of the
+  // track on its two sides (the first half on the left). Done lessons get a check, the next lesson the accent.
+  function roadmap() {
+    const nx = nextUp();
+    const les = (lid, k) => `<li><button class="rm-les${isDone(lid) ? " is-done" : ""}${lid === nx ? " is-next" : ""}" data-go="${lid}"><span class="rm-no">${k + 1}</span><span class="rm-t">${esc(L[lid].title)}</span></button></li>`;
+    const rows = C.tracks.map((t) => {
+      const ls = t.lessons, half = Math.ceil(ls.length / 2), d = trackDone(t);
+      const mins = ls.reduce((n, id) => n + (L[id].minutes || 0), 0);
+      const side = (part, off, c) => `<ol class="rm-side rm-${c}">${part.map((lid, k) => les(lid, k + off)).join("")}</ol>`;
+      return `<section class="rm-row${d === ls.length ? " is-done" : ""}" style="--stg:${partCol(partOf[t.id] ? partOf[t.id].idx : 0)}">${side(ls.slice(0, half), 0, "l")}
+        <button class="rm-node" data-go="track-${t.id}"><span class="rm-k">Track ${t.idx}</span><b>${esc(t.title)}</b><small>${ls.length} lessons${mins ? ` · about ${Math.round(mins / 60)} hours` : ""}</small>${d ? `<span class="rm-prog">${d} of ${ls.length} done</span>` : ""}</button>${side(ls.slice(half), half, "r")}</section>`;
+    }).join("");
+    return `<div class="rm" role="group" aria-label="Roadmap of the course"><span class="rm-pill">From zero</span>${rows}<span class="rm-pill">Finish</span></div>`;
+  }
+
+  // About: the facts a learner asks for before they start, each one a fold
+  function aboutSection() {
+    const fold = (id, h, body) => `<details class="ab-fold" id="${id}"><summary>${h}${icon.collapse}</summary><div class="prose">${body}</div></details>`;
+    return `<section class="about" id="about"><h2>About this course</h2>
+      ${fold("ab-labs", "What the labs need", `<p>JDK 25 (the labs compile for Java 21), Docker, and a clone of the repository. Give the Docker VM at least 6 GB of memory: the Cassandra and Kafka cluster labs run three nodes at once. Labs that need Postgres, Kafka, Redis or MongoDB start it for you with Testcontainers.</p><p>The networking and operating systems lessons run their steps in a small Linux container, because macOS has no <code>strace</code>, <code>ss</code> or <code>/proc</code>. <button class="linkbtn" data-go="setup">Set up the labs</button> has the steps, about 30 minutes, once.</p>`)}
+      ${fold("ab-data", "Your data", `<p>The site keeps no data about you. This browser keeps your progress, your done marks and your style in its local storage, so another browser or device starts from zero. To move your progress, <button class="linkbtn" data-go="progress">export it to a file</button> and import the file in the other browser.</p><p>The site serves its own fonts. Some fonts of the Style menu load from Google Fonts or jsDelivr when you choose them.</p>`)}
+      ${fold("ab-voice", "The voice and the videos", `<p>A synthetic voice reads the lesson diagrams and the concept videos. The lesson videos made before them use other synthetic voices. No sound starts before you press play.</p><p>The Style menu chooses the video style (Iso-3D or Manim) and turns the background score on or off.</p>`)}
+      ${fold("ab-facts", "Facts and numbers", `<p>Each number in a lesson comes from a run on a named machine, or from a source that the lesson names. Versions change, so check the project's own documentation before you depend on a number.</p>`)}
+      ${fold("ab-code", "The code, questions and problems", `<p>The labs and the site are in a public repository: <a href="${C.repo}" target="_blank" rel="noopener">${esc(C.repo.replace(/^https?:\/\//, ""))}</a>. Report a problem as an issue there when a step does not work, a fact is wrong or a link is broken.</p><p>Do not paste API keys, passwords or personal data in an issue.</p>`)}
     </section>`;
   }
 
-  // The course as one specimen sheet: a column of marks for each track, a band for each part, and the next lesson in the
-  // accent. Drawn from the course, so it stays true when a lesson moves. Each mark opens its lesson.
-  function specimen() {
-    const parts = PARTS.length ? PARTS : [{ idx: 1, tracks: C.tracks.map((t) => t.id) }];
-    const cw = 14, gap = 20, mh = 12, my = 17, top = 28, nx = nextUp();
-    const tallest = Math.max(...C.tracks.map((t) => t.lessons.length));
-    let x = 10, g = "";
-    const roman = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII"];
-    parts.forEach((p, pi) => {
-      const x0 = x;
-      p.tracks.forEach((id) => {
-        const t = T[id];
-        t.lessons.forEach((lid, k) => {
-          const y = top + (tallest - 1 - k) * my, st = S.done[lid] ? "done" : lid === nx ? "next" : "";
-          g += `<rect class="sp-m ${st}" x="${x}" y="${y}" width="${cw}" height="${mh}" rx="2" data-go="${lid}"><title>${esc(L[lid].title)}</title></rect>`;
-        });
-        x += cw + 7;
-      });
-      const x1 = x - 7;
-      g += `<line class="sp-base" x1="${x0}" x2="${x1}" y1="${top + tallest * my + 8}" y2="${top + tallest * my + 8}"/>`;
-      g += `<text class="sp-num" x="${(x0 + x1) / 2}" y="${top + tallest * my + 26}" text-anchor="middle">${roman[pi] || pi + 1}</text>`;
-      g += `<text class="sp-count" x="${x0}" y="14">${p.tracks.reduce((n, id) => n + T[id].lessons.length, 0)}</text>`;
-      x = x1 + gap;
-    });
-    const W = x - gap + 10, H = top + tallest * my + 34;
-    return `<svg class="sp-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="The course: ${ORDER.length} lessons, ${doneCount()} done">${g}</svg>`;
+  // The key diagram of the home page: one request through a backend, in isometric (each part has a place). Your
+  // service is on the centre line, and the four arms have one length, so the scene is a mirror image. It steps through
+  // the request; only the current step has the accent.
+  const HERO_STEPS = ["request", "look up", "query", "rows", "store", "event", "response"];
+  const HERO_TELL = "One request through a backend. 1: a user sends a request to your service. 2: your service looks in the cache and misses. 3: it queries the database. 4: the database returns the rows. 5: your service stores them in the cache. 6: it appends an event to the log. 7: it sends the response to the user.";
+  let heroNow = 1, heroTimer = 0;
+  function heroDraw() {
+    const O = window.Origin, kids = [], phone = true;
+    let W, H, ox, oy, n;
+    if (phone) { W = 360; H = 330; ox = 180; oy = 190; n = 10; } else { W = 700; H = 410; ox = 350; oy = 226; n = 14; }
+    const app = O.node(ox, oy, 0, 0), user = O.node(ox, oy, -n, 0), db = O.node(ox, oy, 0, n), cache = O.node(ox, oy, 0, -n), log = O.node(ox, oy, n, 0);
+    const tr = phone ? { u: 28, a: 52, c: 30, d: 34, g: 32 } : { u: 30, a: 66, c: 36, d: 42, g: 38 };
+    const seg = {
+      1: O.shift(O.trim(user, app, tr.u, tr.a), 7), 7: O.shift(O.trim(app, user, tr.a, tr.u), 7),
+      2: O.shift(O.trim(app, cache, tr.a, tr.c), 7), 5: O.shift(O.trim(app, cache, tr.a, tr.c), -7),
+      3: O.shift(O.trim(app, db, tr.a, tr.d), -7), 4: O.shift(O.trim(db, app, tr.d, tr.a), -7),
+      6: O.trim(app, log, tr.a, tr.g)
+    };
+    const REPLY = { 4: 1, 7: 1 };
+    kids.push(O.floor(W, H, ox, oy));
+    for (let i = 1; i <= 7; i++) if (i !== heroNow) kids.push(O.link(seg[i], REPLY[i] ? "reply" : "call", true));
+    kids.push(O.link(seg[heroNow], REPLY[heroNow] ? "reply" : "call"));
+    const k = phone ? 1.3 : 1.25;
+    kids.push(O.character(user[0], user[1], "customer", k));
+    if (phone) kids.push(O.box(cache[0], cache[1], 2.2, 18, "butter", O.glyphs.gear), O.cyl(db[0], db[1], 20, 26, "lilac"), O.box(app[0], app[1], 3, 32, "sky", O.glyphs.code), O.box(log[0], log[1], 2.4, 16, "peach", O.glyphs.queue));
+    else kids.push(O.box(cache[0], cache[1], 2.8, 22, "butter", O.glyphs.gear), O.cyl(db[0], db[1], 26, 34, "lilac"), O.box(app[0], app[1], 4, 42, "sky", O.glyphs.code), O.box(log[0], log[1], 3, 20, "peach", O.glyphs.queue));
+    if (phone) {
+      kids.push(O.tag(8, 22, "Users", { anchor: "start" }), O.tag(W - 8, 22, "Database", { anchor: "end" }));
+      kids.push(O.tag(app[0], app[1] + 38, "Your service"), O.tag(8, cache[1] + 34, "Cache", { anchor: "start" }), O.tag(W - 8, log[1] + 34, "Event log", { anchor: "end" }));
+    } else {
+      kids.push(O.tag(user[0], user[1] - 100, "Users"), O.tag(db[0], db[1] - 100, "Database"));
+      kids.push(O.tag(app[0], app[1] + 50, "Your service"), O.tag(cache[0], cache[1] + 40, "Cache"), O.tag(log[0], log[1] + 40, "Event log"));
+    }
+    const mark = (i, f, dx, dy, anchor) => {
+      const q = O.mid(seg[i], f), on = i === heroNow;
+      kids.push(O.step(q[0], q[1], i, !on));
+      if (!phone && on) kids.push(O.note(q[0] + dx, q[1] + dy, HERO_STEPS[i - 1], { anchor, strong: true }));
+    };
+    mark(1, 0.32, -15, -8, "end"); mark(7, 0.32, 15, 18, "start"); mark(2, 0.42, -15, -8, "end"); mark(5, 0.42, 15, 18, "start");
+    mark(3, 0.32, 15, -8, "start"); mark(4, 0.32, 15, 18, "start"); mark(6, 0.5, 15, 18, "start");
+    return { svg: O.svg(W, H, HERO_TELL, kids), legend: phone ? [{ n: heroNow, text: HERO_STEPS[heroNow - 1], on: true }] : null };
+  }
+  function heroMount() {
+    clearInterval(heroTimer);
+    const host = $("#hero-fig"); if (!host || !window.Origin) return;
+    window.Origin.mount(host, heroDraw);
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    heroTimer = setInterval(() => { if (!document.body.contains(host)) return clearInterval(heroTimer); heroNow = heroNow % HERO_STEPS.length + 1; window.Origin.redraw(); }, 2200);
   }
 
   /* ---------------- lesson ---------------- */
@@ -1250,7 +1324,7 @@
     if (!a) return;
     const act = a.dataset.act, id = a.dataset.id;
     switch (act) {
-      case "menu": if (isDesk()) deskOpen = !deskOpen; else mobileOpen = !mobileOpen; render(true); break;
+      case "menu": if (isDesk()) { if (onHome()) homeSide = !homeSide; else deskOpen = !deskOpen; } else mobileOpen = !mobileOpen; render(true); break;
       case "close-menu": mobileOpen = false; render(true); break;
       case "style": ev.stopImmediatePropagation(); styleBtn.click(); break;   // the menu must not see this click as a click outside it
       case "toc-toggle": {
@@ -1265,6 +1339,7 @@
         for (const p of PARTS) S.open["part-" + p.id] = on;
         save(); sidebar(route()); break;
       }
+      case "mapview": { S.mapView = id; save(); const mv = a.closest(".mv"); mv.dataset.view = id; mv.querySelectorAll("[data-act=mapview]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.id === id))); break; }
       case "toggle-part": { const open = a.getAttribute("aria-expanded") === "true"; S.open["part-" + id] = !open; save(); sidebar(route()); break; }
       case "toggle-track": { const el = a.closest(".trk"); const open = a.getAttribute("aria-expanded") === "true"; S.open[id] = !open; save(); sidebar(route()); void el; break; }
       case "done": setDone(id, true); break;

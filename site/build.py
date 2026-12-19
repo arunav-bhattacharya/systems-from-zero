@@ -424,7 +424,7 @@ def page(course, mode, data=None):
     css = (SITE / "style.css").read_text() + (SITE / "stage/stage.css").read_text()
     stage_js = "\n".join((SITE / "stage" / f).read_text() for f in STAGE_JS).replace("</script", "<\\/script")
     style_js = (SITE / "origin-style.js").read_text().replace("</", "<\\/")   # the Style menu; it puts the saved choices on <html> before the first paint
-    js = (SITE / "figtint.js").read_text() + (SITE / "app.js").read_text()
+    js = (SITE / "kit/characters.js").read_text() + (SITE / "kit/origin.js").read_text() + (SITE / "figtint.js").read_text() + (SITE / "app.js").read_text()   # the Origin kit draws the key diagram of the home page
     data = data or json.dumps(course, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
     fonts = f"<style>{font_css(mode == 'preview')}</style>"
     body = (f'<title>{html.escape(course["title"])}</title>\n<meta name="claude:viewport-fit-sides" content="cover">\n'
