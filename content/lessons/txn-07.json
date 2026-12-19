@@ -1,432 +1,1415 @@
 {
-  "id": "txn-07",
-  "title": "Atomic commit across machines: two-phase commit and XA",
-  "minutes": 40,
-  "goal": "By the end, you can explain why one change saved on two machines can lose money, run two-phase commit by hand in PostgreSQL, build the program in charge of it so that it recovers from its own crash, say what waiting for a dead one costs, and tell when XA, a Percolator-style commit or a saga fits.",
-  "warmup": {
-    "q": "Here's a careful plan for the 30.00. A program asks both databases: \"Can you save your half? If you say yes, you must save it whenever I say so, even after a crash.\" Both say yes. The program writes \"go\" in its own notebook on disk, tells the wallets database to save, and crashes before it tells the second one. What does the second database do with its half, and with the row it was changing?",
-    "options": [
-      "After a while it throws its half away, so other payments can change that row again",
-      "After a while it saves its half on its own, since it said yes",
-      "It keeps its half unsaved and keeps that row blocked until someone tells it the answer, even if it restarts",
-      "It asks the wallets database what happened and saves its half, because the two databases sort this out between them"
-    ],
-    "answer": 2,
-    "why": "When it said yes, the second database gave up its right to say no later, so it can't throw its half away. It can't save it on its own either, because it doesn't know what the program decided: for all it knows, the other database said no and the answer was \"stop\". So it waits, and it keeps the row blocked while it waits, through a restart too. Throwing the half away after a timeout is the tempting answer, and here it would leave your wallet debited with no credit anywhere. The two databases don't talk to each other about this; only the program in charge, or a person, can finish it. The plan is called two-phase commit, and the third section measures what that waiting costs."
+ "id": "txn-07",
+ "format": 2,
+ "title": "Atomic commit across machines: two-phase commit and XA",
+ "minutes": 70,
+ "goal": "By the end, you can run two-phase commit by hand in PostgreSQL, and build a coordinator that recovers from its own crash. You can also say when XA, a Percolator-style commit or a saga fits.",
+ "before": [
+  {
+   "id": "txn-01",
+   "idea": "A transaction commits at one moment: when its commit record reaches the write-ahead log on disk."
   },
-  "sections": [
-    {
-      "h": "One payment, two databases, and 30.00 that disappears",
-      "body": "Let's set up the app behind the café. Each customer keeps money in a wallet inside the app, and each shop has a balance: the money the app's company owes it. When you pay for a coffee, 30.00 moves from your wallet to the shop's balance.\n\nThe company keeps both in PostgreSQL, a free database program that many companies run. A database keeps records in tables, much like the sheets of a spreadsheet, and each record is a row. The wallets sit on one PostgreSQL server, a computer running the database, called `wallets`. The shops' balances sit on another, `payouts`. Your wallet is the row `w-17`, with 100.00 in it. The café is `m-cafe`, with 0.00 so far. (The labs call shops merchants, so shop ids start with `m-`.)\n\nOn one server, this would be easy. A transaction is a group of changes that the database treats as one: all of them happen, or none do. You start one with `BEGIN` and end it with `COMMIT`, the moment its changes become permanent. What a transaction promises: ACID and isolation levels, lesson 1 of this track, put that moment in one place. The database first writes every change to its write-ahead log, a file on disk that it only ever adds to, like a notebook. The commit happens when one line, the commit record, reaches that file. A crash before it undoes everything; a crash after it undoes nothing.\n\nOur payment has two halves on two servers: a debit on `wallets` and a credit on `payouts`. Both must happen, or neither. But no single disk holds both rows, so no single line can commit both.\n\nThe first version commits one side, then the other: debit `w-17` and COMMIT, then credit `m-cafe` and COMMIT. Now list what can happen in between. The credit can break a constraint, a rule `payouts` checks on every change. The network to `payouts` can drop. `payouts` can crash before its commit record reaches disk. The program running the payment can be stopped halfway. Each time, you've paid 30.00 and the café got nothing.\n\nYou may be thinking, \"Then undo the debit.\" But once `wallets` has committed, other programs may have acted on the new balance, say by approving your next purchase against 70.00. Putting the money back is a new transaction, a refund, and it can fail too. Sending both commits at the same moment doesn't help either: one server can still say no, or die, while the other says yes.\n\nThe fix needs two ideas. First, nobody commits until everybody has promised that they can. Each server does all its work, checks every rule, saves the changes to disk, and only then gives up its right to say no. Second, one place writes the decision to disk before anyone is told. A change saved so that it survives a crash is called durable. In the figure, the program in charge is the coordinator, and each server holding part of the data is a participant.\n\n**Every participant promises, one durable record decides, then everyone commits.** That's the picture for this lesson, and it has a name: two-phase commit. Next, we'll build it one message at a time.",
-      "figure": {
-        "svg": "<svg viewBox=\"0 0 680 300\" role=\"img\" aria-label=\"A coordinator at the top with its decision log below it. Two participant servers, wallets and payouts, at the bottom left and right. Step 1: the coordinator asks each to prepare and each votes yes, keeping its row lock. Step 2: the coordinator writes txf-1 COMMIT to its log. Step 3: it tells each participant to commit.\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-a\" x=\"250\" y=\"16\" width=\"180\" height=\"60\" rx=\"8\"/><text class=\"t\" x=\"340\" y=\"42\" text-anchor=\"middle\">Coordinator</text><text class=\"t-s t-m\" x=\"340\" y=\"62\" text-anchor=\"middle\">the transfer program</text><rect class=\"box-b\" x=\"250\" y=\"120\" width=\"180\" height=\"60\" rx=\"8\"/><text class=\"t\" x=\"340\" y=\"146\" text-anchor=\"middle\">Decision log</text><text class=\"t-s t-code t-b\" x=\"340\" y=\"166\" text-anchor=\"middle\">txf-1 COMMIT</text><line class=\"ln-a\" x1=\"340\" y1=\"76\" x2=\"340\" y2=\"116\" marker-end=\"url(#arr)\"/><text class=\"t-s t-a\" x=\"350\" y=\"102\" text-anchor=\"start\">2. decide</text><rect class=\"box\" x=\"16\" y=\"200\" width=\"220\" height=\"84\" rx=\"8\"/><text class=\"t\" x=\"126\" y=\"226\" text-anchor=\"middle\">wallets server</text><text class=\"t-s\" x=\"126\" y=\"248\" text-anchor=\"middle\">debit w-17 by 30.00</text><text class=\"t-s t-m\" x=\"126\" y=\"268\" text-anchor=\"middle\">prepared: keeps its lock</text><rect class=\"box\" x=\"444\" y=\"200\" width=\"220\" height=\"84\" rx=\"8\"/><text class=\"t\" x=\"554\" y=\"226\" text-anchor=\"middle\">payouts server</text><text class=\"t-s\" x=\"554\" y=\"248\" text-anchor=\"middle\">credit m-cafe by 30.00</text><text class=\"t-s t-m\" x=\"554\" y=\"268\" text-anchor=\"middle\">prepared: keeps its lock</text><path class=\"ln\" d=\"M250 46 H126 V196\" marker-end=\"url(#arr)\"/><path class=\"ln\" d=\"M430 46 H554 V196\" marker-end=\"url(#arr)\"/><text class=\"t-s\" x=\"136\" y=\"124\" text-anchor=\"start\">1. prepare: yes</text><text class=\"t-s\" x=\"136\" y=\"144\" text-anchor=\"start\">3. commit</text><text class=\"t-s\" x=\"544\" y=\"124\" text-anchor=\"end\">1. prepare: yes</text><text class=\"t-s\" x=\"544\" y=\"144\" text-anchor=\"end\">3. commit</text></svg>",
-        "caption": "The picture for this lesson: each participant first promises it can commit and keeps its lock, one line in the coordinator's log decides, and only then does anyone commit."
-      },
-      "try": {
-        "title": "Lose 30.00 between two commits",
-        "minutes": 3,
-        "steps": [
-          "From the `labs` folder, start PostgreSQL with `docker compose -f env/postgres.yml up -d --wait`. Docker is a program that runs small, separate machines, called containers, on your laptop; this starts one with PostgreSQL 18 inside. Then open psql, PostgreSQL's own prompt for typing SQL, the language you ask a database things in: `docker compose -f env/postgres.yml exec db psql -U sfz`. One server stands in for two machines here. PostgreSQL can't run one transaction across two databases, even on one server, so `wallets` and `payouts` are as separate as two servers would be.",
-          "Run the setup, then the payment. `\\c` closes the current connection and opens one to the named database. When it closes `payouts` before the COMMIT, that's the program running the payment dying halfway.",
-          "Predict both balances before you read them. Amounts are kept in cents (`balance_minor`), so 10000 is 100.00."
-        ],
-        "code": {
-          "lang": "postgresql",
-          "title": "one psql session",
-          "src": "-- setup: two databases standing in for two servers\nCREATE DATABASE wallets;\nCREATE DATABASE payouts;\n\\c wallets\nCREATE TABLE wallets (id text PRIMARY KEY, balance_minor bigint NOT NULL CHECK (balance_minor >= 0));\nINSERT INTO wallets VALUES ('w-17', 10000), ('w-18', 5000);\n\\c payouts\nCREATE TABLE merchant_balances (id text PRIMARY KEY, balance_minor bigint NOT NULL);\nCREATE TABLE payout_entries (transfer_id text PRIMARY KEY, merchant_id text NOT NULL, amount_minor bigint NOT NULL);\nINSERT INTO merchant_balances VALUES ('m-cafe', 0);\n\n-- the transfer, version 1: commit one side, then the other\n\\c wallets\nBEGIN;\nUPDATE wallets SET balance_minor = balance_minor - 3000 WHERE id = 'w-17';\nCOMMIT;\n\\c payouts\nBEGIN;\nUPDATE merchant_balances SET balance_minor = balance_minor + 3000 WHERE id = 'm-cafe';\n\\c wallets\nSELECT balance_minor FROM wallets WHERE id = 'w-17';\n\\c payouts\nSELECT balance_minor FROM merchant_balances WHERE id = 'm-cafe';\n\n-- put the money back for the next Try it\n\\c wallets\nUPDATE wallets SET balance_minor = 10000 WHERE id = 'w-17';"
-        },
-        "expect": "```text\n balance_minor\n---------------\n          7000\n(1 row)\n\nYou are now connected to database \"payouts\" as user \"sfz\".\n balance_minor\n---------------\n             0\n(1 row)\n```\n\n(Setup output trimmed.) The debit committed on `wallets`. The credit was still inside an open transaction when its connection closed, so PostgreSQL rolled it back, which means it undid it, exactly as it would after a crash. You paid 30.00 and the café got nothing, and neither server did anything wrong: each kept its own promise about its own data."
-      },
-      "refs": [
-        {
-          "title": "PostgreSQL 18: Reliability and the write-ahead log",
-          "url": "https://www.postgresql.org/docs/18/wal-intro.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Two-phase commit: everyone promises first, then one line in a log decides",
-      "body": "Picture organising a dinner for three friends by text. You ask each one: \"Friday at eight? If you say yes, keep the evening free.\" Only when all three have said yes do you write \"dinner is on\" in your diary and text everyone. If anyone says no, you text \"off\".\n\nTwo-phase commit (2PC) works the same way. The **coordinator** is you: the program that runs the transaction and decides how it ends. It's often a library inside the program that makes the payment, called a transaction manager. The **participants** are the friends: the servers that hold the data, here `wallets` and `payouts`. The transaction gets one id that everyone shares, here `txf-1`.\n\nPhase one is prepare. The coordinator sends each participant its changes, then asks it to prepare. A participant that can commit writes all its changes, plus a line that says \"prepared\", to its write-ahead log, and makes sure they're on disk. Then it answers yes. That yes is a promise: whatever happens next, even a crash and a restart, it will commit if told to. So it may no longer give up on its own, and it keeps every lock the transaction took. A lock is a mark on a row that stops other transactions from changing it until this one ends; Concurrency control: locks, deadlocks and SSI (lesson 5) met them. That's the friend keeping Friday free. A participant that can't commit, because a rule failed or its disk is full, rolls back, undoing its changes, and answers no.\n\nThen the coordinator decides. If every answer is yes, it adds `txf-1 COMMIT` to its own log and waits until the disk has it. **That one line is the commit point** of the whole transaction, the moment it counts as committed. It's the note in your diary. If any answer is no, or doesn't arrive in time, it decides abort: it calls the whole thing off.\n\nPhase two is commit. The coordinator tells every participant the outcome. After a commit decision it keeps trying each participant until each one confirms, for minutes or days if it must, because it can't take the decision back.\n\nNotice the two points of no return. A participant's yes takes away its right to abort. The coordinator's line takes away everyone's. An abort needs no line at all: a transaction the log doesn't mention is treated as aborted, which is called **presumed abort**. That's safe because nobody can have committed without the line.\n\nPostgreSQL can be a participant. `PREPARE TRANSACTION 'txf-1@wallets'` ends your session's transaction (a session is one connection to the database) without finishing it. It lives on as a prepared transaction, holding its locks, listed in `pg_prepared_xacts`. Later, any session connected to the same database finishes it with `COMMIT PREPARED` or `ROLLBACK PREPARED`. The feature is off by default: the setting `max_prepared_transactions` is 0, and changing it needs a restart. The docs say it's meant for transaction managers, not ordinary programs.\n\nCount the cost. A round trip is the time for a message to go and its answer to come back. A normal commit is one round trip and one wait for the disk. Two-phase commit needs two round trips to every participant, and three disk waits in a row: the prepare lines, the decision, then the commits. Between data centres at two ends of a continent, a round trip takes about 70 ms (thousandths of a second). So each payment would spend about 140 ms on the network instead of 70.\n\nNext, we'll stop the coordinator at the worst moment.",
-      "stepper": {
-        "title": "One payment through two-phase commit",
-        "intro": "The coordinator moves 30.00 from `w-17` on `wallets` to `m-cafe` on `payouts`. The bottom line shows what someone reading both servers would see. Use Next and Back, or the arrow keys.",
-        "frames": [
-          {
-            "svg": "<svg viewBox=\"0 0 680 260\" role=\"img\" aria-label=\"Both servers run their part of the transfer in an open transaction and take row locks. Nothing is durable yet.\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-a\" x=\"16\" y=\"36\" width=\"200\" height=\"112\" rx=\"8\"/><text class=\"t\" x=\"116\" y=\"60\" text-anchor=\"middle\">wallets</text><text class=\"t-s\" x=\"116\" y=\"84\" text-anchor=\"middle\">BEGIN</text><text class=\"t-s\" x=\"116\" y=\"106\" text-anchor=\"middle\">debit w-17: -30.00</text><text class=\"t-s t-m\" x=\"116\" y=\"128\" text-anchor=\"middle\">row lock on w-17</text><rect class=\"box-a\" x=\"260\" y=\"36\" width=\"160\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"340\" y=\"60\" text-anchor=\"middle\">Coordinator</text><text class=\"t-s\" x=\"340\" y=\"80\" text-anchor=\"middle\">sends the work</text><rect class=\"box-dim\" x=\"260\" y=\"112\" width=\"160\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"340\" y=\"136\" text-anchor=\"middle\">Decision log</text><text class=\"t-s t-m\" x=\"340\" y=\"156\" text-anchor=\"middle\">(empty)</text><rect class=\"box-a\" x=\"464\" y=\"36\" width=\"200\" height=\"112\" rx=\"8\"/><text class=\"t\" x=\"564\" y=\"60\" text-anchor=\"middle\">payouts</text><text class=\"t-s\" x=\"564\" y=\"84\" text-anchor=\"middle\">BEGIN</text><text class=\"t-s\" x=\"564\" y=\"106\" text-anchor=\"middle\">credit m-cafe: +30.00</text><text class=\"t-s t-m\" x=\"564\" y=\"128\" text-anchor=\"middle\">row lock on m-cafe</text><text class=\"t-s t-m\" x=\"16\" y=\"22\" text-anchor=\"start\">wallets server</text><text class=\"t-s t-m\" x=\"664\" y=\"22\" text-anchor=\"end\">payouts server</text><line class=\"ln-d\" x1=\"16\" y1=\"186\" x2=\"664\" y2=\"186\"/><text class=\"t-s\" x=\"340\" y=\"212\" text-anchor=\"middle\">readers see: w-17 100.00, m-cafe 0.00</text><text class=\"t-s t-m\" x=\"340\" y=\"236\" text-anchor=\"middle\">either server can still fail and roll back</text><line class=\"ln-a\" x1=\"258\" y1=\"64\" x2=\"220\" y2=\"64\" marker-end=\"url(#arr)\"/><line class=\"ln-a\" x1=\"422\" y1=\"64\" x2=\"460\" y2=\"64\" marker-end=\"url(#arr)\"/></svg>",
-            "say": "The coordinator opens a transaction on each server and sends its changes, under one shared id, `txf-1`: the debit to `wallets`, and the credit plus a payout entry (a row recording this payment) to `payouts`. Each server locks the rows it changes, as usual. Nothing is on disk yet, and either server can still fail and roll back on its own."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 260\" role=\"img\" aria-label=\"wallets prepares: its changes are on disk, it votes yes, and it keeps its lock.\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-a\" x=\"16\" y=\"36\" width=\"200\" height=\"112\" rx=\"8\"/><text class=\"t\" x=\"116\" y=\"60\" text-anchor=\"middle\">wallets</text><text class=\"t-s\" x=\"116\" y=\"84\" text-anchor=\"middle\">PREPARE TRANSACTION</text><text class=\"t-s\" x=\"116\" y=\"106\" text-anchor=\"middle\">on disk: voted yes</text><text class=\"t-s t-m\" x=\"116\" y=\"128\" text-anchor=\"middle\">keeps lock on w-17</text><rect class=\"box\" x=\"260\" y=\"36\" width=\"160\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"340\" y=\"60\" text-anchor=\"middle\">Coordinator</text><text class=\"t-s\" x=\"340\" y=\"80\" text-anchor=\"middle\">asks: prepare?</text><rect class=\"box-dim\" x=\"260\" y=\"112\" width=\"160\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"340\" y=\"136\" text-anchor=\"middle\">Decision log</text><text class=\"t-s t-m\" x=\"340\" y=\"156\" text-anchor=\"middle\">(empty)</text><rect class=\"box\" x=\"464\" y=\"36\" width=\"200\" height=\"112\" rx=\"8\"/><text class=\"t\" x=\"564\" y=\"60\" text-anchor=\"middle\">payouts</text><text class=\"t-s\" x=\"564\" y=\"84\" text-anchor=\"middle\">BEGIN</text><text class=\"t-s\" x=\"564\" y=\"106\" text-anchor=\"middle\">credit m-cafe: +30.00</text><text class=\"t-s t-m\" x=\"564\" y=\"128\" text-anchor=\"middle\">row lock on m-cafe</text><text class=\"t-s t-m\" x=\"16\" y=\"22\" text-anchor=\"start\">wallets server</text><text class=\"t-s t-m\" x=\"664\" y=\"22\" text-anchor=\"end\">payouts server</text><line class=\"ln-d\" x1=\"16\" y1=\"186\" x2=\"664\" y2=\"186\"/><text class=\"t-s\" x=\"340\" y=\"212\" text-anchor=\"middle\">readers see: w-17 100.00, m-cafe 0.00</text><text class=\"t-s t-m\" x=\"340\" y=\"236\" text-anchor=\"middle\">wallets can no longer abort on its own</text><line class=\"ln-a\" x1=\"258\" y1=\"64\" x2=\"220\" y2=\"64\" marker-end=\"url(#arr)\"/></svg>",
-            "say": "Phase one. The coordinator asks `wallets` to prepare. `wallets` checks its rules, writes the changes and a prepare line to its write-ahead log, makes sure the disk has them, and answers yes. From this moment it has given up the right to abort on its own, and it keeps the lock on `w-17`."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 260\" role=\"img\" aria-label=\"payouts prepares too and votes yes. Neither server has committed.\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box\" x=\"16\" y=\"36\" width=\"200\" height=\"112\" rx=\"8\"/><text class=\"t\" x=\"116\" y=\"60\" text-anchor=\"middle\">wallets</text><text class=\"t-s\" x=\"116\" y=\"84\" text-anchor=\"middle\">prepared</text><text class=\"t-s\" x=\"116\" y=\"106\" text-anchor=\"middle\">voted yes</text><text class=\"t-s t-m\" x=\"116\" y=\"128\" text-anchor=\"middle\">keeps lock on w-17</text><rect class=\"box\" x=\"260\" y=\"36\" width=\"160\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"340\" y=\"60\" text-anchor=\"middle\">Coordinator</text><text class=\"t-s\" x=\"340\" y=\"80\" text-anchor=\"middle\">asks: prepare?</text><rect class=\"box-dim\" x=\"260\" y=\"112\" width=\"160\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"340\" y=\"136\" text-anchor=\"middle\">Decision log</text><text class=\"t-s t-m\" x=\"340\" y=\"156\" text-anchor=\"middle\">(empty)</text><rect class=\"box-a\" x=\"464\" y=\"36\" width=\"200\" height=\"112\" rx=\"8\"/><text class=\"t\" x=\"564\" y=\"60\" text-anchor=\"middle\">payouts</text><text class=\"t-s\" x=\"564\" y=\"84\" text-anchor=\"middle\">PREPARE TRANSACTION</text><text class=\"t-s\" x=\"564\" y=\"106\" text-anchor=\"middle\">on disk: voted yes</text><text class=\"t-s t-m\" x=\"564\" y=\"128\" text-anchor=\"middle\">keeps lock on m-cafe</text><text class=\"t-s t-m\" x=\"16\" y=\"22\" text-anchor=\"start\">wallets server</text><text class=\"t-s t-m\" x=\"664\" y=\"22\" text-anchor=\"end\">payouts server</text><line class=\"ln-d\" x1=\"16\" y1=\"186\" x2=\"664\" y2=\"186\"/><text class=\"t-s\" x=\"340\" y=\"212\" text-anchor=\"middle\">readers see: w-17 100.00, m-cafe 0.00</text><text class=\"t-s t-m\" x=\"340\" y=\"236\" text-anchor=\"middle\">both have promised; nobody has committed</text><line class=\"ln-a\" x1=\"422\" y1=\"64\" x2=\"460\" y2=\"64\" marker-end=\"url(#arr)\"/></svg>",
-            "say": "`payouts` does the same and answers yes. Both servers have promised that they can commit, whatever happens to them next, a crash included. Neither has committed, and neither knows what the other answered."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 260\" role=\"img\" aria-label=\"The coordinator writes txf-1 COMMIT to its log and flushes it: the commit point.\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box\" x=\"16\" y=\"36\" width=\"200\" height=\"112\" rx=\"8\"/><text class=\"t\" x=\"116\" y=\"60\" text-anchor=\"middle\">wallets</text><text class=\"t-s\" x=\"116\" y=\"84\" text-anchor=\"middle\">prepared</text><text class=\"t-s\" x=\"116\" y=\"106\" text-anchor=\"middle\">waiting for outcome</text><text class=\"t-s t-m\" x=\"116\" y=\"128\" text-anchor=\"middle\">keeps lock on w-17</text><rect class=\"box-a\" x=\"260\" y=\"36\" width=\"160\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"340\" y=\"60\" text-anchor=\"middle\">Coordinator</text><text class=\"t-s\" x=\"340\" y=\"80\" text-anchor=\"middle\">decides: COMMIT</text><rect class=\"box-a\" x=\"260\" y=\"112\" width=\"160\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"340\" y=\"136\" text-anchor=\"middle\">Decision log</text><text class=\"t-s t-code t-a\" x=\"340\" y=\"156\" text-anchor=\"middle\">txf-1 COMMIT</text><rect class=\"box\" x=\"464\" y=\"36\" width=\"200\" height=\"112\" rx=\"8\"/><text class=\"t\" x=\"564\" y=\"60\" text-anchor=\"middle\">payouts</text><text class=\"t-s\" x=\"564\" y=\"84\" text-anchor=\"middle\">prepared</text><text class=\"t-s\" x=\"564\" y=\"106\" text-anchor=\"middle\">waiting for outcome</text><text class=\"t-s t-m\" x=\"564\" y=\"128\" text-anchor=\"middle\">keeps lock on m-cafe</text><text class=\"t-s t-m\" x=\"16\" y=\"22\" text-anchor=\"start\">wallets server</text><text class=\"t-s t-m\" x=\"664\" y=\"22\" text-anchor=\"end\">payouts server</text><line class=\"ln-d\" x1=\"16\" y1=\"186\" x2=\"664\" y2=\"186\"/><text class=\"t-s\" x=\"340\" y=\"212\" text-anchor=\"middle\">readers see: w-17 100.00, m-cafe 0.00</text><text class=\"t-s t-m\" x=\"340\" y=\"236\" text-anchor=\"middle\">the transfer is now committed</text><line class=\"ln-a\" x1=\"340\" y1=\"92\" x2=\"340\" y2=\"108\" marker-end=\"url(#arr)\"/></svg>",
-            "say": "Every vote is yes, so the coordinator adds `txf-1 COMMIT` to its own log and waits until it's on disk. **This line is the commit point.** Neither server has changed yet, but the outcome is fixed: if the coordinator crashes now, it must commit both when it comes back."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 260\" role=\"img\" aria-label=\"wallets commits and releases its lock. A reader of both servers sees the debit without the credit.\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-ok\" x=\"16\" y=\"36\" width=\"200\" height=\"112\" rx=\"8\"/><text class=\"t\" x=\"116\" y=\"60\" text-anchor=\"middle\">wallets</text><text class=\"t-s\" x=\"116\" y=\"84\" text-anchor=\"middle\">COMMIT PREPARED</text><text class=\"t-s\" x=\"116\" y=\"106\" text-anchor=\"middle\">committed</text><text class=\"t-s t-m\" x=\"116\" y=\"128\" text-anchor=\"middle\">lock on w-17 released</text><rect class=\"box\" x=\"260\" y=\"36\" width=\"160\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"340\" y=\"60\" text-anchor=\"middle\">Coordinator</text><text class=\"t-s\" x=\"340\" y=\"80\" text-anchor=\"middle\">phase two: commit</text><rect class=\"box-b\" x=\"260\" y=\"112\" width=\"160\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"340\" y=\"136\" text-anchor=\"middle\">Decision log</text><text class=\"t-s t-code t-b\" x=\"340\" y=\"156\" text-anchor=\"middle\">txf-1 COMMIT</text><rect class=\"box\" x=\"464\" y=\"36\" width=\"200\" height=\"112\" rx=\"8\"/><text class=\"t\" x=\"564\" y=\"60\" text-anchor=\"middle\">payouts</text><text class=\"t-s\" x=\"564\" y=\"84\" text-anchor=\"middle\">prepared</text><text class=\"t-s\" x=\"564\" y=\"106\" text-anchor=\"middle\">waiting for outcome</text><text class=\"t-s t-m\" x=\"564\" y=\"128\" text-anchor=\"middle\">keeps lock on m-cafe</text><text class=\"t-s t-m\" x=\"16\" y=\"22\" text-anchor=\"start\">wallets server</text><text class=\"t-s t-m\" x=\"664\" y=\"22\" text-anchor=\"end\">payouts server</text><line class=\"ln-d\" x1=\"16\" y1=\"186\" x2=\"664\" y2=\"186\"/><text class=\"t-s t-bad\" x=\"340\" y=\"212\" text-anchor=\"middle\">readers see: w-17 70.00, m-cafe 0.00</text><text class=\"t-s t-m\" x=\"340\" y=\"236\" text-anchor=\"middle\">for a moment, half the transfer shows</text><line class=\"ln-a\" x1=\"258\" y1=\"64\" x2=\"220\" y2=\"64\" marker-end=\"url(#arr)\"/></svg>",
-            "say": "Phase two. The coordinator sends `COMMIT PREPARED` to `wallets`, which commits and releases its lock. For a moment, someone reading both servers sees the debit without the credit. Two-phase commit makes the outcome all or nothing. It doesn't make both servers show it at the same instant."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 260\" role=\"img\" aria-label=\"payouts commits and releases its lock. Both changes are visible.\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box\" x=\"16\" y=\"36\" width=\"200\" height=\"112\" rx=\"8\"/><text class=\"t\" x=\"116\" y=\"60\" text-anchor=\"middle\">wallets</text><text class=\"t-s\" x=\"116\" y=\"84\" text-anchor=\"middle\">committed</text><text class=\"t-s\" x=\"116\" y=\"106\" text-anchor=\"middle\"></text><text class=\"t-s t-m\" x=\"116\" y=\"128\" text-anchor=\"middle\">lock on w-17 released</text><rect class=\"box\" x=\"260\" y=\"36\" width=\"160\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"340\" y=\"60\" text-anchor=\"middle\">Coordinator</text><text class=\"t-s\" x=\"340\" y=\"80\" text-anchor=\"middle\">phase two: commit</text><rect class=\"box-b\" x=\"260\" y=\"112\" width=\"160\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"340\" y=\"136\" text-anchor=\"middle\">Decision log</text><text class=\"t-s t-code t-b\" x=\"340\" y=\"156\" text-anchor=\"middle\">txf-1 COMMIT</text><rect class=\"box-ok\" x=\"464\" y=\"36\" width=\"200\" height=\"112\" rx=\"8\"/><text class=\"t\" x=\"564\" y=\"60\" text-anchor=\"middle\">payouts</text><text class=\"t-s\" x=\"564\" y=\"84\" text-anchor=\"middle\">COMMIT PREPARED</text><text class=\"t-s\" x=\"564\" y=\"106\" text-anchor=\"middle\">committed</text><text class=\"t-s t-m\" x=\"564\" y=\"128\" text-anchor=\"middle\">lock on m-cafe released</text><text class=\"t-s t-m\" x=\"16\" y=\"22\" text-anchor=\"start\">wallets server</text><text class=\"t-s t-m\" x=\"664\" y=\"22\" text-anchor=\"end\">payouts server</text><line class=\"ln-d\" x1=\"16\" y1=\"186\" x2=\"664\" y2=\"186\"/><text class=\"t-s\" x=\"340\" y=\"212\" text-anchor=\"middle\">readers see: w-17 70.00, m-cafe 30.00</text><text class=\"t-s t-m\" x=\"340\" y=\"236\" text-anchor=\"middle\">done: the log line can be cleaned up later</text><line class=\"ln-a\" x1=\"422\" y1=\"64\" x2=\"460\" y2=\"64\" marker-end=\"url(#arr)\"/></svg>",
-            "say": "`payouts` commits too. If it had been out of reach, the coordinator would keep resending `COMMIT PREPARED` until it answered: once the decision is written, the only way is forward. When every participant has confirmed, the coordinator can drop the line."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 260\" role=\"img\" aria-label=\"Another run: payouts votes no, so the coordinator writes nothing and rolls wallets back.\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-a\" x=\"16\" y=\"36\" width=\"200\" height=\"112\" rx=\"8\"/><text class=\"t\" x=\"116\" y=\"60\" text-anchor=\"middle\">wallets</text><text class=\"t-s\" x=\"116\" y=\"84\" text-anchor=\"middle\">ROLLBACK PREPARED</text><text class=\"t-s\" x=\"116\" y=\"106\" text-anchor=\"middle\">undone</text><text class=\"t-s t-m\" x=\"116\" y=\"128\" text-anchor=\"middle\">lock on w-17 released</text><rect class=\"box-a\" x=\"260\" y=\"36\" width=\"160\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"340\" y=\"60\" text-anchor=\"middle\">Coordinator</text><text class=\"t-s\" x=\"340\" y=\"80\" text-anchor=\"middle\">decides: abort</text><rect class=\"box-dim\" x=\"260\" y=\"112\" width=\"160\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"340\" y=\"136\" text-anchor=\"middle\">Decision log</text><text class=\"t-s t-m\" x=\"340\" y=\"156\" text-anchor=\"middle\">(no line: abort)</text><rect class=\"box-bad\" x=\"464\" y=\"36\" width=\"200\" height=\"112\" rx=\"8\"/><text class=\"t\" x=\"564\" y=\"60\" text-anchor=\"middle\">payouts</text><text class=\"t-s\" x=\"564\" y=\"84\" text-anchor=\"middle\">INSERT failed</text><text class=\"t-s\" x=\"564\" y=\"106\" text-anchor=\"middle\">voted no, rolled back</text><text class=\"t-s t-m\" x=\"564\" y=\"128\" text-anchor=\"middle\">lock on m-cafe released</text><text class=\"t-s t-m\" x=\"16\" y=\"22\" text-anchor=\"start\">wallets server</text><text class=\"t-s t-m\" x=\"664\" y=\"22\" text-anchor=\"end\">payouts server</text><line class=\"ln-d\" x1=\"16\" y1=\"186\" x2=\"664\" y2=\"186\"/><text class=\"t-s\" x=\"340\" y=\"212\" text-anchor=\"middle\">readers see: w-17 100.00, m-cafe 0.00</text><text class=\"t-s t-m\" x=\"340\" y=\"236\" text-anchor=\"middle\">a no vote, or no answer in time, aborts everyone</text><line class=\"ln-a\" x1=\"258\" y1=\"64\" x2=\"220\" y2=\"64\" marker-end=\"url(#arr)\"/></svg>",
-            "say": "Back to frame 3, in a different run. A payout entry for `txf-1` already exists, so the insert on `payouts` breaks a rule and it votes no. The coordinator writes nothing and sends `ROLLBACK PREPARED` to `wallets`. A payment with no line in the log is treated as aborted: that's **presumed abort**. A participant that doesn't answer in time counts as a no, as long as the decision hasn't been written yet."
-          }
-        ]
-      },
-      "try": {
-        "title": "Run two-phase commit by hand",
-        "minutes": 5,
-        "steps": [
-          "In the psql prompt (connected to `wallets`), try to prepare a transaction. It fails, and the failed PREPARE rolls the transaction back. The `ALTER SYSTEM` line switches the feature on for the next start. Restart the server from the `labs` folder: `docker compose -f env/postgres.yml restart db`.",
-          "Open two terminals, windows where you type commands. Connect terminal 1 to `wallets` with `docker compose -f env/postgres.yml exec db psql -U sfz -d wallets`, and terminal 2 to `payouts` with `-d payouts` at the end instead. You're the coordinator now. Run phase one in both, then look at `pg_prepared_xacts`. Each participant gets its own id, such as `txf-1@wallets`, because both databases sit on one server and an id must be unique on the whole server. Predict what terminal 1's SELECT shows right after its PREPARE.",
-          "Run phase two: commit each prepared transaction. Terminal 1 commits from a new statement, after its own transaction has ended: any session in the right database can finish a prepared transaction."
-        ],
-        "code": {
-          "lang": "postgresql",
-          "title": "two psql sessions",
-          "src": "-- in wallets: the feature is off\nBEGIN;\nUPDATE wallets SET balance_minor = balance_minor - 3000 WHERE id = 'w-17';\nPREPARE TRANSACTION 'txf-1@wallets';\nALTER SYSTEM SET max_prepared_transactions = 10;\n-- now restart: docker compose -f env/postgres.yml restart db\n\n-- terminal 1 (wallets): phase one\nSHOW max_prepared_transactions;\nBEGIN;\nUPDATE wallets SET balance_minor = balance_minor - 3000 WHERE id = 'w-17';\nPREPARE TRANSACTION 'txf-1@wallets';\nSELECT balance_minor FROM wallets WHERE id = 'w-17';\n\n-- terminal 2 (payouts): phase one\nBEGIN;\nUPDATE merchant_balances SET balance_minor = balance_minor + 3000 WHERE id = 'm-cafe';\nINSERT INTO payout_entries VALUES ('txf-1', 'm-cafe', 3000);\nPREPARE TRANSACTION 'txf-1@payouts';\nSELECT gid, database, prepared FROM pg_prepared_xacts ORDER BY gid;\n\n-- the coordinator would write \"txf-1 COMMIT\" to its log here. Phase two:\n-- terminal 2\nCOMMIT PREPARED 'txf-1@payouts';\n-- terminal 1\nCOMMIT PREPARED 'txf-1@wallets';\nSELECT balance_minor FROM wallets WHERE id = 'w-17';\nSELECT count(*) FROM pg_prepared_xacts;"
-        },
-        "expect": "The first PREPARE fails:\n\n```text\nERROR:  prepared transactions are disabled\nHINT:  Set \"max_prepared_transactions\" to a nonzero value.\n```\n\nAfter the restart, `SHOW` prints 10. Terminal 1's PREPARE prints `PREPARE TRANSACTION`, and its SELECT then shows `10000`. The session is no longer in a transaction, and the prepared change is invisible to everyone, itself included, until it commits. Terminal 2 lists both:\n\n```text\n      gid      | database |           prepared\n---------------+----------+-------------------------------\n txf-1@payouts | payouts  | 2026-11-08 05:39:20.755114+00\n txf-1@wallets | wallets  | 2026-11-08 05:39:20.604174+00\n(2 rows)\n```\n\n`pg_prepared_xacts` shows the whole server, every database on it. Each `COMMIT PREPARED` prints `COMMIT PREPARED`, terminal 1 then reads `7000`, and the count is 0. Your timestamps will differ."
-      },
-      "refs": [
-        {
-          "title": "PostgreSQL 18: PREPARE TRANSACTION",
-          "url": "https://www.postgresql.org/docs/18/sql-prepare-transaction.html",
-          "kind": "docs"
-        },
-        {
-          "title": "PostgreSQL 18: pg_prepared_xacts",
-          "url": "https://www.postgresql.org/docs/18/view-pg-prepared-xacts.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "When the coordinator dies: participants wait in doubt and keep their locks",
-      "body": "Now the failure the protocol was built around. Both servers voted yes, and then the coordinator's program dies before it tells anyone the outcome. `payouts` promised to commit if told to, and nobody is telling it anything. A participant in that state is **in doubt**. It's the friend who said yes to Friday, a moment before the organiser's phone died. Here the dinner picture breaks: a friend would ring around within a day, while a participant waits, blocking its rows, for as long as it takes.\n\nCan it decide on its own? Committing is unsafe: for all it knows, `wallets` voted no, and the coordinator decided abort. Aborting is unsafe too: maybe the coordinator wrote its COMMIT line and `wallets` has already committed. Asking `wallets` helps only if `wallets` has committed. If it's also only prepared, neither knows whether the line exists. So an in-doubt participant waits for the coordinator. That makes two-phase commit a **blocking** protocol: one dead coordinator can stop the participants for as long as it stays dead.\n\nWhile it waits, it holds its locks. Plain reads still work. PostgreSQL keeps old versions of each row, as MVCC: versions, snapshots and VACUUM (lesson 4) showed, so a reader sees the last committed version without waiting. But every writer that touches an in-doubt row, `w-17` or `m-cafe`, waits behind the prepared transaction until its own `lock_timeout`, the longest it may wait for a lock, runs out. Every purchase at the café would wait.\n\nThree more things make it worse. `pg_blocking_pids`, which names the process a waiting session is stuck behind, reports process 0: a prepared transaction belongs to no session, so there's no session to stop. VACUUM, PostgreSQL's cleaner for old row versions, can't remove any version replaced after the prepared transaction started, because that transaction counts as still running. And restarting doesn't help. The prepared transaction is on disk and comes back at startup with its locks (`recovering prepared transaction 767`, says the server's log).\n\nHow long does this last? As long as the coordinator is gone. If it restarts in 20 seconds, that's 20 seconds of blocked rows. If its disk is lost, it lasts until a person picks an outcome by hand, what the next section's XA standard calls a heuristic decision.\n\nThe wrong guess is tempting. Picture someone who finds a prepared transaction that has blocked the café's row for an hour, and rolls it back to free the row. If the coordinator had decided commit and `wallets` had committed, the payment is now half done, and nothing will ever report it. Before finishing anything by hand, read the coordinator's log, or check what the other participant did with the same id.\n\nSo recovery is the coordinator's first job when it starts again. It reads its log, asks every participant for its in-doubt ids (`pg_prepared_xacts` in PostgreSQL), commits the ones its log says COMMIT, and rolls back the rest. That's the lab. It works only if the log never forgets a decision it acted on. Had the COMMIT line not reached disk before the first `COMMIT PREPARED` went out, a crash could lose it after one side committed. Recovery would then roll back the other side. That's why the lab's `recordCommit` calls `force(true)`, which makes the operating system put the line on disk before it returns.\n\nEvery participant so far has been PostgreSQL. Next, we'll mix products, and see why most teams stay away.",
-      "try": {
-        "title": "Leave a payment in doubt",
-        "minutes": 6,
-        "steps": [
-          "Terminals 1 and 2 play the coordinator again, and this time it dies after phase one: prepare `txf-2` on both, and don't commit. Open terminal 3 on `wallets` and change `w-17`, as another payment from the same wallet would. It waits.",
-          "In terminal 1, find out who terminal 3 waits for. Then make some old row versions on `w-18` (each UPDATE leaves one behind) and run VACUUM. Predict whether VACUUM can remove them. Watch terminal 3 give up after 10 seconds.",
-          "Restart the server from the `labs` folder (`docker compose -f env/postgres.yml restart db`), reconnect terminal 1 and check `pg_prepared_xacts` again. Then finish both the way the coordinator's log would: commit."
-        ],
-        "code": {
-          "lang": "postgresql",
-          "title": "three psql sessions",
-          "src": "-- terminal 1 (wallets) and terminal 2 (payouts): phase one only\nBEGIN;\nUPDATE wallets SET balance_minor = balance_minor - 3000 WHERE id = 'w-17';\nPREPARE TRANSACTION 'txf-2@wallets';\n-- terminal 2\nBEGIN;\nUPDATE merchant_balances SET balance_minor = balance_minor + 3000 WHERE id = 'm-cafe';\nINSERT INTO payout_entries VALUES ('txf-2', 'm-cafe', 3000);\nPREPARE TRANSACTION 'txf-2@payouts';\n\n-- terminal 3 (wallets): another payment from the same wallet\nSET lock_timeout = '10s';\nUPDATE wallets SET balance_minor = balance_minor - 500 WHERE id = 'w-17';   -- waits\n\n-- terminal 1\nSELECT pid, pg_blocking_pids(pid) AS blocked_by, wait_event FROM pg_stat_activity WHERE wait_event_type = 'Lock';\nSELECT pid, locktype, transactionid AS xid, mode, granted FROM pg_locks\nWHERE locktype = 'transactionid' ORDER BY granted DESC, pid NULLS FIRST;\nSELECT gid, transaction FROM pg_prepared_xacts ORDER BY gid;\nUPDATE wallets SET balance_minor = balance_minor + 1 WHERE id = 'w-18';\nUPDATE wallets SET balance_minor = balance_minor + 1 WHERE id = 'w-18';\nUPDATE wallets SET balance_minor = balance_minor + 1 WHERE id = 'w-18';\nVACUUM (VERBOSE) wallets;\n\n-- after the restart, terminal 1 again\nSELECT gid, database FROM pg_prepared_xacts ORDER BY gid;\nCOMMIT PREPARED 'txf-2@payouts';\n\\c payouts\nCOMMIT PREPARED 'txf-2@payouts';\n\\c wallets\nCOMMIT PREPARED 'txf-2@wallets';\nSELECT balance_minor FROM wallets WHERE id = 'w-17';"
-        },
-        "expect": "Terminal 1 sees terminal 3 waiting, blocked by process 0, and the prepared transactions' locks with no process id (pid):\n\n```text\n pid | blocked_by |  wait_event\n-----+------------+---------------\n  85 | {0}        | transactionid\n\n pid |   locktype    | xid |     mode      | granted\n-----+---------------+-----+---------------+---------\n     | transactionid | 767 | ExclusiveLock | t\n     | transactionid | 768 | ExclusiveLock | t\n  85 | transactionid | 769 | ExclusiveLock | t\n  85 | transactionid | 767 | ShareLock     | f\n\n      gid      | transaction\n---------------+-------------\n txf-2@payouts |         768\n txf-2@wallets |         767\n```\n\nTerminal 3 waits on transaction 767, which is `txf-2@wallets`. VACUUM can't clean up behind it (output trimmed to two lines):\n\n```text\ntuples: 4 removed, 5 remain, 3 are dead but not yet removable\nremovable cutoff: 767, which was 6 XIDs old when operation ended\n```\n\nAfter 10 seconds terminal 3 fails with `ERROR:  canceling statement due to lock timeout`. After the restart both ids are still listed, and the server log says `recovering prepared transaction 767 from shared memory`. The first `COMMIT PREPARED` fails with `ERROR:  prepared transaction belongs to another database`: you finish a prepared transaction from its own database. Then both commit, and `w-17` reads `4000`. Your pids and ids will differ."
-      },
-      "refs": [
-        {
-          "title": "PostgreSQL 18: COMMIT PREPARED",
-          "url": "https://www.postgresql.org/docs/18/sql-commit-prepared.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "XA: two-phase commit between different products, and why most teams avoid it",
-      "body": "In many companies the second participant is another product. It might be Oracle, a database program many banks run, or a message queue, a program that holds messages until another program collects them, such as IBM MQ or ActiveMQ. Two-phase commit across different products needs one shared way to say prepare, commit and roll back. The standard one is **X/Open XA**, written in 1991 by a group of computer makers. XA isn't a network protocol. It's an API, a set of functions, between a transaction manager and each resource, which is any program that holds data and can take part.\n\nIn Java, XA appears as JTA, the Java Transaction API. Each resource hands the transaction manager an `XAResource` with `start`, `end`, `prepare`, `commit`, `rollback` and `recover`. Every branch, one participant's share of the transaction, is named by an `Xid`. It holds a format id, a global transaction id and a branch qualifier, the same \"one id per participant\" idea as `txf-1@wallets`. Narayana, a free transaction manager for Java, runs inside the program itself and writes its decisions to a folder on that machine's disk. pgJDBC, the library Java programs use to talk to PostgreSQL, turns `prepare` into `PREPARE TRANSACTION`. The Try it plays Narayana by hand.\n\nMost teams that try XA for real end up avoiding it, for four reasons.\n\n1. The coordinator is the program itself, and its log sits on that machine's disk. Many companies run programs on machines that get replaced at any time, each with an empty disk; Kubernetes, a popular system for running programs on many machines, works that way. Replace the machine, and the log is gone. The in-doubt branches in Oracle then wait for a database administrator, the person who looks after the database, to decide by hand.\n2. Each resource sees only its own locks. Say transaction A holds a row in Oracle and waits for a row in PostgreSQL that transaction B holds, while B waits for A's Oracle row. That's a deadlock: each waits for the other, forever. Neither database sees the whole circle, so lesson 5's deadlock detector never fires, and only a timeout ends it.\n3. Every transaction pays the extra round trips and disk waits, and every lock is held until the slowest participant has prepared.\n4. Much of what a payment touches doesn't speak XA at all. Redis (the Caching track's in-memory store) doesn't, nor does DynamoDB (Amazon's database service, next lesson), a card company's web service or an email. Kafka, a program that keeps logs of messages, has an accepted proposal to join in (KIP-939), still not in a release in November 2026.\n\nXA keeps a coordinator that one crash can stop. Next, we'll look at two designs that get rid of it.",
-      "try": {
-        "title": "Run XA by hand, then recover",
-        "minutes": 4,
-        "steps": [
-          "This uses the `wallets` and `payouts` databases from the earlier Try its, with prepared transactions switched on. Read `XaDemo.kt`. For each database it calls `start`, runs the UPDATE, then calls `end` and `prepare`. Then it closes its connections without committing: the coordinator dies. Last, it plays the restarted transaction manager: `recover` on each resource, then `commit`.",
-          "Before you run it, predict what the ids in `pg_prepared_xacts` look like. The demo's Xid has format id 1001, global id `txf-7`, and the database name as the branch.",
-          "Run it from the `labs` folder. Then run it a second time: is anything left from the first run to recover?"
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "XaDemo.kt (the two phases)",
-          "src": "for ((db, sql) in branches) {\n    val xa = source(db).xaConnection\n    val resource = xa.xaResource\n    val xid = TxXid(\"txf-7\", db)                    // same global id, one branch per database\n    resource.start(xid, XAResource.TMNOFLAGS)       // associate the connection with the branch\n    xa.connection.createStatement().use { it.executeUpdate(sql) }\n    resource.end(xid, XAResource.TMSUCCESS)         // the work for this branch is done\n    val vote = resource.prepare(xid)                // pgJDBC sends PREPARE TRANSACTION here\n    xa.close()                                      // the coordinator dies before phase 2\n}\n// ... later, a restarted transaction manager:\nfor (xid in resource.recover(XAResource.TMSTARTRSCAN or XAResource.TMENDRSCAN)) {\n    resource.commit(xid, false)                     // COMMIT PREPARED\n}",
-          "run": "./gradlew :sql:demo -Pmain=sfz.txn.l07.demo.XaDemoKt",
-          "file": "labs/sql/src/demo/kotlin/sfz/txn/l07/demo/XaDemo.kt"
-        },
-        "expect": "```text\n== phase 1: start, work, end and prepare each branch of txf-7\nwallets  prepare -> XA_OK, a yes vote\npayouts  prepare -> XA_OK, a yes vote\n== what PostgreSQL holds now\npayouts  1001_dHhmLTc=_cGF5b3V0cw==\nwallets  1001_dHhmLTc=_d2FsbGV0cw==\n== recovery: a restarted transaction manager asks each resource what is in doubt\nwallets  in doubt: formatId 1001, global id txf-7, branch wallets\nwallets  commit -> done\npayouts  in doubt: formatId 1001, global id txf-7, branch payouts\npayouts  commit -> done\nw-17 is now 2500\n```\n\npgJDBC writes the Xid into the id: the format id, then the global id and the branch in Base64, a way of writing any bytes as plain letters and digits (`dHhmLTc=` is `txf-7`). `recover` reads them back from `pg_prepared_xacts` and decodes them. That list is all a restarted transaction manager learns from the database. Whether to commit has to come from its own log; this demo commits without checking. The second run recovers only its own branches, since the first run left nothing behind, and `w-17` reads `1000`. Each run moves 15.00."
-      },
-      "refs": [
-        {
-          "title": "Quarkus: using transactions (Narayana, XA and recovery)",
-          "url": "https://quarkus.io/guides/transaction",
-          "kind": "docs"
-        },
-        {
-          "title": "KIP-939: Support participation in 2PC (Kafka)",
-          "url": "https://cwiki.apache.org/confluence/display/KAFKA/KIP-939%3A+Support+Participation+in+2PC",
-          "kind": "read"
-        }
-      ],
-      "aside": {
-        "title": "Couldn't a third round of messages remove the waiting?",
-        "body": "That's three-phase commit (3PC). It adds a round so that a participant that hears nothing can decide on its own after a timeout. That's safe only if every message and every pause has a known upper limit, so that silence really means the coordinator is dead. Real networks have no such limit, as the Faults, time and truth track shows: a slow coordinator looks exactly like a dead one, and two participants that time out at different moments can decide differently. So systems that need all or nothing across machines keep two-phase commit and make the coordinator survive crashes instead. They keep its log on several machines that agree on every line, which is called consensus; Google's Spanner and CockroachDB work this way, as the Consistency and consensus track shows."
-      }
-    },
-    {
-      "h": "Two ways around the coordinator: keep the decision with the data, or give up on one commit",
-      "body": "The weak spot of two-phase commit is the coordinator: a separate program holding the one record that decides, which every participant must wait for. There are two ways around it.\n\nThe first moves the decision into the data. Google's Percolator, from 2010, kept the index behind Google's web search up to date. It ran on Bigtable, Google's huge table store, which can change only one row at a time all or nothing. A Percolator transaction locks every cell it writes (a cell is one value in a row) and picks one of those locks as the **primary**. Every other lock points to it. To commit, the client, the program running the transaction, replaces the primary lock with a commit record, in one single-row write. That write is the commit point. It does the job of our log line, but it sits next to the data, where any reader can find it.\n\nIf the client dies before cleaning up its other locks, the next reader that meets one follows the pointer to the primary. A commit record there means finish the write, which is called rolling it forward. No commit record, and nobody still working on it, means roll it back. Nobody waits for a coordinator to return, because there is no separate coordinator.\n\nThe price is paid elsewhere. A transaction that runs into a dead client's lock must clean it up first, and the paper says this can delay a commit by tens of seconds. That was fine for a search index, and far too slow for buying a coffee. Percolator also allows the write skew of Write skew and phantoms (lesson 3): two transactions each check a rule, then each change a different row.\n\nThe second way gives up atomic commit and keeps the business rule. Durable execution: workflows that survive crashes, in the Encoding, APIs and workflows track, met workflow engines, programs that run a job of several steps to the end through crashes. A **saga**, an idea from Garcia-Molina and Salem in 1987, is such a job made of local transactions, each with a compensating step that undoes its effect. Our payment becomes three steps. Debit `w-17` and record the payment as pending, in one local transaction on `wallets`. Credit `m-cafe` with a payout entry keyed by the payment's id, in one local transaction on `payouts`. Mark the payment done. If the credit can never succeed, the compensation refunds `w-17`. Each step commits alone, so nothing is ever in doubt and no lock outlives its step. Each step is also idempotent: running it twice has the same effect as running it once, so the engine can retry it safely.\n\nWhat you give up is isolation, the promise that transactions don't see each other's half-done work. Between the steps, anyone can see the debit without the credit: lesson 1's dirty read, seeing work nobody has committed, at the size of a business. And a compensation is a new action, not a rollback. The refund shows on your statement, and an email already sent stays sent. So make \"pending\" a real state that reports and support staff understand.\n\n**Choose by where the participants live.** Inside one database that spreads over many machines, let its own commit protocol do the work. Across separate programs and products, use a saga with idempotency keys, a unique id per payment that makes a repeated step do nothing. Keep XA for when every participant supports it, the coordinator's log is durable and backed up, and few transactions want the same rows.",
-      "refs": [
-        {
-          "title": "Peng and Dabek: Large-scale incremental processing using distributed transactions and notifications (Percolator, OSDI 2010)",
-          "url": "https://www.usenix.org/legacy/event/osdi10/tech/full_papers/Peng.pdf",
-          "kind": "read"
-        },
-        {
-          "title": "Garcia-Molina and Salem: Sagas (Princeton TR-070-87, 1987)",
-          "url": "https://www.cs.princeton.edu/research/techreps/598",
-          "kind": "read"
-        }
-      ]
-    }
+  {
+   "id": "txn-05",
+   "idea": "A writer that wants a locked row waits until the lock holder ends, or until its own `lock_timeout` fires."
+  }
+ ],
+ "warmup": {
+  "q": "A coordinator prepares the debit on `wallets` and the credit on `payouts`, and then it dies. A second payment from `w-17` runs with `lock_timeout = '300ms'`. What occurs?",
+  "options": [
+   "It succeeds, because a prepared change is not committed and holds no lock",
+   "It fails with SQLSTATE 55P03 after about 300 ms",
+   "It waits until PostgreSQL rolls back the prepared change",
+   "It fails at once with a serialization error"
   ],
-  "compare": {
-    "title": "One payment two ways: two-phase commit and a saga",
-    "a": {
-      "label": "Two-phase commit",
-      "lang": "text",
-      "title": "one distributed transaction",
-      "src": "wallets: BEGIN, debit w-17           lock w-17\npayouts: BEGIN, credit m-cafe        lock m-cafe\nwallets: PREPARE  -> yes             w-17 still locked\npayouts: PREPARE  -> yes             m-cafe still locked\ncoordinator log: txf-1 COMMIT        <- commit point\nwallets: COMMIT PREPARED             w-17 released\npayouts: COMMIT PREPARED             m-cafe released\n\ncoordinator dies after prepare:  both rows stay locked\nisolation:  nobody sees a debit without its credit*\nneeds:      XA or PREPARE on every participant"
-    },
-    "b": {
-      "label": "Saga",
-      "lang": "text",
-      "title": "three local transactions in a workflow",
-      "src": "wallets: debit w-17, transfer txf-1 = pending   commit\npayouts: credit m-cafe, entry txf-1             commit\nwallets: transfer txf-1 = done                  commit\nif the credit can never succeed:\nwallets: refund w-17, txf-1 = refunded          commit\n\nworkflow dies between steps:  it resumes; nothing locked\nisolation:  anyone can see txf-1 pending\nneeds:      idempotent steps and a durable workflow"
-    },
-    "note": "Two-phase commit keeps the payment all or nothing and holds locks on both servers until the end, so a dead coordinator freezes rows. A saga commits each step at once, so nothing is ever in doubt and nothing stays locked. But the in-between state is visible, and undoing means a new step, a refund, instead of a rollback. *Even two-phase commit shows half the payment for a moment to someone reading both servers, between the two COMMIT PREPAREDs, as the stepper showed."
-  },
-  "worked": {
-    "title": "Recover after a crash: decide every in-doubt branch",
+  "answer": 1,
+  "why": "On the test Mac, the lab test got SQLSTATE 55P03, lock not available. The prepared transaction keeps its row lock on `w-17`, and nothing in PostgreSQL ends it alone. Only `COMMIT PREPARED` or `ROLLBACK PREPARED` frees the row."
+ },
+ "sections": [
+  {
+   "h": "Two commits on two machines can lose 30.00",
+   "body": "Commit the debit on `wallets`, then the credit on `payouts`, and a crash between the two commits loses the money. The box below shows it in 3 minutes.\n\nThe example of this lesson is one payment. It moves 30.00 from wallet `w-17` to the café `m-cafe`. The wallets are in the database `wallets`. The café balances are in the database `payouts`. Amounts are in cents, in the column `balance_minor`, so 10000 is 100.00.\n\nIn the labs, one PostgreSQL server holds the two databases. PostgreSQL cannot run one transaction across two databases. So, for a transaction, they are as separate as two machines.\n\nOn one machine, a commit is one record in the write-ahead log. A crash before that record undoes the transaction, and a crash after it keeps the transaction. Two machines have two logs, and no single record covers both.\n\nThe box runs the plain plan. It debits `w-17` and commits on `wallets`. Then it credits `m-cafe` on `payouts`, and it closes that connection before the commit, as a crash does. On the test Mac, `w-17` then read 7000 and `m-cafe` read 0. Neither database reported an error.\n\nWhy not undo the debit? After the commit, other code can act on the balance of 70.00, for example a second purchase. The undo is a new transaction, a refund, and the refund can fail too. Two commits at the same moment do not help either: one database can still vote no or crash.\n\nThe fix has two rules:\n\n1. No database commits until each database promises that it can commit.\n2. One durable record decides the outcome before any database hears it.\n\nThat protocol is two-phase commit.\n\nNext action: run the box, and write the two balances that you expect before you read them.",
+   "figure": {
+    "title": "The debit commits, the credit is lost, and 30.00 is in no account",
+    "lead": "The messages of the plain plan, from the top to the bottom.",
+    "svg": "<svg viewBox=\"0 0 700 220\" role=\"img\" aria-label=\"Sequence: the payment code sends the debit and COMMIT to wallets, which commits and shows 7000. Then it sends the credit to payouts, and the connection is lost before the commit, so payouts rolls the credit back and m-cafe stays 0.\"><line class=\"axis\" x1=\"116.667\" y1=\"46\" x2=\"116.667\" y2=\"216\"/><line class=\"axis\" x1=\"350\" y1=\"46\" x2=\"350\" y2=\"121\"/><line class=\"axis\" x1=\"350\" y1=\"141\" x2=\"350\" y2=\"216\"/><line class=\"axis\" x1=\"583.333\" y1=\"46\" x2=\"583.333\" y2=\"156\"/><line class=\"axis\" x1=\"583.333\" y1=\"202\" x2=\"583.333\" y2=\"216\"/><rect class=\"card sky\" x=\"12\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"116.667\" y=\"31.5\" text-anchor=\"middle\">Payment code</text><rect class=\"card lilac\" x=\"245.333\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"350\" y=\"31.5\" text-anchor=\"middle\">wallets</text><rect class=\"card lilac\" x=\"478.667\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"583.333\" y=\"31.5\" text-anchor=\"middle\">payouts</text><text class=\"cap\" x=\"233.333\" y=\"71\" text-anchor=\"middle\">debit w-17, COMMIT</text><line class=\"ln\" x1=\"119.667\" y1=\"79\" x2=\"346\" y2=\"79\"/><path class=\"ah\" d=\"M346 79L338.0 75.4L338.0 82.6Z\"/><text class=\"cap\" x=\"233.333\" y=\"103\" text-anchor=\"middle\">committed: 7000</text><line class=\"ln-r\" x1=\"347\" y1=\"111\" x2=\"120.667\" y2=\"111\"/><path class=\"ah\" d=\"M120.667 111L128.7 114.6L128.7 107.4Z\"/><text class=\"cap\" x=\"350\" y=\"135\" text-anchor=\"middle\">credit m-cafe</text><line class=\"ln\" x1=\"119.667\" y1=\"143\" x2=\"579.333\" y2=\"143\"/><path class=\"ah\" d=\"M579.333 143L571.3 139.4L571.3 146.6Z\"/><rect class=\"card acc\" x=\"506.023\" y=\"156\" width=\"154.62\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"583.333\" y=\"177\" text-anchor=\"middle\">connection lost</text><text class=\"cap sm on-acc\" x=\"583.333\" y=\"193\" text-anchor=\"middle\">credit rolled back</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 220\" role=\"img\" aria-label=\"Sequence: wallets commits the debit and shows 7000. The connection to payouts is lost before its commit, so m-cafe stays 0.\"><line class=\"axis\" x1=\"56.6667\" y1=\"46\" x2=\"56.6667\" y2=\"57\"/><line class=\"axis\" x1=\"56.6667\" y1=\"77\" x2=\"56.6667\" y2=\"89\"/><line class=\"axis\" x1=\"56.6667\" y1=\"109\" x2=\"56.6667\" y2=\"216\"/><line class=\"axis\" x1=\"170\" y1=\"46\" x2=\"170\" y2=\"57\"/><line class=\"axis\" x1=\"170\" y1=\"77\" x2=\"170\" y2=\"89\"/><line class=\"axis\" x1=\"170\" y1=\"109\" x2=\"170\" y2=\"121\"/><line class=\"axis\" x1=\"170\" y1=\"141\" x2=\"170\" y2=\"216\"/><line class=\"axis\" x1=\"283.333\" y1=\"46\" x2=\"283.333\" y2=\"156\"/><line class=\"axis\" x1=\"283.333\" y1=\"202\" x2=\"283.333\" y2=\"216\"/><rect class=\"card sky\" x=\"3.5\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"56.6667\" y=\"31.5\" text-anchor=\"middle\">Payment</text><rect class=\"card lilac\" x=\"116.833\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"170\" y=\"31.5\" text-anchor=\"middle\">wallets</text><rect class=\"card lilac\" x=\"230.167\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"283.333\" y=\"31.5\" text-anchor=\"middle\">payouts</text><text class=\"cap\" x=\"113.333\" y=\"71\" text-anchor=\"middle\">debit w-17, COMMIT</text><line class=\"ln\" x1=\"59.6667\" y1=\"79\" x2=\"166\" y2=\"79\"/><path class=\"ah\" d=\"M166 79L158.0 75.4L158.0 82.6Z\"/><text class=\"cap\" x=\"113.333\" y=\"103\" text-anchor=\"middle\">committed: 7000</text><line class=\"ln-r\" x1=\"167\" y1=\"111\" x2=\"60.6667\" y2=\"111\"/><path class=\"ah\" d=\"M60.6667 111L68.7 114.6L68.7 107.4Z\"/><text class=\"cap\" x=\"170\" y=\"135\" text-anchor=\"middle\">credit m-cafe</text><line class=\"ln\" x1=\"59.6667\" y1=\"143\" x2=\"279.333\" y2=\"143\"/><path class=\"ah\" d=\"M279.333 143L271.3 139.4L271.3 146.6Z\"/><rect class=\"card acc\" x=\"181.38\" y=\"156\" width=\"154.62\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"258.69\" y=\"177\" text-anchor=\"middle\">connection lost</text><text class=\"cap sm on-acc\" x=\"258.69\" y=\"193\" text-anchor=\"middle\">credit rolled back</text></svg>",
+    "caption": "Run of the box on the test Mac: `w-17` read 7000 and `m-cafe` read 0. Each database kept its own promise."
+   },
+   "refs": [
+    {
+     "title": "PostgreSQL 18: Reliability and the write-ahead log",
+     "url": "https://www.postgresql.org/docs/18/wal-intro.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Lose 30.00 between two commits",
+    "minutes": 3,
     "steps": [
-      {
-        "say": "Gather what the restarted coordinator can see: its own log, and the list of prepared transactions on each participant.",
-        "lang": "text",
-        "code": "coordinator.log           wallets: pg_prepared_xacts      payouts: pg_prepared_xacts\ntxf-4 COMMIT              txf-5@wallets                   txf-5@payouts\ntxf-5 COMMIT              txf-6@wallets                   txf-6@payouts\n                          batch-9@ledger"
-      },
-      {
-        "say": "Apply one rule to each id. Our ids end with `@<participant>`. A COMMIT line for the payment's id means commit. No line means the coordinator never decided commit, so no participant can have committed, and rolling back is safe. An id from another coordinator isn't ours to touch.",
-        "lang": "text",
-        "code": "txf-5@wallets    log says COMMIT     -> COMMIT PREPARED\ntxf-6@wallets    no line             -> ROLLBACK PREPARED   (presumed abort)\nbatch-9@ledger   not ours            -> leave it alone\ntxf-5@payouts    log says COMMIT     -> COMMIT PREPARED\ntxf-6@payouts    no line             -> ROLLBACK PREPARED\ntxf-4            nothing prepared    -> already finished before the crash"
-      },
-      {
-        "say": "Write it as code. The loop is short because the hard part, deciding, was done before the crash and written down.",
-        "lang": "kotlin",
-        "code": "fun recover(): RecoveryReport {\n    val committed = mutableListOf<String>()\n    val rolledBack = mutableListOf<String>()\n    for (p in participants) {\n        val suffix = \"@${p.name}\"\n        for (gid in p.preparedGids().filter { it.endsWith(suffix) }) {   // only our branches\n            if (log.committed(gid.removeSuffix(suffix))) {\n                p.exec(\"COMMIT PREPARED '$gid'\"); committed += gid      // decided: finish it\n            } else {\n                p.exec(\"ROLLBACK PREPARED '$gid'\"); rolledBack += gid   // presumed abort\n            }\n        }\n    }\n    return RecoveryReport(committed, rolledBack)\n}"
-      },
-      {
-        "say": "Check why the order of steps in `run` makes this safe. The COMMIT line reaches disk after every yes and before the first COMMIT PREPARED. If the coordinator wrote it after sending the commits, a crash could lose the line while one side had committed, and this loop would roll the other side back.",
-        "lang": "text",
-        "code": "safe:    prepare all -> fsync \"txf-5 COMMIT\" -> COMMIT PREPARED wallets -> COMMIT PREPARED payouts\nunsafe:  prepare all -> COMMIT PREPARED wallets -> crash (line never written)\n         recovery: no line for txf-5 -> ROLLBACK PREPARED txf-5@payouts -> half a transfer"
-      }
-    ]
+     "From the `labs` folder, start PostgreSQL: `docker compose -f env/postgres.yml up -d --wait`.",
+     "Open psql: `docker compose -f env/postgres.yml exec db psql -U sfz`.",
+     "Run the box. `\\c` connects to another database and closes the open transaction, as a crash does.",
+     "Write the two balances that you expect. Then read them."
+    ],
+    "code": {
+     "lang": "postgresql",
+     "title": "one psql session",
+     "src": "-- setup: two databases that stand for two machines\nCREATE DATABASE wallets;\nCREATE DATABASE payouts;\n\\c wallets\nCREATE TABLE wallets (id text PRIMARY KEY, balance_minor bigint NOT NULL CHECK (balance_minor >= 0));\nINSERT INTO wallets VALUES ('w-17', 10000), ('w-18', 5000);\n\\c payouts\nCREATE TABLE merchant_balances (id text PRIMARY KEY, balance_minor bigint NOT NULL);\nCREATE TABLE payout_entries (transfer_id text PRIMARY KEY, merchant_id text NOT NULL, amount_minor bigint NOT NULL);\nINSERT INTO merchant_balances VALUES ('m-cafe', 0);\n\n-- the plain plan: commit one side, then the other\n\\c wallets\nBEGIN;\nUPDATE wallets SET balance_minor = balance_minor - 3000 WHERE id = 'w-17';\nCOMMIT;\n\\c payouts\nBEGIN;\nUPDATE merchant_balances SET balance_minor = balance_minor + 3000 WHERE id = 'm-cafe';\n\\c wallets\nSELECT balance_minor FROM wallets WHERE id = 'w-17';\n\\c payouts\nSELECT balance_minor FROM merchant_balances WHERE id = 'm-cafe';\n\n-- put the money back for the next box\n\\c wallets\nUPDATE wallets SET balance_minor = 10000 WHERE id = 'w-17';\n"
+    },
+    "expect": "`w-17` reads 7000 and `m-cafe` reads 0:\n\n```text\n balance_minor\n---------------\n          7000\n(1 row)\n\nYou are now connected to database \"payouts\" as user \"sfz\".\n balance_minor\n---------------\n             0\n(1 row)\n```\n\nThe debit committed. The credit was in an open transaction when `\\c` closed its connection, so PostgreSQL rolled it back. The setup output is not shown."
+   }
   },
-  "lab": {
-    "title": "Build a two-phase commit coordinator that survives its own crash",
-    "minutes": 15,
-    "needs": [
-      "Docker"
-    ],
-    "files": [
-      "labs/sql/src/main/kotlin/sfz/txn/l07/TwoPhaseCommit.kt",
-      "labs/sql/src/main/resources/sfz/txn/l07/in_doubt.sql"
-    ],
-    "run": "./gradlew :sql:test --tests 'sfz.txn.l07.*'",
+  {
+   "h": "Two-phase commit: each database prepares, then one log line decides",
+   "body": "Ask each database to prepare, write one decision line to a log on disk, and then tell each database to commit. That protocol is two-phase commit (2PC).\n\nThe coordinator is the program that runs the protocol. It is frequently a library inside your service, called a transaction manager. Each database that holds part of the data is a participant. The payment has one id for all participants: `txf-1`.\n\n1. Phase 1, prepare. The coordinator sends each participant its statements and asks it to prepare. A participant that can commit writes its changes and a prepare record to disk. Then it votes yes.\n2. The decision. If each vote is yes, the coordinator appends `txf-1 COMMIT` to its own log and forces the line to disk. That line is the commit point.\n3. Phase 2, commit. The coordinator tells each participant to commit. It sends the message again to a participant that does not answer, because it cannot take the decision back.\n\nA yes vote is a promise. The participant will commit when the coordinator tells it to, also after a crash and a restart. So it gives up the right to abort alone, and it keeps its row locks.\n\nA no vote, or a vote that does not arrive, aborts the transaction. The coordinator writes nothing to its log and rolls back each participant that prepared. A transaction with no COMMIT line counts as aborted. This rule is presumed abort. It is safe, because no participant commits before the line exists.\n\nSo the protocol has two points of no return. A yes vote takes away the right of that participant to abort. The COMMIT line takes it away from all participants.\n\nThe price is time with locks. Each participant gets two round trips in place of one, and the prepare records, the decision and the commits each wait for a disk. The row locks stay through all of it.\n\nNext action: do the box below on paper, and then read its answer.",
+   "figure": {
+    "title": "Each database votes yes, then one log line commits the payment",
+    "lead": "The messages of one payment through two-phase commit, from the top to the bottom.",
+    "svg": "<svg viewBox=\"0 0 700 348\" role=\"img\" aria-label=\"Sequence with four parties: the coordinator sends PREPARE to wallets and to payouts, and each votes yes. Then the coordinator appends txf-1 COMMIT to its decision log and forces it to disk: the commit point. Then it sends COMMIT PREPARED to wallets and to payouts.\"><line class=\"axis\" x1=\"87.5\" y1=\"46\" x2=\"87.5\" y2=\"344\"/><line class=\"axis\" x1=\"262.5\" y1=\"46\" x2=\"262.5\" y2=\"121\"/><line class=\"axis\" x1=\"262.5\" y1=\"141\" x2=\"262.5\" y2=\"153\"/><line class=\"axis\" x1=\"262.5\" y1=\"173\" x2=\"262.5\" y2=\"309\"/><line class=\"axis\" x1=\"262.5\" y1=\"329\" x2=\"262.5\" y2=\"344\"/><line class=\"axis\" x1=\"437.5\" y1=\"46\" x2=\"437.5\" y2=\"344\"/><line class=\"axis\" x1=\"612.5\" y1=\"46\" x2=\"612.5\" y2=\"220\"/><line class=\"axis\" x1=\"612.5\" y1=\"266\" x2=\"612.5\" y2=\"344\"/><rect class=\"card sky\" x=\"12\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"87.5\" y=\"31.5\" text-anchor=\"middle\">Coordinator</text><rect class=\"card lilac\" x=\"187\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"262.5\" y=\"31.5\" text-anchor=\"middle\">wallets</text><rect class=\"card lilac\" x=\"362\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"437.5\" y=\"31.5\" text-anchor=\"middle\">payouts</text><rect class=\"card butter\" x=\"537\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"612.5\" y=\"31.5\" text-anchor=\"middle\">Decision log</text><text class=\"cap\" x=\"175\" y=\"71\" text-anchor=\"middle\">PREPARE</text><line class=\"ln\" x1=\"90.5\" y1=\"79\" x2=\"258.5\" y2=\"79\"/><path class=\"ah\" d=\"M258.5 79L250.5 75.4L250.5 82.6Z\"/><text class=\"cap\" x=\"175\" y=\"103\" text-anchor=\"middle\">yes</text><line class=\"ln-r\" x1=\"259.5\" y1=\"111\" x2=\"91.5\" y2=\"111\"/><path class=\"ah\" d=\"M91.5 111L99.5 114.6L99.5 107.4Z\"/><text class=\"cap\" x=\"262.5\" y=\"135\" text-anchor=\"middle\">PREPARE</text><line class=\"ln\" x1=\"90.5\" y1=\"143\" x2=\"433.5\" y2=\"143\"/><path class=\"ah\" d=\"M433.5 143L425.5 139.4L425.5 146.6Z\"/><text class=\"cap\" x=\"262.5\" y=\"167\" text-anchor=\"middle\">yes</text><line class=\"ln-r\" x1=\"434.5\" y1=\"175\" x2=\"91.5\" y2=\"175\"/><path class=\"ah\" d=\"M91.5 175L99.5 178.6L99.5 171.4Z\"/><text class=\"cap\" x=\"350\" y=\"199\" text-anchor=\"middle\">append, fsync</text><line class=\"ln\" x1=\"90.5\" y1=\"207\" x2=\"608.5\" y2=\"207\"/><path class=\"ah\" d=\"M608.5 207L600.5 203.4L600.5 210.6Z\"/><rect class=\"card acc\" x=\"542.78\" y=\"220\" width=\"139.44\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"612.5\" y=\"241\" text-anchor=\"middle\">txf-1 COMMIT</text><text class=\"cap sm on-acc\" x=\"612.5\" y=\"257\" text-anchor=\"middle\">the commit point</text><text class=\"cap\" x=\"175\" y=\"291\" text-anchor=\"middle\">COMMIT PREPARED</text><line class=\"ln\" x1=\"90.5\" y1=\"299\" x2=\"258.5\" y2=\"299\"/><path class=\"ah\" d=\"M258.5 299L250.5 295.4L250.5 302.6Z\"/><text class=\"cap\" x=\"262.5\" y=\"323\" text-anchor=\"middle\">COMMIT PREPARED</text><line class=\"ln\" x1=\"90.5\" y1=\"331\" x2=\"433.5\" y2=\"331\"/><path class=\"ah\" d=\"M433.5 331L425.5 327.4L425.5 334.6Z\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 348\" role=\"img\" aria-label=\"Sequence with four parties: the coordinator sends PREPARE to wallets and to payouts, and each votes yes. Then the coordinator appends txf-1 COMMIT to its decision log and forces it to disk: the commit point. Then it sends COMMIT PREPARED to wallets and to payouts.\"><line class=\"axis\" x1=\"42.5\" y1=\"46\" x2=\"42.5\" y2=\"277\"/><line class=\"axis\" x1=\"42.5\" y1=\"297\" x2=\"42.5\" y2=\"344\"/><line class=\"axis\" x1=\"127.5\" y1=\"46\" x2=\"127.5\" y2=\"121\"/><line class=\"axis\" x1=\"127.5\" y1=\"141\" x2=\"127.5\" y2=\"153\"/><line class=\"axis\" x1=\"127.5\" y1=\"173\" x2=\"127.5\" y2=\"185\"/><line class=\"axis\" x1=\"127.5\" y1=\"205\" x2=\"127.5\" y2=\"277\"/><line class=\"axis\" x1=\"127.5\" y1=\"297\" x2=\"127.5\" y2=\"309\"/><line class=\"axis\" x1=\"127.5\" y1=\"329\" x2=\"127.5\" y2=\"344\"/><line class=\"axis\" x1=\"212.5\" y1=\"46\" x2=\"212.5\" y2=\"185\"/><line class=\"axis\" x1=\"212.5\" y1=\"205\" x2=\"212.5\" y2=\"344\"/><line class=\"axis\" x1=\"297.5\" y1=\"46\" x2=\"297.5\" y2=\"220\"/><line class=\"axis\" x1=\"297.5\" y1=\"266\" x2=\"297.5\" y2=\"344\"/><rect class=\"card sky\" x=\"3.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"42.5\" y=\"31.5\" text-anchor=\"middle\">Coord.</text><rect class=\"card lilac\" x=\"88.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"127.5\" y=\"31.5\" text-anchor=\"middle\">wallets</text><rect class=\"card lilac\" x=\"173.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"212.5\" y=\"31.5\" text-anchor=\"middle\">payouts</text><rect class=\"card butter\" x=\"258.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"297.5\" y=\"31.5\" text-anchor=\"middle\">Log</text><text class=\"cap\" x=\"85\" y=\"71\" text-anchor=\"middle\">PREPARE</text><line class=\"ln\" x1=\"45.5\" y1=\"79\" x2=\"123.5\" y2=\"79\"/><path class=\"ah\" d=\"M123.5 79L115.5 75.4L115.5 82.6Z\"/><text class=\"cap\" x=\"85\" y=\"103\" text-anchor=\"middle\">yes</text><line class=\"ln-r\" x1=\"124.5\" y1=\"111\" x2=\"46.5\" y2=\"111\"/><path class=\"ah\" d=\"M46.5 111L54.5 114.6L54.5 107.4Z\"/><text class=\"cap\" x=\"127.5\" y=\"135\" text-anchor=\"middle\">PREPARE</text><line class=\"ln\" x1=\"45.5\" y1=\"143\" x2=\"208.5\" y2=\"143\"/><path class=\"ah\" d=\"M208.5 143L200.5 139.4L200.5 146.6Z\"/><text class=\"cap\" x=\"127.5\" y=\"167\" text-anchor=\"middle\">yes</text><line class=\"ln-r\" x1=\"209.5\" y1=\"175\" x2=\"46.5\" y2=\"175\"/><path class=\"ah\" d=\"M46.5 175L54.5 178.6L54.5 171.4Z\"/><text class=\"cap\" x=\"170\" y=\"199\" text-anchor=\"middle\">append, fsync</text><line class=\"ln\" x1=\"45.5\" y1=\"207\" x2=\"293.5\" y2=\"207\"/><path class=\"ah\" d=\"M293.5 207L285.5 203.4L285.5 210.6Z\"/><rect class=\"card acc\" x=\"226.92\" y=\"220\" width=\"109.08\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"281.46\" y=\"241\" text-anchor=\"middle\">COMMIT</text><text class=\"cap sm on-acc\" x=\"281.46\" y=\"257\" text-anchor=\"middle\">commit point</text><text class=\"cap\" x=\"85\" y=\"291\" text-anchor=\"middle\">COMMIT PREPARED</text><line class=\"ln\" x1=\"45.5\" y1=\"299\" x2=\"123.5\" y2=\"299\"/><path class=\"ah\" d=\"M123.5 299L115.5 295.4L115.5 302.6Z\"/><text class=\"cap\" x=\"127.5\" y=\"323\" text-anchor=\"middle\">COMMIT PREPARED</text><line class=\"ln\" x1=\"45.5\" y1=\"331\" x2=\"208.5\" y2=\"331\"/><path class=\"ah\" d=\"M208.5 331L200.5 327.4L200.5 334.6Z\"/></svg>",
+    "caption": "The order of `Coordinator.run` in the lab. A no vote stops the run before the log line, and nothing is written."
+   },
+   "try": {
+    "title": "Trace a no vote on paper",
+    "minutes": 3,
     "steps": [
-      "Run the tests from the `labs` folder. They start a PostgreSQL 18 container of their own through Testcontainers, a library that starts Docker containers for tests, with `max_prepared_transactions = 10` and two databases, `wallets` and `payouts`. That takes a few seconds, more the first time, while Docker downloads PostgreSQL. All 10 tests fail.",
-      "Read `TwoPhaseCommit.kt`. `Participant`, `DecisionLog`, `CrashPoint` and `maybeCrash` are written for you. `CoordinatorCrashed` extends `Error`, so a `catch (e: Exception)` in your code can't hide a crash, in the same way that no catch block runs when a program is killed.",
-      "Write `Coordinator.run` from its KDoc, the comment above it. Phase one sends `BEGIN`, the statements and `PREPARE TRANSACTION` to each participant. On a no vote, send `ROLLBACK` to that one and `ROLLBACK PREPARED` to those already prepared. Then write the log line, then send `COMMIT PREPARED`, with the three `maybeCrash` calls in between. Four tests pass. One checks that a writer gets SQLSTATE 55P03 on a row an in-doubt transaction holds: SQLSTATE is PostgreSQL's five-character error code, and 55P03 means a lock wasn't available.",
-      "Write `Coordinator.recover`. Four more pass: after a crash before the decision, after it, between the two commits, and with another coordinator's id on the same server.",
-      "Fix `in_doubt.sql`, the query you'd run first to see who is stuck behind each in-doubt transaction. It runs, and its numbers are wrong in three ways. The last two tests pass."
+     "Read the figure again. In the lab data, `payouts` already holds a payout entry for `txf-dup`.",
+     "Write each message of the payment `txf-dup`, from the first PREPARE to the end.",
+     "Write what the decision log holds at the end, and the balance of `w-17`."
     ],
-    "hints": [
-      "Catch only `SQLException` in phase one. `e.sqlState` gives `23505` for the duplicate payout entry and `23514` for the CHECK rule that a wallet balance can't go below zero.",
-      "After a failed statement inside BEGIN, `ROLLBACK` ends the failed transaction. After a failed PREPARE, PostgreSQL has already rolled back, and a ROLLBACK only prints a warning, so you can send it either way.",
-      "In `recover`, `p.preparedGids()` already keeps only the participant's own database. You still have to keep only the ids that end with `@${p.name}`.",
-      "`in_doubt.sql`: make the join a LEFT JOIN, so a transaction nobody waits for keeps its row; count `w.pid`, not `*`; skip granted locks (`NOT w.granted`), because each prepared transaction holds a lock on its own transaction id; and keep only `p.database = current_database()`, because both views cover the whole server."
-    ],
-    "done_when": "All 10 tests in `TwoPhaseCommitTest` pass."
+    "expect": "`wallets` prepares and votes yes. The INSERT on `payouts` fails with SQLSTATE 23505, a unique violation, so `payouts` votes no. The coordinator sends `ROLLBACK` to `payouts` and `ROLLBACK PREPARED 'txf-dup@wallets'` to `wallets`. The log has no line for `txf-dup`, and `w-17` stays at 10000. The lab test `a participant that votes no aborts the transfer` checks each of these facts, and it passed with the reference answer on the test Mac."
+   }
   },
-  "drill": {
-    "title": "The coordinator's commit path from memory",
+  {
+   "h": "PostgreSQL as a participant: PREPARE TRANSACTION and COMMIT PREPARED",
+   "body": "In PostgreSQL, `PREPARE TRANSACTION 'txf-1@wallets'` is the yes vote, and `COMMIT PREPARED 'txf-1@wallets'` is phase 2.\n\nAfter `PREPARE TRANSACTION`, the transaction belongs to no session. It stays on disk with its locks until a session sends `COMMIT PREPARED` or `ROLLBACK PREPARED` with the same id. That session can be a new one, after a restart of the server. The PostgreSQL docs give these rules:\n\n- The id is a string of less than 200 bytes. It must be unique among the prepared transactions of the server.\n- To finish the transaction, you must be the user that prepared it, or a superuser.\n- If `PREPARE TRANSACTION` fails, it becomes a `ROLLBACK`.\n- The view `pg_prepared_xacts` lists each prepared transaction of the server, with its database.\n\nThe feature is off by default. The setting `max_prepared_transactions` is 0, and a change takes effect only at server start. The docs say that `PREPARE TRANSACTION` is for transaction managers, not for applications.\n\nThe lab gives each participant its own id, such as `txf-1@wallets`. The two databases share one server, and the id must be unique on the server. XA does the same with one global id and one branch name for each participant.\n\nThe box makes you the coordinator, with two terminals. On the test Mac, the first `PREPARE TRANSACTION` failed with `ERROR:  prepared transactions are disabled`. After the change of the setting and a restart, it worked.\n\nOne result surprises many engineers. Right after its own `PREPARE TRANSACTION`, terminal 1 read `w-17` as 10000. The prepared debit is invisible to each session, also to the session that made it, until `COMMIT PREPARED`.\n\nNext action: run step 1 of the box, and read the error.",
+   "figure": {
+    "title": "After PREPARE TRANSACTION, the change belongs to no session and keeps its locks",
+    "lead": "The states of the transaction `txf-1@wallets`, from left to right.",
+    "svg": "<svg viewBox=\"0 0 700 72\" role=\"img\" aria-label=\"Flow in three stages: BEGIN and UPDATE give an open transaction inside the session. PREPARE TRANSACTION gives a prepared transaction that belongs to no session and keeps its locks. COMMIT PREPARED makes the change visible and frees the locks.\"><rect class=\"card lilac\" x=\"10\" y=\"8\" width=\"204\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"112\" y=\"34\" text-anchor=\"middle\">BEGIN, UPDATE</text><text class=\"cap sm\" x=\"112\" y=\"50\" text-anchor=\"middle\">open, in the session</text><rect class=\"card acc\" x=\"248\" y=\"8\" width=\"204\" height=\"56\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"350\" y=\"34\" text-anchor=\"middle\">PREPARE TRANSACTION</text><text class=\"cap sm on-acc\" x=\"350\" y=\"50\" text-anchor=\"middle\">no session, locks kept</text><line class=\"ln\" x1=\"218\" y1=\"36\" x2=\"242\" y2=\"36\"/><path class=\"ah\" d=\"M242 36L234.0 32.4L234.0 39.6Z\"/><rect class=\"card mint\" x=\"486\" y=\"8\" width=\"204\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"588\" y=\"34\" text-anchor=\"middle\">COMMIT PREPARED</text><text class=\"cap sm\" x=\"588\" y=\"50\" text-anchor=\"middle\">visible, locks freed</text><line class=\"ln\" x1=\"456\" y1=\"36\" x2=\"480\" y2=\"36\"/><path class=\"ah\" d=\"M480 36L472.0 32.4L472.0 39.6Z\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 220\" role=\"img\" aria-label=\"Flow in three stages: BEGIN and UPDATE give an open transaction inside the session. PREPARE TRANSACTION gives a prepared transaction that belongs to no session and keeps its locks. COMMIT PREPARED makes the change visible and frees the locks.\"><rect class=\"card lilac\" x=\"10\" y=\"4\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"28\" text-anchor=\"middle\">BEGIN, UPDATE</text><text class=\"cap sm\" x=\"170\" y=\"44\" text-anchor=\"middle\">open, in the session</text><rect class=\"card acc\" x=\"10\" y=\"82\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"106\" text-anchor=\"middle\">PREPARE TRANSACTION</text><text class=\"cap sm on-acc\" x=\"170\" y=\"122\" text-anchor=\"middle\">belongs to no session, keeps its locks</text><line class=\"ln\" x1=\"170\" y1=\"60\" x2=\"170\" y2=\"77\"/><path class=\"ah\" d=\"M170 77L173.6 69.0L166.4 69.0Z\"/><rect class=\"card mint\" x=\"10\" y=\"160\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"184\" text-anchor=\"middle\">COMMIT PREPARED</text><text class=\"cap sm\" x=\"170\" y=\"200\" text-anchor=\"middle\">visible, locks freed</text><line class=\"ln\" x1=\"170\" y1=\"138\" x2=\"170\" y2=\"155\"/><path class=\"ah\" d=\"M170 155L173.6 147.0L166.4 147.0Z\"/></svg>",
+    "caption": "From the PostgreSQL 18 docs of PREPARE TRANSACTION. `pg_prepared_xacts` lists the transaction in the middle state."
+   },
+   "refs": [
+    {
+     "title": "PostgreSQL 18: PREPARE TRANSACTION",
+     "url": "https://www.postgresql.org/docs/18/sql-prepare-transaction.html",
+     "kind": "docs"
+    },
+    {
+     "title": "PostgreSQL 18: max_prepared_transactions",
+     "url": "https://www.postgresql.org/docs/18/runtime-config-resource.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Run two-phase commit by hand",
     "minutes": 5,
-    "prompt": "Close the lab. Write `run(txId, work)` for a coordinator over PostgreSQL participants: phase one, the abort path, the decision and phase two. Then answer: what is the commit point, and why must it come before the first `COMMIT PREPARED`?",
-    "answer": {
-      "lang": "kotlin",
-      "src": "fun run(txId: String, work: Map<String, List<String>>): Outcome {\n    val prepared = mutableListOf<Participant>()\n    for (p in participants) {                                   // phase one: everyone votes\n        try {\n            p.exec(\"BEGIN\")\n            work[p.name].orEmpty().forEach { p.exec(it) }\n            p.exec(\"PREPARE TRANSACTION '${p.gid(txId)}'\")      // yes: durable, locks kept\n            prepared += p\n        } catch (e: SQLException) {                             // no: abort everyone\n            p.exec(\"ROLLBACK\")\n            prepared.forEach { it.exec(\"ROLLBACK PREPARED '${it.gid(txId)}'\") }\n            return Outcome.Aborted(p.name, e.sqlState)          // no log line: presumed abort\n        }\n    }\n    log.recordCommit(txId)                                      // fsync'd: the commit point\n    for (p in participants) p.exec(\"COMMIT PREPARED '${p.gid(txId)}'\")   // phase two, retried in real life\n    return Outcome.Committed\n}\n\n// The commit point is the flushed log line. It must come first: if a COMMIT PREPARED went out\n// and then the line was lost in a crash, recovery would find no decision and roll back the\n// other participant, leaving half a transfer."
-    }
+    "steps": [
+     "In psql on `wallets`, run the first block. Read the error, then restart: `docker compose -f env/postgres.yml restart db`.",
+     "Open terminal 1 with `docker compose -f env/postgres.yml exec db psql -U sfz -d wallets`, and run phase 1.",
+     "Open terminal 2 with `-d payouts` at the end, run phase 1, and read `pg_prepared_xacts`.",
+     "Run phase 2 in the two terminals."
+    ],
+    "code": {
+     "lang": "postgresql",
+     "title": "two psql sessions",
+     "src": "-- in wallets: the feature is off\nBEGIN;\nUPDATE wallets SET balance_minor = balance_minor - 3000 WHERE id = 'w-17';\nPREPARE TRANSACTION 'txf-1@wallets';\nALTER SYSTEM SET max_prepared_transactions = 10;\n-- now restart: docker compose -f env/postgres.yml restart db\n\n-- terminal 1 (wallets): phase 1\nSHOW max_prepared_transactions;\nBEGIN;\nUPDATE wallets SET balance_minor = balance_minor - 3000 WHERE id = 'w-17';\nPREPARE TRANSACTION 'txf-1@wallets';\nSELECT balance_minor FROM wallets WHERE id = 'w-17';\n\n-- terminal 2 (payouts): phase 1\nBEGIN;\nUPDATE merchant_balances SET balance_minor = balance_minor + 3000 WHERE id = 'm-cafe';\nINSERT INTO payout_entries VALUES ('txf-1', 'm-cafe', 3000);\nPREPARE TRANSACTION 'txf-1@payouts';\nSELECT gid, database FROM pg_prepared_xacts ORDER BY gid;\n\n-- the coordinator writes \"txf-1 COMMIT\" to its log here. Phase 2:\n-- terminal 2\nCOMMIT PREPARED 'txf-1@payouts';\n-- terminal 1\nCOMMIT PREPARED 'txf-1@wallets';\nSELECT balance_minor FROM wallets WHERE id = 'w-17';\n"
+    },
+    "expect": "The first PREPARE fails:\n\n```text\nERROR:  prepared transactions are disabled\nHINT:  Set \"max_prepared_transactions\" to a nonzero value.\n```\n\nAfter the restart, `SHOW` prints 10. In terminal 1, the SELECT after the PREPARE prints 10000. Terminal 2 lists the two prepared transactions:\n\n```text\n      gid      | database\n---------------+----------\n txf-1@payouts | payouts\n txf-1@wallets | wallets\n(2 rows)\n```\n\nEach `COMMIT PREPARED` prints `COMMIT PREPARED`. Then terminal 1 reads 7000."
+   }
   },
-  "recap": [
-    "On one machine, a commit is one line reaching one log on disk. Across two machines no single write covers both, so committing one side, then the other, loses money whenever the second side fails.",
-    "Two-phase commit: every participant prepares (changes on disk, locks kept, a yes or no vote), the coordinator writes one COMMIT line to its log (the commit point), then tells everyone. No line means abort.",
-    "PostgreSQL can be a participant: `PREPARE TRANSACTION 'gid'`, `pg_prepared_xacts`, then `COMMIT PREPARED` or `ROLLBACK PREPARED` from the same database. `max_prepared_transactions` is 0 by default.",
-    "The limit: if the coordinator dies after the votes, participants are in doubt. They can't decide alone, keep their row locks through restarts, block writers and hold back VACUUM until recovery reads the log, or a person guesses.",
-    "XA is two-phase commit across products (JTA in Java). Its log on one machine's disk, deadlocks nobody sees and the many systems without XA make teams avoid it. A third phase doesn't help, because real delays have no upper limit.",
-    "Percolator moves the commit point into the data (a primary lock), so any reader can finish a dead client's work. A saga gives up atomic commit for local steps with compensations, and pays with visible in-between states."
-  ],
-  "quiz": [
+  {
+   "h": "The coordinator crash: in-doubt participants and recovery from the log",
+   "body": "If the coordinator dies after the yes votes, each participant waits with its locks until the restarted coordinator reads its log. A participant in this state is in doubt.\n\nWhy can `wallets` not decide alone? A commit is not safe, because the vote of `payouts` can be no. A rollback is not safe, because the COMMIT line can be on disk already. Only the decision log knows. So 2PC is a blocking protocol: one dead coordinator stops its participants.\n\nThe lab test crashes the coordinator after the two PREPAREs. On the test Mac, the databases then showed this:\n\n- `pg_prepared_xacts` listed `txf-1@payouts` and `txf-1@wallets`.\n- Reads did not wait, and they showed the old values: `w-17` 10000, `m-cafe` 0.\n- A second payment on `w-17`, with `lock_timeout = '300ms'`, failed with SQLSTATE 55P03: lock not available.\n\nA restart of the server does not free the row. The prepared transaction comes back after the restart, with its locks. `pg_blocking_pids` shows the blocker as process 0, because no session owns it. The docs also warn that an old prepared transaction stops VACUUM from reclaiming storage.\n\nRecovery is the first job of the restarted coordinator. For each prepared id of each participant:\n\n1. If the id does not end with `@` and the participant name, leave it. Another coordinator owns it.\n2. If the log has the line `<txId> COMMIT`, send `COMMIT PREPARED`.\n3. If not, send `ROLLBACK PREPARED`. That is presumed abort again.\n\nThis works only if the line is on disk before the first `COMMIT PREPARED`. The lab's `DecisionLog.recordCommit` calls `force(true)` for that reason.\n\nA person who decides by hand can break the payment. An administrator rolls back `txf-5@payouts` to free the café row. If the log says `txf-5 COMMIT` and `wallets` committed, the café never gets its 30.00. Read the log before you finish an id by hand.\n\nNext action: leave `txf-2` in doubt with the box, and watch terminal 3 wait.",
+   "figure": {
+    "title": "The next payment waits until the restarted coordinator reads COMMIT in its log",
+    "lead": "The messages around one crash of the coordinator, from the top to the bottom. `payouts` gets the same messages as `wallets`.",
+    "svg": "<svg viewBox=\"0 0 700 451\" role=\"img\" aria-label=\"Sequence with four parties: the coordinator gets a yes from wallets, appends txf-1 COMMIT to its log and crashes. The next payment sends an UPDATE of w-17, and wallets keeps the row locked for txf-1. The coordinator restarts, reads its log, finds COMMIT, and sends COMMIT PREPARED to wallets.\"><line class=\"axis\" x1=\"87.5\" y1=\"46\" x2=\"87.5\" y2=\"156\"/><line class=\"axis\" x1=\"87.5\" y1=\"186\" x2=\"87.5\" y2=\"292\"/><line class=\"axis\" x1=\"87.5\" y1=\"322\" x2=\"87.5\" y2=\"447\"/><line class=\"axis\" x1=\"262.5\" y1=\"46\" x2=\"262.5\" y2=\"57\"/><line class=\"axis\" x1=\"262.5\" y1=\"77\" x2=\"262.5\" y2=\"89\"/><line class=\"axis\" x1=\"262.5\" y1=\"109\" x2=\"262.5\" y2=\"412\"/><line class=\"axis\" x1=\"262.5\" y1=\"432\" x2=\"262.5\" y2=\"447\"/><line class=\"axis\" x1=\"437.5\" y1=\"46\" x2=\"437.5\" y2=\"232\"/><line class=\"axis\" x1=\"437.5\" y1=\"278\" x2=\"437.5\" y2=\"447\"/><line class=\"axis\" x1=\"612.5\" y1=\"46\" x2=\"612.5\" y2=\"447\"/><rect class=\"card sky\" x=\"12\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"87.5\" y=\"31.5\" text-anchor=\"middle\">Coordinator</text><rect class=\"card butter\" x=\"187\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"262.5\" y=\"31.5\" text-anchor=\"middle\">Decision log</text><rect class=\"card lilac\" x=\"362\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"437.5\" y=\"31.5\" text-anchor=\"middle\">wallets</text><rect class=\"card peach\" x=\"537\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"612.5\" y=\"31.5\" text-anchor=\"middle\">Next payment</text><text class=\"cap\" x=\"262.5\" y=\"71\" text-anchor=\"middle\">PREPARE</text><line class=\"ln\" x1=\"90.5\" y1=\"79\" x2=\"433.5\" y2=\"79\"/><path class=\"ah\" d=\"M433.5 79L425.5 75.4L425.5 82.6Z\"/><text class=\"cap\" x=\"262.5\" y=\"103\" text-anchor=\"middle\">yes</text><line class=\"ln-r\" x1=\"434.5\" y1=\"111\" x2=\"91.5\" y2=\"111\"/><path class=\"ah\" d=\"M91.5 111L99.5 114.6L99.5 107.4Z\"/><text class=\"cap\" x=\"175\" y=\"135\" text-anchor=\"middle\">txf-1 COMMIT</text><line class=\"ln\" x1=\"90.5\" y1=\"143\" x2=\"258.5\" y2=\"143\"/><path class=\"ah\" d=\"M258.5 143L250.5 139.4L250.5 146.6Z\"/><rect class=\"card stone\" x=\"56.9375\" y=\"156\" width=\"61.125\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"87.5\" y=\"175.5\" text-anchor=\"middle\">crash</text><text class=\"cap\" x=\"525\" y=\"211\" text-anchor=\"middle\">UPDATE w-17</text><line class=\"ln\" x1=\"609.5\" y1=\"219\" x2=\"441.5\" y2=\"219\"/><path class=\"ah\" d=\"M441.5 219L449.5 222.6L449.5 215.4Z\"/><rect class=\"card butter\" x=\"341.215\" y=\"232\" width=\"192.57\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"437.5\" y=\"253\" text-anchor=\"middle\">row locked</text><text class=\"cap sm\" x=\"437.5\" y=\"269\" text-anchor=\"middle\">waits for txf-1@wallets</text><rect class=\"card stone\" x=\"48.3125\" y=\"292\" width=\"78.375\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"87.5\" y=\"311.5\" text-anchor=\"middle\">restart</text><text class=\"cap\" x=\"175\" y=\"347\" text-anchor=\"middle\">read the log</text><line class=\"ln\" x1=\"90.5\" y1=\"355\" x2=\"258.5\" y2=\"355\"/><path class=\"ah\" d=\"M258.5 355L250.5 351.4L250.5 358.6Z\"/><rect class=\"card acc\" x=\"140.125\" y=\"366\" width=\"69.75\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"175\" y=\"384.5\" text-anchor=\"middle\">COMMIT</text><line class=\"ln-r\" x1=\"259.5\" y1=\"402\" x2=\"91.5\" y2=\"402\"/><path class=\"ah\" d=\"M91.5 402L99.5 405.6L99.5 398.4Z\"/><text class=\"cap\" x=\"262.5\" y=\"426\" text-anchor=\"middle\">COMMIT PREPARED</text><line class=\"ln\" x1=\"90.5\" y1=\"434\" x2=\"433.5\" y2=\"434\"/><path class=\"ah\" d=\"M433.5 434L425.5 430.4L425.5 437.6Z\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 451\" role=\"img\" aria-label=\"Sequence with four parties: the coordinator gets a yes from wallets, appends txf-1 COMMIT to its log and crashes. The next payment sends an UPDATE of w-17, and wallets keeps the row locked for txf-1. The coordinator restarts, reads its log, finds COMMIT, and sends COMMIT PREPARED to wallets.\"><line class=\"axis\" x1=\"42.5\" y1=\"46\" x2=\"42.5\" y2=\"156\"/><line class=\"axis\" x1=\"42.5\" y1=\"186\" x2=\"42.5\" y2=\"292\"/><line class=\"axis\" x1=\"42.5\" y1=\"322\" x2=\"42.5\" y2=\"447\"/><line class=\"axis\" x1=\"127.5\" y1=\"46\" x2=\"127.5\" y2=\"57\"/><line class=\"axis\" x1=\"127.5\" y1=\"77\" x2=\"127.5\" y2=\"89\"/><line class=\"axis\" x1=\"127.5\" y1=\"109\" x2=\"127.5\" y2=\"412\"/><line class=\"axis\" x1=\"127.5\" y1=\"432\" x2=\"127.5\" y2=\"447\"/><line class=\"axis\" x1=\"212.5\" y1=\"46\" x2=\"212.5\" y2=\"197\"/><line class=\"axis\" x1=\"212.5\" y1=\"217\" x2=\"212.5\" y2=\"232\"/><line class=\"axis\" x1=\"212.5\" y1=\"278\" x2=\"212.5\" y2=\"447\"/><line class=\"axis\" x1=\"297.5\" y1=\"46\" x2=\"297.5\" y2=\"197\"/><line class=\"axis\" x1=\"297.5\" y1=\"217\" x2=\"297.5\" y2=\"447\"/><rect class=\"card sky\" x=\"3.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"42.5\" y=\"31.5\" text-anchor=\"middle\">Coord.</text><rect class=\"card butter\" x=\"88.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"127.5\" y=\"31.5\" text-anchor=\"middle\">Log</text><rect class=\"card lilac\" x=\"173.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"212.5\" y=\"31.5\" text-anchor=\"middle\">wallets</text><rect class=\"card peach\" x=\"258.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"297.5\" y=\"31.5\" text-anchor=\"middle\">Next pay</text><text class=\"cap\" x=\"127.5\" y=\"71\" text-anchor=\"middle\">PREPARE</text><line class=\"ln\" x1=\"45.5\" y1=\"79\" x2=\"208.5\" y2=\"79\"/><path class=\"ah\" d=\"M208.5 79L200.5 75.4L200.5 82.6Z\"/><text class=\"cap\" x=\"127.5\" y=\"103\" text-anchor=\"middle\">yes</text><line class=\"ln-r\" x1=\"209.5\" y1=\"111\" x2=\"46.5\" y2=\"111\"/><path class=\"ah\" d=\"M46.5 111L54.5 114.6L54.5 107.4Z\"/><text class=\"cap\" x=\"85\" y=\"135\" text-anchor=\"middle\">append</text><line class=\"ln\" x1=\"45.5\" y1=\"143\" x2=\"123.5\" y2=\"143\"/><path class=\"ah\" d=\"M123.5 143L115.5 139.4L115.5 146.6Z\"/><rect class=\"card stone\" x=\"11.9375\" y=\"156\" width=\"61.125\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"42.5\" y=\"175.5\" text-anchor=\"middle\">crash</text><text class=\"cap\" x=\"255\" y=\"211\" text-anchor=\"middle\">UPDATE w-17</text><line class=\"ln\" x1=\"294.5\" y1=\"219\" x2=\"216.5\" y2=\"219\"/><path class=\"ah\" d=\"M216.5 219L224.5 222.6L224.5 215.4Z\"/><rect class=\"card butter\" x=\"138.985\" y=\"232\" width=\"147.03\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"212.5\" y=\"253\" text-anchor=\"middle\">row locked</text><text class=\"cap sm\" x=\"212.5\" y=\"269\" text-anchor=\"middle\">for txf-1@wallets</text><rect class=\"card stone\" x=\"4\" y=\"292\" width=\"78.375\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"43.1875\" y=\"311.5\" text-anchor=\"middle\">restart</text><text class=\"cap\" x=\"85\" y=\"347\" text-anchor=\"middle\">read</text><line class=\"ln\" x1=\"45.5\" y1=\"355\" x2=\"123.5\" y2=\"355\"/><path class=\"ah\" d=\"M123.5 355L115.5 351.4L115.5 358.6Z\"/><rect class=\"card acc\" x=\"50.125\" y=\"366\" width=\"69.75\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"85\" y=\"384.5\" text-anchor=\"middle\">COMMIT</text><line class=\"ln-r\" x1=\"124.5\" y1=\"402\" x2=\"46.5\" y2=\"402\"/><path class=\"ah\" d=\"M46.5 402L54.5 405.6L54.5 398.4Z\"/><text class=\"cap\" x=\"127.5\" y=\"426\" text-anchor=\"middle\">COMMIT PREPARED</text><line class=\"ln\" x1=\"45.5\" y1=\"434\" x2=\"208.5\" y2=\"434\"/><path class=\"ah\" d=\"M208.5 434L200.5 430.4L200.5 437.6Z\"/></svg>",
+    "caption": "The order of the lab test with the crash point AFTER_DECISION. With no COMMIT line, recovery sends ROLLBACK PREPARED."
+   },
+   "refs": [
     {
-      "q": "A coordinator crashes after both participants voted yes, but before it wrote anything to its log. It restarts with its log intact. What does recovery do with the two prepared branches?",
-      "options": [
-        "Commits both: every participant voted yes, so the payment can go through",
-        "Rolls back both: with no COMMIT line, the coordinator never decided commit, so nobody can have committed",
-        "Leaves both prepared and waits for a person to decide",
-        "Commits the one that prepared first and rolls back the other"
-      ],
-      "answer": 1,
-      "why": "This is presumed abort. The COMMIT line is written only after every yes and before any COMMIT PREPARED, so its absence proves that no participant committed. Rolling back both agrees with every participant. Committing both would also be all or nothing here, which makes it tempting. But recovery can't tell this case from one where a third vote never arrived, so the rule has to be abort. Waiting for a person throws away what the log already says."
+     "title": "PostgreSQL 18: pg_blocking_pids and other session functions",
+     "url": "https://www.postgresql.org/docs/18/functions-info.html",
+     "kind": "docs"
     },
     {
-      "q": "The café's row in the `payouts` database has been blocked for an hour by a prepared transaction, `txf-5@payouts`. A database administrator runs `ROLLBACK PREPARED 'txf-5@payouts'` so the café can take payments again. The coordinator's log says `txf-5 COMMIT`, and `txf-5@wallets` committed an hour ago. What is the result?",
-      "options": [
-        "Nothing bad: the coordinator will notice and commit it again",
-        "The whole payment is rolled back on both servers",
-        "Half a payment: the wallet stays debited, the café is never credited, and nothing reports it",
-        "The ROLLBACK fails, because only the coordinator may finish its prepared transactions"
-      ],
-      "answer": 2,
-      "why": "Once rolled back, the branch is gone. The coordinator's recovery finds no prepared `txf-5@payouts` and has nothing to commit, while `wallets` committed long ago. This is the heuristic decision that breaks all or nothing. PostgreSQL lets a superuser (an account allowed to do anything) or the original user run ROLLBACK PREPARED, so it doesn't fail. The right move was to read the log, or check `wallets`, and run COMMIT PREPARED."
-    },
-    {
-      "q": "Someone proposes three-phase commit so that participants never wait: one that hears nothing for 5 seconds will decide on its own. What does that rely on?",
-      "options": [
-        "That no message or pause ever takes longer than the timeout, so silence really means the coordinator is dead",
-        "That the coordinator's log is copied to other machines",
-        "That every participant runs the same database product",
-        "Nothing extra: the third phase removes the waiting in every case"
-      ],
-      "answer": 0,
-      "why": "The timeout rule is safe only if delays have an upper limit. On a real network, a coordinator that pauses for 6 seconds (say, while Java clears out unused memory) or sits behind a slow link looks dead. Participants that time out at different moments can then reach different decisions. Copying the coordinator's log to machines that agree on it is the fix that works, and it's a different design. The product doesn't matter."
-    },
-    {
-      "q": "From MVCC: versions, snapshots and VACUUM (lesson 4): a prepared transaction has been in doubt since the weekend. On Monday, VACUUM on a busy table in the same database reports thousands of row versions that \"are dead but not yet removable\", and the table keeps growing. Why?",
-      "options": [
-        "Prepared transactions switch off autovacuum, the automatic VACUUM, until they finish",
-        "The prepared transaction counts as still running, so VACUUM's cutoff can't move past its id, and no version that died after it can be removed",
-        "The dead versions belong to the prepared transaction",
-        "VACUUM needs the row locks the prepared transaction holds"
-      ],
-      "answer": 1,
-      "why": "VACUUM removes an old version only when the transaction that replaced it committed before every transaction still running. A prepared transaction is still running, so the cutoff stays at its id, as the Try it showed with `removable cutoff: 767`, and every version that died since then stays. The dead versions can belong to anyone. Autovacuum still runs, but it can't remove them. That's why the PostgreSQL docs warn against leaving transactions prepared.",
-      "from": "txn-04"
-    },
-    {
-      "q": "From Concurrency control: locks, deadlocks and SSI (lesson 5): two XA transactions run at once. T1 has changed a row in Oracle and now waits for a row in PostgreSQL that T2 changed. T2 now waits for T1's Oracle row. What ends this?",
-      "options": [
-        "PostgreSQL's deadlock detector, after `deadlock_timeout`",
-        "Oracle's deadlock detector, which raises ORA-00060",
-        "The transaction manager, which joins both databases' lists of who waits for whom",
-        "A lock or transaction timeout, because neither database sees a circle: each sees one transaction waiting for another"
-      ],
-      "answer": 3,
-      "why": "A deadlock detector searches its own waits-for graph, its record of which transaction waits for which. PostgreSQL sees T1 waiting for T2 and nothing more; Oracle sees T2 waiting for T1. The circle exists only across the two, and XA gives no part the whole picture. So only a timeout breaks it: a lock timeout on either database, or the transaction manager's own transaction timeout. Expecting a local detector to fire is the tempting mistake.",
-      "from": "txn-05"
+     "title": "PostgreSQL 18: COMMIT PREPARED",
+     "url": "https://www.postgresql.org/docs/18/sql-commit-prepared.html",
+     "kind": "docs"
     }
-  ],
-  "flashcards": [
-    {
-      "front": "What does a participant promise when it votes yes in two-phase commit?",
-      "back": "That it can and will commit if told to, even after a crash: its changes and a prepare line are on disk, it keeps its locks, and it can no longer abort on its own."
+   ],
+   "try": {
+    "title": "Leave a payment in doubt, then recover it",
+    "minutes": 6,
+    "steps": [
+     "In terminals 1 and 2, run phase 1 of `txf-2` and stop. The coordinator is dead now.",
+     "Open terminal 3 on `wallets`, and run its UPDATE. It waits.",
+     "In terminal 1, find the blocker of terminal 3. Then wait 10 seconds.",
+     "Restart the server, open terminal 1 again, and finish `txf-2` as the log decides: commit."
+    ],
+    "code": {
+     "lang": "postgresql",
+     "title": "three psql sessions",
+     "src": "-- terminal 1 (wallets): phase 1 only\nBEGIN;\nUPDATE wallets SET balance_minor = balance_minor - 3000 WHERE id = 'w-17';\nPREPARE TRANSACTION 'txf-2@wallets';\n-- terminal 2 (payouts): phase 1 only\nBEGIN;\nUPDATE merchant_balances SET balance_minor = balance_minor + 3000 WHERE id = 'm-cafe';\nINSERT INTO payout_entries VALUES ('txf-2', 'm-cafe', 3000);\nPREPARE TRANSACTION 'txf-2@payouts';\n\n-- terminal 3 (wallets): the next payment from the same wallet\nSET lock_timeout = '10s';\nUPDATE wallets SET balance_minor = balance_minor - 500 WHERE id = 'w-17';\n\n-- terminal 1: who blocks terminal 3?\nSELECT pid, pg_blocking_pids(pid) AS blocked_by, wait_event\nFROM pg_stat_activity WHERE wait_event_type = 'Lock';\n\n-- after the restart, terminal 1 again\nSELECT gid, database FROM pg_prepared_xacts ORDER BY gid;\nCOMMIT PREPARED 'txf-2@payouts';\n\\c payouts\nCOMMIT PREPARED 'txf-2@payouts';\n\\c wallets\nCOMMIT PREPARED 'txf-2@wallets';\nSELECT balance_minor FROM wallets WHERE id = 'w-17';\n"
     },
-    {
-      "front": "What is the commit point of two-phase commit?",
-      "back": "The coordinator's decision line (`txf-1 COMMIT`) reaching its log on disk, after every yes vote and before any participant is told to commit."
-    },
-    {
-      "front": "What does `PREPARE TRANSACTION 'gid'` do in PostgreSQL?",
-      "back": "It ends the session's transaction without finishing it. The work stays on disk with its locks, listed in `pg_prepared_xacts`, until `COMMIT PREPARED` or `ROLLBACK PREPARED` from the same database."
-    },
-    {
-      "front": "Why can't an in-doubt participant roll back after a timeout?",
-      "back": "The coordinator may have decided commit, and another participant may have committed already. Rolling back would leave half the transaction. So it waits, holding its locks."
-    },
-    {
-      "front": "What is presumed abort?",
-      "back": "A transaction with no commit line in the coordinator's log is treated as aborted. It's safe because nobody commits until that line exists."
-    },
-    {
-      "front": "Why doesn't three-phase commit fix the waiting on real networks?",
-      "back": "It's safe only if message delays and pauses have an upper limit. Without one, a slow coordinator looks dead, and participants can decide differently."
-    },
-    {
-      "front": "What does a saga give up compared with two-phase commit?",
-      "back": "Isolation and atomic commit: each step commits alone, others can see the in-between state, and undoing means running a compensating step, not a rollback."
-    }
-  ],
-  "terms": [
-    {
-      "term": "Atomic commit",
-      "plain": "Making a transaction that spans several machines commit on all of them or on none."
-    },
-    {
-      "term": "Two-phase commit (2PC)",
-      "plain": "Prepare everywhere, write one decision to disk, then commit everywhere. Not the same as two-phase locking."
-    },
-    {
-      "term": "Coordinator (transaction manager)",
-      "plain": "The program that runs a transaction across machines, collects the votes and writes the decision."
-    },
-    {
-      "term": "Participant",
-      "plain": "A server that holds part of the data and votes yes or no in the prepare phase."
-    },
-    {
-      "term": "In doubt",
-      "plain": "A participant that voted yes and hasn't learned the outcome. It can't decide alone, and it keeps its locks."
-    },
-    {
-      "term": "Presumed abort",
-      "plain": "Treating a transaction with no commit line in the coordinator's log as aborted."
-    },
-    {
-      "term": "XA / JTA",
-      "plain": "The standard set of calls for two-phase commit across different products, and its Java form (`XAResource`, `Xid`)."
-    },
-    {
-      "term": "Saga",
-      "plain": "A chain of local transactions, each with a compensating step that undoes it, run to the end by a workflow engine instead of one atomic commit."
-    }
-  ],
-  "explain_back": {
-    "prompt": "A friend is building an online shop. She wants to save each order in her Oracle database and put a message for the warehouse on IBM MQ, a message queue, in one XA transaction, \"so they commit together\". Explain what two-phase commit guarantees, what happens if her program dies at the wrong moment, and what you'd suggest instead.",
-    "answer": "XA runs two-phase commit, with a transaction manager such as Narayana inside her program as the coordinator. Oracle and MQ first prepare: each saves its work to disk, keeps its locks and votes yes. Then the coordinator writes one commit line to its log, and from that moment the order is committed; then it tells both to commit. That does make the outcome all or nothing. The catch is the coordinator. If her program dies after both prepared, Oracle keeps the order rows locked and MQ keeps the message in limbo until the coordinator comes back with the same log, and that log is on the program's own disk. If the machine is replaced with a fresh disk, an administrator has to guess the outcome, and a wrong guess breaks the very promise she wanted. Every order would also pay extra round trips and disk waits, and a deadlock between Oracle and MQ wouldn't be seen by either. Instead I'd save the order and a \"message to send\" row in one local Oracle transaction. A small separate program reads those rows and puts each message on the queue, and the warehouse ignores a message id it has already seen. Each piece commits locally, nothing is ever in doubt, and a crash only delays the message."
+    "expect": "Terminal 3 waits, and process 0 blocks it:\n\n```text\n pid | blocked_by |  wait_event\n-----+------------+---------------\n  84 | {0}        | transactionid\n```\n\nAfter 10 seconds, terminal 3 fails with `ERROR:  canceling statement due to lock timeout`. On the test Mac, three runs waited 10.13 seconds each. After the restart, the two ids are still in `pg_prepared_xacts`. The first `COMMIT PREPARED` fails with `ERROR:  prepared transaction belongs to another database`: you finish a prepared transaction from its own database. Then the two commits work, and `w-17` reads 4000. Your pid can be different."
+   }
   },
-  "deeper": {
-    "minutes": 10,
-    "body": "**Making the coordinator survive.** Gray and Lamport's \"Consensus on Transaction Commit\" (2006) replaces the single coordinator's log with a group of machines, called acceptors, that agree on the outcome with Paxos, a consensus protocol. The decision then survives as long as more than half of them are up. Spanner and CockroachDB go the same way: every participant is itself a group of copies that agree with each other, so a participant never disappears, and the coordinator's state is copied with it. The Consistency and consensus track builds the consensus part.\n\n**Watching for in-doubt work.** Set an alert for any transaction that stays in `pg_prepared_xacts` for more than a minute. A healthy coordinator finishes its prepared transactions in milliseconds, so an old one means a coordinator is gone.\n\n**Shortcuts real transaction managers take.** If only one resource takes part, there is nothing to coordinate: JTA commits it in one phase, `XAResource.commit(xid, true)`. A branch that changed nothing can vote read-only (`XA_RDONLY`) in prepare and skip phase two. Some managers allow a \"last resource\": one resource without XA, committed in the middle, after the others have prepared. That works until the answer to that one commit is lost on the network.\n\n**Percolator's descendants.** TiDB, a database that spreads SQL tables over many machines, uses a Percolator-style protocol in its storage layer, TiKV.\n\n**What XA can't offer across products.** Lesson 5's serializable snapshot isolation (SSI) catches dangerous patterns by watching which transactions read what others wrote. Across two products, no database sees the other's reads and writes, so XA can't give you SSI either.\n\n**DynamoDB's version.** Lesson 8 of this track opens DynamoDB's transaction protocol: coordinators that record their decisions in a ledger table, and a recovery manager that hands a stalled transaction to another coordinator. It's two-phase commit with the coordinator's log kept in a database with copies on many machines, instead of on one disk.\n\n**The book's framing.** Designing Data-Intensive Applications, 2nd edition, chapter 8, covers atomic commit, XA and exactly-once message processing, and explains why many cloud services choose not to offer distributed transactions at all."
-  },
-  "sources": [
+  {
+   "h": "XA and JTA: two-phase commit between different products",
+   "body": "Use XA when the participants are different products, for example PostgreSQL and a message broker. XA is the X/Open standard interface between a transaction manager and each resource. JTA, the Java Transaction API, is its Java form.\n\nIn JTA, each resource gives the transaction manager an `XAResource`. It has the calls `start`, `end`, `prepare`, `commit`, `rollback` and `recover`. An `Xid` names each branch, which is the share of one participant. An `Xid` has three parts: a format id, a global transaction id and a branch qualifier. That is the same idea as `txf-1@wallets`.\n\npgJDBC, the PostgreSQL driver for the JVM, sends `PREPARE TRANSACTION` for `prepare` and `COMMIT PREPARED` for `commit`. Its source writes the `Xid` into the gid: the format id, then the two other parts in Base64, joined with `_`. `recover` reads `pg_prepared_xacts` and decodes each gid.\n\n`XaDemo` plays a transaction manager by hand. It prepares two branches of `txf-7`, closes its connections, and then recovers and commits the branches. `recover` returns only a list of ids. The decision to commit must come from the log of the transaction manager. The demo has no log and commits each branch.\n\nWhere is that log? Narayana is the transaction manager of Quarkus. The Quarkus guide says that its default log is the folder `ObjectStore` on the local disk. A container that starts again with a new, empty disk loses the log. Then an administrator must decide each in-doubt branch by hand. The guide gives a fix: keep the log in a database, through JDBC.\n\nXA has two more costs:\n\n- Each database sees only its own locks. A deadlock across two products is a cycle that no single detector sees, so only a timeout ends it.\n- Many systems that a payment touches have no XA, for example Redis, DynamoDB and the HTTP API of a card company.\n\nNext action: run `XaDemo`, and decode one gid of its output with `base64 -d`.",
+   "figure": {
+    "title": "pgJDBC writes the three parts of an Xid into the PostgreSQL gid",
+    "lead": "The gid of the `wallets` branch of `txf-7`, as `XaDemo` printed it. The `_` joins the parts.",
+    "svg": "<svg viewBox=\"0 0 700 150\" role=\"img\" aria-label=\"The gid 1001_dHhmLTc=_d2FsbGV0cw== in three parts: the format id 1001, the global id dHhmLTc=, which is txf-7 in Base64, and the branch d2FsbGV0cw==, which is wallets in Base64.\"><text class=\"cap mute\" x=\"350\" y=\"18\" text-anchor=\"middle\">gid in pg_prepared_xacts</text><rect class=\"card stone\" x=\"90\" y=\"34\" width=\"120\" height=\"44\" rx=\"6\"/><text class=\"code\" x=\"150\" y=\"60.5\" text-anchor=\"middle\">1001</text><text class=\"lbl\" x=\"150\" y=\"104\" text-anchor=\"middle\">format id</text><text class=\"cap sm mute\" x=\"150\" y=\"124\" text-anchor=\"middle\">1001, a number</text><text class=\"code\" x=\"225\" y=\"61\" text-anchor=\"middle\">_</text><rect class=\"card acc\" x=\"240\" y=\"34\" width=\"160\" height=\"44\" rx=\"6\"/><text class=\"code on-acc\" x=\"320\" y=\"60.5\" text-anchor=\"middle\">dHhmLTc=</text><text class=\"lbl\" x=\"320\" y=\"104\" text-anchor=\"middle\">global id</text><text class=\"cap sm mute\" x=\"320\" y=\"124\" text-anchor=\"middle\">txf-7, in Base64</text><text class=\"code\" x=\"415\" y=\"61\" text-anchor=\"middle\">_</text><rect class=\"card lilac\" x=\"430\" y=\"34\" width=\"180\" height=\"44\" rx=\"6\"/><text class=\"code\" x=\"520\" y=\"60.5\" text-anchor=\"middle\">d2FsbGV0cw==</text><text class=\"lbl\" x=\"520\" y=\"104\" text-anchor=\"middle\">branch</text><text class=\"cap sm mute\" x=\"520\" y=\"124\" text-anchor=\"middle\">wallets, in Base64</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 196\" role=\"img\" aria-label=\"The gid 1001_dHhmLTc=_d2FsbGV0cw== in three parts: the format id 1001, the global id txf-7 in Base64, and the branch wallets in Base64.\"><text class=\"cap mute\" x=\"170\" y=\"16\" text-anchor=\"middle\">gid in pg_prepared_xacts</text><rect class=\"card stone\" x=\"32\" y=\"28\" width=\"150\" height=\"44\" rx=\"6\"/><text class=\"code\" x=\"107\" y=\"54.5\" text-anchor=\"middle\">1001</text><text class=\"lbl\" x=\"198\" y=\"47\">format id</text><text class=\"cap sm mute\" x=\"198\" y=\"64\">1001, a number</text><rect class=\"card acc\" x=\"32\" y=\"84\" width=\"150\" height=\"44\" rx=\"6\"/><text class=\"code on-acc\" x=\"107\" y=\"110.5\" text-anchor=\"middle\">dHhmLTc=</text><text class=\"lbl\" x=\"198\" y=\"103\">global id</text><text class=\"cap sm mute\" x=\"198\" y=\"120\">txf-7, in Base64</text><rect class=\"card lilac\" x=\"32\" y=\"140\" width=\"150\" height=\"44\" rx=\"6\"/><text class=\"code\" x=\"107\" y=\"166.5\" text-anchor=\"middle\">d2FsbGV0cw==</text><text class=\"lbl\" x=\"198\" y=\"159\">branch</text><text class=\"cap sm mute\" x=\"198\" y=\"176\">wallets, in Base64</text></svg>",
+    "caption": "The format comes from `RecoveredXid.xidToString` in the pgJDBC source. The `payouts` branch has the same global id."
+   },
+   "refs": [
     {
-      "title": "PostgreSQL 18: PREPARE TRANSACTION",
-      "url": "https://www.postgresql.org/docs/18/sql-prepare-transaction.html"
+     "title": "Quarkus: Using transactions in Quarkus",
+     "url": "https://quarkus.io/guides/transaction",
+     "kind": "docs"
     },
     {
-      "title": "Peng and Dabek: Large-scale Incremental Processing Using Distributed Transactions and Notifications (OSDI 2010)",
-      "url": "https://www.usenix.org/legacy/event/osdi10/tech/full_papers/Peng.pdf"
-    },
-    {
-      "title": "Garcia-Molina and Salem: Sagas (Princeton TR-070-87)",
-      "url": "https://www.cs.princeton.edu/research/techreps/598"
-    },
-    {
-      "title": "Quarkus: Using transactions in Quarkus",
-      "url": "https://quarkus.io/guides/transaction"
-    },
-    {
-      "title": "Designing Data-Intensive Applications, 2nd edition, chapter 8",
-      "url": "https://dataintensive.net/"
+     "title": "pgJDBC source: RecoveredXid.java",
+     "url": "https://github.com/pgjdbc/pgjdbc/blob/master/pgjdbc/src/main/java/org/postgresql/xa/RecoveredXid.java",
+     "kind": "read"
     }
+   ],
+   "try": {
+    "title": "Run XA by hand, then recover",
+    "minutes": 4,
+    "steps": [
+     "Keep the server of the boxes above, with prepared transactions on. Read `XaDemo.kt`.",
+     "Write the gid that you expect for the `wallets` branch of `txf-7`.",
+     "Run the demo from the `labs` folder with the command of the box.",
+     "Decode one part of a gid: `echo dHhmLTc= | base64 -d`."
+    ],
+    "code": {
+     "lang": "kotlin",
+     "title": "XaDemo.kt",
+     "src": "package sfz.txn.l07.demo\n\nimport org.postgresql.xa.PGXADataSource\nimport javax.transaction.xa.XAResource\nimport javax.transaction.xa.Xid\n\n/**\n * Lesson txn-07: what a JTA transaction manager (Narayana in Quarkus, for example) does with two\n * XA resources, done by hand with pgJDBC's XA data source.\n *\n * Phase 1 runs on both databases and prepares them, then the \"coordinator\" drops its connections\n * without committing. A second pass plays the restarted transaction manager: it asks each\n * resource which branches are in doubt (XAResource.recover) and commits them.\n *\n * It needs the databases from the lesson's Try-its: start env/postgres.yml, switch on prepared\n * transactions and create `wallets` and `payouts`. Run from the labs folder:\n *   ./gradlew :sql:demo -Pmain=sfz.txn.l07.demo.XaDemoKt\n * Set SFZ_PG_URL (default jdbc:postgresql://localhost:5432/) to point it somewhere else.\n */\n\n/** An XA transaction id: a format id, a global transaction id and a branch qualifier. */\nprivate class TxXid(private val gtrid: String, private val bqual: String) : Xid {\n    override fun getFormatId(): Int = 1001\n    override fun getGlobalTransactionId(): ByteArray = gtrid.toByteArray()\n    override fun getBranchQualifier(): ByteArray = bqual.toByteArray()\n}\n\nprivate val base = System.getenv(\"SFZ_PG_URL\") ?: \"jdbc:postgresql://localhost:5432/\"\n\nprivate fun source(db: String) = PGXADataSource().apply {\n    setURL(base + db)\n    user = \"sfz\"\n    password = \"sfz\"\n}\n\nfun main() {\n    val branches = listOf(\n        \"wallets\" to \"UPDATE wallets SET balance_minor = balance_minor - 1500 WHERE id = 'w-17'\",\n        \"payouts\" to \"UPDATE merchant_balances SET balance_minor = balance_minor + 1500 WHERE id = 'm-cafe'\",\n    )\n\n    println(\"== phase 1: start, work, end and prepare each branch of txf-7\")\n    for ((db, sql) in branches) {\n        val xa = source(db).xaConnection\n        val resource = xa.xaResource\n        val xid = TxXid(\"txf-7\", db)                    // same global id, one branch per database\n        resource.start(xid, XAResource.TMNOFLAGS)       // associate the connection with the branch\n        xa.connection.createStatement().use { it.executeUpdate(sql) }\n        resource.end(xid, XAResource.TMSUCCESS)         // the work for this branch is done\n        val vote = resource.prepare(xid)                // pgJDBC sends PREPARE TRANSACTION here\n        println(\"%-8s prepare -> %s\".format(db, if (vote == XAResource.XA_OK) \"XA_OK, a yes vote\" else \"$vote\"))\n        xa.close()                                      // the coordinator dies before phase 2\n    }\n\n    println(\"== what PostgreSQL holds now\")\n    source(\"wallets\").connection.use { c ->\n        c.createStatement().executeQuery(\"SELECT gid, database FROM pg_prepared_xacts ORDER BY database\").use { rs ->\n            while (rs.next()) println(\"%-8s %s\".format(rs.getString(2), rs.getString(1)))\n        }\n    }\n\n    println(\"== recovery: a restarted transaction manager asks each resource what is in doubt\")\n    for ((db, _) in branches) {\n        val xa = source(db).xaConnection\n        val resource = xa.xaResource\n        for (xid in resource.recover(XAResource.TMSTARTRSCAN or XAResource.TMENDRSCAN)) {\n            val gtrid = String(xid.globalTransactionId)\n            val bqual = String(xid.branchQualifier)\n            println(\"%-8s in doubt: formatId %d, global id %s, branch %s\".format(db, xid.formatId, gtrid, bqual))\n            // a real transaction manager looks gtrid up in its own log; this one decided COMMIT\n            resource.commit(xid, false)                 // COMMIT PREPARED\n            println(\"%-8s commit -> done\".format(db))\n        }\n        xa.close()\n    }\n\n    source(\"wallets\").connection.use { c ->\n        c.createStatement().executeQuery(\"SELECT balance_minor FROM wallets WHERE id = 'w-17'\").use { rs ->\n            rs.next(); println(\"w-17 is now ${rs.getLong(1)}\")\n        }\n    }\n}\n",
+     "file": "labs/sql/src/demo/kotlin/sfz/txn/l07/demo/XaDemo.kt",
+     "run": "./gradlew :sql:demo -Pmain=sfz.txn.l07.demo.XaDemoKt"
+    },
+    "expect": "```text\n== phase 1: start, work, end and prepare each branch of txf-7\nwallets  prepare -> XA_OK, a yes vote\npayouts  prepare -> XA_OK, a yes vote\n== what PostgreSQL holds now\npayouts  1001_dHhmLTc=_cGF5b3V0cw==\nwallets  1001_dHhmLTc=_d2FsbGV0cw==\n== recovery: a restarted transaction manager asks each resource what is in doubt\nwallets  in doubt: formatId 1001, global id txf-7, branch wallets\nwallets  commit -> done\npayouts  in doubt: formatId 1001, global id txf-7, branch payouts\npayouts  commit -> done\nw-17 is now 2500\n```\n\n`base64 -d` prints `txf-7`. Each run moves 15.00, so a second run prints `w-17 is now 1000`."
+   }
+  },
+  {
+   "h": "Ways around the coordinator: Percolator-style commit and the saga",
+   "body": "Put the decision in the data, as Percolator does, or give up one atomic commit and run a saga. Each way removes the wait for a dead coordinator.\n\nPercolator is the Google system that updated the web search index on Bigtable. Bigtable changes one row atomically. A Percolator transaction locks each cell that it writes, and one lock is the primary. Each other lock holds the place of the primary. The commit point is one row write: the client replaces the primary lock with a write record.\n\nIf the client dies, the next transaction that finds a lock reads the primary. A write record there means that the transaction committed, so the reader rolls the lock forward. No write record means that a rollback is safe. No separate coordinator holds the decision, so nobody waits for one.\n\nThe paper gives two costs. The lazy cleanup can delay a commit by tens of seconds. Its snapshot isolation allows write skew, the bug of the lesson \"Write skew and phantoms: when there is no row to lock\".\n\nA saga is a chain of local transactions, each with a compensating step that undoes its effect. The payment becomes three steps, and each step commits alone:\n\n1. On `wallets`: debit `w-17`, and mark `txf-1` pending.\n2. On `payouts`: credit `m-cafe`, and insert the payout entry of `txf-1`.\n3. On `wallets`: mark `txf-1` done.\n\nIf step 2 can never succeed, the compensation refunds `w-17`. Nothing is in doubt, and no lock lives longer than its step. Each step must be idempotent: a second run has the same effect as the first run, so the workflow can repeat it. The price is isolation. Between the steps, any reader sees the debit without the credit. A refund is a new line on the statement, not a rollback.\n\nChoose by the place of the participants. In one distributed database, use its own commit protocol. Across separate services, use a saga with an idempotency key. Keep XA for participants that all support it, with a durable coordinator log.\n\nNext action: do the box below, and choose a method for each of its three jobs.",
+   "figure": {
+    "title": "Percolator keeps the decision in the data, so a reader can finish the commit",
+    "lead": "Where the decision of one payment lives. A card is one cell of data or one program.",
+    "svg": "<svg viewBox=\"0 0 700 190\" role=\"img\" aria-label=\"Two versions of one payment. In two-phase commit, the locks on w-17 and m-cafe belong to a decision in the coordinator log, on another machine. In a Percolator-style commit, the lock on w-17 is the primary, the lock on m-cafe points to it, and the next reader reads the primary to finish the commit.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Two-phase commit</text><rect class=\"card lilac\" x=\"20\" y=\"42\" width=\"130\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"85\" y=\"63\" text-anchor=\"middle\">w-17</text><text class=\"cap sm\" x=\"85\" y=\"79\" text-anchor=\"middle\">lock</text><rect class=\"card lilac\" x=\"190\" y=\"42\" width=\"130\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"255\" y=\"63\" text-anchor=\"middle\">m-cafe</text><text class=\"cap sm\" x=\"255\" y=\"79\" text-anchor=\"middle\">lock</text><rect class=\"card stone\" x=\"90\" y=\"128\" width=\"160\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"149\" text-anchor=\"middle\">coordinator log</text><text class=\"cap sm\" x=\"170\" y=\"165\" text-anchor=\"middle\">decides alone</text><line class=\"ln-b\" x1=\"85\" y1=\"92\" x2=\"122\" y2=\"124\"/><line class=\"ln-b\" x1=\"255\" y1=\"92\" x2=\"218\" y2=\"124\"/><text class=\"lbl\" x=\"530\" y=\"18\" text-anchor=\"middle\">Percolator-style commit</text><rect class=\"card acc\" x=\"380\" y=\"42\" width=\"130\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"445\" y=\"63\" text-anchor=\"middle\">w-17</text><text class=\"cap sm on-acc\" x=\"445\" y=\"79\" text-anchor=\"middle\">primary lock</text><rect class=\"card lilac\" x=\"550\" y=\"42\" width=\"130\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"615\" y=\"63\" text-anchor=\"middle\">m-cafe</text><text class=\"cap sm\" x=\"615\" y=\"79\" text-anchor=\"middle\">points to w-17</text><line class=\"ln\" x1=\"546\" y1=\"65\" x2=\"518\" y2=\"65\"/><path class=\"ah\" d=\"M518 65L526.0 68.6L526.0 61.4Z\"/><rect class=\"card sky\" x=\"450\" y=\"128\" width=\"160\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"530\" y=\"149\" text-anchor=\"middle\">next reader</text><text class=\"cap sm\" x=\"530\" y=\"165\" text-anchor=\"middle\">reads the primary</text><line class=\"ln\" x1=\"500\" y1=\"124\" x2=\"465\" y2=\"96\"/><path class=\"ah\" d=\"M465 96L469.0 103.8L473.5 98.2Z\"/><line class=\"axis\" x1=\"350\" y1=\"8\" x2=\"350\" y2=\"182\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 384\" role=\"img\" aria-label=\"Two versions of one payment. In two-phase commit, the locks on w-17 and m-cafe belong to a decision in the coordinator log, on another machine. In a Percolator-style commit, the lock on w-17 is the primary, the lock on m-cafe points to it, and the next reader reads the primary to finish the commit.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Two-phase commit</text><rect class=\"card lilac\" x=\"20\" y=\"42\" width=\"130\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"85\" y=\"63\" text-anchor=\"middle\">w-17</text><text class=\"cap sm\" x=\"85\" y=\"79\" text-anchor=\"middle\">lock</text><rect class=\"card lilac\" x=\"190\" y=\"42\" width=\"130\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"255\" y=\"63\" text-anchor=\"middle\">m-cafe</text><text class=\"cap sm\" x=\"255\" y=\"79\" text-anchor=\"middle\">lock</text><rect class=\"card stone\" x=\"90\" y=\"128\" width=\"160\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"149\" text-anchor=\"middle\">coordinator log</text><text class=\"cap sm\" x=\"170\" y=\"165\" text-anchor=\"middle\">decides alone</text><line class=\"ln-b\" x1=\"85\" y1=\"92\" x2=\"122\" y2=\"124\"/><line class=\"ln-b\" x1=\"255\" y1=\"92\" x2=\"218\" y2=\"124\"/><text class=\"lbl\" x=\"170\" y=\"212\" text-anchor=\"middle\">Percolator-style commit</text><rect class=\"card acc\" x=\"20\" y=\"236\" width=\"130\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"85\" y=\"257\" text-anchor=\"middle\">w-17</text><text class=\"cap sm on-acc\" x=\"85\" y=\"273\" text-anchor=\"middle\">primary lock</text><rect class=\"card lilac\" x=\"190\" y=\"236\" width=\"130\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"255\" y=\"257\" text-anchor=\"middle\">m-cafe</text><text class=\"cap sm\" x=\"255\" y=\"273\" text-anchor=\"middle\">points to w-17</text><line class=\"ln\" x1=\"186\" y1=\"259\" x2=\"158\" y2=\"259\"/><path class=\"ah\" d=\"M158 259L166.0 262.6L166.0 255.4Z\"/><rect class=\"card sky\" x=\"90\" y=\"322\" width=\"160\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"343\" text-anchor=\"middle\">next reader</text><text class=\"cap sm\" x=\"170\" y=\"359\" text-anchor=\"middle\">reads the primary</text><line class=\"ln\" x1=\"140\" y1=\"318\" x2=\"105\" y2=\"290\"/><path class=\"ah\" d=\"M105 290L109.0 297.8L113.5 292.2Z\"/><line class=\"axis\" x1=\"10\" y1=\"188\" x2=\"330\" y2=\"188\"/></svg>",
+    "caption": "From Peng and Dabek (OSDI 2010), section 2.2. The commit point is the write that replaces the primary lock."
+   },
+   "refs": [
+    {
+     "title": "Peng and Dabek: Large-scale Incremental Processing Using Distributed Transactions and Notifications (OSDI 2010)",
+     "url": "https://www.usenix.org/legacy/event/osdi10/tech/full_papers/Peng.pdf",
+     "kind": "read"
+    },
+    {
+     "title": "Garcia-Molina and Salem: Sagas (1987)",
+     "url": "https://www.cs.princeton.edu/research/techreps/598",
+     "kind": "read"
+    }
+   ],
+   "try": {
+    "title": "Choose a method for three jobs",
+    "minutes": 3,
+    "steps": [
+     "Read the three jobs. Job 1 moves money between two partitions of one CockroachDB cluster.",
+     "Job 2 debits a wallet in PostgreSQL and charges a card through the HTTP API of a card company.",
+     "Job 3 writes an order in Oracle and a message in IBM MQ, and the two support XA. For each job, write a method."
+    ],
+    "expect": "Job 1: the commit protocol of the database itself, because the two partitions are in one system. Job 2: a saga with an idempotency key, because the card API has no prepare step. Job 3: XA can work here, if the log of the transaction manager is on a durable disk. Many teams still choose a saga, because a dead coordinator locks the order rows."
+   }
+  }
+ ],
+ "analogy": "You plan a dinner by text, and you ask each friend: \"Friday at eight? If yes, keep the evening free.\" When each friend says yes, you write \"dinner is on\" in your diary, and then you text each friend. The diary line is the commit point, and a friend who keeps Friday free holds a lock. The picture breaks when your phone dies: a friend calls around after a day. An in-doubt database waits with its locks until the coordinator comes back.",
+ "in_your_world": "You meet 2PC in a Java service with two XA data sources under JTA, for example in Quarkus with Narayana. Run `SHOW max_prepared_transactions;` on your PostgreSQL servers: a 0 means that nothing there uses 2PC. If the value is not 0, alert on each row of `pg_prepared_xacts` that is older than one minute, because a healthy coordinator finishes faster. A transfer that shows \"pending\" in a banking app is frequently a step of a saga.",
+ "mistake": "The usual mistake is to roll back an old prepared transaction by hand, to free a locked row. If the coordinator log has the COMMIT line, another participant can be committed already, and the payment is now half done. No tool reports it. Before you finish a gid by hand, read the coordinator log. If the log is gone, check the same txId on the other participants, and do what they did.",
+ "compare": {
+  "title": "One payment two ways: two-phase commit and a saga",
+  "a": {
+   "label": "Two-phase commit",
+   "lang": "text",
+   "title": "one distributed transaction",
+   "src": "wallets: BEGIN, debit w-17           lock w-17\npayouts: BEGIN, credit m-cafe        lock m-cafe\nwallets: PREPARE  -> yes             w-17 still locked\npayouts: PREPARE  -> yes             m-cafe still locked\ncoordinator log: txf-1 COMMIT        <- commit point\nwallets: COMMIT PREPARED             w-17 free\npayouts: COMMIT PREPARED             m-cafe free\n\ncoordinator dies after PREPARE:  the two rows stay locked\nneeds:  PREPARE or XA on each participant"
+  },
+  "b": {
+   "label": "Saga",
+   "lang": "text",
+   "title": "three local transactions",
+   "src": "wallets: debit w-17, txf-1 = pending    commit\npayouts: credit m-cafe, entry txf-1     commit\nwallets: txf-1 = done                   commit\nif the credit can never succeed:\nwallets: refund w-17, txf-1 = refunded  commit\n\nworkflow dies between steps:  it continues; nothing is locked\nneeds:  idempotent steps and a durable workflow"
+  },
+  "note": "Two-phase commit keeps the payment all or nothing, and it holds locks on the two databases until phase 2. A saga commits each step at once, so nothing is in doubt and nothing stays locked. In return, any reader can see `txf-1` pending, and an undo is a refund, not a rollback."
+ },
+ "worked": {
+  "title": "Recover after a crash: decide each in-doubt id",
+  "steps": [
+   {
+    "say": "Collect what the restarted coordinator can see: its own log, and the prepared ids of each participant.",
+    "lang": "text",
+    "code": "coordinator.log      wallets: pg_prepared_xacts   payouts: pg_prepared_xacts\ntxf-4 COMMIT         txf-5@wallets                txf-5@payouts\ntxf-5 COMMIT         txf-6@wallets                txf-6@payouts\n                     batch-9@ledger"
+   },
+   {
+    "say": "Apply the rule to each id. Our ids end with `@` and the participant name. A COMMIT line means commit. No line means that no participant committed, so a rollback is safe.",
+    "lang": "text",
+    "code": "txf-5@wallets    log: COMMIT     -> COMMIT PREPARED\ntxf-6@wallets    no line         -> ROLLBACK PREPARED   (presumed abort)\nbatch-9@ledger   not ours        -> leave it\ntxf-5@payouts    log: COMMIT     -> COMMIT PREPARED\ntxf-6@payouts    no line         -> ROLLBACK PREPARED\ntxf-4            nothing left    -> it ended before the crash"
+   },
+   {
+    "say": "Check the order in `run` that makes the rule safe. The COMMIT line reaches disk after each yes and before the first COMMIT PREPARED. In the other order, a crash can lose the line after one side committed.",
+    "lang": "text",
+    "code": "safe:    PREPARE all -> fsync \"txf-5 COMMIT\" -> COMMIT PREPARED wallets -> COMMIT PREPARED payouts\nunsafe:  PREPARE all -> COMMIT PREPARED wallets -> crash (no line on disk)\n         recovery: no line for txf-5 -> ROLLBACK PREPARED txf-5@payouts -> half a payment"
+   }
+  ]
+ },
+ "lab": {
+  "title": "Build a two-phase commit coordinator that survives its own crash",
+  "minutes": 15,
+  "needs": [
+   "Docker"
   ],
-  "opening": "Picture paying for a coffee from the money you keep in a café chain's app, your wallet. The app says it went through, and your wallet drops from 100.00 to 70.00. That evening, the café's owner checks what she's owed for the day. Your 30.00 isn't there.\n\nThe wallets live in one database, and the shops' balances in another, on a different machine. The first saved the debit. The second crashed a moment before it saved the credit.\n\nIt's easy to think a careful order fixes this: save one side, then the other, and undo the first if the second fails. Each database keeps its own promises perfectly, so two of them together feel as safe.\n\nIn Serial execution: Redis MULTI, WATCH and Lua, a transaction that touched two slices of the data ran far slower, or was refused. In this lesson, we'll lose that 30.00 on purpose, build two-phase commit to stop it, kill the program in charge at the worst moment, and weigh the ways around it. Before we start, make a guess, and keep it in mind.",
-  "closing": "We started with 30.00 that left a wallet and never reached the café. Two-phase commit stops that: every server promises first, and one line on disk decides. Its price is the wait when the coordinator dies, which is why many payment systems use sagas instead.\n\nIf you can reach a PostgreSQL server, run `SHOW max_prepared_transactions;`. A 0 means nobody there uses two-phase commit. Then open your bank's app and look for a transfer marked pending: that's the kind of in-between state a saga shows on purpose.\n\nNext, we'll look at three databases built to spread data over many machines, DynamoDB, MongoDB and Cassandra, and find out what each does when two transactions want the same account at once."
+  "files": [
+   "labs/sql/src/main/kotlin/sfz/txn/l07/TwoPhaseCommit.kt",
+   "labs/sql/src/main/resources/sfz/txn/l07/in_doubt.sql"
+  ],
+  "run": "./gradlew :sql:test --tests 'sfz.txn.l07.*'",
+  "steps": [
+   "Run the tests from the `labs` folder. Testcontainers starts PostgreSQL 18 with `max_prepared_transactions = 10`. On the test Mac, all 10 tests failed.",
+   "Read `TwoPhaseCommit.kt`. `Participant`, `DecisionLog`, `CrashPoint` and `maybeCrash` are given.",
+   "Write `Coordinator.run` from its KDoc: phase 1, the abort path, the log line, phase 2. Run the tests: 4 more pass.",
+   "Write `Coordinator.recover`. Run the tests: 4 more pass.",
+   "Fix the three faults of `in_doubt.sql`, the query that counts the sessions that wait for each in-doubt id. The last 2 tests pass."
+  ],
+  "hints": [
+   "Catch only `SQLException` in phase 1. `e.sqlState` is 23505 for the duplicate payout entry and 23514 for the CHECK on the wallet balance.",
+   "In `recover`, `p.preparedGids()` keeps only the database of the participant. You must also keep only the gids that end with `@${p.name}`.",
+   "`in_doubt.sql`: use a LEFT JOIN and count `w.pid`, skip granted locks, and keep only `p.database = current_database()`."
+  ],
+  "done_when": "All 10 tests in `TwoPhaseCommitTest` pass."
+ },
+ "drill": {
+  "title": "Find the sessions that wait for an in-doubt transaction",
+  "minutes": 5,
+  "prompt": "Close the lab. Write one query for the current database. It gives one row for each prepared transaction: its gid, and the number of sessions that wait for it now. A prepared transaction with no waiter gets 0. Then compare your query with the answer.",
+  "answer": {
+   "lang": "sql",
+   "title": "in_doubt.sql",
+   "src": "SELECT p.gid, count(w.pid) AS waiting                        -- count waiters, so no match gives 0\nFROM pg_prepared_xacts p\nLEFT JOIN pg_locks w                                         -- LEFT: keep transactions nobody waits for\n       ON w.locktype = 'transactionid'\n      AND w.transactionid = p.transaction\n      AND NOT w.granted                                      -- skip its own granted lock on its id\nWHERE p.database = current_database()                        -- the views cover the whole server\nGROUP BY p.gid\nORDER BY p.gid;\n",
+   "file": "labs/sql/src/solution/resources/sfz/txn/l07/in_doubt.sql"
+  }
+ },
+ "recap": [
+  "Two commits on two machines leave a gap, and a crash in the gap loses 30.00 with no error.",
+  "Two-phase commit prepares each participant, writes one COMMIT line to the coordinator log, and then commits each participant.",
+  "PostgreSQL votes yes with PREPARE TRANSACTION, keeps the prepared change in `pg_prepared_xacts` with its locks, and needs `max_prepared_transactions` above 0.",
+  "A dead coordinator leaves its participants in doubt with their locks, until recovery reads the log and commits or rolls back each id.",
+  "XA and JTA give 2PC between products, and the log of the transaction manager must survive a lost disk.",
+  "A Percolator-style commit keeps the decision in the data, and a saga gives up isolation for local steps with compensations."
+ ],
+ "quiz": [
+  {
+   "q": "A coordinator crashes after the two participants voted yes, and before it wrote its log line. It restarts with its log. What does recovery do with the two prepared ids?",
+   "options": [
+    "It commits the two ids, because each participant voted yes",
+    "It rolls back the two ids, because no COMMIT line exists",
+    "It leaves the two ids for a person to decide",
+    "It commits the first id and rolls back the second id"
+   ],
+   "answer": 1,
+   "why": "This is presumed abort. The coordinator writes the COMMIT line after each yes and before each COMMIT PREPARED. So, with no line, no participant committed, and a rollback agrees with all of them. A commit is not safe in general: recovery cannot tell this case from a case where a third vote never arrived."
+  },
+  {
+   "q": "`txf-5@payouts` locks the café row for one hour. An administrator runs `ROLLBACK PREPARED 'txf-5@payouts'`. The coordinator log says `txf-5 COMMIT`, and `txf-5@wallets` committed. What is the result?",
+   "options": [
+    "The coordinator sees the rollback and commits the id again",
+    "The payment rolls back on the two databases",
+    "The wallet is debited, and the café never gets the 30.00",
+    "The rollback fails, because only the coordinator can send it"
+   ],
+   "answer": 2,
+   "why": "After the rollback, the id is gone. Recovery finds nothing to commit on `payouts`, and `wallets` committed long ago. The docs let the user that prepared the transaction, or a superuser, send ROLLBACK PREPARED, so it does not fail. The correct action was to read the log and send COMMIT PREPARED."
+  },
+  {
+   "q": "A prepared transaction is in doubt for two days. VACUUM on a busy table of the same database reports many row versions that are \"dead but not yet removable\". Why?",
+   "options": [
+    "It counts as running, so VACUUM keeps the versions it can see",
+    "A prepared transaction switches off autovacuum until it ends",
+    "The dead versions belong to the prepared transaction itself",
+    "VACUUM must wait for the row locks of the prepared transaction"
+   ],
+   "answer": 0,
+   "why": "VACUUM removes an old version only when no running transaction can see it. A prepared transaction counts as running, so its snapshot horizon holds back the cleanup. The PostgreSQL docs warn that a long prepared transaction interferes with VACUUM, and in extreme cases forces a shutdown to prevent transaction ID wraparound.",
+   "from": "txn-04"
+  },
+  {
+   "q": "A Quarkus service uses Narayana with the default log, and it runs in a container with no persistent volume. The container dies after the two PREPAREs and starts again. What happens to the two branches?",
+   "options": [
+    "Narayana commits them, because each vote was yes",
+    "PostgreSQL rolls them back after its lock timeout",
+    "The new Narayana reads the log and finishes them",
+    "They stay in doubt until a person decides"
+   ],
+   "answer": 3,
+   "why": "The default log is the folder `ObjectStore` on the local disk, and the new container has an empty disk. `recover` finds the two branches, but no log says commit or abort. PostgreSQL never ends a prepared transaction alone. The Quarkus guide gives the fix: keep the log in a database through JDBC."
+  },
+  {
+   "q": "A payment runs as a saga. Between step 1 and step 2, a report shows `w-17` debited and `m-cafe` not credited. What is this?",
+   "options": [
+    "A bug: a saga must hide the debit until the credit",
+    "The price of a saga: each step commits alone",
+    "A sign that the workflow died and the money is lost",
+    "A dirty read that a higher isolation level stops"
+   ],
+   "answer": 1,
+   "why": "A saga gives up isolation. Each step commits as its own local transaction, so any reader sees the state between steps. The money is not lost: the workflow continues with step 2 or runs the refund. Make \"pending\" a real state that reports and support staff understand."
+  }
+ ],
+ "terms": [
+  {
+   "term": "Two-phase commit (2PC)",
+   "plain": "Prepare each participant, write one decision to disk, then commit each participant."
+  },
+  {
+   "term": "Coordinator (transaction manager)",
+   "plain": "The program that runs a transaction across machines, collects the votes and writes the decision."
+  },
+  {
+   "term": "Participant",
+   "plain": "A database that holds part of the data and votes yes or no in phase 1."
+  },
+  {
+   "term": "Commit point",
+   "plain": "The moment the transaction counts as committed: the COMMIT line on the disk of the coordinator."
+  },
+  {
+   "term": "In doubt",
+   "plain": "A participant that voted yes and does not know the outcome. It cannot decide alone, and it keeps its locks."
+  },
+  {
+   "term": "Presumed abort",
+   "plain": "A transaction with no COMMIT line in the coordinator log counts as aborted."
+  },
+  {
+   "term": "XA and JTA",
+   "plain": "The standard calls for 2PC between different products, and their Java form (`XAResource`, `Xid`)."
+  },
+  {
+   "term": "Saga",
+   "plain": "A chain of local transactions, each with a compensating step that undoes it."
+  }
+ ],
+ "explain_back": {
+  "prompt": "A teammate wants one XA transaction for an order in Oracle and a message in IBM MQ, \"so that they commit together\". Explain what 2PC gives, what occurs if the service dies at the wrong moment, and what you suggest.",
+  "answer": "XA runs two-phase commit: Oracle and MQ prepare and vote yes, the transaction manager writes one COMMIT line, and then it tells the two to commit. That makes the outcome all or nothing. If the service dies after the two votes, the order rows stay locked and the message stays in doubt, until the transaction manager comes back with its log. If that log was on a lost disk, a person must guess. I suggest one local Oracle transaction for the order and an outbox row, and a separate program that sends each outbox row to MQ with an id that the warehouse checks for duplicates."
+ },
+ "deeper": {
+  "minutes": 10,
+  "body": "A coordinator can survive. In \"Consensus on Transaction Commit\" (2006), Gray and Lamport replace the coordinator log with a group of machines. The machines agree on the outcome with Paxos. The decision then survives while more than half of them run. The track \"Consistency and consensus\" builds that part.\n\nReal transaction managers take shortcuts. With one resource, there is nothing to coordinate. JTA then calls `XAResource.commit(xid, true)`, and the pgJDBC source sends a plain COMMIT for that one-phase case. A branch that changed nothing can vote `XA_RDONLY` in prepare and skip phase 2.\n\nThree-phase commit adds a round so that a participant can decide alone after a timeout. That is safe only if each message and each pause has a known upper limit. Real networks have no such limit, as the track \"Faults, time and truth\" shows.\n\nThe lesson \"Transactions in NoSQL\" opens the transaction protocol of DynamoDB. It is 2PC with the coordinator state in a replicated table, not on one disk."
+ },
+ "sources": [
+  {
+   "title": "PostgreSQL 18: PREPARE TRANSACTION",
+   "url": "https://www.postgresql.org/docs/18/sql-prepare-transaction.html"
+  },
+  {
+   "title": "Peng and Dabek: Large-scale Incremental Processing Using Distributed Transactions and Notifications (OSDI 2010)",
+   "url": "https://www.usenix.org/legacy/event/osdi10/tech/full_papers/Peng.pdf"
+  },
+  {
+   "title": "Garcia-Molina and Salem: Sagas (Princeton TR-070-87)",
+   "url": "https://www.cs.princeton.edu/research/techreps/598"
+  },
+  {
+   "title": "Quarkus: Using transactions in Quarkus",
+   "url": "https://quarkus.io/guides/transaction"
+  },
+  {
+   "title": "pgJDBC source: the XA package",
+   "url": "https://github.com/pgjdbc/pgjdbc/tree/master/pgjdbc/src/main/java/org/postgresql/xa"
+  }
+ ],
+ "stage": {
+  "labels": [
+   "Which code?",
+   "What occurs?",
+   "What can go wrong?"
+  ],
+  "alt": "An isometric office floor. Omar stands at the back in front of an open notebook. Two desks face him as a mirror pair: Nina keeps the wallets on the left, and Ben keeps the cafe balances on the right. A paper tally with a balance stands behind each desk. An hourglass stands at the front.",
+  "legend": [
+   [
+    "a call: prepare or commit",
+    "msg"
+   ],
+   [
+    "a yes vote",
+    "back"
+   ],
+   [
+    "a payment that waits",
+    "req"
+   ]
+  ],
+  "view": {
+   "wide": [
+    -350,
+    -176,
+    700,
+    354
+   ],
+   "phone": [
+    -170,
+    -218,
+    340,
+    368
+   ]
+  },
+  "slots": {
+   "top": {
+    "wide": [
+     0,
+     -154
+    ],
+    "phone": [
+     0,
+     -196
+    ]
+   },
+   "left": {
+    "wide": [
+     -218,
+     -72
+    ],
+    "phone": [
+     0,
+     98
+    ]
+   },
+   "right": {
+    "wide": [
+     218,
+     -72
+    ],
+    "phone": [
+     0,
+     129
+    ]
+   }
+  },
+  "things": {
+   "book": {
+    "kind": "Ledger",
+    "at": [
+     -7,
+     7
+    ],
+    "phone": [
+     -10,
+     10
+    ],
+    "name": "Omar's notebook",
+    "tag": "over",
+    "opts": {
+     "rows": 3,
+     "fresh": false
+    }
+   },
+   "omar": {
+    "kind": "Person",
+    "at": [
+     -4,
+     4
+    ],
+    "phone": [
+     -7,
+     7
+    ],
+    "name": "Omar",
+    "opts": {
+     "role": "person",
+     "shirt": "blue",
+     "face": "right",
+     "hold": "none",
+     "skin": "medium",
+     "hair": "#2b211c"
+    }
+   },
+   "nina": {
+    "kind": "ServiceDesk",
+    "at": [
+     -4,
+     -7
+    ],
+    "phone": [
+     -7,
+     -1
+    ],
+    "name": "Nina, wallets",
+    "opts": {
+     "sign": "wallets",
+     "skin": "light",
+     "hair": "#6b4a2e",
+     "bun": true
+    }
+   },
+   "ben": {
+    "kind": "ServiceDesk",
+    "at": [
+     7,
+     4
+    ],
+    "phone": [
+     1,
+     7
+    ],
+    "name": "Ben, payouts",
+    "opts": {
+     "sign": "payouts",
+     "skin": "deep",
+     "hair": "#1f1a17",
+     "glasses": true
+    }
+   },
+   "tw": {
+    "kind": "Tally",
+    "at": [
+     -6,
+     -11
+    ],
+    "phone": null,
+    "name": "w-17",
+    "opts": {
+     "total": "10000",
+     "marks": 5
+    }
+   },
+   "tc": {
+    "kind": "Tally",
+    "at": [
+     11,
+     6
+    ],
+    "phone": null,
+    "name": "m-cafe",
+    "opts": {
+     "total": "0",
+     "marks": 0
+    }
+   },
+   "glass": {
+    "kind": "Hourglass",
+    "at": [
+     7,
+     -7
+    ],
+    "phone": null
+   },
+   "cust": {
+    "kind": "Person",
+    "at": [
+     2,
+     -7
+    ],
+    "phone": [
+     1,
+     -1
+    ],
+    "name": "Next customer",
+    "opts": {
+     "role": "person",
+     "shirt": "green",
+     "face": "left",
+     "hold": "none",
+     "skin": "light",
+     "hair": "#a0703c"
+    }
+   }
+  },
+  "links": {
+   "on": [
+    "omar",
+    "nina",
+    {
+     "heads": "both"
+    }
+   ],
+   "ob": [
+    "omar",
+    "ben",
+    {
+     "heads": "both"
+    }
+   ],
+   "cn": [
+    "cust",
+    "nina",
+    {
+     "heads": "end"
+    }
+   ]
+  },
+  "steps": [
+   {
+    "part": 0,
+    "title": "The debit commits, the credit is lost, and 30.00 is gone",
+    "chips": [
+     "Two commits, one on each database",
+     "`w-17` reads 7000, `m-cafe` reads 0",
+     "Neither database reports an error"
+    ],
+    "show": [
+     "book",
+     "omar",
+     "nina",
+     "ben",
+     "tw",
+     "tc"
+    ],
+    "links": {
+     "cn": "hide"
+    },
+    "beats": [
+     {
+      "say": "At the morning rush, a customer of your cafe app pays 30.00 for a coffee from wallet `w-17`.",
+      "voice": "At the morning rush, a customer of your cafe app pays thirty for a coffee from wallet W seventeen.",
+      "mark": [
+       "tw"
+      ],
+      "notes": [
+       [
+        "top",
+        "one payment: 30.00 from w-17 to the cafe",
+        "sand"
+       ]
+      ]
+     },
+     {
+      "say": "Omar runs the payment, and Nina and Ben keep the two balances. In the code, each desk is one database.",
+      "mark": [
+       "nina",
+       "ben"
+      ],
+      "notes": [
+       [
+        "left",
+        "Nina: the wallets database",
+        "sand"
+       ],
+       [
+        "right",
+        "Ben: the payouts database",
+        "sand"
+       ]
+      ]
+     },
+     {
+      "say": "Nina commits the debit, and the wallet drops from 10000 to 7000 cents.",
+      "voice": "Nina commits the debit, and the wallet drops from ten thousand to seven thousand cents.",
+      "mark": [
+       "nina"
+      ],
+      "set": {
+       "tw": {
+        "total": "7000"
+       }
+      },
+      "move": [
+       [
+        "on",
+        "msg",
+        0
+       ],
+       [
+        "on",
+        "back",
+        1600,
+        "back"
+       ]
+      ],
+      "notes": [
+       [
+        "left",
+        "debit committed: 7000",
+        "plain"
+       ]
+      ]
+     },
+     {
+      "say": "Then the line to Ben drops before Ben commits the credit. The cafe still shows 0.",
+      "voice": "Then the line to Ben drops before Ben commits the credit. The cafe still shows zero.",
+      "mark": [
+       "ben"
+      ],
+      "move": [
+       [
+        "ob",
+        "msg",
+        0
+       ]
+      ],
+      "notes": [
+       [
+        "right",
+        "credit rolled back: 0",
+        "danger"
+       ]
+      ]
+     },
+     {
+      "say": "The customer paid, the cafe got nothing, and no error came. A refund can fail too.",
+      "mark": [
+       "tc"
+      ],
+      "notes": [
+       [
+        "top",
+        "paid 30.00, and the cafe got 0",
+        "danger"
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "part": 1,
+    "title": "Each desk votes yes, then one notebook line commits the payment",
+    "chips": [
+     "Prepare, then commit",
+     "Two yes votes, then `txf-1 COMMIT`",
+     "The line must be on disk first"
+    ],
+    "callout": [
+     "insight",
+     "Rule",
+     "No desk commits until each desk promises, and one line on disk decides."
+    ],
+    "show": [
+     "book",
+     "omar",
+     "nina",
+     "ben",
+     "tw",
+     "tc"
+    ],
+    "set": {
+     "tw": {
+      "total": "10000"
+     },
+     "tc": {
+      "total": "0"
+     }
+    },
+    "links": {
+     "cn": "hide"
+    },
+    "beats": [
+     {
+      "say": "So Omar changes the rule. First, he asks each desk to prepare its change.",
+      "mark": [
+       "omar"
+      ],
+      "move": [
+       [
+        "on",
+        "msg",
+        0
+       ],
+       [
+        "ob",
+        "msg",
+        300
+       ]
+      ],
+      "notes": [
+       [
+        "top",
+        "phase 1: prepare",
+        "plain"
+       ]
+      ]
+     },
+     {
+      "say": "Nina and Ben write the change to disk and keep the row on hold. Then each desk says yes.",
+      "mark": [
+       "nina",
+       "ben"
+      ],
+      "move": [
+       [
+        "on",
+        "back",
+        0,
+        "back"
+       ],
+       [
+        "ob",
+        "back",
+        400,
+        "back"
+       ]
+      ],
+      "notes": [
+       [
+        "left",
+        "yes, w-17 on hold",
+        "plain"
+       ],
+       [
+        "right",
+        "yes, m-cafe on hold",
+        "plain"
+       ]
+      ]
+     },
+     {
+      "say": "Then Omar writes one line in his notebook: `txf-1 COMMIT`. That line is the commit point.",
+      "voice": "Then Omar writes one line in his notebook: T X F one, commit. That line is the commit point.",
+      "mark": [
+       "book"
+      ],
+      "set": {
+       "book": {
+        "rows": 4,
+        "fresh": true
+       }
+      },
+      "notes": [
+       [
+        "top",
+        "txf-1 COMMIT: the commit point",
+        "mint"
+       ]
+      ]
+     },
+     {
+      "say": "Only then does Omar tell each desk to commit, and the cafe gets its 30.00.",
+      "voice": "Only then does Omar tell each desk to commit, and the cafe gets its thirty.",
+      "mark": [
+       "tc"
+      ],
+      "set": {
+       "tw": {
+        "total": "7000"
+       },
+       "tc": {
+        "total": "3000"
+       }
+      },
+      "move": [
+       [
+        "on",
+        "msg",
+        0
+       ],
+       [
+        "ob",
+        "msg",
+        300
+       ]
+      ],
+      "notes": [
+       [
+        "top",
+        "phase 2: commit",
+        "mint"
+       ]
+      ]
+     },
+     {
+      "say": "In the code, this is two-phase commit, and the notebook is the decision log. So how does a desk keep its promise?",
+      "mark": [
+       "book"
+      ],
+      "notes": [
+       [
+        "top",
+        "the notebook is the decision log",
+        "sand"
+       ]
+      ]
+     }
+    ]
+   },
+   {
+    "part": 2,
+    "title": "A prepared change belongs to no session and keeps its hold",
+    "chips": [
+     "`PREPARE TRANSACTION 'txf-1@wallets'`",
+     "The change waits on disk, with its locks",
+     "Only `COMMIT PREPARED` finishes it"
+    ],
+    "show": [
+     "book",
+     "omar",
+     "nina",
+     "ben",
+     "tw",
+     "tc"
+    ],
+    "set": {
+     "tw": {
+      "total": "10000"
+     },
+     "tc": {
+      "total": "0"
+     }
+    },
+    "links": {
+     "cn": "hide"
+    },
+    "beats": [
+     {
+      "say": "In PostgreSQL, the yes of Nina is `PREPARE TRANSACTION`, with the id `txf-1@wallets`.",
+      "voice": "In Postgres, the yes of Nina is prepare transaction, with the id T X F one at wallets.",
+      "mark": [
+       "nina"
+      ],
+      "move": [
+       [
+        "on",
+        "msg",
+        0
+       ],
+       [
+        "on",
+        "back",
+        1500,
+        "back"
+       ]
+      ],
+      "notes": [
+       [
+        "left",
+        "PREPARE TRANSACTION",
+        "plain"
+       ]
+      ]
+     },
+     {
+      "say": "After that, the change belongs to no session. It stays on disk, and the row `w-17` stays locked.",
+      "voice": "After that, the change belongs to no session. It stays on disk, and the row W seventeen stays locked.",
+      "mark": [
+       "tw"
+      ],
+      "notes": [
+       [
+        "left",
+        "no session owns it",
+        "plain"
+       ],
+       [
+        "left",
+        "w-17 stays locked",
+        "danger"
+       ]
+      ]
+     },
+     {
+      "say": "The view `pg_prepared_xacts` lists the change. A later session finishes it with `COMMIT PREPARED` or `ROLLBACK PREPARED`.",
+      "voice": "A system view lists the change. A later session finishes it with commit prepared, or with rollback prepared.",
+      "mark": [
+       "nina"
+      ],
+      "notes": [
+       [
+        "top",
+        "pg_prepared_xacts lists it",
+        "plain"
+       ]
+      ]
+     },
+     {
+      "say": "That session can be a new one, after a restart of the server. The promise is on disk.",
+      "mark": [
+       "nina",
+       "ben"
+      ],
+      "notes": [
+       [
+        "top",
+        "the promise survives a restart",
+        "mint"
+       ]
+      ]
+     },
+     {
+      "say": "So a desk can wait as long as it must. Then Omar faints after the votes.",
+      "mark": [
+       "omar"
+      ]
+     }
+    ]
+   },
+   {
+    "part": 3,
+    "title": "Omar faints after the votes, and each desk waits in doubt",
+    "chips": [
+     "The coordinator crashes after prepare",
+     "Rows stay locked, also after a restart",
+     "A second payment fails with 55P03"
+    ],
+    "callout": [
+     "warn",
+     "Rule",
+     "Read the decision log before you finish an in-doubt id by hand."
+    ],
+    "show": [
+     "book",
+     "omar",
+     "nina",
+     "ben",
+     "tw",
+     "tc"
+    ],
+    "set": {
+     "tw": {
+      "total": "10000"
+     },
+     "tc": {
+      "total": "0"
+     }
+    },
+    "beats": [
+     {
+      "say": "Both desks vote yes, and then Omar faints. Now Nina and Ben are in doubt.",
+      "mark": [
+       "nina",
+       "ben"
+      ],
+      "dim": [
+       "omar"
+      ],
+      "notes": [
+       [
+        "top",
+        "in doubt: yes, and then no answer",
+        "danger"
+       ]
+      ]
+     },
+     {
+      "say": "Nina cannot commit: Ben can have said no. She cannot roll back: the notebook can say COMMIT.",
+      "voice": "Nina cannot commit: Ben can have said no. She cannot roll back: the notebook can say commit.",
+      "mark": [
+       "book"
+      ],
+      "dim": [
+       "omar"
+      ]
+     },
+     {
+      "say": "A second customer pays from `w-17`. After 300 ms, it fails with 55P03.",
+      "voice": "A second customer pays from W seventeen. After three hundred milliseconds, it fails with five five P zero three.",
+      "mark": [
+       "cust"
+      ],
+      "dim": [
+       "omar"
+      ],
+      "add": [
+       "cust",
+       "glass"
+      ],
+      "links": {
+       "cn": "solid"
+      },
+      "move": [
+       [
+        "cn",
+        "req",
+        0
+       ]
+      ],
+      "notes": [
+       [
+        "left",
+        "lock not available",
+        "danger"
+       ]
+      ]
+     },
+     {
+      "say": "Omar comes back and reads his notebook first. It says COMMIT, so he tells each desk to commit.",
+      "voice": "Omar comes back and reads his notebook first. It says commit, so he tells each desk to commit.",
+      "mark": [
+       "book"
+      ],
+      "remove": [
+       "glass"
+      ],
+      "set": {
+       "tw": {
+        "total": "7000"
+       },
+       "tc": {
+        "total": "3000"
+       }
+      },
+      "move": [
+       [
+        "on",
+        "msg",
+        0
+       ],
+       [
+        "ob",
+        "msg",
+        300
+       ]
+      ],
+      "notes": [
+       [
+        "top",
+        "recovery reads the log first",
+        "mint"
+       ]
+      ]
+     },
+     {
+      "say": "In the code, recovery commits the ids in the log and rolls back the rest. Do all desks speak one language?",
+      "mark": [
+       "omar"
+      ],
+      "remove": [
+       "cust"
+      ],
+      "links": {
+       "cn": "hide"
+      }
+     }
+    ]
+   },
+   {
+    "part": 4,
+    "title": "Desks of different products follow one script: XA",
+    "chips": [
+     "`XAResource`: prepare, commit, recover",
+     "The driver sends `PREPARE TRANSACTION`",
+     "A lost log needs a person to decide"
+    ],
+    "show": [
+     "book",
+     "omar",
+     "nina",
+     "ben",
+     "tw",
+     "tc"
+    ],
+    "set": {
+     "tw": {
+      "total": "10000"
+     },
+     "tc": {
+      "total": "0"
+     }
+    },
+    "links": {
+     "cn": "hide"
+    },
+    "beats": [
+     {
+      "say": "Often the second desk is a different product, such as a message broker.",
+      "mark": [
+       "ben"
+      ],
+      "notes": [
+       [
+        "right",
+        "a different product",
+        "plain"
+       ]
+      ]
+     },
+     {
+      "say": "The shared script is XA. In Java, each desk gives Omar an `XAResource` with prepare, commit, rollback and recover.",
+      "voice": "The shared script is X A. In Java, each desk gives Omar an X A resource, with prepare, commit, rollback and recover.",
+      "mark": [
+       "nina",
+       "ben"
+      ],
+      "move": [
+       [
+        "on",
+        "msg",
+        0
+       ],
+       [
+        "ob",
+        "msg",
+        300
+       ]
+      ],
+      "notes": [
+       [
+        "top",
+        "XA: one script for each product",
+        "plain"
+       ]
+      ]
+     },
+     {
+      "say": "The PostgreSQL driver turns prepare into `PREPARE TRANSACTION`.",
+      "voice": "The Postgres driver turns prepare into prepare transaction.",
+      "mark": [
+       "nina"
+      ]
+     },
+     {
+      "say": "But the notebook of Omar sits on the local disk of his container. A new container starts with an empty notebook.",
+      "mark": [
+       "book"
+      ],
+      "set": {
+       "book": {
+        "rows": 0
+       }
+      },
+      "notes": [
+       [
+        "top",
+        "an empty log: a person must decide",
+        "danger"
+       ]
+      ]
+     },
+     {
+      "say": "Then a person must decide each in-doubt id. Can the desks finish a payment with no Omar?",
+      "mark": [
+       "nina",
+       "ben"
+      ]
+     }
+    ]
+   },
+   {
+    "part": 5,
+    "title": "Put the decision in the data, or split the payment into steps",
+    "chips": [
+     "A primary lock, or a saga of local steps",
+     "No wait for a dead coordinator",
+     "A saga gives up isolation"
+    ],
+    "show": [
+     "book",
+     "omar",
+     "nina",
+     "ben",
+     "tw",
+     "tc"
+    ],
+    "set": {
+     "tw": {
+      "total": "10000"
+     },
+     "tc": {
+      "total": "0"
+     },
+     "book": {
+      "rows": 4,
+      "fresh": false
+     }
+    },
+    "links": {
+     "cn": "hide"
+    },
+    "beats": [
+     {
+      "say": "One way puts the decision in the data. Percolator makes one lock the primary, and the commit replaces it.",
+      "mark": [
+       "tw"
+      ],
+      "notes": [
+       [
+        "left",
+        "the primary lock holds the decision",
+        "plain"
+       ]
+      ]
+     },
+     {
+      "say": "A desk that finds a lock reads the primary and finishes it. The cleanup can take tens of seconds.",
+      "mark": [
+       "ben"
+      ],
+      "dim": [
+       "omar"
+      ]
+     },
+     {
+      "say": "The other way is a saga: debit, credit, done, and each step commits alone. A refund undoes a failed credit.",
+      "mark": [
+       "nina",
+       "ben"
+      ],
+      "set": {
+       "tw": {
+        "total": "7000"
+       }
+      },
+      "move": [
+       [
+        "on",
+        "msg",
+        0
+       ],
+       [
+        "ob",
+        "msg",
+        1800
+       ]
+      ],
+      "notes": [
+       [
+        "top",
+        "a saga: three local steps",
+        "plain"
+       ]
+      ]
+     },
+     {
+      "say": "The price is isolation: between the steps, readers see the debit without the credit.",
+      "mark": [
+       "tw",
+       "tc"
+      ],
+      "notes": [
+       [
+        "top",
+        "between steps: debit, no credit",
+        "danger"
+       ]
+      ]
+     },
+     {
+      "say": "The next morning, the cafe total is correct. Where does the coordinator in your code keep its notebook?",
+      "mark": [
+       "book"
+      ],
+      "set": {
+       "tc": {
+        "total": "3000"
+       }
+      },
+      "notes": [
+       [
+        "top",
+        "where does your decision log live?",
+        "mint"
+       ]
+      ]
+     }
+    ]
+   }
+  ]
+ }
 }

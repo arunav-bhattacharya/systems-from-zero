@@ -36,7 +36,9 @@ story MP4 that the release does not have yet.
 
 Write these lines first, in the `"plan"` key of the story file (a list of strings; the deck does not show it):
 
-1. **The place:** one place from daily life, and the viewer is in it ("your cinema", "your bakery").
+1. **The place:** one place from daily life, and the viewer is in it ("your cinema", "your bakery"). [O] Take a
+   picture that an earlier lesson already gave, or a common daily scene, and choose the one nearest to the topic
+   (brief/LESSON2.md, rule 7).
 2. **The people:** at most three named people. Use short, common names that a voice says well: Anna, Ben, Sam, Tom,
    Lily, Max, Nina, Omar, Mia, Leo, Emma, Jack. Keep the names of the lesson diagram when they are easy. One name for one
    person, from the start to the end.

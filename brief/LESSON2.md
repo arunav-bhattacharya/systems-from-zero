@@ -58,6 +58,13 @@ gives the lesson contract (the quiz "from" rule, the sources, the lab layout).
    record has no date of its own. A date that is a fact of the subject (a release, a version) stays in the text.
 6. **Estimate the minutes:** read time of the parts at 130 words a minute, the minutes of each try
    box, 3 minutes for each lab step, 1 minute for each question, the drill, and each video. Round to 5.
+7. **[O] Analogies close to the topic.** Each analogy, stage story and story video uses one of two sources: a picture
+   that the reader already knows, or a common scene from daily life. The reader already knows the pictures of earlier
+   lessons of this course (the write-ahead log is "the database's notebook on disk", a lock is a hold on one row), the
+   pictures of the owner's other courses (JVM Workbench: two cashiers who share one paper tally, one pen as a lock; AI
+   Engineer from Zero), and the daily work of a backend engineer (a service that calls a service, a payment, a retry,
+   a queue of jobs, a workflow). Daily life: paying for a coffee, a dinner plan by text, a queue at a counter. Choose the picture that is nearest to the topic: the things of the picture must do what the system does.
+   A clever picture far from the topic is wrong. Keep the same picture for the same idea in all lessons.
 
 ## The record (what changes from format 1)
 
