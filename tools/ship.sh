@@ -19,8 +19,9 @@ while [ $# -gt 0 ]; do if [ "$1" = "--" ]; then shift; MEDIA=("$@"); break; fi; 
 R=$(git -C "$(dirname "$0")" rev-parse --show-toplevel); cd "$R"; BRANCH=$(git branch --show-current)
 bash tools/cleanbuild.sh
 # a server left on the port by an earlier run serves an old web/ and makes the page check time out: stop here instead
-if lsof -ti tcp:8765 -sTCP:LISTEN > /dev/null 2>&1; then echo "STOP: port 8765 is in use (lsof -nP -iTCP:8765): stop that server first"; exit 1; fi
-"$PY" -m http.server 8765 --bind 127.0.0.1 --directory web > /dev/null 2>&1 & W=$!; trap 'kill $W 2>/dev/null' EXIT; sleep 2
+SHIP_PORT=${SHIP_PORT:-8765}; export SHIP_PORT   # the port of the page check (tools/pagefig.cjs reads it); a story writer may hold 8765 for its stills
+if lsof -ti tcp:$SHIP_PORT -sTCP:LISTEN > /dev/null 2>&1; then echo "STOP: port $SHIP_PORT is in use: stop that server, or set SHIP_PORT"; exit 1; fi
+"$PY" -m http.server $SHIP_PORT --bind 127.0.0.1 --directory web > /dev/null 2>&1 & W=$!; trap 'kill $W 2>/dev/null' EXIT; sleep 2
 [ -n "${IDS[0]}" ] && node tools/pagefig.cjs "${IDS[0]}" build/pagefig '.fig2, figure.fig'
 git add web/index.html web/search.json web/lessons web/fonts web/_headers web/.assetsignore
 [ -d web/stage ] && git add web/stage
