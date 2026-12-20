@@ -396,6 +396,9 @@ L = {
 }
 for s in L["sections"]:
     s.pop("no_try", None)
+# the stage: the lesson in steps, at the top of the page (brief/gen/shard03_stage.py)
+from shard03_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/shard-03.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

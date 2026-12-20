@@ -336,6 +336,9 @@ L = {
   {"title": "Designing Data-Intensive Applications, 2nd edition, chapter 7 (Kleppmann and Riccomini)", "url": "https://dataintensive.net/"}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/shard04_stage.py)
+from shard04_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/shard-04.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

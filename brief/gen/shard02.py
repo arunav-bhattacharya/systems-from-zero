@@ -350,6 +350,9 @@ L = {
   {"title": "DynamoDB developer guide: using write sharding", "url": DDB_SHARD}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/shard02_stage.py)
+from shard02_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/shard-02.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)
