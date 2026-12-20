@@ -1,442 +1,413 @@
 {
-  "id": "store-13",
-  "title": "Inside Neo4j: native graph storage, memory and clustering",
-  "minutes": 40,
-  "goal": "By the end, you can explain how Neo4j stores a graph so that following a link costs the same at any size, decide how much of a server's memory it keeps for its files, say what its log does in a crash, back up the free edition, and say what a group of servers adds.",
-  "opening": "Picture a wall of lockers at a train station, all the same width and numbered from 0. Locker 2 holds a note from a friend: \"open 28\". Locker 28 says \"open 26\", and so on. You never need a map, because you can count your way to any locker.\n\nNow picture a payments company's fraud team. Their map shows who is linked to whom: accounts, the phones they log in from, and the money they send each other. It finds the close links of a suspicious account in a millisecond. Next year the map will be a thousand times bigger. Will the same question take a thousand times longer?\n\nMost people guess yes, because almost every lookup in this track grew with the data. Through the last twelve lessons, up to Materialized views and data cubes, we built a database's parts one at a time. In this lesson, we'll take a real one, Neo4j, apart: read its files byte by byte, find those parts, and crash it on purpose. Before we start, make a guess, and keep it in mind.",
-  "warmup": {
-    "q": "The fraud team's map has just been loaded into a graph database: 37 links between accounts, phones and devices. The database has told the loading program that every save is safe. It keeps links in a file of their own, 34 bytes per link. How big is that file on the disk at that moment?",
-    "options": [
-      "37 x 34 = 1,258 bytes: one slot for each link",
-      "8,192 bytes: one page, the fixed-size block the database reads and writes its files in",
-      "0 bytes: nothing has been written to it yet",
-      "More than 1,258 bytes, because the file also needs an index to find each link"
-    ],
-    "answer": 2,
-    "why": "It's 0 bytes, as the third section shows. A save counts as safe once it's in a different file, the transaction log, which the database only adds to at the end and forces onto the disk. The link file is filled in later, at a checkpoint: every 15 minutes, every 100,000 saves, or when the server stops cleanly. One page, 8,192 bytes, is what the file grew to after a clean stop, which makes it the tempting answer. And no index is needed to find a link, as the first section shows."
+ "id": "store-13",
+ "format": 2,
+ "title": "Inside Neo4j: native graph storage, memory and clustering",
+ "minutes": 65,
+ "goal": "By the end, you can read the records of a Neo4j store by hand and size its memory. You can also say what its log does in a crash, back up Community Edition, and say what a cluster adds.",
+ "before": [
+  {
+   "id": "model-08",
+   "idea": "A graph store follows the stored links of a node, and an index only finds the node where a walk starts."
   },
-  "sections": [
-    {
-      "h": "Fixed-size records: how Neo4j follows a link by multiplying",
-      "body": "Let's start with the fraud team's map, as the Data models track's lesson Graph databases with Neo4j and Cypher built it. A **graph** here is a set of things and the links between them. Each thing is a node: 13 accounts, 9 devices and 6 phone numbers. Each link is a relationship, and it has a type: `USES` when an account logs in from a device or phone, `TRANSFERRED_TO` when one account sends money to another. A node also has a label that says what kind of thing it is, such as `Account`, and properties, named values such as `id: 'A-3101'`.\n\nNeo4j is a database program built to store graphs, and Cypher is the language you ask it questions in. A running Neo4j is called a server, because it serves the programs that connect to it, its clients.\n\nThe fraud team's question is a walk: start at A-3101, follow its relationships to its neighbours, then theirs. Each step along one relationship is a hop, and the price of a hop sets the price of the walk.\n\nThe obvious way to store a graph is a table of nodes, plus a link table with one row per relationship that holds the ids of its two ends. To find A-3101's relationships, the database searches the link table with an index, a lookup structure that finds rows by a value. Here it's a B+tree, the sorted tree of pages from the lesson B+trees. It reads one page per level, from the top down. At 100,000 rows the tree is 3 levels deep, and at 10 million it's 4. So a hop costs a search, and the search grows, slowly, with the whole graph.\n\nNow remember the lockers. Make every record the same size and give it a number, its id. Record N then starts at byte N x size of its file, and finding it is arithmetic. Neo4j's record format does exactly that. A-3101 is node 2, and it lives at byte 2 x 15 = 30 of a file called `neostore.nodestore.db`. Relationship 28 lives at byte 28 x 34 = 952 of `neostore.relationshipstore.db`. Neo4j finds both without searching. It calls this index-free adjacency: finding a node's neighbours without an index.\n\nA node record is 15 bytes. It holds a flag (a yes-or-no marker) that says it's in use, then the ids of the node's first relationship and first property record. Its labels and one more flag fill the rest. A relationship record is 34 bytes: its two nodes, its type, four pointers to other relationships, its first property record and two flags. A pointer here is the id of another record. A property record is 41 bytes, with room for four 8-byte values. Neo4j moves its files in pages of 8 KB (8,192 bytes), like the heap files of the lesson Pages, tuples and heap files. Its `aligned` format, the layout the lab's Neo4j uses, leaves the end of each page empty, so no record sits across two pages. A page holds 546 node records or 240 relationship records.\n\nThe four pointers make it a graph. A node's relationships form a chain: each one points to the next, the way each locker's note names the next locker. Each also points back to the one before, so the chain is a doubly linked list. A relationship belongs to two chains, one for each of its nodes, so it holds a previous and a next pointer for each. The lab calls them `firstPrev`, `firstNext`, `secondPrev` and `secondNext`. A new relationship goes in at the front of both chains, the head, so a chain reads newest first. The head has no previous record, so Neo4j stores the chain's length there. That's the node's degree, its number of relationships, and it costs two reads.\n\n**Record N lives at byte N x size. Find the first node once, then multiply.**\n\nThe locker picture breaks at size. Walking to locker 30,000 takes longer than walking to locker 3, but 30,000 x 34 is no slower to work out than 3 x 34. What takes time is reading the record, and next we'll see why.",
-      "stepper": {
-        "title": "Following A-3101's relationships, record by record",
-        "intro": "Walking A-3101's relationships in the real files of the lab's Neo4j. The top row is the node file, `neostore.nodestore.db`, and the bottom row the relationship file, `neostore.relationshipstore.db`. Blue: the record being read. Yellow: records already read.",
-        "frames": [
-          {
-            "svg": "<svg viewBox=\"0 0 680 340\" role=\"img\" aria-label=\"Node 2 read from byte 30 of the node store file\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"16\" y=\"26\" text-anchor=\"start\">node N at byte N x 15</text><rect class=\"box\" x=\"16\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"62.0\" y=\"59\" text-anchor=\"middle\">node 0</text><text class=\"t-s t-m\" x=\"62.0\" y=\"76\" text-anchor=\"middle\">byte 0</text><rect class=\"box\" x=\"118\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"164.0\" y=\"59\" text-anchor=\"middle\">node 1</text><text class=\"t-s t-m\" x=\"164.0\" y=\"76\" text-anchor=\"middle\">byte 15</text><rect class=\"box-a\" x=\"220\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"266.0\" y=\"59\" text-anchor=\"middle\">node 2</text><text class=\"t-s t-m\" x=\"266.0\" y=\"76\" text-anchor=\"middle\">byte 30</text><rect class=\"box\" x=\"322\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"368.0\" y=\"59\" text-anchor=\"middle\">node 3</text><text class=\"t-s t-m\" x=\"368.0\" y=\"76\" text-anchor=\"middle\">byte 45</text><rect class=\"box\" x=\"474\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"520.0\" y=\"59\" text-anchor=\"middle\">node 24</text><text class=\"t-s t-m\" x=\"520.0\" y=\"76\" text-anchor=\"middle\">byte 360</text><text class=\"t-s t-m\" x=\"447\" y=\"68\" text-anchor=\"middle\">...</text><text class=\"t-s t-m\" x=\"16\" y=\"126\" text-anchor=\"start\">rel N at byte N x 34</text><rect class=\"box\" x=\"16\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"62.0\" y=\"159\" text-anchor=\"middle\">rel 4</text><text class=\"t-s t-m\" x=\"62.0\" y=\"176\" text-anchor=\"middle\">byte 136</text><rect class=\"box\" x=\"118\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"164.0\" y=\"159\" text-anchor=\"middle\">rel 5</text><text class=\"t-s t-m\" x=\"164.0\" y=\"176\" text-anchor=\"middle\">byte 170</text><rect class=\"box\" x=\"220\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"266.0\" y=\"159\" text-anchor=\"middle\">rel 7</text><text class=\"t-s t-m\" x=\"266.0\" y=\"176\" text-anchor=\"middle\">byte 238</text><rect class=\"box\" x=\"372\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"418.0\" y=\"159\" text-anchor=\"middle\">rel 26</text><text class=\"t-s t-m\" x=\"418.0\" y=\"176\" text-anchor=\"middle\">byte 884</text><rect class=\"box\" x=\"474\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"520.0\" y=\"159\" text-anchor=\"middle\">rel 28</text><text class=\"t-s t-m\" x=\"520.0\" y=\"176\" text-anchor=\"middle\">byte 952</text><text class=\"t-s t-m\" x=\"345\" y=\"168\" text-anchor=\"middle\">...</text><rect class=\"box\" x=\"16\" y=\"220\" width=\"648\" height=\"108\" rx=\"8\"/><text class=\"t-s\" x=\"32\" y=\"244\" text-anchor=\"start\">read node 2 (A-3101) at byte 2 x 15 = 30, 15 bytes:</text><text class=\"t-s t-code t-a\" x=\"32\" y=\"266\" text-anchor=\"start\">01 | 00 00 00 1c | 00 00 00 0a | 00 00 00 00 10 | 00</text><text class=\"t-s t-m\" x=\"32\" y=\"288\" text-anchor=\"start\">in use | first relationship 28 | first property 10 | label Account</text><text class=\"t-s\" x=\"32\" y=\"310\" text-anchor=\"start\">no index, no search: the id says where the record is</text></svg>",
-            "say": "Every walk starts at a node record. A-3101 is node 2, so Neo4j reads 15 bytes at byte 2 x 15 = 30. These are the real bytes from the lab's file, written in hexadecimal (base 16, two digits per byte), so `1c` is 28 and `0a` is 10. The record says: in use, first relationship 28, first property record 10, one label (Account). Nothing was searched to find it."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 340\" role=\"img\" aria-label=\"Relationship 28 read from byte 952, pointing on to relationship 26\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"16\" y=\"26\" text-anchor=\"start\">node N at byte N x 15</text><rect class=\"box\" x=\"16\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"62.0\" y=\"59\" text-anchor=\"middle\">node 0</text><text class=\"t-s t-m\" x=\"62.0\" y=\"76\" text-anchor=\"middle\">byte 0</text><rect class=\"box\" x=\"118\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"164.0\" y=\"59\" text-anchor=\"middle\">node 1</text><text class=\"t-s t-m\" x=\"164.0\" y=\"76\" text-anchor=\"middle\">byte 15</text><rect class=\"box-b\" x=\"220\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code t-b\" x=\"266.0\" y=\"59\" text-anchor=\"middle\">node 2</text><text class=\"t-s t-m\" x=\"266.0\" y=\"76\" text-anchor=\"middle\">byte 30</text><rect class=\"box\" x=\"322\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"368.0\" y=\"59\" text-anchor=\"middle\">node 3</text><text class=\"t-s t-m\" x=\"368.0\" y=\"76\" text-anchor=\"middle\">byte 45</text><rect class=\"box\" x=\"474\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"520.0\" y=\"59\" text-anchor=\"middle\">node 24</text><text class=\"t-s t-m\" x=\"520.0\" y=\"76\" text-anchor=\"middle\">byte 360</text><text class=\"t-s t-m\" x=\"447\" y=\"68\" text-anchor=\"middle\">...</text><text class=\"t-s t-m\" x=\"16\" y=\"126\" text-anchor=\"start\">rel N at byte N x 34</text><rect class=\"box\" x=\"16\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"62.0\" y=\"159\" text-anchor=\"middle\">rel 4</text><text class=\"t-s t-m\" x=\"62.0\" y=\"176\" text-anchor=\"middle\">byte 136</text><rect class=\"box\" x=\"118\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"164.0\" y=\"159\" text-anchor=\"middle\">rel 5</text><text class=\"t-s t-m\" x=\"164.0\" y=\"176\" text-anchor=\"middle\">byte 170</text><rect class=\"box\" x=\"220\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"266.0\" y=\"159\" text-anchor=\"middle\">rel 7</text><text class=\"t-s t-m\" x=\"266.0\" y=\"176\" text-anchor=\"middle\">byte 238</text><rect class=\"box\" x=\"372\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"418.0\" y=\"159\" text-anchor=\"middle\">rel 26</text><text class=\"t-s t-m\" x=\"418.0\" y=\"176\" text-anchor=\"middle\">byte 884</text><rect class=\"box-a\" x=\"474\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"520.0\" y=\"159\" text-anchor=\"middle\">rel 28</text><text class=\"t-s t-m\" x=\"520.0\" y=\"176\" text-anchor=\"middle\">byte 952</text><text class=\"t-s t-m\" x=\"345\" y=\"168\" text-anchor=\"middle\">...</text><line class=\"ln-a\" x1=\"266.0\" y1=\"86\" x2=\"520.0\" y2=\"140\" marker-end=\"url(#arr)\"/><rect class=\"box\" x=\"16\" y=\"220\" width=\"648\" height=\"108\" rx=\"8\"/><text class=\"t-s\" x=\"32\" y=\"244\" text-anchor=\"start\">hop: relationship 28 at byte 28 x 34 = 952</text><text class=\"t-s t-code t-a\" x=\"32\" y=\"266\" text-anchor=\"start\">A-3104 (node 5) TRANSFERRED_TO A-3101 (node 2)</text><text class=\"t-s\" x=\"32\" y=\"288\" text-anchor=\"start\">A-3101 is its second node: secondPrev 4, secondNext 26</text><text class=\"t-s t-m\" x=\"32\" y=\"310\" text-anchor=\"start\">head of the chain, so the prev field holds the degree: 4</text></svg>",
-            "say": "Follow the pointer: relationship 28 starts at byte 28 x 34 = 952. It's A-3104's transfer to A-3101. A-3101 is its second node, so the walk uses the second pair of pointers: next is 26. This record is the head of A-3101's chain, so the field where a previous pointer would go holds the chain's length instead: 4."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 340\" role=\"img\" aria-label=\"Relationship 26 read from byte 884, pointing on to relationship 5\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"16\" y=\"26\" text-anchor=\"start\">node N at byte N x 15</text><rect class=\"box\" x=\"16\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"62.0\" y=\"59\" text-anchor=\"middle\">node 0</text><text class=\"t-s t-m\" x=\"62.0\" y=\"76\" text-anchor=\"middle\">byte 0</text><rect class=\"box\" x=\"118\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"164.0\" y=\"59\" text-anchor=\"middle\">node 1</text><text class=\"t-s t-m\" x=\"164.0\" y=\"76\" text-anchor=\"middle\">byte 15</text><rect class=\"box-b\" x=\"220\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code t-b\" x=\"266.0\" y=\"59\" text-anchor=\"middle\">node 2</text><text class=\"t-s t-m\" x=\"266.0\" y=\"76\" text-anchor=\"middle\">byte 30</text><rect class=\"box\" x=\"322\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"368.0\" y=\"59\" text-anchor=\"middle\">node 3</text><text class=\"t-s t-m\" x=\"368.0\" y=\"76\" text-anchor=\"middle\">byte 45</text><rect class=\"box\" x=\"474\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"520.0\" y=\"59\" text-anchor=\"middle\">node 24</text><text class=\"t-s t-m\" x=\"520.0\" y=\"76\" text-anchor=\"middle\">byte 360</text><text class=\"t-s t-m\" x=\"447\" y=\"68\" text-anchor=\"middle\">...</text><text class=\"t-s t-m\" x=\"16\" y=\"126\" text-anchor=\"start\">rel N at byte N x 34</text><rect class=\"box\" x=\"16\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"62.0\" y=\"159\" text-anchor=\"middle\">rel 4</text><text class=\"t-s t-m\" x=\"62.0\" y=\"176\" text-anchor=\"middle\">byte 136</text><rect class=\"box\" x=\"118\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"164.0\" y=\"159\" text-anchor=\"middle\">rel 5</text><text class=\"t-s t-m\" x=\"164.0\" y=\"176\" text-anchor=\"middle\">byte 170</text><rect class=\"box\" x=\"220\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"266.0\" y=\"159\" text-anchor=\"middle\">rel 7</text><text class=\"t-s t-m\" x=\"266.0\" y=\"176\" text-anchor=\"middle\">byte 238</text><rect class=\"box-a\" x=\"372\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"418.0\" y=\"159\" text-anchor=\"middle\">rel 26</text><text class=\"t-s t-m\" x=\"418.0\" y=\"176\" text-anchor=\"middle\">byte 884</text><rect class=\"box-b\" x=\"474\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code t-b\" x=\"520.0\" y=\"159\" text-anchor=\"middle\">rel 28</text><text class=\"t-s t-m\" x=\"520.0\" y=\"176\" text-anchor=\"middle\">byte 952</text><text class=\"t-s t-m\" x=\"345\" y=\"168\" text-anchor=\"middle\">...</text><path class=\"ln-a\" d=\"M520.0 186 C520.0 208 418.0 208 418.0 189\" marker-end=\"url(#arr)\"/><rect class=\"box\" x=\"16\" y=\"220\" width=\"648\" height=\"108\" rx=\"8\"/><text class=\"t-s\" x=\"32\" y=\"244\" text-anchor=\"start\">hop: relationship 26 at byte 884</text><text class=\"t-s t-code t-a\" x=\"32\" y=\"266\" text-anchor=\"start\">A-3101 (node 2) TRANSFERRED_TO A-3103 (node 4)</text><text class=\"t-s\" x=\"32\" y=\"288\" text-anchor=\"start\">A-3101 is its FIRST node here: follow firstNext 5</text><text class=\"t-s t-m\" x=\"32\" y=\"310\" text-anchor=\"start\">firstPrev 28 points back: the chain is doubly linked</text></svg>",
-            "say": "Relationship 26, at byte 884, is A-3101's transfer to A-3103. Here A-3101 is the first node, so the walk follows the first pair: next is 5. The previous pointer says 28, back to where the walk came from. That's the doubly linked part, and it's why deleting a relationship from the middle of a chain takes only a few record writes."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 340\" role=\"img\" aria-label=\"Relationship 5 read from byte 170, pointing on to relationship 4\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"16\" y=\"26\" text-anchor=\"start\">node N at byte N x 15</text><rect class=\"box\" x=\"16\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"62.0\" y=\"59\" text-anchor=\"middle\">node 0</text><text class=\"t-s t-m\" x=\"62.0\" y=\"76\" text-anchor=\"middle\">byte 0</text><rect class=\"box\" x=\"118\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"164.0\" y=\"59\" text-anchor=\"middle\">node 1</text><text class=\"t-s t-m\" x=\"164.0\" y=\"76\" text-anchor=\"middle\">byte 15</text><rect class=\"box-b\" x=\"220\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code t-b\" x=\"266.0\" y=\"59\" text-anchor=\"middle\">node 2</text><text class=\"t-s t-m\" x=\"266.0\" y=\"76\" text-anchor=\"middle\">byte 30</text><rect class=\"box\" x=\"322\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"368.0\" y=\"59\" text-anchor=\"middle\">node 3</text><text class=\"t-s t-m\" x=\"368.0\" y=\"76\" text-anchor=\"middle\">byte 45</text><rect class=\"box\" x=\"474\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"520.0\" y=\"59\" text-anchor=\"middle\">node 24</text><text class=\"t-s t-m\" x=\"520.0\" y=\"76\" text-anchor=\"middle\">byte 360</text><text class=\"t-s t-m\" x=\"447\" y=\"68\" text-anchor=\"middle\">...</text><text class=\"t-s t-m\" x=\"16\" y=\"126\" text-anchor=\"start\">rel N at byte N x 34</text><rect class=\"box\" x=\"16\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"62.0\" y=\"159\" text-anchor=\"middle\">rel 4</text><text class=\"t-s t-m\" x=\"62.0\" y=\"176\" text-anchor=\"middle\">byte 136</text><rect class=\"box-a\" x=\"118\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"164.0\" y=\"159\" text-anchor=\"middle\">rel 5</text><text class=\"t-s t-m\" x=\"164.0\" y=\"176\" text-anchor=\"middle\">byte 170</text><rect class=\"box\" x=\"220\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"266.0\" y=\"159\" text-anchor=\"middle\">rel 7</text><text class=\"t-s t-m\" x=\"266.0\" y=\"176\" text-anchor=\"middle\">byte 238</text><rect class=\"box-b\" x=\"372\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code t-b\" x=\"418.0\" y=\"159\" text-anchor=\"middle\">rel 26</text><text class=\"t-s t-m\" x=\"418.0\" y=\"176\" text-anchor=\"middle\">byte 884</text><rect class=\"box-b\" x=\"474\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code t-b\" x=\"520.0\" y=\"159\" text-anchor=\"middle\">rel 28</text><text class=\"t-s t-m\" x=\"520.0\" y=\"176\" text-anchor=\"middle\">byte 952</text><text class=\"t-s t-m\" x=\"345\" y=\"168\" text-anchor=\"middle\">...</text><path class=\"ln-a\" d=\"M418.0 186 C418.0 208 164.0 208 164.0 189\" marker-end=\"url(#arr)\"/><rect class=\"box\" x=\"16\" y=\"220\" width=\"648\" height=\"108\" rx=\"8\"/><text class=\"t-s\" x=\"32\" y=\"244\" text-anchor=\"start\">hop: relationship 5 at byte 170</text><text class=\"t-s t-code t-a\" x=\"32\" y=\"266\" text-anchor=\"start\">A-3101 (node 2) USES P-0177 (node 24)</text><text class=\"t-s\" x=\"32\" y=\"288\" text-anchor=\"start\">firstNext 4; for P-0177 the chain goes on to 7 (A-3102)</text><text class=\"t-s t-m\" x=\"32\" y=\"310\" text-anchor=\"start\">each relationship sits in two chains, one per end</text></svg>",
-            "say": "Relationship 5, at byte 170: A-3101 uses the phone P-0177. Its first pair of pointers carries on along A-3101's chain, to 4. Its second pair belongs to P-0177's chain, which goes on to relationship 7: A-3102 uses the same phone. One record, two chains."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 340\" role=\"img\" aria-label=\"Relationship 4 read from byte 136, the end of the chain\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"16\" y=\"26\" text-anchor=\"start\">node N at byte N x 15</text><rect class=\"box\" x=\"16\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"62.0\" y=\"59\" text-anchor=\"middle\">node 0</text><text class=\"t-s t-m\" x=\"62.0\" y=\"76\" text-anchor=\"middle\">byte 0</text><rect class=\"box\" x=\"118\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"164.0\" y=\"59\" text-anchor=\"middle\">node 1</text><text class=\"t-s t-m\" x=\"164.0\" y=\"76\" text-anchor=\"middle\">byte 15</text><rect class=\"box-b\" x=\"220\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code t-b\" x=\"266.0\" y=\"59\" text-anchor=\"middle\">node 2</text><text class=\"t-s t-m\" x=\"266.0\" y=\"76\" text-anchor=\"middle\">byte 30</text><rect class=\"box\" x=\"322\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"368.0\" y=\"59\" text-anchor=\"middle\">node 3</text><text class=\"t-s t-m\" x=\"368.0\" y=\"76\" text-anchor=\"middle\">byte 45</text><rect class=\"box\" x=\"474\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"520.0\" y=\"59\" text-anchor=\"middle\">node 24</text><text class=\"t-s t-m\" x=\"520.0\" y=\"76\" text-anchor=\"middle\">byte 360</text><text class=\"t-s t-m\" x=\"447\" y=\"68\" text-anchor=\"middle\">...</text><text class=\"t-s t-m\" x=\"16\" y=\"126\" text-anchor=\"start\">rel N at byte N x 34</text><rect class=\"box-a\" x=\"16\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"62.0\" y=\"159\" text-anchor=\"middle\">rel 4</text><text class=\"t-s t-m\" x=\"62.0\" y=\"176\" text-anchor=\"middle\">byte 136</text><rect class=\"box-b\" x=\"118\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code t-b\" x=\"164.0\" y=\"159\" text-anchor=\"middle\">rel 5</text><text class=\"t-s t-m\" x=\"164.0\" y=\"176\" text-anchor=\"middle\">byte 170</text><rect class=\"box\" x=\"220\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"266.0\" y=\"159\" text-anchor=\"middle\">rel 7</text><text class=\"t-s t-m\" x=\"266.0\" y=\"176\" text-anchor=\"middle\">byte 238</text><rect class=\"box-b\" x=\"372\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code t-b\" x=\"418.0\" y=\"159\" text-anchor=\"middle\">rel 26</text><text class=\"t-s t-m\" x=\"418.0\" y=\"176\" text-anchor=\"middle\">byte 884</text><rect class=\"box-b\" x=\"474\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code t-b\" x=\"520.0\" y=\"159\" text-anchor=\"middle\">rel 28</text><text class=\"t-s t-m\" x=\"520.0\" y=\"176\" text-anchor=\"middle\">byte 952</text><text class=\"t-s t-m\" x=\"345\" y=\"168\" text-anchor=\"middle\">...</text><path class=\"ln-a\" d=\"M164.0 186 C164.0 208 62.0 208 62.0 189\" marker-end=\"url(#arr)\"/><rect class=\"box\" x=\"16\" y=\"220\" width=\"648\" height=\"108\" rx=\"8\"/><text class=\"t-s\" x=\"32\" y=\"244\" text-anchor=\"start\">hop: relationship 4 at byte 136</text><text class=\"t-s t-code t-a\" x=\"32\" y=\"266\" text-anchor=\"start\">A-3101 (node 2) USES D-77 (node 15)</text><text class=\"t-s\" x=\"32\" y=\"288\" text-anchor=\"start\">firstNext ff ff ff ff: the end of A-3101's chain</text><text class=\"t-s t-m\" x=\"32\" y=\"310\" text-anchor=\"start\">5 record reads for 4 relationships, newest first</text></svg>",
-            "say": "Relationship 4, at byte 136: A-3101 uses the device D-77. Its next pointer for A-3101 is `ff ff ff ff`, which means minus one: the end of the chain. Five record reads found four relationships, newest first. The number of reads depends on A-3101's degree and on nothing else."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 340\" role=\"img\" aria-label=\"From relationship 5 to node 24, the phone at its other end\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"16\" y=\"26\" text-anchor=\"start\">node N at byte N x 15</text><rect class=\"box\" x=\"16\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"62.0\" y=\"59\" text-anchor=\"middle\">node 0</text><text class=\"t-s t-m\" x=\"62.0\" y=\"76\" text-anchor=\"middle\">byte 0</text><rect class=\"box\" x=\"118\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"164.0\" y=\"59\" text-anchor=\"middle\">node 1</text><text class=\"t-s t-m\" x=\"164.0\" y=\"76\" text-anchor=\"middle\">byte 15</text><rect class=\"box-b\" x=\"220\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code t-b\" x=\"266.0\" y=\"59\" text-anchor=\"middle\">node 2</text><text class=\"t-s t-m\" x=\"266.0\" y=\"76\" text-anchor=\"middle\">byte 30</text><rect class=\"box\" x=\"322\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"368.0\" y=\"59\" text-anchor=\"middle\">node 3</text><text class=\"t-s t-m\" x=\"368.0\" y=\"76\" text-anchor=\"middle\">byte 45</text><rect class=\"box-a\" x=\"474\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"520.0\" y=\"59\" text-anchor=\"middle\">node 24</text><text class=\"t-s t-m\" x=\"520.0\" y=\"76\" text-anchor=\"middle\">byte 360</text><text class=\"t-s t-m\" x=\"447\" y=\"68\" text-anchor=\"middle\">...</text><text class=\"t-s t-m\" x=\"16\" y=\"126\" text-anchor=\"start\">rel N at byte N x 34</text><rect class=\"box-b\" x=\"16\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code t-b\" x=\"62.0\" y=\"159\" text-anchor=\"middle\">rel 4</text><text class=\"t-s t-m\" x=\"62.0\" y=\"176\" text-anchor=\"middle\">byte 136</text><rect class=\"box-b\" x=\"118\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code t-b\" x=\"164.0\" y=\"159\" text-anchor=\"middle\">rel 5</text><text class=\"t-s t-m\" x=\"164.0\" y=\"176\" text-anchor=\"middle\">byte 170</text><rect class=\"box\" x=\"220\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"266.0\" y=\"159\" text-anchor=\"middle\">rel 7</text><text class=\"t-s t-m\" x=\"266.0\" y=\"176\" text-anchor=\"middle\">byte 238</text><rect class=\"box-b\" x=\"372\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code t-b\" x=\"418.0\" y=\"159\" text-anchor=\"middle\">rel 26</text><text class=\"t-s t-m\" x=\"418.0\" y=\"176\" text-anchor=\"middle\">byte 884</text><rect class=\"box-b\" x=\"474\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code t-b\" x=\"520.0\" y=\"159\" text-anchor=\"middle\">rel 28</text><text class=\"t-s t-m\" x=\"520.0\" y=\"176\" text-anchor=\"middle\">byte 952</text><text class=\"t-s t-m\" x=\"345\" y=\"168\" text-anchor=\"middle\">...</text><line class=\"ln-a\" x1=\"164.0\" y1=\"140\" x2=\"520.0\" y2=\"86\" marker-end=\"url(#arr)\"/><rect class=\"box\" x=\"16\" y=\"220\" width=\"648\" height=\"108\" rx=\"8\"/><text class=\"t-s\" x=\"32\" y=\"244\" text-anchor=\"start\">cross to a neighbour: relationship 5's second node is 24</text><text class=\"t-s t-code t-a\" x=\"32\" y=\"266\" text-anchor=\"start\">node 24 (P-0177) at byte 24 x 15 = 360</text><text class=\"t-s\" x=\"32\" y=\"288\" text-anchor=\"start\">its chain starts at relationship 7: A-3102 uses it too</text><text class=\"t-s t-m\" x=\"32\" y=\"310\" text-anchor=\"start\">a hop is one multiplication and one read</text></svg>",
-            "say": "Crossing to a neighbour is the same move. Relationship 5's second node is 24, so P-0177 is at byte 24 x 15 = 360, and its chain starts at relationship 7, which leads to A-3102. When Neo4j shows how it ran a query (Cypher's `PROFILE`), this move is the step called `Expand(All)`, and the database hits it counts are, roughly, these record reads."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 340\" role=\"img\" aria-label=\"The record store&#x27;s hop compared with B+tree index lookups\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"16\" y=\"26\" text-anchor=\"start\">node N at byte N x 15</text><rect class=\"box\" x=\"16\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"62.0\" y=\"59\" text-anchor=\"middle\">node 0</text><text class=\"t-s t-m\" x=\"62.0\" y=\"76\" text-anchor=\"middle\">byte 0</text><rect class=\"box\" x=\"118\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"164.0\" y=\"59\" text-anchor=\"middle\">node 1</text><text class=\"t-s t-m\" x=\"164.0\" y=\"76\" text-anchor=\"middle\">byte 15</text><rect class=\"box-b\" x=\"220\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code t-b\" x=\"266.0\" y=\"59\" text-anchor=\"middle\">node 2</text><text class=\"t-s t-m\" x=\"266.0\" y=\"76\" text-anchor=\"middle\">byte 30</text><rect class=\"box\" x=\"322\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"368.0\" y=\"59\" text-anchor=\"middle\">node 3</text><text class=\"t-s t-m\" x=\"368.0\" y=\"76\" text-anchor=\"middle\">byte 45</text><rect class=\"box-b\" x=\"474\" y=\"40\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code t-b\" x=\"520.0\" y=\"59\" text-anchor=\"middle\">node 24</text><text class=\"t-s t-m\" x=\"520.0\" y=\"76\" text-anchor=\"middle\">byte 360</text><text class=\"t-s t-m\" x=\"447\" y=\"68\" text-anchor=\"middle\">...</text><text class=\"t-s t-m\" x=\"16\" y=\"126\" text-anchor=\"start\">rel N at byte N x 34</text><rect class=\"box-b\" x=\"16\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code t-b\" x=\"62.0\" y=\"159\" text-anchor=\"middle\">rel 4</text><text class=\"t-s t-m\" x=\"62.0\" y=\"176\" text-anchor=\"middle\">byte 136</text><rect class=\"box-b\" x=\"118\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code t-b\" x=\"164.0\" y=\"159\" text-anchor=\"middle\">rel 5</text><text class=\"t-s t-m\" x=\"164.0\" y=\"176\" text-anchor=\"middle\">byte 170</text><rect class=\"box\" x=\"220\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code\" x=\"266.0\" y=\"159\" text-anchor=\"middle\">rel 7</text><text class=\"t-s t-m\" x=\"266.0\" y=\"176\" text-anchor=\"middle\">byte 238</text><rect class=\"box-b\" x=\"372\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code t-b\" x=\"418.0\" y=\"159\" text-anchor=\"middle\">rel 26</text><text class=\"t-s t-m\" x=\"418.0\" y=\"176\" text-anchor=\"middle\">byte 884</text><rect class=\"box-b\" x=\"474\" y=\"140\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-code t-b\" x=\"520.0\" y=\"159\" text-anchor=\"middle\">rel 28</text><text class=\"t-s t-m\" x=\"520.0\" y=\"176\" text-anchor=\"middle\">byte 952</text><text class=\"t-s t-m\" x=\"345\" y=\"168\" text-anchor=\"middle\">...</text><rect class=\"box\" x=\"16\" y=\"220\" width=\"648\" height=\"108\" rx=\"8\"/><text class=\"t-s\" x=\"32\" y=\"244\" text-anchor=\"start\">the same step in a link table rel(from, to) with a B+tree on each:</text><text class=\"t-s t-bad\" x=\"32\" y=\"266\" text-anchor=\"start\">descend the tree on from, then the tree on to, for every node</text><text class=\"t-s\" x=\"32\" y=\"288\" text-anchor=\"start\">3 levels at 100,000 rows, 4 at 10 million: one level per 200x</text><text class=\"t-s t-m\" x=\"32\" y=\"310\" text-anchor=\"start\">the record hop costs the same at 37 rows or 37 billion</text></svg>",
-            "say": "The same step through a link table: search the B+tree on `from` and the B+tree on `to` for every node the walk reaches. Each search reads a few pages and compares keys, and the tree gains a level each time the table grows about 200 times. The record hop costs the same at 37 relationships or 37 billion. The lab measures both."
-          }
-        ]
-      },
-      "try": {
-        "title": "Read A-3101's records straight off the disk",
-        "minutes": 6,
-        "steps": [
-          "From the `labs` folder, start Neo4j and load the fraud graph. Docker runs programs in containers, sealed-off boxes with their own files, and Compose starts them from a file: `docker compose -f env/neo4j.yml up -d --wait`. Then load the graph with `docker compose -f env/neo4j.yml exec neo4j cypher-shell -f /sfz/nosql-11-fraud.cypher` (`cypher-shell` is Neo4j's command-line tool for Cypher).",
-          "Ask for the record ids of A-3101 and its relationships (the first command below). `id()` returns a record's place in its file. A program should use `elementId()` instead, because Neo4j hands the ids of deleted records to new ones.",
-          "Predict the byte positions of node 2 and of relationships 28 and 26. Then stop the server, which writes everything into the files, and read those bytes with `od`, a tool that prints a file's bytes. It runs in a one-off container that sees the same data (the second block). Start Neo4j again with `docker compose -f env/neo4j.yml up -d --wait` and leave it running for the next Try-its."
-        ],
-        "code": {
-          "lang": "bash",
-          "title": "from the labs folder",
-          "src": "docker compose -f env/neo4j.yml exec neo4j cypher-shell --format verbose \\\n  \"MATCH (a:Account {id: 'A-3101'})-[r]-(x) RETURN id(a) AS node, id(r) AS rel, type(r) AS type, x.id AS other;\"\n\ndocker compose -f env/neo4j.yml stop neo4j\ndocker compose -f env/neo4j.yml run --rm neo4j bash -c 'cd /data/databases/neo4j\nls -l neostore.nodestore.db neostore.relationshipstore.db\nod -A d -t x1 -j 30 -N 15 neostore.nodestore.db           # node 2: 15 bytes at 2 x 15\nod -A d -t x1 -j 952 -N 34 neostore.relationshipstore.db  # relationship 28: 34 bytes at 28 x 34\nod -A d -t x1 -j 884 -N 34 neostore.relationshipstore.db' # relationship 26\ndocker compose -f env/neo4j.yml up -d --wait\n"
-        },
-        "expect": "Output trimmed: Compose's container lines and the timing line are left out.\n\n```text\n+------------------------------------------+\n| node | rel | type             | other    |\n+------------------------------------------+\n| 2    | 28  | \"TRANSFERRED_TO\" | \"A-3104\" |\n| 2    | 26  | \"TRANSFERRED_TO\" | \"A-3103\" |\n| 2    | 5   | \"USES\"           | \"P-0177\" |\n| 2    | 4   | \"USES\"           | \"D-77\"   |\n+------------------------------------------+\n\n-rw-r--r-- 1 neo4j neo4j 8192 Nov  8 03:05 neostore.nodestore.db\n-rw-r--r-- 1 neo4j neo4j 8192 Nov  8 03:05 neostore.relationshipstore.db\n0000030 01 00 00 00 1c 00 00 00 0a 00 00 00 00 10 00\n0000045\n0000952 01 00 00 00 05 00 00 00 02 00 00 00 01 00 00 00\n0000968 04 00 00 00 1b 00 00 00 04 00 00 00 1a 00 00 00\n0000984 26 03\n0000986\n0000884 01 00 00 00 02 00 00 00 04 00 00 00 01 00 00 00\n0000900 1c 00 00 00 05 00 00 00 1b 00 00 00 19 00 00 00\n0000916 24 00\n0000918\n```\n\nThe relationships come back in chain order, newest first: 28, 26, 5, 4. Both files are one 8 KB page, because 28 nodes and 37 relationships fit in one. `od` prints each byte as two hexadecimal digits, and each number is written biggest byte first, so `00 00 00 1c` is 28. Read node 2 as `01` (in use), `00 00 00 1c` (first relationship 28), `00 00 00 0a` (first property record 10), five label bytes, and a flag. Relationship 28 is `01`, first node 5 (A-3104), second node 2 (A-3101), type 1 (TRANSFERRED_TO), then the four chain pointers 4, 27, 4 and 26, property record 38 (`00 00 00 26`), and `03`: it heads both chains. The two 4s are degrees, since A-3104 and A-3101 each have four relationships. Relationship 26 points back to 28 and on to 5 for A-3101. The bytes are the same on every machine, apart from the dates."
-      },
-      "refs": [
-        {
-          "title": "Neo4j Operations Manual: store formats",
-          "url": "https://neo4j.com/docs/operations-manual/current/database-internals/store-formats/",
-          "kind": "docs"
-        }
-      ],
-      "aside": {
-        "title": "If multiplying is so fast, why doesn't every database do it?",
-        "body": "Because it only works when every record has the same size, and most data doesn't. A row in a payments table holds a shop name that may be 3 characters or 300. So PostgreSQL uses slotted pages instead, where a small list at the top of each page says where each row starts (the lesson Pages, tuples and heap files). Neo4j pays for its fixed sizes elsewhere: a long string doesn't fit in a record, so it spills into more records and costs more reads. And an id says nothing about what's inside the record. To find the account called A-3101, Neo4j still searches a B+tree, once, at the start of the walk."
-      }
-    },
-    {
-      "h": "Two kinds of memory: the page cache for the files, the heap for the queries",
-      "body": "A hop is one multiplication and one read, and the read decides the speed. Reading from memory (RAM, the fast working memory that forgets everything when the power goes) takes about 100 nanoseconds (billionths of a second). Reading from an SSD, the disk that keeps data through a power cut, takes about 100 microseconds (millionths of a second): a thousand times longer. So a fraud walk that reads 2,000 records takes 0.2 ms (thousandths of a second) when every page is in memory. It can take 200 ms when every read goes to the disk. That's why Neo4j keeps its files in memory, in its own page cache.\n\nThe page cache is a buffer pool, the idea of the lesson The buffer pool. It's a fixed amount of memory, cut into 8 KB slots, that holds copies of pages from the files, and `server.memory.pagecache.size` sets how much. To read a record, Neo4j asks the cache for its page. If the page is there, that's a hit, and the read is a memory access. If not, that's a miss: Neo4j reads the page from its file, first throwing out a page nobody has used for a while if the cache is full. A page that a change has touched is dirty, and it stays in the cache until a checkpoint writes it back (the next section).\n\nYou may be thinking, \"The operating system already keeps recently used files in memory.\" It does: the kernel, the core of the operating system, keeps a page cache, which the lesson The page cache, writeback and fsync explains. Neo4j keeps its own anyway, so it decides which pages stay and when dirty pages reach the disk. Its indexes live there too, because they're B+trees in pages.\n\nNeo4j is written in Java, and a Java program keeps its working objects in a region of memory called the heap. Everything that isn't a page goes there: query plans (the steps Neo4j chose to answer a query), the rows a query is working on, and each transaction's changes. A transaction is a group of changes saved together or not at all, and commit is the moment they're saved. A `CREATE` of 2,000 relationships keeps all 2,000 in the heap until it commits. Java's garbage collector, which frees objects nobody uses, pauses the program now and then, and the pauses grow with the heap. Above about 31 GB, Java also stops storing the links between its objects in a short 4-byte form, so a bigger heap holds less per gigabyte.\n\nSo size the two for different things. The page cache should hold all the files and indexes, with room to grow: Neo4j's manual adds 20% to their size, so 35 GB becomes 42 GB. The heap should fit the queries and transactions that run at the same time, usually a few GB and at most 31 GB. Set its starting size equal to its largest (`server.memory.heap.initial_size` and `server.memory.heap.max_size`), so Java never stops to resize it. Leave the operating system at least a gigabyte, and more for full-text or vector indexes, which it caches itself.\n\nThe trap is that a small test graph fits in any cache, so a server left at the defaults looks fine until the real graph arrives. `neo4j-admin`, Neo4j's tool for looking after a server, suggests a split with `server memory-recommendation`, and the Try it runs it. Treat that as a start: it doesn't know how big your files will grow. Next, we'll see what happens to the dirty pages when the power goes.",
-      "try": {
-        "title": "Ask neo4j-admin how to split the memory",
-        "minutes": 3,
-        "steps": [
-          "In the running container, read the memory settings the lab's Compose file chose (the first command). Then ask `neo4j-admin` what it would suggest for this container, which may use at most 1.5 GB, and for a server with 64 GB.",
-          "Before you run the last command, predict: will it give the page cache or the heap more of the 64 GB?"
-        ],
-        "code": {
-          "lang": "bash",
-          "title": "from the labs folder",
-          "src": "docker compose -f env/neo4j.yml exec neo4j cypher-shell --format plain \\\n  \"SHOW SETTINGS YIELD name, value WHERE name STARTS WITH 'server.memory.heap' OR name = 'server.memory.pagecache.size' RETURN name, value;\"\n\ndocker compose -f env/neo4j.yml exec neo4j neo4j-admin server memory-recommendation\ndocker compose -f env/neo4j.yml exec neo4j neo4j-admin server memory-recommendation --memory=64g --docker\n"
-        },
-        "expect": "Output trimmed: the tips in the middle of each recommendation are left out.\n\n```text\nname, value\n\"server.memory.heap.initial_size\", \"384.00MiB\"\n\"server.memory.heap.max_size\", \"384.00MiB\"\n\"server.memory.pagecache.size\", \"128.00MiB\"\n\n# Assuming the system is dedicated to running Neo4j and has 1.500GiB of memory,\n# we recommend a heap size of around 409m, and a page cache of around 283m,\n# and that about 844m is left for the operating system, and the native memory\n# needed by Lucene and Netty.\n...\nserver.memory.heap.initial_size=409m\nserver.memory.heap.max_size=409m\nserver.memory.pagecache.size=283m\n...\n# Total size of lucene indexes in all databases: 0k\n# Total size of data and native indexes in all databases: 2m\n\n# Assuming the system is dedicated to running Neo4j and has 64.00GiB of memory,\n# we recommend a heap size of around 24g, and a page cache of around 28g,\n# and that about 12g is left for the operating system, and the native memory\n# needed by Lucene and Netty.\n...\nNEO4J_server_memory_heap_initial__size='24g'\nNEO4J_server_memory_heap_max__size='24g'\nNEO4J_server_memory_pagecache_size='28g'\n```\n\nThe lab runs a 384 MB heap and a 128 MB page cache, smaller than the recommendation, because `cypher-shell` starts a second Java program in the same container. The recommendation sees the container's 1.5 GB limit, not your laptop's memory. For 64 GB it gives the page cache only a little more than the heap. It also measured the files: about 2 MB of data and native indexes (Neo4j's own B+trees), so a 28 GB page cache would sit almost empty here. With `--docker` the settings come out as environment variables, named values that whoever starts a program hands to it. Each `.` becomes `_`, and each `_` becomes `__`."
-      },
-      "refs": [
-        {
-          "title": "Neo4j Operations Manual: memory configuration",
-          "url": "https://neo4j.com/docs/operations-manual/current/performance/memory-configuration/",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Every commit goes to the transaction log first, and the files catch up later",
-      "body": "Right after the fraud graph is loaded, the relationship file, `neostore.relationshipstore.db`, is 0 bytes long. That was the warm-up's answer. All 37 relationships are in the page cache, and on the disk they're in a 15,715-byte file called `neostore.transaction.db.0`.\n\nHere's why. One commit can change pages in four or five files: the node file, the relationship file, the property file, an index. Writing them all at commit would scatter writes across the disk on every transaction. Worse, a crash halfway through would leave half a relationship on disk, linked into one node's chain and not the other's.\n\nSo Neo4j does what the lesson Write-ahead logging and crash recovery describes. A log is a file you only ever add to at the end, like a notebook you never rub out. At commit, Neo4j adds the transaction's changes to the end of its transaction log: one write, in one place. Then it calls fsync, which makes the operating system write those bytes to the disk now instead of later. Only then does it apply the changes to the pages in the page cache. The commit is durable, safe through a crash, once the log is on disk, even though the other files are behind.\n\nThe files catch up at a checkpoint. Neo4j writes every dirty page back to its file and notes in `checkpoint.0` how far the files are now complete. By default that happens every 15 minutes or every 100,000 transactions (`db.checkpoint.interval.time` and `db.checkpoint.interval.tx`), and always on a clean shutdown. After a crash, the files are as old as the last checkpoint. So at startup Neo4j replays the log from there, applying each change again, in order. That's recovery, and the Try it crashes the server to watch it.\n\nOther copies catch up by reading the log too: the backups of Enterprise Edition, the paid version of Neo4j, and the other servers of a cluster (the last section). Neo4j starts a new log file at 256 MiB, about 268 million bytes (`db.tx_log.rotation.size`), and keeps 2 days and 2 GB of old ones by default (`db.tx_log.rotation.retention_policy`). Put the `data/transactions` folder on a fast disk, because every commit waits for it.\n\nAnd the indexes? They live in the `schema/index` folder, and they answer the one question a walk can't: where to start. Every database begins with two token lookup indexes: one lists the nodes of each label, and one the relationships of each type. A uniqueness constraint on `Account.id`, a rule that no two accounts share an id, adds a range index: a B+tree in its own folder under `schema/index/range-1.0`. In a Cypher plan, the start of the walk becomes `NodeUniqueIndexSeek`: one search for one node. After that, the walk never touches an index again.\n\nNext, we'll look at what you touch when you run a server.",
-      "try": {
-        "title": "Crash the server and watch the log replay",
-        "minutes": 5,
-        "steps": [
-          "List the relationship file and the transaction log (the first command). Then add 2,000 transfers from A-4005 to A-4006 in one transaction and list them again. Predict which file grows.",
-          "Kill the server without a clean shutdown. `kill` stops it at once (it sends SIGKILL, a signal a program can't catch), so no checkpoint runs. Ask `neo4j-admin` about the files. Then start Neo4j, count the transfers, and find the recovery line in `debug.log`, the server's detailed record of what it did.",
-          "Finish by creating the uniqueness constraint and listing the indexes and their folders."
-        ],
-        "code": {
-          "lang": "bash",
-          "title": "from the labs folder",
-          "src": "docker compose -f env/neo4j.yml exec neo4j bash -c 'cd /data && ls -l databases/neo4j/neostore.relationshipstore.db transactions/neo4j'\ndocker compose -f env/neo4j.yml exec neo4j cypher-shell --format verbose \\\n  \"MATCH (a:Account {id: 'A-4005'}), (b:Account {id: 'A-4006'}) UNWIND range(1, 2000) AS i CREATE (a)-[:TRANSFERRED_TO {amountMinor: i}]->(b);\"\ndocker compose -f env/neo4j.yml exec neo4j bash -c 'cd /data && ls -l databases/neo4j/neostore.relationshipstore.db transactions/neo4j'\n\ndocker compose -f env/neo4j.yml kill neo4j           # a crash: no checkpoint\ndocker compose -f env/neo4j.yml run --rm neo4j bash -c 'ls -l /data/databases/neo4j/neostore.relationshipstore.db; neo4j-admin database info neo4j 2>/dev/null'\ndocker compose -f env/neo4j.yml up -d --wait         # starts it again, and recovery runs\ndocker compose -f env/neo4j.yml exec neo4j cypher-shell --format plain \"MATCH (:Account {id: 'A-4005'})-[t:TRANSFERRED_TO]->() RETURN count(t) AS transfers;\"\ndocker compose -f env/neo4j.yml exec neo4j bash -c \"grep '\\\"databaseName\\\":\\\"neo4j\\\"' /logs/debug.log | grep -o 'Recovery in .full. mode completed[^\\\"]*'\"\n\ndocker compose -f env/neo4j.yml exec neo4j cypher-shell --format plain \"CREATE CONSTRAINT account_id IF NOT EXISTS FOR (a:Account) REQUIRE a.id IS UNIQUE;\"\ndocker compose -f env/neo4j.yml exec neo4j cypher-shell --format plain \"SHOW INDEXES YIELD name, type, entityType, labelsOrTypes, properties;\"\ndocker compose -f env/neo4j.yml exec neo4j bash -c 'ls /data/databases/neo4j/schema/index/*'\n"
-        },
-        "expect": "Output trimmed: Compose's container lines, cypher-shell's timing lines, the `total` lines of `ls` and Java's warnings from `neo4j-admin` are left out.\n\n```text\n-rw-r--r-- 1 neo4j neo4j 8192 Nov  8 03:05 databases/neo4j/neostore.relationshipstore.db\ntransactions/neo4j:\n-rw-r--r-- 1 neo4j neo4j  1100 Nov  8 03:05 checkpoint.0\n-rw-r--r-- 1 neo4j neo4j 15715 Nov  8 03:05 neostore.transaction.db.0\n\nCreated 2000 relationships, set 2000 properties\n\n-rw-r--r-- 1 neo4j neo4j 8192 Nov  8 03:05 databases/neo4j/neostore.relationshipstore.db\ntransactions/neo4j:\n-rw-r--r-- 1 neo4j neo4j   1100 Nov  8 03:05 checkpoint.0\n-rw-r--r-- 1 neo4j neo4j 270910 Nov  8 03:06 neostore.transaction.db.0\n\n-rw-r--r-- 1 neo4j neo4j 8192 Nov  8 03:05 /data/databases/neo4j/neostore.relationshipstore.db\nDatabase name:                neo4j\nDatabase in use:              false\nStore format version:         record-aligned-1.1\nStore format introduced in:   5.0.0\nLast committed transaction id:18\nStore needs recovery:         true\n\ntransfers\n2001\n\nRecovery in 'full' mode completed. Observed transactions range [first:19, last:19]: 1 transactions applied, 0 not completed transactions rolled back, skipped applying 0 previously rolled back transactions. Time spent: 726ms.\n\nname, type, entityType, labelsOrTypes, properties\n\"account_id\", \"RANGE\", \"NODE\", [\"Account\"], [\"id\"]\n\"index_1b9dcc97\", \"LOOKUP\", \"RELATIONSHIP\", NULL, NULL\n\"index_460996c0\", \"LOOKUP\", \"NODE\", NULL, NULL\n/data/databases/neo4j/schema/index/range-1.0:\n3\n/data/databases/neo4j/schema/index/token-lookup-1.0:\n1\n2\n```\n\nThe transaction log grew by about 255 KB, which is 2,000 relationships and their properties. The relationship file stayed at one page: the commit was durable with nothing written to that file. After the kill, the files are still those of the last checkpoint (transaction 18), and `Store needs recovery: true` says so. On startup Neo4j replayed the one transaction it was missing, and all 2,001 transfers from A-4005 are there: 2,000 new ones and the one the graph started with. Had the server stopped cleanly instead, a checkpoint would have grown the file to 73,728 bytes: 2,037 relationships at 240 per page is 9 pages. The constraint added a third index, `RANGE`, in its own folder next to the two token lookup indexes. Your timestamps, the recovery time and the generated index names will differ."
-      },
-      "refs": [
-        {
-          "title": "Neo4j Operations Manual: transaction logs",
-          "url": "https://neo4j.com/docs/operations-manual/current/database-internals/transaction-logs/",
-          "kind": "docs"
-        },
-        {
-          "title": "Neo4j Operations Manual: checkpointing and log pruning",
-          "url": "https://neo4j.com/docs/operations-manual/current/database-internals/checkpointing/",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Running one server: a settings file, a data folder and one tool",
-      "body": "Everything so far ran on one server, and running one comes down to one file, one folder and one tool.\n\nThe file is `conf/neo4j.conf`. It holds plain `key=value` settings, and the ones you set on the first day are few:\n\n```properties\n# listen on every interface (the default is localhost only)\nserver.default_listen_address=0.0.0.0\n# the address clients and routing tables are given\nserver.default_advertised_address=graph-1.internal\n# Bolt, for drivers and cypher-shell; HTTP, for the API and the browser\nserver.bolt.listen_address=:7687\nserver.http.listen_address=:7474\nserver.memory.heap.initial_size=8g\nserver.memory.heap.max_size=8g\nserver.memory.pagecache.size=24g\nserver.directories.transaction.logs.root=/fastdisk/transactions\ndb.tx_log.rotation.retention_policy=2 days 2G\ndbms.security.auth_enabled=true\n```\n\nThe first four settings say where clients can reach the server. `0.0.0.0` means on every network the machine is on, and the advertised address is the name the server gives out for itself. A port, such as `:7687`, is a number that says which program on a machine a connection is for (the Computer networking track explains ports). Bolt is Neo4j's own protocol, the rules programs and `cypher-shell` use to talk to it, and HTTP, the web's protocol, serves Neo4j's web tools. Then come the memory sizes, the log's folder and how long to keep it, and the switch that turns on passwords.\n\nIn Docker you don't edit the file. An environment variable is a named value handed to a program when it starts. Each one that begins with `NEO4J_` becomes a setting, with `_` in place of each dot and `__` in place of each `_`. So `NEO4J_server_memory_pagecache_size` is `server.memory.pagecache.size`.\n\nThe folder is `data/`. `data/databases/<name>/` holds one database's files and its `schema/index/` folder, `data/transactions/<name>/` its transaction log, and `data/dumps/` the backups `neo4j-admin` writes. Next to it, `logs/` has `neo4j.log`, `debug.log` (where the recovery line was), `query.log` and `security.log`. A server always has two databases: `system`, which holds users, their permissions and the list of databases, and `neo4j`, the default one for your data.\n\nThe tool is `neo4j-admin`, and its jobs follow from the files. `neo4j-admin database import full` builds the files straight from CSV files (plain text, one record per line, values split by commas) while the database is stopped (offline). Skipping transactions and the log makes it the fastest first load for hundreds of millions of records. `dump` writes one database to a single compressed file, and `load` puts one back; both need the database offline. `info` reads a database's format and whether it needs recovery, `check` makes sure its records agree with each other, and `migrate` moves it to another format.\n\nCommunity Edition, the free version this lab runs, stops there. It runs one server with one database for your data, so `CREATE DATABASE` fails. It has no online backup, a copy taken while the server keeps working, so you stop the server and run `dump`. It has no clusters. Enterprise Edition adds online `neo4j-admin database backup` and `restore`, full or of only what changed since the last one, and the cluster of the next section.\n\nA server you stop for every backup may be fine for a copy you can rebuild. Next, we'll see what a group of servers adds when it isn't.",
-      "try": {
-        "title": "Back up Community: stop, dump, break it, load",
-        "minutes": 5,
-        "steps": [
-          "Try to create a second database, and look at the settings Docker wrote into `neo4j.conf` from the Compose file's environment variables.",
-          "Stop the server and dump the `neo4j` database into `data/dumps`. Start it, delete A-4005's 2,001 transfers by mistake, stop it again and load the dump back. Predict the count at the end."
-        ],
-        "code": {
-          "lang": "bash",
-          "title": "from the labs folder",
-          "src": "docker compose -f env/neo4j.yml exec neo4j cypher-shell -d system \"CREATE DATABASE fraud2;\"\ndocker compose -f env/neo4j.yml exec neo4j bash -c \"grep -E '^(server\\.(memory|default_listen_address)|dbms\\.security)' conf/neo4j.conf\"\n\ndocker compose -f env/neo4j.yml stop neo4j\ndocker compose -f env/neo4j.yml run --rm neo4j neo4j-admin database dump neo4j       # offline: the server must be stopped\ndocker compose -f env/neo4j.yml run --rm neo4j ls -l /data/dumps\ndocker compose -f env/neo4j.yml up -d --wait\ndocker compose -f env/neo4j.yml exec neo4j cypher-shell --format verbose \"MATCH (:Account {id: 'A-4005'})-[t:TRANSFERRED_TO]->() DELETE t;\"\n\ndocker compose -f env/neo4j.yml stop neo4j\ndocker compose -f env/neo4j.yml run --rm neo4j neo4j-admin database load neo4j --from-path=/data/dumps --overwrite-destination=true\ndocker compose -f env/neo4j.yml up -d --wait\ndocker compose -f env/neo4j.yml exec neo4j cypher-shell --format plain \"MATCH (:Account {id: 'A-4005'})-[t:TRANSFERRED_TO]->() RETURN count(t) AS transfers;\"\n"
-        },
-        "expect": "Output trimmed: Compose's container lines, cypher-shell's timing lines, Java's warnings and the dump's progress lines are left out.\n\n```text\n51N27: system configuration or operation exception - not supported in this edition. 'CREATE DATABASE' is not supported in community edition.\nserver.default_listen_address=0.0.0.0\nserver.memory.pagecache.size=128m\nserver.memory.heap.max_size=384m\nserver.memory.heap.initial_size=384m\ndbms.security.auth_enabled=false\n\n2026-11-08 03:07:05.084+0000 INFO  [o.n.c.d.DumpCommand] Starting dump of database 'neo4j'\nDone: 37 files, 1.349MiB processed in 0.154 seconds.\n2026-11-08 03:07:05.998+0000 INFO  [o.n.c.d.DumpCommand] Dump completed successfully\ntotal 72\n-rw-r--r-- 1 neo4j neo4j 71015 Nov  8 03:07 neo4j.dump\n\nDeleted 2001 relationships\n\nDone: 37 files, 1.349MiB processed in 0.068 seconds.\n\ntransfers\n2001\n```\n\nCommunity refuses a second database. The five settings are the Compose file's environment variables, which the image's start script turned into `neo4j.conf` lines. The dump packed 37 files and 1.35 MB of data into a file of about 70 KB. The delete was committed, and the load replaced the whole database with the dump, so the count is back to 2,001. Anything written after the dump would be gone too. That gap, and the time the server is stopped, are what Enterprise's online backups remove."
-      },
-      "refs": [
-        {
-          "title": "Neo4j Operations Manual: default file locations",
-          "url": "https://neo4j.com/docs/operations-manual/current/configuration/file-locations/",
-          "kind": "docs"
-        },
-        {
-          "title": "Neo4j Operations Manual: backup and restore planning",
-          "url": "https://neo4j.com/docs/operations-manual/current/backup-restore/planning/",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "A group of servers: primaries that vote and secondaries that read",
-      "body": "One server is one thing that can fail. If it crashes, the fraud graph is out of reach until the server restarts and replays its log. If its disk dies, you're back to the last dump. Neo4j's answer is a cluster, a group of servers that keep copies of the same database, and it's in Enterprise only.\n\nPicture a committee that keeps the official minutes. A decision counts once most members have written it into their own copy, so the minutes survive any one member falling ill. In a cluster, each copy of a database is a primary or a secondary, and the primaries are the committee. They follow Raft, a set of rules for agreeing on one log, which the Consistency and consensus track builds step by step. Here you need only its main rule: a write counts as committed once a majority of the primaries have it in their logs.\n\nThe primaries choose one of them as the writer, like the committee's chair, and Raft calls it the leader, and every write transaction goes to it. The writer adds the transaction to its log, sends it to the other primaries, and commits once a majority have it: 2 of 3. The others apply it from there.\n\nTo survive F broken primaries, you need 2F + 1 of them: three survive one failure, and five survive two. The manual allows at most 11 primaries per database, and each extra one makes every write wait for one more server. If a majority is lost, the database stops taking writes. That's the price of never losing a committed one.\n\nA secondary never votes. It pulls the transaction log from the primaries in its own time, applies it and answers reads. Secondaries add room for reads, up to 20 per database, and losing one only costs speed. Because they pull, they can be a little behind.\n\nThe committee picture breaks here: a member can see who chairs the meeting, but a program can't see which server is the writer. Its driver, the library a program uses to talk to a database, finds out. With a `neo4j://` address, the driver connects to any server and fetches a routing table, the list of servers that can write, read and route. It keeps the table for its TTL (time to live), 300 seconds, then fetches a fresh one. It sends each write transaction to the writer and spreads reads over the readers. A `bolt://` address means one particular server and no routing: point it at a primary that isn't the writer, and writes fail.\n\nA program that writes and then reads at once may land on a secondary that hasn't caught up. So the driver passes a bookmark, a note naming the transaction it just committed, and the cluster runs the read only on a server that has applied it. That's read-your-writes, the first topic of the Replication track's lesson When followers lag.\n\nThe compare block shows the two settings a cluster adds to each server's `neo4j.conf`: where the servers find each other, and how many primaries a new database gets.\n\nFor the fraud graph, it's a question of downtime. A copy rebuilt from the payments records can live on one Community server. If card payments wait on risk flags read from the graph, run three primaries.",
-      "figure": {
-        "svg": "<svg viewBox=\"0 0 680 350\" role=\"img\" aria-label=\"A Neo4j cluster: an application with a routing driver, three primaries agreeing through Raft, two secondaries pulling the log\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-b\" x=\"220\" y=\"14\" width=\"240\" height=\"58\" rx=\"8\"/><text class=\"t-s t-b\" x=\"340\" y=\"37\" text-anchor=\"middle\">payments app</text><text class=\"t-s t-code\" x=\"340\" y=\"57\" text-anchor=\"middle\">driver: neo4j://cluster:7687</text><text class=\"t-s t-m\" x=\"664\" y=\"104\" text-anchor=\"end\">primaries: one Raft group per database</text><rect class=\"box-a\" x=\"16\" y=\"116\" width=\"200\" height=\"64\" rx=\"8\"/><text class=\"t-s t-a\" x=\"116\" y=\"141\" text-anchor=\"middle\">server-1: primary</text><text class=\"t-s t-a\" x=\"116\" y=\"162\" text-anchor=\"middle\">writer (Raft leader)</text><rect class=\"box\" x=\"240\" y=\"116\" width=\"200\" height=\"64\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"141\" text-anchor=\"middle\">server-2: primary</text><text class=\"t-s t-m\" x=\"340\" y=\"162\" text-anchor=\"middle\">follower</text><rect class=\"box\" x=\"464\" y=\"116\" width=\"200\" height=\"64\" rx=\"8\"/><text class=\"t-s\" x=\"564\" y=\"141\" text-anchor=\"middle\">server-3: primary</text><text class=\"t-s t-m\" x=\"564\" y=\"162\" text-anchor=\"middle\">follower</text><line class=\"ln-a\" x1=\"300\" y1=\"72\" x2=\"150\" y2=\"116\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"216\" y1=\"148\" x2=\"240\" y2=\"148\" marker-end=\"url(#arr)\"/><path class=\"ln\" d=\"M180 180 C220 206 500 206 540 182\" marker-end=\"url(#arr)\"/><text class=\"t-s\" x=\"16\" y=\"224\" text-anchor=\"start\">commit when 2 of 3 have it</text><text class=\"t-s t-m\" x=\"16\" y=\"338\" text-anchor=\"start\">secondaries pull the log from the primaries and never vote</text><line class=\"ln-d\" x1=\"340\" y1=\"180\" x2=\"230\" y2=\"262\" marker-end=\"url(#arr)\"/><line class=\"ln-d\" x1=\"564\" y1=\"180\" x2=\"470\" y2=\"262\" marker-end=\"url(#arr)\"/><rect class=\"box\" x=\"120\" y=\"262\" width=\"200\" height=\"54\" rx=\"8\"/><text class=\"t-s\" x=\"220\" y=\"286\" text-anchor=\"middle\">server-4: secondary</text><text class=\"t-s t-m\" x=\"220\" y=\"304\" text-anchor=\"middle\">reads, a little behind</text><rect class=\"box\" x=\"360\" y=\"262\" width=\"200\" height=\"54\" rx=\"8\"/><text class=\"t-s\" x=\"460\" y=\"286\" text-anchor=\"middle\">server-5: secondary</text><text class=\"t-s t-m\" x=\"460\" y=\"304\" text-anchor=\"middle\">reads, a little behind</text></svg>",
-        "caption": "A database on five Enterprise servers. Writes go to the writer and commit on 2 of 3 primaries, secondaries pull the log and answer reads, and the driver finds them all through its routing table."
-      },
-      "try": {
-        "title": "See what a routing driver asks for",
-        "minutes": 3,
-        "steps": [
-          "Ask the server for the routing table a `neo4j://` driver would fetch, and for its edition. Then try `SHOW SERVERS`, the command that lists the servers of a cluster.",
-          "Stop Neo4j and delete its data when you're done: `docker compose -f env/neo4j.yml down -v`."
-        ],
-        "code": {
-          "lang": "bash",
-          "title": "from the labs folder",
-          "src": "docker compose -f env/neo4j.yml exec neo4j cypher-shell --format plain \"CALL dbms.routing.getRoutingTable({}, 'neo4j');\"\ndocker compose -f env/neo4j.yml exec neo4j cypher-shell --format plain \"CALL dbms.components() YIELD name, versions, edition;\"\ndocker compose -f env/neo4j.yml exec neo4j cypher-shell --format plain \"SHOW SERVERS;\"\ndocker compose -f env/neo4j.yml down -v\n"
-        },
-        "expect": "```text\nttl, servers\n300, [{addresses: [\"localhost:7687\"], role: \"WRITE\"}, {addresses: [\"localhost:7687\"], role: \"READ\"}, {addresses: [\"localhost:7687\"], role: \"ROUTE\"}]\nname, versions, edition\n\"Neo4j Kernel\", [\"2026.10.1\"], \"community\"\n\"Cypher\", [\"5\", \"25\"], \"\"\n51N27: system configuration or operation exception - not supported in this edition. 'SHOW SERVERS' is not supported in community edition.\n```\n\nThe routing table has a TTL of 300 seconds and three roles. On a single server, one address plays all three, so a `neo4j://` driver works here as well as on a cluster. In a cluster of three primaries, the WRITE entry would name the current writer, and READ would list the other primaries and the secondaries. The table says `localhost`, because that's this server's advertised address. A real server sets `server.default_advertised_address` so clients get an address they can reach. `SHOW SERVERS` works only where there's a cluster to show."
-      },
-      "refs": [
-        {
-          "title": "Neo4j Operations Manual: clustering introduction",
-          "url": "https://neo4j.com/docs/operations-manual/current/clustering/introduction/",
-          "kind": "docs"
-        },
-        {
-          "title": "Neo4j Java Driver Manual: connection URIs and routing",
-          "url": "https://neo4j.com/docs/java-manual/current/connect-advanced/",
-          "kind": "docs"
-        }
-      ]
-    }
+  {
+   "id": "store-03",
+   "idea": "A buffer pool keeps pages of the files in memory, and a miss reads the page from disk."
+  },
+  {
+   "id": "store-06",
+   "idea": "A commit is durable when its log record is on disk, and recovery replays the log after a crash."
+  }
+ ],
+ "warmup": {
+  "q": "Neo4j has just loaded the fraud graph: 37 relationships of 34 bytes each, and each commit returned. How big is the relationship file on disk now?",
+  "options": [
+   "1,258 bytes: one slot for each relationship",
+   "8,192 bytes: one page of the file",
+   "0 bytes: nothing is in the file yet",
+   "More than 1,258 bytes, with an index for the relationships"
   ],
-  "compare": {
-    "title": "neo4j.conf for one server on its own, and for one member of a three-server cluster",
-    "a": {
-      "label": "Community: standalone",
-      "lang": "properties",
-      "title": "graph-1",
-      "src": "server.default_listen_address=0.0.0.0\nserver.default_advertised_address=graph-1.internal\nserver.memory.heap.initial_size=31g\nserver.memory.heap.max_size=31g\nserver.memory.pagecache.size=110g\nserver.directories.transaction.logs.root=/nvme1/neo4j-transactions\n# backups: stop the server, neo4j-admin database dump"
-    },
-    "b": {
-      "label": "Enterprise: cluster member",
-      "lang": "properties",
-      "title": "graph-1 of graph-1..3",
-      "src": "server.default_listen_address=0.0.0.0\nserver.default_advertised_address=graph-1.internal\nserver.memory.heap.initial_size=31g\nserver.memory.heap.max_size=31g\nserver.memory.pagecache.size=110g\nserver.directories.transaction.logs.root=/nvme1/neo4j-transactions\n# the cluster: every server lists every discovery endpoint\ndbms.cluster.endpoints=graph-1.internal:6000,graph-2.internal:6000,graph-3.internal:6000\ninitial.dbms.default_primaries_count=3\n# backups: neo4j-admin database backup, online, from any member"
-    },
-    "note": "The memory and disk lines are the same, because every primary holds a full copy of the database and any of them can become the writer. The cluster adds the list of discovery addresses, the same on every server, and the number of primaries a new database gets. `server.default_advertised_address` matters more, because it's what the routing table hands to drivers. The example follows the deployment page of the Neo4j Operations Manual. The cluster also changes how you back up: online, from a running member, with no downtime."
-  },
-  "worked": {
-    "title": "Size the fraud graph's server from its record counts",
+  "answer": 2,
+  "why": "On the test Mac, the file was 0 bytes and the transaction log was 15,715 bytes. A commit is safe when it is in the log on disk. The store files get the change at a checkpoint, and after a clean stop the file was one page, 8,192 bytes."
+ },
+ "sections": [
+  {
+   "h": "Fixed-size records: a hop is arithmetic",
+   "body": "Neo4j finds record N of a file at byte N times the record size, so a hop costs one multiplication and one read. No index search sits between two neighbours.\n\nThe example is the fraud graph of the lesson \"Graph databases with Neo4j and Cypher\". It has 13 accounts, 9 devices, 6 phones and 37 relationships. Account A-3101 is node 2 of the store.\n\nStore a graph in tables first. A link table has one row for each relationship, with the ids of its two ends. To find the links of A-3101, the database searches the link table through a B+tree index, one page for each level. The tree gets a level as the table grows. So in a table, a hop costs a search, and the search grows slowly with the whole graph.\n\nNeo4j does not search. In the format of the lab, `aligned`, each record of one file has the same size:\n\n- A node record has 15 bytes in `neostore.nodestore.db`. Node 2 starts at byte 30.\n- A relationship record has 34 bytes in `neostore.relationshipstore.db`. Relationship 28 starts at byte 952.\n\nThe file moves in pages of 8,192 bytes. A record never crosses a page, so a page holds 546 node records or 240 relationship records.\n\nA pointer in a record is the id of another record. Node 2 holds the id of its newest relationship, 28. Each relationship holds two pairs of pointers, one pair for each end node: the previous and the next relationship of that node. So the relationships of one node form a chain, newest first, and each relationship is in two chains. The head of a chain has no previous relationship. Neo4j keeps the degree of the node in that field, so a count needs two reads.\n\nThe box reads the real bytes. On the test Mac, the walk of A-3101 read node 2, then relationships 28, 26, 5 and 4: five reads for four relationships. The lab test adds 100,000 transfers to other accounts. The walk then reads the same records, and the B+tree model searches three levels in place of one. Neo4j still uses an index one time: to find node 2 from the text `A-3101`.\n\nNext action: run the box, and predict the byte positions of relationships 28 and 26 before `od` prints them.",
+   "figure": {
+    "title": "Relationship 28 holds a link into two chains",
+    "lead": "The 34 bytes of relationship 28, as `od` printed them, in four groups. A pointer is the id of another relationship.",
+    "svg": "<svg viewBox=\"0 0 700 104\" role=\"img\" aria-label=\"The 34 bytes of relationship 28 in four groups: bytes 0 to 12 say in use, from node 5 to node 2, type 1. Bytes 13 to 20 are the chain of A-3104: previous 4, which is its degree, and next 27. Bytes 21 to 28 are the chain of A-3101: previous 4, its degree, and next 26. Bytes 29 to 33 are property record 38 and the flag 3: the head of both chains.\"><text class=\"cap mute\" x=\"350\" y=\"18\" text-anchor=\"middle\">relationship 28 at byte 952 of neostore.relationshipstore.db</text><rect class=\"card stone\" x=\"11\" y=\"30\" width=\"162\" height=\"50\" rx=\"6\"/><text class=\"lbl\" x=\"92\" y=\"53\" text-anchor=\"middle\">node 5 → node 2</text><text class=\"cap sm\" x=\"92\" y=\"69\" text-anchor=\"middle\">type 1, in use</text><text class=\"cap sm mute\" x=\"92\" y=\"98\" text-anchor=\"middle\">bytes 0 to 12</text><rect class=\"card lilac\" x=\"183\" y=\"30\" width=\"162\" height=\"50\" rx=\"6\"/><text class=\"lbl\" x=\"264\" y=\"53\" text-anchor=\"middle\">prev 4, next 27</text><text class=\"cap sm\" x=\"264\" y=\"69\" text-anchor=\"middle\">chain of A-3104</text><text class=\"cap sm mute\" x=\"264\" y=\"98\" text-anchor=\"middle\">bytes 13 to 20</text><rect class=\"card acc\" x=\"355\" y=\"30\" width=\"162\" height=\"50\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"436\" y=\"53\" text-anchor=\"middle\">prev 4, next 26</text><text class=\"cap sm on-acc\" x=\"436\" y=\"69\" text-anchor=\"middle\">chain of A-3101</text><text class=\"cap sm mute\" x=\"436\" y=\"98\" text-anchor=\"middle\">bytes 21 to 28</text><rect class=\"card stone\" x=\"527\" y=\"30\" width=\"162\" height=\"50\" rx=\"6\"/><text class=\"lbl\" x=\"608\" y=\"53\" text-anchor=\"middle\">prop 38, flag 3</text><text class=\"cap sm\" x=\"608\" y=\"69\" text-anchor=\"middle\">head of both</text><text class=\"cap sm mute\" x=\"608\" y=\"98\" text-anchor=\"middle\">bytes 29 to 33</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 310\" role=\"img\" aria-label=\"The 34 bytes of relationship 28 in four groups: bytes 0 to 12 say in use, from node 5 to node 2, type 1. Bytes 13 to 20 are the chain of A-3104: previous 4, which is its degree, and next 27. Bytes 21 to 28 are the chain of A-3101: previous 4, its degree, and next 26. Bytes 29 to 33 are property record 38 and the flag 3: the head of both chains.\"><text class=\"cap mute\" x=\"170\" y=\"16\" text-anchor=\"middle\">relationship 28, byte 952</text><text class=\"cap sm mute\" x=\"18\" y=\"38\">bytes 0 to 12</text><rect class=\"card stone\" x=\"10\" y=\"44\" width=\"320\" height=\"48\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"66\" text-anchor=\"middle\">node 5 → node 2</text><text class=\"cap sm\" x=\"170\" y=\"82\" text-anchor=\"middle\">type 1, in use</text><text class=\"cap sm mute\" x=\"18\" y=\"108\">bytes 13 to 20</text><rect class=\"card lilac\" x=\"10\" y=\"114\" width=\"320\" height=\"48\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"136\" text-anchor=\"middle\">prev 4, next 27</text><text class=\"cap sm\" x=\"170\" y=\"152\" text-anchor=\"middle\">chain of A-3104</text><text class=\"cap sm mute\" x=\"18\" y=\"178\">bytes 21 to 28</text><rect class=\"card acc\" x=\"10\" y=\"184\" width=\"320\" height=\"48\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"206\" text-anchor=\"middle\">prev 4, next 26</text><text class=\"cap sm on-acc\" x=\"170\" y=\"222\" text-anchor=\"middle\">chain of A-3101</text><text class=\"cap sm mute\" x=\"18\" y=\"248\">bytes 29 to 33</text><rect class=\"card stone\" x=\"10\" y=\"254\" width=\"320\" height=\"48\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"276\" text-anchor=\"middle\">prop 38, flag 3</text><text class=\"cap sm\" x=\"170\" y=\"292\" text-anchor=\"middle\">head of both</text></svg>",
+    "caption": "Read with `od` from the store file of Neo4j 2026.10.1 on the test Mac. The two 4s are degrees: A-3104 and A-3101 each have 4 relationships."
+   },
+   "refs": [
+    {
+     "title": "Neo4j Operations Manual: store formats",
+     "url": "https://neo4j.com/docs/operations-manual/current/database-internals/store-formats/",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Read the records of A-3101 from disk",
+    "minutes": 6,
     "steps": [
-      {
-        "say": "Start from the counts the fraud team expects in a year: 120 million nodes (50 million accounts, 70 million devices and phones), 1 billion relationships (400 million `USES`, 600 million `TRANSFERRED_TO`), and about one property record per node and per relationship.",
-        "code": "nodes          120,000,000    15 bytes each   546 per 8 KB page\nrelationships 1,000,000,000   34 bytes each   240 per page\nproperty recs 1,120,000,000   41 bytes each   199 per page",
-        "lang": "text"
-      },
-      {
-        "say": "Turn counts into whole pages with the lab's `alignedStoreBytes`: the records, divided by the records per page, rounded up, times 8,192. A GiB is 2^30 bytes, a little more than a billion. Strings too long for a property record go to a separate file, so leave room for them in the estimate.",
-        "code": "// subgoal: store bytes per file\nval gib = 1L shl 30\nval nodes = alignedStoreBytes(120_000_000, NODE_RECORD_SIZE)      // 1.7 GiB\nval rels = alignedStoreBytes(1_000_000_000, REL_RECORD_SIZE)     // 31.8 GiB\nval props = alignedStoreBytes(1_120_000_000, 41)                 // 42.9 GiB\nprintln((nodes + rels + props).toDouble() / gib)                 // 76.4",
-        "lang": "kotlin"
-      },
-      {
-        "say": "Add the indexes and growth. Two range indexes on 120 million ids add a few GiB, so call it 80 GiB. The page cache should hold all of it plus 20%: 96 GiB. Relationships and properties, not nodes, are most of the files.",
-        "code": "store + indexes   about 80 GiB\npage cache        80 x 1.2 = 96 GiB\nheap              31 GiB (the most that keeps Java's short pointers)\noperating system  about 10 GiB\ntotal             about 137 GiB",
-        "lang": "text"
-      },
-      {
-        "say": "Check the machine size with `neo4j-admin server memory-recommendation --memory=...`. For 128 GiB it gives a 31 GiB heap and an 81 GiB page cache, short of 96. For 192 GiB it gives 31 and 143, which leaves room to grow.",
-        "code": "--memory=128g  ->  heap 31g, page cache 81g    (too small for 96 GiB)\n--memory=192g  ->  heap 31g, page cache 143g   (fits, with growth)",
-        "lang": "text"
-      },
-      {
-        "say": "Write it down as settings, with the page cache set from the files rather than the recommendation, and the log on its own disk. The last line tells Java to stop the server at once if the heap ever runs out, so it restarts clean instead of limping on. With three primaries, every server gets the same memory, because any of them can become the writer.",
-        "code": "server.memory.heap.initial_size=31g\nserver.memory.heap.max_size=31g\nserver.memory.pagecache.size=110g\nserver.directories.transaction.logs.root=/nvme1/neo4j-transactions\nserver.jvm.additional=-XX:+ExitOnOutOfMemoryError",
-        "lang": "properties"
-      }
-    ]
-  },
-  "lab": {
-    "title": "Build Neo4j's record store: fixed-size records, relationship chains and a walk",
-    "minutes": 15,
-    "files": [
-      "labs/nosql/src/main/kotlin/sfz/store/l13/RecordStore.kt"
+     "From the `labs` folder, start Neo4j: `docker compose -f env/neo4j.yml up -d --wait`.",
+     "Load the graph: `docker compose -f env/neo4j.yml exec neo4j cypher-shell -f /sfz/nosql-11-fraud.cypher`.",
+     "Run the query of the box, and write the bytes where relationships 28 and 26 start.",
+     "Run the rest of the box. The stop writes the files, and `od` prints their bytes."
     ],
-    "run": "./gradlew :nosql:test --tests 'sfz.store.l13.*'",
+    "code": {
+     "lang": "bash",
+     "title": "from the labs folder",
+     "src": "docker compose -f env/neo4j.yml exec neo4j cypher-shell --format verbose \\\n  \"MATCH (a:Account {id: 'A-3101'})-[r]-(x) RETURN id(a) AS node, id(r) AS rel, type(r) AS type, x.id AS other;\"\n\ndocker compose -f env/neo4j.yml stop neo4j\ndocker compose -f env/neo4j.yml run --rm neo4j bash -c 'cd /data/databases/neo4j\nwc -c neostore.nodestore.db neostore.relationshipstore.db\nod -A d -t x1 -j 30 -N 15 neostore.nodestore.db\nod -A d -t x1 -j 952 -N 34 neostore.relationshipstore.db\nod -A d -t x1 -j 884 -N 34 neostore.relationshipstore.db'\ndocker compose -f env/neo4j.yml up -d --wait\n"
+    },
+    "expect": "```text\n+------------------------------------------+\n| node | rel | type             | other    |\n+------------------------------------------+\n| 2    | 28  | \"TRANSFERRED_TO\" | \"A-3104\" |\n| 2    | 26  | \"TRANSFERRED_TO\" | \"A-3103\" |\n| 2    | 5   | \"USES\"           | \"P-0177\" |\n| 2    | 4   | \"USES\"           | \"D-77\"   |\n+------------------------------------------+\n\n 8192 neostore.nodestore.db\n 8192 neostore.relationshipstore.db\n16384 total\n0000030 01 00 00 00 1c 00 00 00 0a 00 00 00 00 10 00\n0000045\n0000952 01 00 00 00 05 00 00 00 02 00 00 00 01 00 00 00\n0000968 04 00 00 00 1b 00 00 00 04 00 00 00 1a 00 00 00\n0000984 26 03\n0000986\n0000884 01 00 00 00 02 00 00 00 04 00 00 00 01 00 00 00\n0000900 1c 00 00 00 05 00 00 00 1b 00 00 00 19 00 00 00\n0000916 24 00\n0000918\n```\n\nThe relationships come in chain order, newest first. Each number is 4 bytes, the biggest byte first, so `00 00 00 1c` is 28. Node 2 says: in use, first relationship 28, first property record 10. Relationship 26 belongs to A-3101 through its first pair: previous 28, next 5. The Compose lines and the timing line are not shown."
+   }
+  },
+  {
+   "h": "Page cache for files, heap for queries",
+   "body": "Give the page cache enough memory for all store files and indexes, plus room to grow. Give the Java heap enough for the queries that run at the same time.\n\nA hop is one multiplication and one read, and the read sets the speed. On the test Mac, a copy of one 8 KB page from memory took about 0.56 microseconds. A read of one 8 KB page from the SSD, with the operating system cache off, took about 91 microseconds. So a walk that misses memory is more than 100 times slower.\n\nThe page cache is the buffer pool of Neo4j, the idea of the lesson \"The buffer pool\". It is a fixed area of memory in slots of 8 KB, and `server.memory.pagecache.size` sets its size. A read of a page in the cache is a hit. A miss reads the page from its file, and it can push out a page that nobody used recently. A changed page is dirty, and it stays in the cache until a checkpoint writes it.\n\nThe heap is the memory of the Java objects: query plans, the rows of a running query, and the changes of each open transaction. A `CREATE` of 2,000 relationships keeps all 2,000 in the heap until the commit.\n\nThree rules come from the manual and from `neo4j-admin`:\n\n1. Page cache: the size of the data and indexes, times 1.2. The memory page of the manual gives 35 GB of data and a page cache of 42 GB.\n2. Heap: the same value for the initial and the maximum size, so that Java never resizes it. Stay at 31 GB or less: on the test Mac, Java turned off compressed pointers at 32 GB.\n3. Operating system: the manual gives 1 GB as a start for a server that runs only Neo4j.\n\n`neo4j-admin server memory-recommendation` suggests a split. For 64 GB, it gave a 24 GB heap and a 28 GB page cache. It also measured the files of the lab: 2 MB. So the tool does not know how big your graph will grow, and a small test graph fits any cache. Size the page cache from the files.\n\nNext action: run the box, and predict which part of 64 GB gets more: the heap or the page cache.",
+   "figure": {
+    "title": "neo4j-admin splits 64 GB almost evenly",
+    "lead": "The memory split that `neo4j-admin` gave for a server with 64 GB, in GB.",
+    "svg": "<svg viewBox=\"0 0 700 122\" role=\"img\" aria-label=\"Bars: neo4j-admin gives the page cache 28 GB, the heap 24 GB and the operating system 12 GB of 64 GB.\"><line class=\"axis\" x1=\"128.125\" y1=\"12\" x2=\"128.125\" y2=\"114\"/><text class=\"lbl\" x=\"10\" y=\"33\">Page cache</text><rect class=\"bar acc\" x=\"128.125\" y=\"17\" width=\"443.406\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"33\" text-anchor=\"end\">28 GB</text><text class=\"lbl\" x=\"10\" y=\"67\">Heap</text><rect class=\"bar sky\" x=\"128.125\" y=\"51\" width=\"380.062\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"67\" text-anchor=\"end\">24 GB</text><text class=\"lbl\" x=\"10\" y=\"101\">OS and native</text><rect class=\"bar stone\" x=\"128.125\" y=\"85\" width=\"190.031\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"101\" text-anchor=\"end\">12 GB</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 148\" role=\"img\" aria-label=\"Bars: page cache 28 GB, heap 24 GB, operating system 12 GB.\"><text class=\"lbl\" x=\"10\" y=\"21\">Page cache</text><rect class=\"bar acc\" x=\"10\" y=\"26\" width=\"231.766\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"40\" text-anchor=\"end\">28 GB</text><text class=\"lbl\" x=\"10\" y=\"67\">Heap</text><rect class=\"bar sky\" x=\"10\" y=\"72\" width=\"198.656\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"86\" text-anchor=\"end\">24 GB</text><text class=\"lbl\" x=\"10\" y=\"113\">OS and native</text><rect class=\"bar stone\" x=\"10\" y=\"118\" width=\"99.3281\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"132\" text-anchor=\"end\">12 GB</text></svg>",
+    "caption": "From `neo4j-admin server memory-recommendation --memory=64g` in Neo4j 2026.10.1 on the test Mac. The tool saw 2 MB of files, so 28 GB is a guess, not a fit."
+   },
+   "refs": [
+    {
+     "title": "Neo4j Operations Manual: memory configuration",
+     "url": "https://neo4j.com/docs/operations-manual/current/performance/memory-configuration/",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Ask neo4j-admin for a memory split",
+    "minutes": 3,
     "steps": [
-      "Run the tests from the `labs` folder. No Docker needed. One test passes, because it tests `locate`, which is given; seven fail.",
-      "Write `alignedStoreBytes`: whole pages, at least one. The test checks it against the file sizes Neo4j wrote in the Try-its: 8,192 bytes for 28 nodes and 73,728 for 2,037 relationships.",
-      "Write `createRelationship`, following the KDoc, the comment above the function. Link the new record in at the head of both chains, store the degree in the head's prev field, and fix up the old head. A test then rebuilds the fraud graph in the order Neo4j created it and compares your records with the bytes `od` showed in the first Try it.",
-      "Write `relationshipsOf` (walk one chain), `degree` (two reads) and `expand`, a breadth-first walk: every node one hop away, then every node two hops away, and so on. The last test adds 100,000 unrelated transfers. It checks that your walk reads exactly as many records as before, while the link-table model's B+tree searches get three times as deep. All eight pass."
+     "Keep Neo4j running from the box above.",
+     "Run the first command, and read the memory of the lab.",
+     "Predict the split for 64 GB. Then run the two `neo4j-admin` commands."
     ],
-    "hints": [
-      "`alignedStoreBytes`: `val perPage = PAGE_SIZE / recordSize`, then `max(1L, (records + perPage - 1) / perPage) * PAGE_SIZE`.",
-      "In `createRelationship`, write a local `fun linkIn(node: Long): Pair<Long, Long>` that returns (degree, next) for the new record, and call it for `from`, then `to`. Use `old.copy(firstPrev = id, firstInFirstChain = false)` (or the second pair) to rewrite the old head.",
-      "Read the old head inside `linkIn`, after the call for `from` has finished. If the last relationship you created joined the same two nodes, both calls touch the same record, and the second must see the first one's write.",
-      "In a chain, the node is either `rel.firstNode` or `rel.secondNode`: pick `firstNext` or `secondNext` (and `firstPrev` or `secondPrev`) to match.",
-      "`expand`: keep a `seen` set with the start in it and a list of the nodes reached at each hop. Add a node to the result only the first time `seen.add(other)` returns true."
-    ],
-    "done_when": "All eight tests in `RecordStoreTest` pass."
+    "code": {
+     "lang": "bash",
+     "title": "from the labs folder",
+     "src": "docker compose -f env/neo4j.yml exec neo4j cypher-shell --format plain \\\n  \"SHOW SETTINGS YIELD name, value WHERE name STARTS WITH 'server.memory.heap' OR name = 'server.memory.pagecache.size' RETURN name, value;\"\n\ndocker compose -f env/neo4j.yml exec neo4j neo4j-admin server memory-recommendation | grep -E '^server|^# Total'\ndocker compose -f env/neo4j.yml exec neo4j neo4j-admin server memory-recommendation --memory=64g | grep -E '^server'\n"
+    },
+    "expect": "```text\nname, value\n\"server.memory.heap.initial_size\", \"384.00MiB\"\n\"server.memory.heap.max_size\", \"384.00MiB\"\n\"server.memory.pagecache.size\", \"128.00MiB\"\n\nserver.memory.heap.initial_size=409m\nserver.memory.heap.max_size=409m\nserver.memory.pagecache.size=283m\nserver.jvm.additional=-XX:+ExitOnOutOfMemoryError\n# Total size of lucene indexes in all databases: 0k\n# Total size of data and native indexes in all databases: 2m\n\nserver.memory.heap.initial_size=24g\nserver.memory.heap.max_size=24g\nserver.memory.pagecache.size=28g\nserver.jvm.additional=-XX:+ExitOnOutOfMemoryError\n```\n\nThe lab runs a 384 MB heap and a 128 MB page cache, because `cypher-shell` starts a second Java program in the same container. The first recommendation sees the 1.5 GB limit of the container, not the memory of your computer. The 64 GB split gives the page cache only 4 GB more than the heap."
+   }
   },
-  "drill": {
-    "title": "A relationship record from memory",
+  {
+   "h": "Commits go to the log, files catch up",
+   "body": "A commit waits only for the transaction log on disk. The store files get the change later, at a checkpoint, and recovery replays the log after a crash.\n\nRight after the fraud graph loads, the relationship file is 0 bytes long. That is the answer of the guess. On the test Mac, all 37 relationships were in the page cache and in a log file of 15,715 bytes, `neostore.transaction.db.0`.\n\nWhy? One commit can change pages in four or five files: nodes, relationships, properties, an index. A write to each file at each commit scatters writes over the disk. A crash in the middle can also leave a relationship in the chain of one node and not of the other.\n\nSo Neo4j does what the lesson \"Write-ahead logging and crash recovery\" describes. The log is the notebook of the database: it only grows at the end. At commit, Neo4j appends the changes to the log and forces them to disk with fsync. Then it applies them to the pages in the page cache. The commit is durable when the log is on disk.\n\nA checkpoint writes each dirty page to its file, and `checkpoint.0` records how far the files are complete. `SHOW SETTINGS` on the test Mac gave the defaults: a checkpoint each 15 minutes or each 100,000 transactions. A clean stop also writes one.\n\nThe box adds 2,000 transfers in one transaction and then kills the server. On the test Mac:\n\n1. The log grew from 15,715 to 270,910 bytes. The relationship file stayed at 8,192.\n2. After the kill, `neo4j-admin database info` said `Store needs recovery: true`, with the last transaction 18 in the files.\n3. At start, recovery applied 1 transaction in 130 to 161 ms (three runs), and the count of transfers was 2,001.\n\nAfter the next clean stop, the relationship file was 73,728 bytes: 2,037 relationships at 240 for each page is 9 pages.\n\nIndexes answer one question: where does the walk start? Each database starts with two lookup indexes, one for labels and one for relationship types. A uniqueness constraint on `Account.id` adds a range index. In the plan, the start is `NodeUniqueIndexSeek`, and the hops are `Expand(All)`.\n\nNext action: run the box, and predict which file grows after the 2,000 transfers.",
+   "figure": {
+    "title": "A commit waits only for the log on disk",
+    "lead": "The steps of one commit and one crash, from the top to the bottom.",
+    "svg": "<svg viewBox=\"0 0 700 340\" role=\"img\" aria-label=\"Sequence with four parties: the client commits 2,000 relationships. Neo4j appends them to the transaction log and forces it to disk, then applies them in the page cache and answers committed. The store files stay at 8,192 bytes. After a kill and a restart, Neo4j replays transaction 19 from the log into the page cache.\"><line class=\"axis\" x1=\"87.5\" y1=\"46\" x2=\"87.5\" y2=\"260\"/><line class=\"axis\" x1=\"87.5\" y1=\"290\" x2=\"87.5\" y2=\"336\"/><line class=\"axis\" x1=\"262.5\" y1=\"46\" x2=\"262.5\" y2=\"92\"/><line class=\"axis\" x1=\"262.5\" y1=\"138\" x2=\"262.5\" y2=\"149\"/><line class=\"axis\" x1=\"262.5\" y1=\"169\" x2=\"262.5\" y2=\"181\"/><line class=\"axis\" x1=\"262.5\" y1=\"201\" x2=\"262.5\" y2=\"336\"/><line class=\"axis\" x1=\"437.5\" y1=\"46\" x2=\"437.5\" y2=\"336\"/><line class=\"axis\" x1=\"612.5\" y1=\"46\" x2=\"612.5\" y2=\"216\"/><line class=\"axis\" x1=\"612.5\" y1=\"246\" x2=\"612.5\" y2=\"336\"/><rect class=\"card sky\" x=\"12\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"87.5\" y=\"31.5\" text-anchor=\"middle\">Client</text><rect class=\"card lilac\" x=\"187\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"262.5\" y=\"31.5\" text-anchor=\"middle\">Transaction log</text><rect class=\"card butter\" x=\"362\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"437.5\" y=\"31.5\" text-anchor=\"middle\">Page cache</text><rect class=\"card lilac\" x=\"537\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"612.5\" y=\"31.5\" text-anchor=\"middle\">Store files</text><text class=\"cap\" x=\"175\" y=\"71\" text-anchor=\"middle\">commit 2,000 rels</text><line class=\"ln\" x1=\"90.5\" y1=\"79\" x2=\"258.5\" y2=\"79\"/><path class=\"ah\" d=\"M258.5 79L250.5 75.4L250.5 82.6Z\"/><rect class=\"card acc\" x=\"197.438\" y=\"92\" width=\"130.125\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"262.5\" y=\"113\" text-anchor=\"middle\">append, fsync</text><text class=\"cap sm on-acc\" x=\"262.5\" y=\"129\" text-anchor=\"middle\">270,910 bytes</text><text class=\"cap\" x=\"262.5\" y=\"163\" text-anchor=\"middle\">apply the changes</text><line class=\"ln\" x1=\"90.5\" y1=\"171\" x2=\"433.5\" y2=\"171\"/><path class=\"ah\" d=\"M433.5 171L425.5 167.4L425.5 174.6Z\"/><text class=\"cap\" x=\"262.5\" y=\"195\" text-anchor=\"middle\">committed</text><line class=\"ln-r\" x1=\"434.5\" y1=\"203\" x2=\"91.5\" y2=\"203\"/><path class=\"ah\" d=\"M91.5 203L99.5 206.6L99.5 199.4Z\"/><rect class=\"card stone\" x=\"530.188\" y=\"216\" width=\"164.625\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"612.5\" y=\"235.5\" text-anchor=\"middle\">still 8,192 bytes</text><rect class=\"card stone\" x=\"31.0625\" y=\"260\" width=\"112.875\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"87.5\" y=\"279.5\" text-anchor=\"middle\">kill, start</text><text class=\"cap\" x=\"350\" y=\"315\" text-anchor=\"middle\">replay tx 19</text><line class=\"ln\" x1=\"265.5\" y1=\"323\" x2=\"433.5\" y2=\"323\"/><path class=\"ah\" d=\"M433.5 323L425.5 319.4L425.5 326.6Z\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 340\" role=\"img\" aria-label=\"Sequence with four parties: the client commits 2,000 relationships. Neo4j appends them to the transaction log and forces it to disk, then applies them in the page cache and answers committed. The store files stay at 8,192 bytes. After a kill and a restart, Neo4j replays transaction 19 from the log into the page cache.\"><line class=\"axis\" x1=\"42.5\" y1=\"46\" x2=\"42.5\" y2=\"260\"/><line class=\"axis\" x1=\"42.5\" y1=\"290\" x2=\"42.5\" y2=\"336\"/><line class=\"axis\" x1=\"127.5\" y1=\"46\" x2=\"127.5\" y2=\"92\"/><line class=\"axis\" x1=\"127.5\" y1=\"138\" x2=\"127.5\" y2=\"149\"/><line class=\"axis\" x1=\"127.5\" y1=\"169\" x2=\"127.5\" y2=\"181\"/><line class=\"axis\" x1=\"127.5\" y1=\"201\" x2=\"127.5\" y2=\"336\"/><line class=\"axis\" x1=\"212.5\" y1=\"46\" x2=\"212.5\" y2=\"336\"/><line class=\"axis\" x1=\"297.5\" y1=\"46\" x2=\"297.5\" y2=\"216\"/><line class=\"axis\" x1=\"297.5\" y1=\"246\" x2=\"297.5\" y2=\"336\"/><rect class=\"card sky\" x=\"3.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"42.5\" y=\"31.5\" text-anchor=\"middle\">Client</text><rect class=\"card lilac\" x=\"88.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"127.5\" y=\"31.5\" text-anchor=\"middle\">Tx log</text><rect class=\"card butter\" x=\"173.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"212.5\" y=\"31.5\" text-anchor=\"middle\">Cache</text><rect class=\"card lilac\" x=\"258.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"297.5\" y=\"31.5\" text-anchor=\"middle\">Files</text><text class=\"cap\" x=\"85\" y=\"71\" text-anchor=\"middle\">commit</text><line class=\"ln\" x1=\"45.5\" y1=\"79\" x2=\"123.5\" y2=\"79\"/><path class=\"ah\" d=\"M123.5 79L115.5 75.4L115.5 82.6Z\"/><rect class=\"card acc\" x=\"62.4375\" y=\"92\" width=\"130.125\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"127.5\" y=\"113\" text-anchor=\"middle\">append, fsync</text><text class=\"cap sm on-acc\" x=\"127.5\" y=\"129\" text-anchor=\"middle\">270,910 B</text><text class=\"cap\" x=\"127.5\" y=\"163\" text-anchor=\"middle\">apply</text><line class=\"ln\" x1=\"45.5\" y1=\"171\" x2=\"208.5\" y2=\"171\"/><path class=\"ah\" d=\"M208.5 171L200.5 167.4L200.5 174.6Z\"/><text class=\"cap\" x=\"127.5\" y=\"195\" text-anchor=\"middle\">committed</text><line class=\"ln-r\" x1=\"209.5\" y1=\"203\" x2=\"46.5\" y2=\"203\"/><path class=\"ah\" d=\"M46.5 203L54.5 206.6L54.5 199.4Z\"/><rect class=\"card stone\" x=\"257.625\" y=\"216\" width=\"78.375\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"296.812\" y=\"235.5\" text-anchor=\"middle\">8,192 B</text><rect class=\"card stone\" x=\"4\" y=\"260\" width=\"112.875\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"60.4375\" y=\"279.5\" text-anchor=\"middle\">kill, start</text><text class=\"cap\" x=\"170\" y=\"315\" text-anchor=\"middle\">replay</text><line class=\"ln\" x1=\"130.5\" y1=\"323\" x2=\"208.5\" y2=\"323\"/><path class=\"ah\" d=\"M208.5 323L200.5 319.4L200.5 326.6Z\"/></svg>",
+    "caption": "The order of the box, run on the test Mac with Neo4j 2026.10.1. A checkpoint writes the dirty pages to the store files later."
+   },
+   "refs": [
+    {
+     "title": "Neo4j Operations Manual: transaction logs",
+     "url": "https://neo4j.com/docs/operations-manual/current/database-internals/transaction-logs/",
+     "kind": "docs"
+    },
+    {
+     "title": "Neo4j Operations Manual: checkpointing and log pruning",
+     "url": "https://neo4j.com/docs/operations-manual/current/database-internals/checkpointing/",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Crash the server, watch the replay",
     "minutes": 5,
-    "prompt": "Without looking: (a) list the fields of Neo4j's 34-byte relationship record; (b) A-3101 (node 2) has relationships 28, 26, 5 and 4, newest first. Write the pointers relationship 26 holds for A-3101, and say what relationship 28's prev field for A-3101 holds, and why; (c) say where a commit goes first, what a checkpoint does to the files, and what happens after a crash.",
-    "answer": {
-      "lang": "text",
-      "src": "(a) in-use byte | first node | second node | type |\n    first node's prev | first node's next | second node's prev | second node's next |\n    first property | flags: head of the first chain, head of the second chain\n    (1 + 8 x 4 + 1 = 34 bytes)\n(b) relationship 26 is A-3101 -> A-3103, so A-3101 uses the FIRST pair:\n    firstPrev = 28, firstNext = 5\n    relationship 28 heads A-3101's chain, so it has no prev: that field holds\n    the chain's length, A-3101's degree, 4\n(c) the transaction log first (appended, fsync'ed at commit), then the pages in\n    the page cache. A checkpoint writes the dirty pages to the store files; after\n    a crash, recovery replays the log from the last checkpoint."
-    }
+    "steps": [
+     "Run the first block: the file sizes, the 2,000 transfers, the sizes again.",
+     "Run the second block. `kill` stops the server at once, so no checkpoint runs.",
+     "Read the recovery line, then create the constraint and list the indexes."
+    ],
+    "code": {
+     "lang": "bash",
+     "title": "from the labs folder",
+     "src": "docker compose -f env/neo4j.yml exec neo4j bash -c 'cd /data && wc -c databases/neo4j/neostore.relationshipstore.db transactions/neo4j/*'\ndocker compose -f env/neo4j.yml exec neo4j cypher-shell --format verbose \\\n  \"MATCH (a:Account {id: 'A-4005'}), (b:Account {id: 'A-4006'}) UNWIND range(1, 2000) AS i CREATE (a)-[:TRANSFERRED_TO {amountMinor: i}]->(b);\"\ndocker compose -f env/neo4j.yml exec neo4j bash -c 'cd /data && wc -c databases/neo4j/neostore.relationshipstore.db transactions/neo4j/*'\n\ndocker compose -f env/neo4j.yml kill neo4j\ndocker compose -f env/neo4j.yml run --rm neo4j bash -c 'neo4j-admin database info neo4j 2>/dev/null'\ndocker compose -f env/neo4j.yml up -d --wait\ndocker compose -f env/neo4j.yml exec neo4j cypher-shell --format plain \"MATCH (:Account {id: 'A-4005'})-[t:TRANSFERRED_TO]->() RETURN count(t) AS transfers;\"\ndocker compose -f env/neo4j.yml exec neo4j bash -c \"grep -o 'Recovery in .full. mode completed[^\\\"]*' /logs/debug.log | tail -1\"\n\ndocker compose -f env/neo4j.yml exec neo4j cypher-shell --format plain \"CREATE CONSTRAINT account_id IF NOT EXISTS FOR (a:Account) REQUIRE a.id IS UNIQUE;\"\ndocker compose -f env/neo4j.yml exec neo4j cypher-shell --format plain \"SHOW INDEXES YIELD name, type, entityType RETURN name, type, entityType;\"\n"
+    },
+    "expect": "```text\n 8192 databases/neo4j/neostore.relationshipstore.db\n 1100 transactions/neo4j/checkpoint.0\n15715 transactions/neo4j/neostore.transaction.db.0\n25007 total\n0 rows\nCreated 2000 relationships, set 2000 properties\n  8192 databases/neo4j/neostore.relationshipstore.db\n  1100 transactions/neo4j/checkpoint.0\n270910 transactions/neo4j/neostore.transaction.db.0\n280202 total\n\nDatabase name:                neo4j\nDatabase in use:              false\nStore format version:         record-aligned-1.1\nStore format introduced in:   5.0.0\nLast committed transaction id:18\nStore needs recovery:         true\n\ntransfers\n2001\nRecovery in 'full' mode completed. Observed transactions range [first:19, last:19]: 1 transactions applied, 0 not completed transactions rolled back, skipped applying 0 previously rolled back transactions. Time spent: 130ms.\n\nname, type, entityType\n\"account_id\", \"RANGE\", \"NODE\"\n\"index_1b9dcc97\", \"LOOKUP\", \"RELATIONSHIP\"\n\"index_460996c0\", \"LOOKUP\", \"NODE\"\n```\n\nThe 2,001 transfers are the 2,000 new ones and the one of the graph. Your recovery time and the names of the lookup indexes can be different. The Compose lines and the timing lines are not shown."
+   }
   },
-  "recap": [
-    "Neo4j's record format keeps fixed-size records in files of 8 KB pages: nodes 15 bytes, relationships 34, properties 41. Record N starts at byte N x size, so a hop is a multiplication and a read, whatever the size of the graph.",
-    "A node's relationships form a chain, a doubly linked list through the relationship records, newest first. Each relationship sits in two chains, and the head of a chain stores the node's degree, so counting costs two reads.",
-    "The page cache, Neo4j's own buffer pool, should hold the files and indexes plus 20%. The Java heap holds plans, query rows and changes not yet committed; set its starting size equal to its largest, at most 31 GB.",
-    "A commit is added to the transaction log and forced to disk with fsync, then applied in the page cache. Checkpoints write the files (every 15 minutes or 100,000 transactions, and on shutdown), and recovery replays the log after a crash. Indexes only find where a walk starts.",
-    "Community is one server with one database for your data, backed up by stopping it and running `neo4j-admin database dump`. Enterprise adds online backups and clusters: primaries agree through Raft (2F + 1 of them survive F failures), secondaries pull the log to answer reads, and `neo4j://` drivers follow a routing table.",
-    "The limit: the record trick works only for things of one size. A long string spills into extra records, every write in a cluster waits for a majority, and a walk that fans out still pays for every path it explores."
-  ],
-  "closing": "We started with lockers whose notes name the next locker, and a fraud team asking whether a map a thousand times bigger means a thousand times the wait. For Neo4j it doesn't: a hop is a multiplication and a read, at any size. What changes the wait is whether the page is in memory.\n\nAsk the next database you meet the three questions we asked of Neo4j. Where do its records live on the disk? Which memory holds them? Which file does a commit wait for? Its manual's page on file locations is a good start.\n\nNext, we'll ask them of PostgreSQL, the database we've used all track, and find out why every connection to it costs a whole program.",
-  "quiz": [
+  {
+   "h": "One server: a file, a folder, a tool",
+   "body": "Run one server with one settings file, one data folder and the tool `neo4j-admin`. Community Edition backs up only when the server is stopped.\n\nThe settings file is `conf/neo4j.conf`, with one `key=value` line for each setting. In Docker, you set an environment variable in place of a line. Each variable that starts with `NEO4J_` becomes a setting: `_` stands for a dot, and `__` stands for `_`. So `NEO4J_server_memory_pagecache_size` is `server.memory.pagecache.size`. The box shows the lines that the image wrote from the Compose file.\n\nThe data folder has three parts:\n\n- `data/databases/neo4j/`: the store files of the database `neo4j`, and its indexes in `schema/index/`.\n- `data/transactions/neo4j/`: the transaction log and `checkpoint.0`.\n- `data/dumps/`: the backups that `neo4j-admin` writes.\n\nA server also has the database `system`, with the users and the list of databases.\n\n`neo4j-admin` works on the files, and most of its jobs need the database offline:\n\n| Command | What it does |\n|---|---|\n| `database import full` | builds the store files from CSV files, with no log: the fastest first load |\n| `database dump` and `load` | writes one database to one file, and puts it back |\n| `database info` | gives the store format and the need for recovery |\n| `database check` | checks that the records agree with each other |\n\nThe free Community Edition runs one database for your data, so `CREATE DATABASE` fails. It has no online backup and no cluster. On the test Mac, the dump of the fraud graph with its 2,001 transfers was 70,893 to 71,016 bytes in three runs. A delete of the 2,001 transfers, then a `load` of that dump, gave back all 2,001. Each change after the dump is gone too, and the server is down for the dump and the load.\n\nEnterprise Edition adds `neo4j-admin database backup` and `restore` from a running server, full or of the changes only, and the cluster of the next part. The backup page of the Operations Manual gives these commands.\n\nNext action: run the box, and predict the count of transfers after the load.",
+   "no_figure": "The file, the folder and the tool are lists and a table, and the commands are code in the box. The part has no relation between things that a drawing shows better.",
+   "refs": [
     {
-      "q": "The fraud graph grows from 1 million to 1 billion relationships. A query walks A-3101's four relationships, starting from its node record. How many record reads does that part of the walk take now?",
-      "options": [
-        "About 3 times as many, like a B+tree that gained levels",
-        "The same five: one for the node, one per relationship",
-        "Twice as many, because each relationship is in two chains",
-        "It depends on whether the relationship type has an index"
-      ],
-      "answer": 1,
-      "why": "Record N is at byte N x 34, so reading the next relationship in a chain is arithmetic on its id, and the chain has as many records as the node has relationships. The size of the rest of the graph never comes into it. A B+tree search does get deeper as its table grows, which makes the first option tempting. Being in two chains doesn't double anything: the walk follows one of the two pairs of pointers. And a relationship is never found through an index."
+     "title": "Neo4j Operations Manual: default file locations",
+     "url": "https://neo4j.com/docs/operations-manual/current/configuration/file-locations/",
+     "kind": "docs"
     },
     {
-      "q": "Neo4j's machine runs out of memory, and the operating system kills Neo4j 10 minutes after its last checkpoint. Thousands of transactions were committed in those 10 minutes. What happens when it starts again?",
-      "options": [
-        "Those transactions are lost, because the files only hold what the last checkpoint wrote",
-        "Neo4j replays the transaction log from the last checkpoint, and every committed transaction is back",
-        "Neo4j refuses to start until you run `neo4j-admin database check`",
-        "Only the transactions whose pages were still in the page cache are lost"
-      ],
-      "answer": 1,
-      "why": "A commit returns only after its changes are added to the transaction log and forced to the disk. The other files are behind by up to one checkpoint, and recovery replays the log from the last checkpoint to close the gap, as the Try it showed with \"1 transactions applied\". The page cache is lost in a crash, but nothing committed lived only there, which is why the first and last options fail. `check` makes sure the records agree with each other; recovery doesn't need it."
-    },
-    {
-      "q": "A server has 64 GB of memory. Neo4j's files and indexes take 40 GB, and they grow about 10% a year. Which settings are a sound start?",
-      "options": [
-        "Heap 48 GB, page cache 8 GB, because queries need memory",
-        "Heap 31 GB, page cache 31 GB",
-        "Heap 12 GB, page cache 48 GB, and the rest for the operating system",
-        "No settings: the operating system's cache will hold the files"
-      ],
-      "answer": 2,
-      "why": "The page cache should hold all the files plus room to grow, 40 x 1.2 = 48 GB, or walks start reading from the disk. The heap needs to fit the queries and transactions that run at the same time, and 12 GB is plenty for most. A 48 GB heap also loses Java's short pointers and pauses longer. Neo4j keeps its files in its own page cache, so leaving it unset only gets a default that knows nothing about your files."
-    },
-    {
-      "q": "In Pages, tuples and heap files, PostgreSQL found a row by its page and slot: a small list at the top of the page says where in the page each row starts. Neo4j finds relationship 28 at byte 28 x 34. What does the slotted page give PostgreSQL that Neo4j's fixed-size records don't?",
-      "options": [
-        "Rows of any length: the list lets a row of any size sit anywhere in the page, and move when the page is tidied, while its page and slot stay the same",
-        "Faster lookups, because reading the list is quicker than multiplying",
-        "Safety through crashes, because the list makes the write-ahead log unnecessary",
-        "Nothing, because both layouts can only store rows of one size"
-      ],
-      "answer": 0,
-      "why": "Fixed-size records make the address arithmetic, which is why a Neo4j hop costs a multiplication. The price is that anything longer than a record, such as a long string, must spill into other records and cost extra reads. A slotted page adds one step in between, so rows can vary in size and move inside the page without changing their address. Both layouts still need a log to survive a crash, and neither lookup is slow.",
-      "from": "store-02"
-    },
-    {
-      "q": "A program connects to a cluster of three primaries with `bolt://graph-2:7687`. graph-2 is a primary, but not the writer. What happens to the program's write transactions, and what's the fix?",
-      "options": [
-        "graph-2 passes them on to the writer, so nothing needs fixing",
-        "They fail, because a `bolt://` connection doesn't route; use a `neo4j://` address so the driver fetches a routing table",
-        "They are written to graph-2 and copied to the others later",
-        "They wait until graph-2 becomes the writer"
-      ],
-      "answer": 1,
-      "why": "`bolt://` means one particular server, and a primary that isn't the writer doesn't accept writes. With `neo4j://`, the driver fetches a routing table (which servers can write, read and route, kept for its TTL) and sends each write transaction to the current writer, even after a new one is chosen. Writing to graph-2 and copying later would break Raft's promise that every commit is on a majority."
+     "title": "Neo4j Operations Manual: backup and restore planning",
+     "url": "https://neo4j.com/docs/operations-manual/current/backup-restore/planning/",
+     "kind": "docs"
     }
-  ],
-  "flashcards": [
-    {
-      "front": "How big are Neo4j's node, relationship and property records in its record format?",
-      "back": "15, 34 and 41 bytes. Record N starts at byte N x size, so no index is needed to find it."
+   ],
+   "try": {
+    "title": "Back up Community: dump and load",
+    "minutes": 5,
+    "steps": [
+     "Run the first block: the refused database and the settings lines.",
+     "Run the second block: stop, dump, start, and a delete by mistake.",
+     "Predict the count of transfers. Then run the last block: stop, load, start, count."
+    ],
+    "code": {
+     "lang": "bash",
+     "title": "from the labs folder",
+     "src": "docker compose -f env/neo4j.yml exec neo4j cypher-shell -d system \"CREATE DATABASE fraud2;\"\ndocker compose -f env/neo4j.yml exec neo4j bash -c \"grep -E '^(server\\.(memory|default_listen_address)|dbms\\.security)' conf/neo4j.conf\"\n\ndocker compose -f env/neo4j.yml stop neo4j\ndocker compose -f env/neo4j.yml run --rm neo4j neo4j-admin database dump neo4j > /dev/null 2>&1\ndocker compose -f env/neo4j.yml run --rm neo4j wc -c /data/dumps/neo4j.dump\ndocker compose -f env/neo4j.yml up -d --wait\ndocker compose -f env/neo4j.yml exec neo4j cypher-shell --format verbose \"MATCH (:Account {id: 'A-4005'})-[t:TRANSFERRED_TO]->() DELETE t;\"\n\ndocker compose -f env/neo4j.yml stop neo4j\ndocker compose -f env/neo4j.yml run --rm neo4j neo4j-admin database load neo4j --from-path=/data/dumps --overwrite-destination=true > /dev/null 2>&1\ndocker compose -f env/neo4j.yml up -d --wait\ndocker compose -f env/neo4j.yml exec neo4j cypher-shell --format plain \"MATCH (:Account {id: 'A-4005'})-[t:TRANSFERRED_TO]->() RETURN count(t) AS transfers;\"\n"
     },
-    {
-      "front": "What does a relationship record point to?",
-      "back": "Its two nodes, its type, the previous and next relationship in the first node's chain, the same two for the second node's chain, and its first property record."
-    },
-    {
-      "front": "How can Neo4j count a node's relationships in two reads?",
-      "back": "The head of a chain has no previous record, so that field holds the chain's length: the node's degree."
-    },
-    {
-      "front": "What goes in Neo4j's page cache, and what goes in its heap?",
-      "back": "Page cache: pages of the files and Neo4j's own indexes; size it to files plus indexes plus 20%. Heap: plans, query rows and changes not yet committed; starting size equal to largest, at most 31 GB."
-    },
-    {
-      "front": "Where does a commit go first, and what does a checkpoint do?",
-      "back": "To the end of the transaction log, forced to disk with fsync, then into the page cache. A checkpoint writes the dirty pages to the files, and after a crash recovery replays the log from there."
-    },
-    {
-      "front": "How do you back up Neo4j Community Edition?",
-      "back": "Stop the server and run `neo4j-admin database dump`; put it back with `load`. Online backup is Enterprise only."
-    },
-    {
-      "front": "`neo4j://` or `bolt://`: what's the difference?",
-      "back": "`neo4j://` fetches a routing table and sends writes to the cluster's writer and reads to readers. `bolt://` talks to one server only."
-    }
-  ],
-  "terms": [
-    {
-      "term": "Index-free adjacency",
-      "plain": "Finding a node's neighbours by following ids stored in its records, with no index search."
-    },
-    {
-      "term": "Relationship chain",
-      "plain": "A node's relationships as a doubly linked list through the relationship records, newest first."
-    },
-    {
-      "term": "Degree",
-      "plain": "A node's number of relationships, which Neo4j keeps in the head record of the node's chain."
-    },
-    {
-      "term": "Page cache",
-      "plain": "Neo4j's own buffer pool: memory cut into 8 KB slots that hold pages of its files and indexes."
-    },
-    {
-      "term": "Java heap",
-      "plain": "The memory where a Java program keeps its objects; in Neo4j, plans, query rows and changes not yet committed."
-    },
-    {
-      "term": "Checkpoint",
-      "plain": "Writing the page cache's dirty pages to the files and noting how far they're complete, so recovery starts there."
-    },
-    {
-      "term": "Primary and secondary",
-      "plain": "Copies of a database in a cluster. Primaries vote and commit each write on a majority; secondaries pull the log and answer reads."
-    },
-    {
-      "term": "Routing table",
-      "plain": "The list of servers that can write, read and route, which a `neo4j://` driver fetches and keeps for its TTL."
-    }
-  ],
-  "explain_back": {
-    "prompt": "A friend who has looked after other databases is about to run Neo4j for the fraud team. Explain how Neo4j stores the graph, what the page cache and the heap are for and how to size them, what happens in a crash, and what the free Community Edition gives you next to a cluster.",
-    "answer": "Neo4j keeps fixed-size records in files: nodes are 15 bytes, relationships 34 and properties 41. Record N starts at byte N times the record size, so following a relationship is arithmetic on an id, not an index search, and it costs the same however big the graph gets. Each node's relationships are a doubly linked list threaded through the relationship records, newest first, and each relationship sits in two of those lists. Indexes are used only to find where a walk starts. Neo4j reads its files through its own page cache, a buffer pool of 8 KB pages. I'd size it to the files plus indexes plus 20%, because a walk that misses goes to the disk, about a thousand times slower. The heap holds plans, query rows and changes not yet committed: set its starting size equal to its largest, and stay at or under 31 GB. A commit is added to the transaction log and forced to disk with fsync, the files catch up at checkpoints every 15 minutes or 100,000 transactions, and after a crash Neo4j replays the log from the last checkpoint, so nothing committed is lost. Community is one server with one database for your data, and a backup means stopping it and running neo4j-admin database dump. Enterprise adds online backups and clusters: three primaries agree through Raft and survive one failure, secondaries pull the log to answer reads, and drivers with neo4j:// addresses send writes to the current writer."
+    "expect": "```text\n51N27: system configuration or operation exception - not supported in this edition. 'CREATE DATABASE' is not supported in community edition.\nserver.default_listen_address=0.0.0.0\nserver.memory.pagecache.size=128m\nserver.memory.heap.max_size=384m\nserver.memory.heap.initial_size=384m\ndbms.security.auth_enabled=false\n\n70948 /data/dumps/neo4j.dump\n0 rows\nDeleted 2001 relationships\ntransfers\n2001\n```\n\nThe five settings are the environment variables of `env/neo4j.yml`. The dump of the database was about 71 KB. The delete committed, and the load replaced the full database with the dump. Your times and the size of the dump can be a little different. The Compose lines are not shown."
+   }
   },
-  "deeper": {
-    "minutes": 10,
-    "body": "A node with thousands of relationships, such as a kiosk that thousands of customers have tapped, would make \"only its outgoing transfers\" read every one of them. So once a node passes 50 relationships (`db.relationship_grouping_threshold`), Neo4j splits its chain into relationship groups, one chain per type and direction, and the node record points at the groups instead. That's a dense node.\n\nProperty records are where most of the files go, and they hide a second level. Each 41-byte record has four 8-byte blocks. A small number or a short string fits in one or two blocks, inside the record. A longer string or a list spills into `neostore.propertystore.db.strings` or `.arrays`, as a chain of further records, so a long shop name costs extra reads. Property names aren't stored as text either: `amountMinor` is kept as a small number, a token, and the names live in `neostore.propertystore.db.index.keys`.\n\nIds are reused. When you delete a node, its id goes on a free list (the `.id` files next to each store file), and a later `CREATE` can get the same id. Any code that saved `id(n)` outside the database can then point at a different node. That's why the first Try it used `id()` only to find the bytes, and why Cypher 5 and Cypher 25 prefer `elementId()`, which is only promised to stay the same within one transaction anyway. Give each node a key of your own, such as `Account.id`, with a uniqueness constraint.\n\nThe `block` format was built to cut the pointer chasing this lesson walked through. Since version 5.22 it's the default for new databases in Enterprise Edition; Community stays on `aligned`, which `neo4j-admin database info` reports as `record-aligned-1.1`. In the record format, reading one node with its labels, properties and relationships can touch three or four files. In `block`, a node's small block (128 bytes, split into two 64-byte records) holds its labels, properties under about 31 bytes, and relationships, so one page read usually gets all of it. Bigger nodes spill into larger blocks of up to 8 KB, and dense nodes keep their relationships in a B+tree sorted by type and direction. Moving an Enterprise database is `neo4j-admin database migrate --to-format=block`, done offline, and it changes the internal ids. The `standard` and `high_limit` formats are deprecated, which means they still work but are on their way out, and the manual plans to end their support in November 2029.\n\nWatching the page cache is an Enterprise feature in practice. Enterprise's metrics, the numbers a server reports about itself, include `page_cache.hits`, `page_cache.page_faults` and `page_cache.hit_ratio`. On Community 2026.10, `PROFILE` prints a \"Page Cache Hits/Misses\" column that the default slotted runtime (the engine that runs Cypher plans) leaves at 0/0, and `dbms.queryJmx` returns only Java's own counters. So the signs of a page cache that's too small are indirect: walks that slow down as the files grow, and disk reads on the store files while queries run.\n\nClusters also decide where each database lives. A server can hold some databases as a primary and others as a secondary, and `CREATE DATABASE ... TOPOLOGY 3 PRIMARIES 2 SECONDARIES` sets the copies for each database. The `system` database, which holds users and the list of databases, has its own Raft group, across the servers chosen with `server.cluster.system_database_mode`. Each database chooses its own writer, so writes to different databases can go to different servers."
-  },
-  "sources": [
+  {
+   "h": "Primaries vote, secondaries read",
+   "body": "In a cluster, a write commits when a majority of the primaries have it. Secondaries copy the log later and answer reads. A cluster is in Enterprise Edition only.\n\nOne server is one thing that can fail. If it crashes, the graph is down until the log replay ends. If its disk dies, you have the last dump. A cluster keeps copies of one database on several servers. The clustering page of the Operations Manual gives these rules:\n\n- Each copy is a primary or a secondary. The primaries replicate the log with Raft, the protocol of the track \"Consistency and consensus\".\n- One primary is the writer. It sends each write to the other primaries, and it completes the commit only when enough of them confirm it. With 3 primaries, that is 2 of 3.\n- To survive F failed primaries, a database needs 2F + 1 of them: 3 survive one failure, 5 survive two. The maximum is 11.\n- If too many primaries fail, the database becomes read-only.\n- A secondary never votes. It pulls the log from a primary at its own pace, so it can be a little behind. A database can have 20 secondaries.\n\nYour program does not know which server is the writer. The driver finds out. With a `neo4j://` address, the driver gets a routing table from the server: the servers that can write, read and route. On the test Mac, the routing table had a time to live of 300 seconds, and one address in all three roles. With a `bolt://` address, the driver uses one machine and does not route. The Java driver manual says so.\n\nA program that writes and then reads at once can land on a secondary that is behind. So the driver keeps a bookmark of its last commit, and the cluster runs the next read only on a server that has that commit. That is read-your-writes, the subject of the lesson \"When followers lag: read-your-writes, monotonic reads and consistent prefix\".\n\nChoose by the cost of downtime. A copy of the graph that you can rebuild from the payment records can live on one Community server. If card payments wait for risk flags from the graph, run three primaries.\n\nNext action: run the box, and read which roles the routing table gives to the one server of the lab.",
+   "figure": {
+    "title": "A write commits on 2 of 3 primaries",
+    "lead": "The messages of one write in a cluster of 3 primaries and 1 secondary, from the top to the bottom. Primary 3 gets the same messages as primary 2.",
+    "svg": "<svg viewBox=\"0 0 700 300\" role=\"img\" aria-label=\"Sequence with four parties: the driver sends a write to the writer. The writer sends it to primary 2, which confirms. With 2 of 3 primaries, the writer commits and answers the driver with a bookmark. Later the secondary pulls the new log entries from the writer.\"><line class=\"axis\" x1=\"87.5\" y1=\"46\" x2=\"87.5\" y2=\"296\"/><line class=\"axis\" x1=\"262.5\" y1=\"46\" x2=\"262.5\" y2=\"156\"/><line class=\"axis\" x1=\"262.5\" y1=\"186\" x2=\"262.5\" y2=\"296\"/><line class=\"axis\" x1=\"437.5\" y1=\"46\" x2=\"437.5\" y2=\"229\"/><line class=\"axis\" x1=\"437.5\" y1=\"249\" x2=\"437.5\" y2=\"261\"/><line class=\"axis\" x1=\"437.5\" y1=\"281\" x2=\"437.5\" y2=\"296\"/><line class=\"axis\" x1=\"612.5\" y1=\"46\" x2=\"612.5\" y2=\"296\"/><rect class=\"card sky\" x=\"12\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"87.5\" y=\"31.5\" text-anchor=\"middle\">Driver</text><rect class=\"card mint\" x=\"187\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"262.5\" y=\"31.5\" text-anchor=\"middle\">Writer</text><rect class=\"card mint\" x=\"362\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"437.5\" y=\"31.5\" text-anchor=\"middle\">Primary 2</text><rect class=\"card lilac\" x=\"537\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"612.5\" y=\"31.5\" text-anchor=\"middle\">Secondary</text><text class=\"cap\" x=\"175\" y=\"71\" text-anchor=\"middle\">write transaction</text><line class=\"ln\" x1=\"90.5\" y1=\"79\" x2=\"258.5\" y2=\"79\"/><path class=\"ah\" d=\"M258.5 79L250.5 75.4L250.5 82.6Z\"/><text class=\"cap\" x=\"350\" y=\"103\" text-anchor=\"middle\">append to log</text><line class=\"ln\" x1=\"265.5\" y1=\"111\" x2=\"433.5\" y2=\"111\"/><path class=\"ah\" d=\"M433.5 111L425.5 107.4L425.5 114.6Z\"/><text class=\"cap\" x=\"350\" y=\"135\" text-anchor=\"middle\">have it</text><line class=\"ln-r\" x1=\"434.5\" y1=\"143\" x2=\"266.5\" y2=\"143\"/><path class=\"ah\" d=\"M266.5 143L274.5 146.6L274.5 139.4Z\"/><rect class=\"card acc\" x=\"193.125\" y=\"156\" width=\"138.75\" height=\"30\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"262.5\" y=\"175.5\" text-anchor=\"middle\">2 of 3: commit</text><text class=\"cap\" x=\"175\" y=\"211\" text-anchor=\"middle\">committed, bookmark</text><line class=\"ln-r\" x1=\"259.5\" y1=\"219\" x2=\"91.5\" y2=\"219\"/><path class=\"ah\" d=\"M91.5 219L99.5 222.6L99.5 215.4Z\"/><text class=\"cap\" x=\"437.5\" y=\"243\" text-anchor=\"middle\">pull the log</text><line class=\"ln\" x1=\"609.5\" y1=\"251\" x2=\"266.5\" y2=\"251\"/><path class=\"ah\" d=\"M266.5 251L274.5 254.6L274.5 247.4Z\"/><text class=\"cap\" x=\"437.5\" y=\"275\" text-anchor=\"middle\">new entries</text><line class=\"ln-r\" x1=\"265.5\" y1=\"283\" x2=\"608.5\" y2=\"283\"/><path class=\"ah\" d=\"M608.5 283L600.5 279.4L600.5 286.6Z\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 300\" role=\"img\" aria-label=\"Sequence with four parties: the driver sends a write to the writer. The writer sends it to primary 2, which confirms. With 2 of 3 primaries, the writer commits and answers the driver with a bookmark. Later the secondary pulls the new log entries from the writer.\"><line class=\"axis\" x1=\"42.5\" y1=\"46\" x2=\"42.5\" y2=\"296\"/><line class=\"axis\" x1=\"127.5\" y1=\"46\" x2=\"127.5\" y2=\"156\"/><line class=\"axis\" x1=\"127.5\" y1=\"186\" x2=\"127.5\" y2=\"296\"/><line class=\"axis\" x1=\"212.5\" y1=\"46\" x2=\"212.5\" y2=\"229\"/><line class=\"axis\" x1=\"212.5\" y1=\"249\" x2=\"212.5\" y2=\"261\"/><line class=\"axis\" x1=\"212.5\" y1=\"281\" x2=\"212.5\" y2=\"296\"/><line class=\"axis\" x1=\"297.5\" y1=\"46\" x2=\"297.5\" y2=\"296\"/><rect class=\"card sky\" x=\"3.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"42.5\" y=\"31.5\" text-anchor=\"middle\">Driver</text><rect class=\"card mint\" x=\"88.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"127.5\" y=\"31.5\" text-anchor=\"middle\">Writer</text><rect class=\"card mint\" x=\"173.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"212.5\" y=\"31.5\" text-anchor=\"middle\">Prim. 2</text><rect class=\"card lilac\" x=\"258.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"297.5\" y=\"31.5\" text-anchor=\"middle\">Second.</text><text class=\"cap\" x=\"85\" y=\"71\" text-anchor=\"middle\">write</text><line class=\"ln\" x1=\"45.5\" y1=\"79\" x2=\"123.5\" y2=\"79\"/><path class=\"ah\" d=\"M123.5 79L115.5 75.4L115.5 82.6Z\"/><text class=\"cap\" x=\"170\" y=\"103\" text-anchor=\"middle\">append</text><line class=\"ln\" x1=\"130.5\" y1=\"111\" x2=\"208.5\" y2=\"111\"/><path class=\"ah\" d=\"M208.5 111L200.5 107.4L200.5 114.6Z\"/><text class=\"cap\" x=\"170\" y=\"135\" text-anchor=\"middle\">ok</text><line class=\"ln-r\" x1=\"209.5\" y1=\"143\" x2=\"131.5\" y2=\"143\"/><path class=\"ah\" d=\"M131.5 143L139.5 146.6L139.5 139.4Z\"/><rect class=\"card acc\" x=\"92.625\" y=\"156\" width=\"69.75\" height=\"30\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"127.5\" y=\"175.5\" text-anchor=\"middle\">2 of 3</text><text class=\"cap\" x=\"85\" y=\"211\" text-anchor=\"middle\">bookmark</text><line class=\"ln-r\" x1=\"124.5\" y1=\"219\" x2=\"46.5\" y2=\"219\"/><path class=\"ah\" d=\"M46.5 219L54.5 222.6L54.5 215.4Z\"/><text class=\"cap\" x=\"212.5\" y=\"243\" text-anchor=\"middle\">pull</text><line class=\"ln\" x1=\"294.5\" y1=\"251\" x2=\"131.5\" y2=\"251\"/><path class=\"ah\" d=\"M131.5 251L139.5 254.6L139.5 247.4Z\"/><text class=\"cap\" x=\"212.5\" y=\"275\" text-anchor=\"middle\">entries</text><line class=\"ln-r\" x1=\"130.5\" y1=\"283\" x2=\"293.5\" y2=\"283\"/><path class=\"ah\" d=\"M293.5 283L285.5 279.4L285.5 286.6Z\"/></svg>",
+    "caption": "From the clustering page of the Neo4j Operations Manual (2026.11). Not measured: the lab runs Community Edition, which has no cluster."
+   },
+   "refs": [
     {
-      "title": "Neo4j Operations Manual: store formats (aligned, standard, high_limit, block)",
-      "url": "https://neo4j.com/docs/operations-manual/current/database-internals/store-formats/"
+     "title": "Neo4j Operations Manual: clustering introduction",
+     "url": "https://neo4j.com/docs/operations-manual/current/clustering/introduction/",
+     "kind": "docs"
     },
     {
-      "title": "Neo4j Operations Manual: memory configuration",
-      "url": "https://neo4j.com/docs/operations-manual/current/performance/memory-configuration/"
-    },
-    {
-      "title": "Neo4j Operations Manual: transaction logs",
-      "url": "https://neo4j.com/docs/operations-manual/current/database-internals/transaction-logs/"
-    },
-    {
-      "title": "Neo4j Operations Manual: clustering introduction",
-      "url": "https://neo4j.com/docs/operations-manual/current/clustering/introduction/"
-    },
-    {
-      "title": "Neo4j source: RelationshipRecordFormat (the 34-byte layout)",
-      "url": "https://github.com/neo4j/neo4j/blob/2025.10/community/record-storage-engine/src/main/java/org/neo4j/kernel/impl/store/format/standard/RelationshipRecordFormat.java"
+     "title": "Neo4j Java Driver Manual: advanced connection information",
+     "url": "https://neo4j.com/docs/java-manual/current/connect-advanced/",
+     "kind": "docs"
     }
+   ],
+   "try": {
+    "title": "Read the routing table of a driver",
+    "minutes": 3,
+    "steps": [
+     "Run the first two commands: the routing table and the edition.",
+     "Run `SHOW SERVERS`, and read the error.",
+     "Stop Neo4j and delete its data with the last command."
+    ],
+    "code": {
+     "lang": "bash",
+     "title": "from the labs folder",
+     "src": "docker compose -f env/neo4j.yml exec neo4j cypher-shell --format plain \"CALL dbms.routing.getRoutingTable({}, 'neo4j');\"\ndocker compose -f env/neo4j.yml exec neo4j cypher-shell --format plain \"CALL dbms.components() YIELD name, versions, edition;\"\ndocker compose -f env/neo4j.yml exec neo4j cypher-shell --format plain \"SHOW SERVERS;\"\ndocker compose -f env/neo4j.yml down -v\n"
+    },
+    "expect": "```text\nttl, servers\n300, [{addresses: [\"localhost:7687\"], role: \"WRITE\"}, {addresses: [\"localhost:7687\"], role: \"READ\"}, {addresses: [\"localhost:7687\"], role: \"ROUTE\"}]\nname, versions, edition\n\"Neo4j Kernel\", [\"2026.10.1\"], \"community\"\n\"Cypher\", [\"5\", \"25\"], \"\"\n51N27: system configuration or operation exception - not supported in this edition. 'SHOW SERVERS' is not supported in community edition.\n```\n\nOn one server, one address has all three roles, so a `neo4j://` driver works here too. In a cluster, WRITE names the writer, and READ lists the other servers. The table says `localhost`, the advertised address of this server. A real server sets `server.default_advertised_address`, so that clients get an address that they can reach."
+   }
+  }
+ ],
+ "analogy": "The pinboard of the lesson on graph databases must go into files. Picture a wall of lockers at a station, each of the same width, with numbers from 0. Locker 2 holds a note: \"open 28\". Locker 28 says \"open 26\". You never need a map, because the number of a locker tells you where it is. A locker is a record, its number is the id, and the note is a pointer.\n\nThe picture breaks in two places. A walk to locker 30,000 takes longer than a walk to locker 3. But 30,000 times 34 is as fast to compute as 3 times 34, and the read is what costs time. And each locker has one size, so a long text does not fit and goes to more lockers.",
+ "in_your_world": "You meet these files when you run Neo4j for a fraud check or an access graph. Run `neo4j-admin server memory-recommendation` on the real server, and compare its last line, the size of the data and indexes, with `server.memory.pagecache.size`. Put the transaction log on a fast disk, because each commit waits for it. If payments wait for the graph, you need Enterprise Edition and three primaries.",
+ "mistake": "The usual mistake is to keep the default memory settings after a test. The fraud graph of the lab is 2 MB, and it fits any cache, so each walk looks fast. The real graph arrives, the page cache holds a small part of it, and each walk reads the disk. Size the page cache from the size of the data and indexes, times 1.2, before the real data loads.",
+ "compare": {
+  "title": "neo4j.conf for one server, and for one member of a cluster of three",
+  "a": {
+   "label": "Community: one server",
+   "lang": "properties",
+   "title": "graph-1",
+   "src": "server.default_listen_address=0.0.0.0\nserver.default_advertised_address=graph-1.internal\nserver.memory.heap.initial_size=31g\nserver.memory.heap.max_size=31g\nserver.memory.pagecache.size=110g\nserver.directories.transaction.logs.root=/nvme1/neo4j-transactions\n# backup: stop the server, neo4j-admin database dump"
+  },
+  "b": {
+   "label": "Enterprise: cluster member",
+   "lang": "properties",
+   "title": "graph-1 of graph-1..3",
+   "src": "server.default_listen_address=0.0.0.0\nserver.default_advertised_address=graph-1.internal\nserver.memory.heap.initial_size=31g\nserver.memory.heap.max_size=31g\nserver.memory.pagecache.size=110g\nserver.directories.transaction.logs.root=/nvme1/neo4j-transactions\n# the cluster: each server lists each discovery endpoint\ndbms.cluster.endpoints=graph-1.internal:6000,graph-2.internal:6000,graph-3.internal:6000\ninitial.dbms.default_primaries_count=3\n# backup: neo4j-admin database backup, online"
+  },
+  "note": "The memory and disk lines are the same, because each primary holds a full copy and any primary can become the writer. The cluster adds the list of discovery addresses and the number of primaries for a new database. The advertised address matters more, because the routing table gives it to drivers. The two cluster settings come from the clustering pages of the Operations Manual; the lab did not run a cluster."
+ },
+ "worked": {
+  "title": "Size the store files of a big fraud graph",
+  "steps": [
+   {
+    "say": "Start from the counts that the team expects: 120 million nodes and 1 billion relationships. A page holds 546 node records or 240 relationship records.",
+    "lang": "text",
+    "code": "nodes           120,000,000   15 bytes each   546 for each 8 KB page\nrelationships 1,000,000,000   34 bytes each   240 for each page"
+   },
+   {
+    "say": "Turn the counts into whole pages with `alignedStoreBytes` of the lab: the records divided by the records for each page, rounded up, times 8,192.",
+    "lang": "kotlin",
+    "code": "val gib = 1L shl 30\nval nodes = alignedStoreBytes(120_000_000, NODE_RECORD_SIZE)    // 1,800,445,952 bytes: 1.7 GiB\nval rels = alignedStoreBytes(1_000_000_000, REL_RECORD_SIZE)   // 34,133,336,064 bytes: 31.8 GiB"
+   },
+   {
+    "say": "Add the files that this lab did not measure: properties, long strings and indexes. Do not guess them: load a sample and read the last line of `neo4j-admin server memory-recommendation`. Then take the total times 1.2 for the page cache.",
+    "lang": "text",
+    "code": "nodes + relationships      33.5 GiB\nproperties + indexes       measure on a sample\npage cache                 (all store files and indexes) x 1.2"
+   },
+   {
+    "say": "Check the machine with the tool. On the test Mac, 128 GB gave a 31 GB heap and an 81 GB page cache. 192 GB gave 31 GB and 143 GB. Choose the machine whose page cache holds your total.",
+    "lang": "text",
+    "code": "--memory=128g  ->  heap 31g, page cache 81g\n--memory=192g  ->  heap 31g, page cache 143g"
+   }
   ]
+ },
+ "lab": {
+  "title": "Build the record store of Neo4j: records, chains and a walk",
+  "minutes": 15,
+  "needs": [],
+  "files": [
+   "labs/nosql/src/main/kotlin/sfz/store/l13/RecordStore.kt"
+  ],
+  "run": "./gradlew :nosql:test --tests 'sfz.store.l13.*'",
+  "steps": [
+   "Run the tests from the `labs` folder. No Docker is necessary. On the test Mac, 1 of 8 passed: the test of `locate`, which is given.",
+   "Write `alignedStoreBytes`: whole pages, one page at least. The test checks 8,192 bytes for 28 nodes and 73,728 for 2,037 relationships.",
+   "Write `createRelationship` from its KDoc. A test builds the fraud graph and compares your records with the bytes that `od` printed.",
+   "Write `relationshipsOf`, `degree` and `expand`, a walk in breadth-first order.",
+   "Run the tests again. All 8 pass. The last test adds 100,000 transfers and checks that the walk reads the same records."
+  ],
+  "hints": [
+   "`alignedStoreBytes`: `val perPage = PAGE_SIZE / recordSize`, then `max(1L, (records + perPage - 1) / perPage) * PAGE_SIZE`.",
+   "In `createRelationship`, read the old head again after the work for `from`. If the last relationship joined the same two nodes, the two ends change the same record.",
+   "In a chain, the node is `rel.firstNode` or `rel.secondNode`: use `firstNext` or `secondNext` to match it."
+  ],
+  "done_when": "All 8 tests in `RecordStoreTest` pass."
+ },
+ "drill": {
+  "title": "A relationship record from memory",
+  "minutes": 5,
+  "prompt": "Close the lesson. (a) List the fields of the 34-byte relationship record. (b) A-3101 (node 2) has relationships 28, 26, 5 and 4, newest first. Write the pointers of relationship 26 for A-3101, and say what the previous field of relationship 28 for A-3101 holds. (c) Say where a commit goes first, and what occurs after a crash.",
+  "answer": {
+   "lang": "text",
+   "src": "(a) in-use byte | first node | second node | type |\n    previous and next of the first node | previous and next of the second node |\n    first property record | flags: head of the first chain, head of the second chain\n    (1 + 8 x 4 + 1 = 34 bytes)\n(b) relationship 26 is A-3101 -> A-3103, so A-3101 uses the first pair:\n    previous = 28, next = 5\n    relationship 28 is the head of the chain of A-3101, so its previous field\n    holds the degree of A-3101: 4\n(c) to the transaction log, forced to disk with fsync, then into the page cache.\n    After a crash, recovery replays the log from the last checkpoint.\n"
+  }
+ },
+ "recap": [
+  "Each Neo4j file keeps records of one size, so record N is at byte N times the size, and a hop is one read.",
+  "The relationships of a node form a chain, newest first, and the head of the chain keeps the degree.",
+  "The page cache holds the store files and indexes at 1.2 times their size, and the heap holds plans and open transactions.",
+  "A commit waits for the transaction log on disk, checkpoints write the store files, and recovery replays the log after a crash.",
+  "Community Edition runs one database and backs up with a stopped server, and an Enterprise cluster commits each write on a majority of primaries."
+ ],
+ "quiz": [
+  {
+   "q": "The fraud graph grows from 1 million to 1 billion relationships. A query walks the four relationships of A-3101 from its node record. How many record reads does that walk take now?",
+   "options": [
+    "About 3 times as many, as in a deeper B+tree",
+    "The same 5: one for the node, one for each relationship",
+    "Twice as many, because each relationship is in two chains",
+    "It depends on an index of the relationship type"
+   ],
+   "answer": 1,
+   "why": "Record N is at byte N times 34, so the next relationship of a chain is arithmetic on its id. The chain has as many records as the node has relationships. The last lab test adds 100,000 transfers and gets the same count of reads. The walk follows one pair of pointers, so two chains do not double it."
+  },
+  {
+   "q": "The operating system kills Neo4j 10 minutes after its last checkpoint. Thousands of transactions committed in those 10 minutes. What occurs at the next start?",
+   "options": [
+    "The transactions are lost, because the files hold only the last checkpoint",
+    "Neo4j replays the log from the last checkpoint, and each committed transaction comes back",
+    "Neo4j does not start until you run `neo4j-admin database check`",
+    "Only the transactions whose pages were in the page cache are lost"
+   ],
+   "answer": 1,
+   "why": "A commit returns after its changes are in the transaction log on disk. Recovery replays the log from the last checkpoint. In the box, it applied the 1 missing transaction, and all 2,001 transfers were there. The page cache is lost in a crash, but no committed change lived only there."
+  },
+  {
+   "q": "A server has 64 GB of memory. The store files and indexes of Neo4j take 40 GB, and they grow. Which settings are a good start?",
+   "options": [
+    "Heap 48 GB, page cache 8 GB",
+    "Heap 31 GB, page cache 31 GB",
+    "Heap 12 GB, page cache 48 GB, the rest for the system",
+    "No settings: the cache of the system holds the files"
+   ],
+   "answer": 2,
+   "why": "The page cache must hold the files and indexes times 1.2, which is 48 GB. If not, walks read the disk. 12 GB of heap is enough for most workloads. A heap of 48 GB also loses compressed pointers, which Java turned off at 32 GB on the test Mac."
+  },
+  {
+   "q": "In the lesson on heap files, PostgreSQL finds a row through a slot list at the top of the page. Neo4j finds relationship 28 at byte 28 x 34. What does the slotted page give PostgreSQL?",
+   "options": [
+    "Rows of any length that can move inside the page with the same address",
+    "Faster lookups, because a slot is faster than a multiplication",
+    "Safety in a crash, with no write-ahead log",
+    "Nothing, because both layouts keep rows of one size"
+   ],
+   "answer": 0,
+   "why": "Fixed sizes make the address arithmetic, but a long value must go to more records. A slot list adds one step, so rows can have different sizes and move inside the page while their address stays. Both designs still need a log for a crash.",
+   "from": "store-02"
+  },
+  {
+   "q": "A program connects to a cluster of three primaries with `bolt://graph-2:7687`. What is the risk, and what is the fix?",
+   "options": [
+    "No risk: graph-2 sends each write to the writer",
+    "The driver uses only graph-2 and does not route; use a `neo4j://` address",
+    "Writes go to graph-2 and copy to the others later",
+    "Writes wait until graph-2 becomes the writer"
+   ],
+   "answer": 1,
+   "why": "`bolt://` targets one machine with no routing. Writes must go to the writer, and graph-2 is the writer only some of the time. With `neo4j://`, the driver gets a routing table and sends each write to the current writer."
+  }
+ ],
+ "terms": [
+  {
+   "term": "Index-free adjacency",
+   "plain": "Finding the neighbours of a node through ids in its records, with no index search."
+  },
+  {
+   "term": "Relationship chain",
+   "plain": "The relationships of one node as a doubly linked list through the relationship records, newest first."
+  },
+  {
+   "term": "Degree",
+   "plain": "The number of relationships of a node. Neo4j keeps it in the head record of the chain."
+  },
+  {
+   "term": "Page cache",
+   "plain": "The buffer pool of Neo4j: memory in 8 KB slots for the pages of its files and indexes."
+  },
+  {
+   "term": "Java heap",
+   "plain": "The memory of the Java objects: in Neo4j, plans, query rows and open transactions."
+  },
+  {
+   "term": "Checkpoint",
+   "plain": "The write of all dirty pages to the store files. Recovery starts from it."
+  },
+  {
+   "term": "Primary and secondary",
+   "plain": "Copies of a database in a cluster. Primaries vote on each write; secondaries pull the log and answer reads."
+  },
+  {
+   "term": "Routing table",
+   "plain": "The servers that can write, read and route, which a `neo4j://` driver gets and keeps for its time to live."
+  }
+ ],
+ "explain_back": {
+  "prompt": "A colleague who runs PostgreSQL will run Neo4j for the fraud team. Explain how Neo4j stores the graph, how to size its memory, what occurs in a crash, and what Community Edition gives next to a cluster.",
+  "answer": "Neo4j keeps records of one size in each file: 15 bytes for a node and 34 for a relationship. Record N is at byte N times the size, so a hop is arithmetic on an id. The relationships of a node are a chain through the relationship records, and an index only finds the start node. The page cache holds the store files and indexes; size it at 1.2 times their size, because a miss reads the disk. The heap holds plans, rows and open transactions; give it the same initial and maximum size, at 31 GB or less. A commit goes to the transaction log on disk first, checkpoints write the files later, and recovery replays the log after a crash. Community runs one database, and a backup stops the server for `neo4j-admin database dump`. Enterprise adds online backups and clusters: three primaries survive one failure, secondaries answer reads, and `neo4j://` drivers send writes to the writer."
+ },
+ "deeper": {
+  "minutes": 10,
+  "body": "The format of the lab is `aligned`, which `SHOW SETTINGS` gave as `db.format` on Neo4j 2026.10.1. The store formats page of the Operations Manual says that new databases use the format `block`. Enterprise Edition does so since version 5.22, and Community Edition since 2026.11. In `block`, a node has a small block of 128 bytes with its labels, small properties and relationships. So one page read often gets the full node. Large nodes go to bigger blocks of up to 8,192 bytes.\n\nThe same page says that the formats `standard` and `high_limit` are deprecated. A node with many relationships, such as a kiosk that thousands of cards use, makes a long chain. `SHOW SETTINGS` gave `db.relationship_grouping_threshold` as 50: past that count, the record format keeps the relationships of a node in groups.\n\nThe cluster has a second job: where each database lives. A server can be a primary for one database and a secondary for another, and each database chooses its own writer. The clustering pages of the manual give the details. The track \"Consistency and consensus\" builds Raft step by step."
+ },
+ "sources": [
+  {
+   "title": "Neo4j Operations Manual: store formats",
+   "url": "https://neo4j.com/docs/operations-manual/current/database-internals/store-formats/"
+  },
+  {
+   "title": "Neo4j Operations Manual: memory configuration",
+   "url": "https://neo4j.com/docs/operations-manual/current/performance/memory-configuration/"
+  },
+  {
+   "title": "Neo4j Operations Manual: transaction logs",
+   "url": "https://neo4j.com/docs/operations-manual/current/database-internals/transaction-logs/"
+  },
+  {
+   "title": "Neo4j Operations Manual: clustering introduction",
+   "url": "https://neo4j.com/docs/operations-manual/current/clustering/introduction/"
+  },
+  {
+   "title": "Neo4j Java Driver Manual: advanced connection information",
+   "url": "https://neo4j.com/docs/java-manual/current/connect-advanced/"
+  }
+ ]
 }

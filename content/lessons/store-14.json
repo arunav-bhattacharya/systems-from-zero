@@ -1,467 +1,413 @@
 {
-  "id": "store-14",
-  "title": "Running PostgreSQL: processes, configuration, roles and connections",
-  "minutes": 40,
-  "goal": "By the end, you can name the programs a running PostgreSQL server is made of and say why every connection costs one, find its files and settings and tell whether a change needs a restart, predict who its rules let in, give an app only the rights it needs, and say when to put a pooler in front.",
-  "opening": "Picture an office where every visitor gets a personal assistant. The front desk hires one the moment you walk in, and the assistant stays with you until you leave. On a quiet morning, it's lovely service.\n\nNow picture the program that records the café's card payments, at lunchtime. It runs on thirty machines, and each keeps ten connections open to its database, PostgreSQL. New machines start failing with `sorry, too many clients already`. The fix looks like one setting: raise the limit from 100 to 2,000. From inside a program, a connection is one small object, so the limit feels like a number nobody got round to raising.\n\nIn Inside Neo4j, we asked a real database where its records live, which memory holds them and which file a commit waits for. In this lesson, we'll look at PostgreSQL the way the people who run it do. We'll find its processes, its files and settings, who may log in, and what one connection really costs. Before we start, make a guess, and keep it in mind.",
-  "warmup": {
-    "q": "The payments program's machines keep getting `sorry, too many clients already`, and someone suggests raising PostgreSQL's limit, `max_connections`, from 100 to 2,000. What does each extra open connection cost the PostgreSQL server?",
-    "options": [
-      "About a hundred bytes in a list of connections, because one server program handles every connection",
-      "One thread, a separate line of work inside the one server program, sharing all of its memory",
-      "A whole process of its own, a separate running program started for that connection, with its own private memory, alive until the client disconnects",
-      "Nothing, until the connection sends its first query"
-    ],
-    "answer": 2,
-    "why": "PostgreSQL starts one backend process per connection, by copying itself (`fork`), and keeps it until the client disconnects. An idle one held about 1.5 MB of private memory in this lesson's measurement, more once it has saved copies of table descriptions and plans, and opening one took 3 to 15 ms. Shared memory is also sized from max_connections when the server starts. There's no thread-per-connection mode to switch to: the thread answer describes other databases, such as MySQL, another popular free one, not PostgreSQL."
+ "id": "store-14",
+ "format": 2,
+ "title": "Running PostgreSQL: processes, configuration, roles and connections",
+ "minutes": 65,
+ "goal": "By the end, you can name the processes of a PostgreSQL server and the cost of one connection. You can also tell a reload from a restart and predict who `pg_hba.conf` lets in. Then you can give a service only its verbs, and say when to add a pooler.",
+ "before": [
+  {
+   "id": "sql-10",
+   "idea": "A connection to PostgreSQL is slow to open and fast to use, so a service keeps a pool of open connections."
   },
-  "sections": [
-    {
-      "h": "One process per connection: the postmaster, its helpers and shared memory",
-      "body": "PostgreSQL is a free database program that many companies run, and you ask it questions in SQL, the language most databases speak. Start it from the `labs` folder and list the programs running inside its container, the sealed-off box Docker runs it in. Nine are running before anyone has connected:\n\n```text\n  PID  PPID   RSS CMD\n    1     0 33348 postgres -c shared_preload_libraries=pg_stat_statements -c track_io_timing=on\n   75     1  7604 postgres: io worker 0\n   76     1  6948 postgres: io worker 1\n   77     1  6248 postgres: io worker 2\n   78     1  6308 postgres: checkpointer\n   79     1  6440 postgres: background writer\n   81     1 10636 postgres: walwriter\n   82     1  9776 postgres: autovacuum launcher\n   83     1  8988 postgres: logical replication launcher\n```\n\nEach line is a process: a running program with its own number, the PID, and its own memory, kept apart from the others by the operating system (the Operating systems track's lesson Processes: fork, exec, wait and signals). PPID is the number of the process that started it, its parent, and RSS is the memory it uses, in kilobytes.\n\nProcess 1 is the **postmaster**, the program `postgres` itself, and it plays the front desk of the opening. It opens port 5432, the number its clients (the programs that connect to it) use to reach it over the network. It also opens a Unix socket, a special file that programs on the same machine connect through. It sets up the shared memory, starts the other processes, and from then on mostly waits. Every other process is its child (PPID 1), and each has one job:\n\n- the checkpointer writes changed pages from memory to the data files every few minutes. Crash recovery can then start there, instead of at the beginning of the write-ahead log, the record of every change (the lesson Write-ahead logging and crash recovery);\n- the background writer writes some changed pages early, so a query that needs a free slot in memory rarely waits for one;\n- the WAL writer (WAL is short for write-ahead log) pushes log records that sessions left in memory to the disk, every 200 ms;\n- the autovacuum launcher starts workers that clear away old row versions, the copies an UPDATE (the SQL command that changes rows) leaves behind. They also refresh the statistics the planner uses to choose how to run a query;\n- the logical replication launcher starts workers that copy changes to other databases;\n- the three io workers, new in PostgreSQL 18, do the reads of its new way of asking for several reads at once (`io_method = worker`).\n\nWhen a client connects, the postmaster calls `fork()`, which makes a copy of the running process. The copy becomes a **backend**: one process that serves that one connection until it disconnects. That's the assistant hired for one visitor. Its line in the list says who it serves: `postgres: sfz course [local] SELECT` is the user sfz, in the database course, over the Unix socket, running a SELECT, the SQL command that reads data.\n\nTwo kinds of memory sit around these processes. **Shared memory** is set up once by the postmaster, and every child sees it. It holds the buffer pool of the lesson The buffer pool, which PostgreSQL calls `shared_buffers` (128 MB of 8 KB pages by default). Buffers for the log and the table of locks sit there too: 152 MB on this server. Every backend reads table pages there, so a page one session loaded is already in memory for the next. Private memory belongs to one backend. It holds copies of the system catalog (the tables that describe all the other tables), query plans, and `work_mem`: up to 4 MB by default for each sort or hash table a query builds. In the office, shared memory is the filing room every assistant uses, and work_mem is an assistant's own desk.\n\nThe picture breaks at the hiring: an office can hire as many assistants as walk in, but every backend costs PostgreSQL memory and a share of the same few processor cores. The stepper follows one connection. Next, we'll find where all of this lives on the disk.",
-      "stepper": {
-        "title": "A connection arrives",
-        "intro": "Click Next. Blue marks what changed in each step.",
-        "frames": [
-          {
-            "svg": "<svg viewBox=\"0 0 700 360\" role=\"img\" aria-label=\"A PostgreSQL server before any client connects: postmaster, helpers and shared memory\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-dim\" x=\"20\" y=\"30\" width=\"150\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"95.0\" y=\"54.0\" text-anchor=\"middle\">client</text><text class=\"t-s t-m\" x=\"95.0\" y=\"72.0\" text-anchor=\"middle\">psql or JDBC</text><rect class=\"box\" x=\"210\" y=\"30\" width=\"180\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"300.0\" y=\"54.0\" text-anchor=\"middle\">postmaster</text><text class=\"t-s\" x=\"300.0\" y=\"72.0\" text-anchor=\"middle\">listens on :5432</text><rect class=\"box\" x=\"424\" y=\"30\" width=\"256\" height=\"56\" rx=\"8\"/><text class=\"t-s t-m\" x=\"552\" y=\"52\" text-anchor=\"middle\">pg_hba.conf</text><text class=\"t-s t-code\" x=\"552\" y=\"72\" text-anchor=\"middle\">host all all 127.0.0.1/32 trust</text><rect class=\"box-dim\" x=\"210\" y=\"128\" width=\"180\" height=\"64\" rx=\"8\"/><text class=\"t-s t-m\" x=\"300.0\" y=\"165.0\" text-anchor=\"middle\">no backend yet</text><rect class=\"box\" x=\"424\" y=\"150\" width=\"256\" height=\"64\" rx=\"8\"/><text class=\"t-s\" x=\"552.0\" y=\"178.0\" text-anchor=\"middle\">checkpointer, bgwriter, walwriter,</text><text class=\"t-s\" x=\"552.0\" y=\"196.0\" text-anchor=\"middle\">autovacuum, io workers</text><rect class=\"box\" x=\"210\" y=\"248\" width=\"470\" height=\"60\" rx=\"8\"/><text class=\"t-s t-m\" x=\"445.0\" y=\"274.0\" text-anchor=\"middle\">shared memory, 152 MB</text><text class=\"t-s\" x=\"445.0\" y=\"292.0\" text-anchor=\"middle\">shared_buffers 128 MB, WAL buffers, lock table</text><rect class=\"box\" x=\"20\" y=\"248\" width=\"150\" height=\"60\" rx=\"8\"/><text class=\"t-s t-m\" x=\"95.0\" y=\"274.0\" text-anchor=\"middle\">data files</text><text class=\"t-s t-code\" x=\"95.0\" y=\"292.0\" text-anchor=\"middle\">base/16492/17439</text><text class=\"t-s t-a\" x=\"20\" y=\"344\" text-anchor=\"start\">Idle: a postmaster, its helper processes and 152 MB of shared memory.</text></svg>",
-            "say": "Before any client connects, the server is the postmaster, its helper processes and 152 MB of shared memory. The postmaster listens on port 5432 and on the Unix socket `/var/run/postgresql/.s.PGSQL.5432`."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 360\" role=\"img\" aria-label=\"A client connects to the postmaster on port 5432\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-a\" x=\"20\" y=\"30\" width=\"150\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"95.0\" y=\"54.0\" text-anchor=\"middle\">client</text><text class=\"t-s t-m\" x=\"95.0\" y=\"72.0\" text-anchor=\"middle\">psql or JDBC</text><rect class=\"box-a\" x=\"210\" y=\"30\" width=\"180\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"300.0\" y=\"54.0\" text-anchor=\"middle\">postmaster</text><text class=\"t-s\" x=\"300.0\" y=\"72.0\" text-anchor=\"middle\">listens on :5432</text><rect class=\"box\" x=\"424\" y=\"30\" width=\"256\" height=\"56\" rx=\"8\"/><text class=\"t-s t-m\" x=\"552\" y=\"52\" text-anchor=\"middle\">pg_hba.conf</text><text class=\"t-s t-code\" x=\"552\" y=\"72\" text-anchor=\"middle\">host all all 127.0.0.1/32 trust</text><rect class=\"box-dim\" x=\"210\" y=\"128\" width=\"180\" height=\"64\" rx=\"8\"/><text class=\"t-s t-m\" x=\"300.0\" y=\"165.0\" text-anchor=\"middle\">no backend yet</text><rect class=\"box\" x=\"424\" y=\"150\" width=\"256\" height=\"64\" rx=\"8\"/><text class=\"t-s\" x=\"552.0\" y=\"178.0\" text-anchor=\"middle\">checkpointer, bgwriter, walwriter,</text><text class=\"t-s\" x=\"552.0\" y=\"196.0\" text-anchor=\"middle\">autovacuum, io workers</text><rect class=\"box\" x=\"210\" y=\"248\" width=\"470\" height=\"60\" rx=\"8\"/><text class=\"t-s t-m\" x=\"445.0\" y=\"274.0\" text-anchor=\"middle\">shared memory, 152 MB</text><text class=\"t-s\" x=\"445.0\" y=\"292.0\" text-anchor=\"middle\">shared_buffers 128 MB, WAL buffers, lock table</text><rect class=\"box\" x=\"20\" y=\"248\" width=\"150\" height=\"60\" rx=\"8\"/><text class=\"t-s t-m\" x=\"95.0\" y=\"274.0\" text-anchor=\"middle\">data files</text><text class=\"t-s t-code\" x=\"95.0\" y=\"292.0\" text-anchor=\"middle\">base/16492/17439</text><line class=\"ln-a\" x1=\"170\" y1=\"58\" x2=\"207\" y2=\"58\" marker-end=\"url(#arr)\"/><text class=\"t-s t-a\" x=\"20\" y=\"344\" text-anchor=\"start\">A client opens a TCP connection to port 5432. The postmaster accepts it.</text></svg>",
-            "say": "A client, such as psql or a program that uses JDBC (the standard way Java and Kotlin programs talk to databases), opens a TCP connection to port 5432, or connects through the socket. The postmaster accepts it, and that's all it does with it: the postmaster never runs a query itself."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 360\" role=\"img\" aria-label=\"The postmaster forks a backend process for the new connection\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-a\" x=\"20\" y=\"30\" width=\"150\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"95.0\" y=\"54.0\" text-anchor=\"middle\">client</text><text class=\"t-s t-m\" x=\"95.0\" y=\"72.0\" text-anchor=\"middle\">psql or JDBC</text><rect class=\"box-a\" x=\"210\" y=\"30\" width=\"180\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"300.0\" y=\"54.0\" text-anchor=\"middle\">postmaster</text><text class=\"t-s\" x=\"300.0\" y=\"72.0\" text-anchor=\"middle\">listens on :5432</text><rect class=\"box\" x=\"424\" y=\"30\" width=\"256\" height=\"56\" rx=\"8\"/><text class=\"t-s t-m\" x=\"552\" y=\"52\" text-anchor=\"middle\">pg_hba.conf</text><text class=\"t-s t-code\" x=\"552\" y=\"72\" text-anchor=\"middle\">host all all 127.0.0.1/32 trust</text><rect class=\"box-a\" x=\"210\" y=\"128\" width=\"180\" height=\"64\" rx=\"8\"/><text class=\"t\" x=\"300.0\" y=\"156.0\" text-anchor=\"middle\">backend 216</text><text class=\"t-s\" x=\"300.0\" y=\"174.0\" text-anchor=\"middle\">copy of the postmaster</text><rect class=\"box\" x=\"424\" y=\"150\" width=\"256\" height=\"64\" rx=\"8\"/><text class=\"t-s\" x=\"552.0\" y=\"178.0\" text-anchor=\"middle\">checkpointer, bgwriter, walwriter,</text><text class=\"t-s\" x=\"552.0\" y=\"196.0\" text-anchor=\"middle\">autovacuum, io workers</text><rect class=\"box\" x=\"210\" y=\"248\" width=\"470\" height=\"60\" rx=\"8\"/><text class=\"t-s t-m\" x=\"445.0\" y=\"274.0\" text-anchor=\"middle\">shared memory, 152 MB</text><text class=\"t-s\" x=\"445.0\" y=\"292.0\" text-anchor=\"middle\">shared_buffers 128 MB, WAL buffers, lock table</text><rect class=\"box\" x=\"20\" y=\"248\" width=\"150\" height=\"60\" rx=\"8\"/><text class=\"t-s t-m\" x=\"95.0\" y=\"274.0\" text-anchor=\"middle\">data files</text><text class=\"t-s t-code\" x=\"95.0\" y=\"292.0\" text-anchor=\"middle\">base/16492/17439</text><line class=\"ln-a\" x1=\"300\" y1=\"86\" x2=\"300\" y2=\"125\" marker-end=\"url(#arr)\"/><text class=\"t-s t-a\" x=\"312\" y=\"111\" text-anchor=\"start\">fork()</text><path class=\"ln-a\" d=\"M95 86L95 160L207 160\" marker-end=\"url(#arr)\"/><text class=\"t-s t-a\" x=\"20\" y=\"344\" text-anchor=\"start\">fork(): the child is the backend that will serve this client alone.</text></svg>",
-            "say": "The postmaster calls `fork()`. The child is a new **backend**, PID 216 here. It starts as a copy of the postmaster, so it can already see the shared memory. From now on, the client talks only to this process."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 360\" role=\"img\" aria-label=\"The backend checks pg_hba.conf and the first matching line decides\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box\" x=\"20\" y=\"30\" width=\"150\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"95.0\" y=\"54.0\" text-anchor=\"middle\">client</text><text class=\"t-s t-m\" x=\"95.0\" y=\"72.0\" text-anchor=\"middle\">psql or JDBC</text><rect class=\"box\" x=\"210\" y=\"30\" width=\"180\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"300.0\" y=\"54.0\" text-anchor=\"middle\">postmaster</text><text class=\"t-s\" x=\"300.0\" y=\"72.0\" text-anchor=\"middle\">listens on :5432</text><rect class=\"box-a\" x=\"424\" y=\"30\" width=\"256\" height=\"56\" rx=\"8\"/><text class=\"t-s t-m\" x=\"552\" y=\"52\" text-anchor=\"middle\">pg_hba.conf</text><text class=\"t-s t-code t-a\" x=\"552\" y=\"72\" text-anchor=\"middle\">host all all 127.0.0.1/32 trust</text><rect class=\"box\" x=\"210\" y=\"128\" width=\"180\" height=\"64\" rx=\"8\"/><text class=\"t\" x=\"300.0\" y=\"156.0\" text-anchor=\"middle\">backend 216</text><text class=\"t-s\" x=\"300.0\" y=\"174.0\" text-anchor=\"middle\">checks the rules</text><rect class=\"box\" x=\"424\" y=\"150\" width=\"256\" height=\"64\" rx=\"8\"/><text class=\"t-s\" x=\"552.0\" y=\"178.0\" text-anchor=\"middle\">checkpointer, bgwriter, walwriter,</text><text class=\"t-s\" x=\"552.0\" y=\"196.0\" text-anchor=\"middle\">autovacuum, io workers</text><rect class=\"box\" x=\"210\" y=\"248\" width=\"470\" height=\"60\" rx=\"8\"/><text class=\"t-s t-m\" x=\"445.0\" y=\"274.0\" text-anchor=\"middle\">shared memory, 152 MB</text><text class=\"t-s\" x=\"445.0\" y=\"292.0\" text-anchor=\"middle\">shared_buffers 128 MB, WAL buffers, lock table</text><rect class=\"box\" x=\"20\" y=\"248\" width=\"150\" height=\"60\" rx=\"8\"/><text class=\"t-s t-m\" x=\"95.0\" y=\"274.0\" text-anchor=\"middle\">data files</text><text class=\"t-s t-code\" x=\"95.0\" y=\"292.0\" text-anchor=\"middle\">base/16492/17439</text><path class=\"ln\" d=\"M95 86L95 160L207 160\" marker-end=\"url(#arr)\"/><line class=\"ln-a\" x1=\"390\" y1=\"140\" x2=\"470\" y2=\"89\" marker-end=\"url(#arr)\"/><text class=\"t-s t-a\" x=\"20\" y=\"344\" text-anchor=\"start\">The backend checks pg_hba.conf from the top; the first matching line decides.</text></svg>",
-            "say": "The backend reads the client's first message: user `sfz`, database `course`. It checks `pg_hba.conf` from the top, and the first line that matches the connection type, database, user and address decides how the client must prove who it is. From 127.0.0.1 that line says `trust`, so no password is asked."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 360\" role=\"img\" aria-label=\"The logged-in backend attaches to shared memory and keeps private memory\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box\" x=\"20\" y=\"30\" width=\"150\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"95.0\" y=\"54.0\" text-anchor=\"middle\">client</text><text class=\"t-s t-m\" x=\"95.0\" y=\"72.0\" text-anchor=\"middle\">psql or JDBC</text><rect class=\"box\" x=\"210\" y=\"30\" width=\"180\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"300.0\" y=\"54.0\" text-anchor=\"middle\">postmaster</text><text class=\"t-s\" x=\"300.0\" y=\"72.0\" text-anchor=\"middle\">listens on :5432</text><rect class=\"box\" x=\"424\" y=\"30\" width=\"256\" height=\"56\" rx=\"8\"/><text class=\"t-s t-m\" x=\"552\" y=\"52\" text-anchor=\"middle\">pg_hba.conf</text><text class=\"t-s t-code\" x=\"552\" y=\"72\" text-anchor=\"middle\">host all all 127.0.0.1/32 trust</text><rect class=\"box-a\" x=\"210\" y=\"128\" width=\"180\" height=\"64\" rx=\"8\"/><text class=\"t\" x=\"300.0\" y=\"156.0\" text-anchor=\"middle\">backend 216</text><text class=\"t-s\" x=\"300.0\" y=\"174.0\" text-anchor=\"middle\">private: 1.5 MB</text><rect class=\"box\" x=\"424\" y=\"150\" width=\"256\" height=\"64\" rx=\"8\"/><text class=\"t-s\" x=\"552.0\" y=\"178.0\" text-anchor=\"middle\">checkpointer, bgwriter, walwriter,</text><text class=\"t-s\" x=\"552.0\" y=\"196.0\" text-anchor=\"middle\">autovacuum, io workers</text><rect class=\"box-a\" x=\"210\" y=\"248\" width=\"470\" height=\"60\" rx=\"8\"/><text class=\"t-s t-m\" x=\"445.0\" y=\"274.0\" text-anchor=\"middle\">shared memory, 152 MB</text><text class=\"t-s\" x=\"445.0\" y=\"292.0\" text-anchor=\"middle\">shared_buffers 128 MB, WAL buffers, lock table</text><rect class=\"box\" x=\"20\" y=\"248\" width=\"150\" height=\"60\" rx=\"8\"/><text class=\"t-s t-m\" x=\"95.0\" y=\"274.0\" text-anchor=\"middle\">data files</text><text class=\"t-s t-code\" x=\"95.0\" y=\"292.0\" text-anchor=\"middle\">base/16492/17439</text><path class=\"ln\" d=\"M95 86L95 160L207 160\" marker-end=\"url(#arr)\"/><line class=\"ln-a\" x1=\"300\" y1=\"192\" x2=\"300\" y2=\"245\" marker-end=\"url(#arr)\"/><text class=\"t-s t-a\" x=\"20\" y=\"344\" text-anchor=\"start\">Logged in: the backend uses shared memory and keeps 1.5 MB of its own.</text></svg>",
-            "say": "Logged in, the backend opens the database `course`, loads the catalog entries it needs into its private memory, and tells the client it's ready. Doing nothing, it holds about 1.5 MB of memory of its own here."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 360\" role=\"img\" aria-label=\"A query reads pages through shared buffers and the data files\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box\" x=\"20\" y=\"30\" width=\"150\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"95.0\" y=\"54.0\" text-anchor=\"middle\">client</text><text class=\"t-s t-m\" x=\"95.0\" y=\"72.0\" text-anchor=\"middle\">psql or JDBC</text><rect class=\"box\" x=\"210\" y=\"30\" width=\"180\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"300.0\" y=\"54.0\" text-anchor=\"middle\">postmaster</text><text class=\"t-s\" x=\"300.0\" y=\"72.0\" text-anchor=\"middle\">listens on :5432</text><rect class=\"box\" x=\"424\" y=\"30\" width=\"256\" height=\"56\" rx=\"8\"/><text class=\"t-s t-m\" x=\"552\" y=\"52\" text-anchor=\"middle\">pg_hba.conf</text><text class=\"t-s t-code\" x=\"552\" y=\"72\" text-anchor=\"middle\">host all all 127.0.0.1/32 trust</text><rect class=\"box-a\" x=\"210\" y=\"128\" width=\"180\" height=\"64\" rx=\"8\"/><text class=\"t\" x=\"300.0\" y=\"156.0\" text-anchor=\"middle\">backend 216</text><text class=\"t-s\" x=\"300.0\" y=\"174.0\" text-anchor=\"middle\">sort: up to work_mem</text><rect class=\"box\" x=\"424\" y=\"150\" width=\"256\" height=\"64\" rx=\"8\"/><text class=\"t-s\" x=\"552.0\" y=\"178.0\" text-anchor=\"middle\">checkpointer, bgwriter, walwriter,</text><text class=\"t-s\" x=\"552.0\" y=\"196.0\" text-anchor=\"middle\">autovacuum, io workers</text><rect class=\"box-a\" x=\"210\" y=\"248\" width=\"470\" height=\"60\" rx=\"8\"/><text class=\"t-s t-m\" x=\"445.0\" y=\"274.0\" text-anchor=\"middle\">shared memory, 152 MB</text><text class=\"t-s\" x=\"445.0\" y=\"292.0\" text-anchor=\"middle\">shared_buffers 128 MB, WAL buffers, lock table</text><rect class=\"box-a\" x=\"20\" y=\"248\" width=\"150\" height=\"60\" rx=\"8\"/><text class=\"t-s t-m\" x=\"95.0\" y=\"274.0\" text-anchor=\"middle\">data files</text><text class=\"t-s t-code\" x=\"95.0\" y=\"292.0\" text-anchor=\"middle\">base/16492/17439</text><path class=\"ln\" d=\"M95 86L95 160L207 160\" marker-end=\"url(#arr)\"/><line class=\"ln-a\" x1=\"300\" y1=\"192\" x2=\"300\" y2=\"245\" marker-end=\"url(#arr)\"/><line class=\"ln-a\" x1=\"207\" y1=\"278\" x2=\"173\" y2=\"278\" marker-end=\"url(#arr)\"/><text class=\"t-s t-a\" x=\"20\" y=\"344\" text-anchor=\"start\">A query reads pages through shared_buffers; a miss is read from the data file.</text></svg>",
-            "say": "A query reads table pages through `shared_buffers`. A page that's already there is a hit. A miss is read from the table's file into a free slot, where the next backend will find it. A sort or hash in the plan gets up to `work_mem` of private memory, and spills to a temporary file past that."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 360\" role=\"img\" aria-label=\"The client disconnects and its backend process exits\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-dim\" x=\"20\" y=\"30\" width=\"150\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"95.0\" y=\"54.0\" text-anchor=\"middle\">client</text><text class=\"t-s t-m\" x=\"95.0\" y=\"72.0\" text-anchor=\"middle\">psql or JDBC</text><rect class=\"box\" x=\"210\" y=\"30\" width=\"180\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"300.0\" y=\"54.0\" text-anchor=\"middle\">postmaster</text><text class=\"t-s\" x=\"300.0\" y=\"72.0\" text-anchor=\"middle\">listens on :5432</text><rect class=\"box\" x=\"424\" y=\"30\" width=\"256\" height=\"56\" rx=\"8\"/><text class=\"t-s t-m\" x=\"552\" y=\"52\" text-anchor=\"middle\">pg_hba.conf</text><text class=\"t-s t-code\" x=\"552\" y=\"72\" text-anchor=\"middle\">host all all 127.0.0.1/32 trust</text><rect class=\"box-dim\" x=\"210\" y=\"128\" width=\"180\" height=\"64\" rx=\"8\"/><text class=\"t\" x=\"300.0\" y=\"156.0\" text-anchor=\"middle\">backend 216</text><text class=\"t-s t-m\" x=\"300.0\" y=\"174.0\" text-anchor=\"middle\">exited</text><rect class=\"box\" x=\"424\" y=\"150\" width=\"256\" height=\"64\" rx=\"8\"/><text class=\"t-s\" x=\"552.0\" y=\"178.0\" text-anchor=\"middle\">checkpointer, bgwriter, walwriter,</text><text class=\"t-s\" x=\"552.0\" y=\"196.0\" text-anchor=\"middle\">autovacuum, io workers</text><rect class=\"box\" x=\"210\" y=\"248\" width=\"470\" height=\"60\" rx=\"8\"/><text class=\"t-s t-m\" x=\"445.0\" y=\"274.0\" text-anchor=\"middle\">shared memory, 152 MB</text><text class=\"t-s\" x=\"445.0\" y=\"292.0\" text-anchor=\"middle\">shared_buffers 128 MB, WAL buffers, lock table</text><rect class=\"box\" x=\"20\" y=\"248\" width=\"150\" height=\"60\" rx=\"8\"/><text class=\"t-s t-m\" x=\"95.0\" y=\"274.0\" text-anchor=\"middle\">data files</text><text class=\"t-s t-code\" x=\"95.0\" y=\"292.0\" text-anchor=\"middle\">base/16492/17439</text><text class=\"t-s t-a\" x=\"20\" y=\"344\" text-anchor=\"start\">Disconnected: the process exits. A pool would have kept it open.</text></svg>",
-            "say": "The client disconnects and the backend exits, and its private memory goes back to the operating system. The next connection pays again for the fork, the login and the empty caches. A connection pool keeps the process alive instead."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 360\" role=\"img\" aria-label=\"A connection is refused because max_connections backends are running\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-bad\" x=\"20\" y=\"30\" width=\"150\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"95.0\" y=\"54.0\" text-anchor=\"middle\">client</text><text class=\"t-s t-m\" x=\"95.0\" y=\"72.0\" text-anchor=\"middle\">psql or JDBC</text><rect class=\"box\" x=\"210\" y=\"30\" width=\"180\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"300.0\" y=\"54.0\" text-anchor=\"middle\">postmaster</text><text class=\"t-s\" x=\"300.0\" y=\"72.0\" text-anchor=\"middle\">listens on :5432</text><rect class=\"box\" x=\"424\" y=\"30\" width=\"256\" height=\"56\" rx=\"8\"/><text class=\"t-s t-m\" x=\"552\" y=\"52\" text-anchor=\"middle\">pg_hba.conf</text><text class=\"t-s t-code\" x=\"552\" y=\"72\" text-anchor=\"middle\">host all all 127.0.0.1/32 trust</text><rect class=\"box-bad\" x=\"210\" y=\"128\" width=\"180\" height=\"64\" rx=\"8\"/><text class=\"t\" x=\"300.0\" y=\"156.0\" text-anchor=\"middle\">backend 101</text><text class=\"t-s t-bad\" x=\"300.0\" y=\"174.0\" text-anchor=\"middle\">no free slot</text><rect class=\"box\" x=\"424\" y=\"150\" width=\"256\" height=\"64\" rx=\"8\"/><text class=\"t-s\" x=\"552.0\" y=\"178.0\" text-anchor=\"middle\">checkpointer, bgwriter, walwriter,</text><text class=\"t-s\" x=\"552.0\" y=\"196.0\" text-anchor=\"middle\">autovacuum, io workers</text><rect class=\"box\" x=\"210\" y=\"248\" width=\"470\" height=\"60\" rx=\"8\"/><text class=\"t-s t-m\" x=\"445.0\" y=\"274.0\" text-anchor=\"middle\">shared memory, 152 MB</text><text class=\"t-s\" x=\"445.0\" y=\"292.0\" text-anchor=\"middle\">shared_buffers 128 MB, WAL buffers, lock table</text><rect class=\"box\" x=\"20\" y=\"248\" width=\"150\" height=\"60\" rx=\"8\"/><text class=\"t-s t-m\" x=\"95.0\" y=\"274.0\" text-anchor=\"middle\">data files</text><text class=\"t-s t-code\" x=\"95.0\" y=\"292.0\" text-anchor=\"middle\">base/16492/17439</text><path class=\"ln-bad\" d=\"M95 86L95 160L207 160\" marker-end=\"url(#arr)\"/><text class=\"t-s t-a\" x=\"20\" y=\"344\" text-anchor=\"start\">All 100 slots taken: FATAL: sorry, too many clients already.</text></svg>",
-            "say": "With `max_connections` (100) backends running, the next client is refused: `FATAL: sorry, too many clients already`. Ordinary roles hit the wall 3 connections earlier, because `superuser_reserved_connections` keeps the last 3 slots for superusers, the administrators."
-          }
-        ]
-      },
-      "try": {
-        "title": "Count the processes, then add two",
-        "minutes": 4,
-        "steps": [
-          "Start the database if it isn't running: `docker compose -f env/postgres.yml up -d --wait`, from the `labs` folder. Compose starts Docker containers from a file. List the processes in the container, and predict how many there are with no client connected.",
-          "Open two more terminals in the `labs` folder. In one, start a session over the Unix socket that sleeps for a minute. In the other, start one over TCP to 127.0.0.1, inside the container. `psql` is PostgreSQL's command-line client.",
-          "While both sleep, list the processes again in the first terminal. Then ask `pg_stat_activity`, the view that shows every process and what it's doing, what each one is. Which process is the parent of the two new ones?"
-        ],
-        "code": {
-          "lang": "bash",
-          "title": "three terminals, in the labs folder",
-          "src": "# terminal 1\ndocker compose -f env/postgres.yml exec db ps -u postgres -o pid,ppid,rss,cmd\n\n# terminal 2: a client on the Unix socket\ndocker compose -f env/postgres.yml exec db psql -U sfz -d course -c \"SELECT pg_sleep(60)\"\n\n# terminal 3: a client over TCP\ndocker compose -f env/postgres.yml exec db psql -h 127.0.0.1 -U sfz -d course -c \"SELECT pg_sleep(60)\"\n\n# terminal 1, while both sleep\ndocker compose -f env/postgres.yml exec db ps -u postgres -o pid,ppid,rss,cmd\ndocker compose -f env/postgres.yml exec db psql -U sfz -d course \\\n  -c \"SELECT pid, backend_type, usename, datname, client_addr, state FROM pg_stat_activity ORDER BY pid\"\n"
-        },
-        "expect": "Before the clients, the nine processes above. With both sleeping, there are two more children of the postmaster (your PIDs and RSS differ):\n\n```text\n  PID  PPID   RSS CMD\n    1     0 33348 postgres -c shared_preload_libraries=pg_stat_statements -c track_io_timing=on\n   75     1  9684 postgres: io worker 0\n   ...\n   83     1  8988 postgres: logical replication launcher\n  215     1 16736 postgres: sfz course [local] SELECT\n  216     1 15896 postgres: sfz course 127.0.0.1(33560) SELECT\n```\n\n`pg_stat_activity` lists every process, helpers included, plus the backend of the psql that asks (237 here):\n\n```postgresql\n pid |         backend_type         | usename | datname | client_addr | state\n-----+------------------------------+---------+---------+-------------+--------\n  75 | io worker                    |         |         |             |\n  76 | io worker                    |         |         |             |\n  77 | io worker                    |         |         |             |\n  78 | checkpointer                 |         |         |             |\n  79 | background writer            |         |         |             |\n  81 | walwriter                    |         |         |             |\n  82 | autovacuum launcher          |         |         |             |\n  83 | logical replication launcher | sfz     |         |             |\n 215 | client backend               | sfz     | course  |             | active\n 216 | client backend               | sfz     | course  | 127.0.0.1   | active\n 237 | client backend               | sfz     | course  |             | active\n(11 rows)\n```\n\nEach client got its own process, forked by PID 1. The socket client shows `[local]` and no `client_addr`; the TCP one shows its address and port. When the sleeps end, both backends exit."
-      },
-      "refs": [
-        {
-          "title": "PostgreSQL 18: How connections are established",
-          "url": "https://www.postgresql.org/docs/18/connect-estab.html",
-          "kind": "docs"
-        },
-        {
-          "title": "PostgreSQL 18: Resource consumption (shared_buffers, work_mem, io_method)",
-          "url": "https://www.postgresql.org/docs/18/runtime-config-resource.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Where everything lives: the data directory, its settings, and reload or restart",
-      "body": "Everything a PostgreSQL server knows lives in one folder, the **data directory**, often called PGDATA, after the variable that holds its path. A program called `initdb` creates it. Run once, as the operating system's `postgres` user, it lays out the folders, writes the system catalog and the settings files, and stops. Its output on PostgreSQL 18, trimmed:\n\n```text\nData page checksums are enabled.\n\ncreating directory /tmp/pgdemo ... ok\ncreating subdirectories ... ok\nselecting default \"max_connections\" ... 100\nselecting default \"shared_buffers\" ... 128MB\ncreating configuration files ... ok\nrunning bootstrap script ... ok\n\nSuccess. You can now start the database server using:\n\n    pg_ctl -D /tmp/pgdemo -l logfile start\n```\n\nThe first line is new in 18. initdb turns on page checksums unless you pass `--no-data-checksums`. A checksum is a short number worked out from a page's bytes and stored with it. A page damaged on the disk then fails loudly when it's read, instead of returning wrong rows. `pg_ctl start` (or `postgres -D /tmp/pgdemo`) then runs a server on the directory. PostgreSQL calls one data directory and its server a **cluster**: one set of databases, roles (its accounts) and settings. That's a different meaning from Neo4j's group of servers.\n\nA few names inside matter. `base/` holds one folder per database, named by the database's OID, the number PostgreSQL gives every object. The course database is `base/16492`, and its table payments is the file `base/16492/17439`, which grows in 1 GB pieces. `global/` holds what the whole cluster shares, such as the list of databases and the roles. `pg_wal/` holds the write-ahead log in 16 MB files named `000000010000000000000002` and up. `pg_xact/` records which transactions committed (a transaction is a group of changes saved together or not at all). At the top sit the settings files.\n\n`postgresql.conf` lists about 350 settings, nearly all commented out at their defaults. `ALTER SYSTEM SET work_mem = '16MB'`, run as SQL, doesn't edit it. It writes `postgresql.auto.conf`, which the server reads after postgresql.conf, so it wins. A `-c name=value` on the server's command line wins over both. Nothing applies until the server rereads the files, and what a reread achieves depends on the setting's **context**, a column of the `pg_settings` view:\n\n| context | settings | a change takes effect |\n|---|---|---|\n| internal | 20 | never: fixed when PostgreSQL is built or initdb runs (block_size, data_checksums) |\n| postmaster | 70 | after a restart (shared_buffers, max_connections, listen_addresses) |\n| sighup | 105 | after a reload, `SELECT pg_reload_conf()` (checkpoint_timeout) |\n| backend, superuser-backend | 6 | after a reload, in sessions that start later (log_connections) |\n| superuser | 52 | after a reload, or at once with `SET` by a superuser (log_min_duration_statement) |\n| user | 151 | after a reload, or at once with `SET` by anyone, for one session (work_mem) |\n\n`SET` is the SQL command that changes a setting for one session. A reload sends the postmaster a SIGHUP, a signal (a short message the operating system delivers to a process) that by custom means \"read your settings again\". The postmaster passes it on to every child, and each rereads the files. A restart stops every process and starts the server again, which drops every connection. A restart-only setting that changed gets `pending_restart = true` and a log line, `parameter \"shared_buffers\" cannot be changed without restarting the server`.\n\nGo deeper lists eleven settings to change on the first day.\n\nSo far, anyone who can reach port 5432 can knock. Next, we'll see who gets in.",
-      "try": {
-        "title": "Find the files, then change three settings",
-        "minutes": 6,
-        "steps": [
-          "Start the database if it isn't running (`docker compose -f env/postgres.yml up -d --wait`, from the `labs` folder). Run the first two commands: where is the data directory, and which file is the table payments?",
-          "Open psql (`docker compose -f env/postgres.yml exec db psql -U sfz -d course`) and run the session below. Before each SHOW, predict the value: one setting changes after the reload, and one doesn't.",
-          "Read the file ALTER SYSTEM wrote, restart the server, and check shared_buffers again. Then put everything back: `ALTER SYSTEM RESET ALL;` in psql, and one more restart."
-        ],
-        "code": {
-          "lang": "bash",
-          "title": "in the labs folder",
-          "src": "docker compose -f env/postgres.yml exec db psql -U sfz -d course -c \"SHOW data_directory\" \\\n  -c \"SELECT oid, datname FROM pg_database ORDER BY oid\" -c \"SELECT pg_relation_filepath('payments')\"\ndocker compose -f env/postgres.yml exec db bash -c 'cd \"$PGDATA\" && ls -F && du -sh base/* global pg_wal && ls -la pg_wal | head'\n\n# in psql:\n#   SELECT name, setting, unit, context FROM pg_settings\n#   WHERE name IN ('shared_buffers', 'work_mem', 'checkpoint_timeout', 'log_min_duration_statement', 'data_checksums')\n#   ORDER BY name;\n#   ALTER SYSTEM SET work_mem = '16MB';\n#   ALTER SYSTEM SET log_min_duration_statement = '250ms';\n#   ALTER SYSTEM SET shared_buffers = '256MB';\n#   SHOW work_mem;\n#   SELECT pg_reload_conf();\n#   SHOW work_mem;\n#   SHOW shared_buffers;\n#   SELECT name, setting, unit, pending_restart FROM pg_settings WHERE pending_restart;\n\ndocker compose -f env/postgres.yml exec db bash -c 'cat \"$PGDATA/postgresql.auto.conf\"'\ndocker compose -f env/postgres.yml restart db\ndocker compose -f env/postgres.yml exec db psql -U sfz -d course -c \"SHOW shared_buffers\"\n"
-        },
-        "expect": "The data directory of the PostgreSQL 18 image, and the payments table's file (your OIDs may differ):\n\n```text\n /var/lib/postgresql/18/docker\n  oid  |  datname\n-------+-----------\n     1 | template1\n     4 | template0\n     5 | postgres\n 16384 | sfz\n 16492 | course\n base/16492/17439\n```\n\n`ls -F` shows `base/ global/ pg_wal/ pg_xact/ ... PG_VERSION pg_hba.conf postgresql.auto.conf postgresql.conf postmaster.opts postmaster.pid` (trimmed), and the sizes:\n\n```text\n7.5M\tbase/1\n7.7M\tbase/16384\n9.1M\tbase/16492\n7.4M\tbase/4\n7.4M\tbase/5\n556K\tglobal\n33M\tpg_wal\n-rw-------  1 postgres postgres 16777216 Nov  8 02:11 000000010000000000000002\n-rw-------  1 postgres postgres 16777216 Nov  8 02:10 000000010000000000000003\n```\n\nIn psql, the contexts first, then the SHOWs around the reload (headers and row counts trimmed):\n\n```postgresql\n            name            | setting | unit |  context\n----------------------------+---------+------+------------\n checkpoint_timeout         | 300     | s    | sighup\n data_checksums             | on      |      | internal\n log_min_duration_statement | -1      | ms   | superuser\n shared_buffers             | 16384   | 8kB  | postmaster\n work_mem                   | 4096    | kB   | user\n\nSHOW work_mem;                -- before the reload\n 4MB\nSELECT pg_reload_conf();\n t\nSHOW work_mem;\n 16MB\nSHOW shared_buffers;\n 128MB\n      name      | setting | unit | pending_restart\n----------------+---------+------+-----------------\n shared_buffers | 16384   | 8kB  | t\n```\n\n`postgresql.auto.conf` now holds the three lines ALTER SYSTEM wrote, under `# Do not edit this file manually!`. After the restart, `SHOW shared_buffers` says `256MB`. The server's log (`docker compose -f env/postgres.yml logs db`) recorded the reload: `parameter \"work_mem\" changed to \"16MB\"` and `parameter \"shared_buffers\" cannot be changed without restarting the server`. shared_buffers is counted in 8 kB pages, so 16384 of them is 128 MB."
-      },
-      "refs": [
-        {
-          "title": "PostgreSQL 18: Database file layout",
-          "url": "https://www.postgresql.org/docs/18/storage-file-layout.html",
-          "kind": "docs"
-        },
-        {
-          "title": "PostgreSQL 18: Setting parameters (postgresql.auto.conf, reload)",
-          "url": "https://www.postgresql.org/docs/18/config-setting.html",
-          "kind": "docs"
-        },
-        {
-          "title": "PostgreSQL 18: pg_settings and its contexts",
-          "url": "https://www.postgresql.org/docs/18/view-pg-settings.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Who may connect: pg_hba.conf, where the first matching line decides",
-      "body": "Before it asks for a password, a new backend looks the connection up in `pg_hba.conf`, a file in the data directory. (HBA stands for host-based authentication: checking a client by where it comes from.) Each line has five columns: how the client connected, which database, which user, from which address, and the method, which says how the client must prove who it is. These are the rules of the course's Docker image:\n\n```text\nlocal   all             all                                     trust\nhost    all             all             127.0.0.1/32            trust\nhost    all             all             ::1/128                 trust\nlocal   replication     all                                     trust\nhost    replication     all             127.0.0.1/32            trust\nhost    replication     all             ::1/128                 trust\nhost    all             all             all                     scram-sha-256\n```\n\nThink of a list taped to the office's front desk. The backend reads from the top, and **the first line that matches decides**. No later line is read. If that line asks for a password and the password is wrong, the client is refused, even if a later line would have trusted it. If no line matches, the client gets `no pg_hba.conf entry for host ...`. So specific lines go first and broad ones last. A broad line in the wrong place locks people out: `host all all 0.0.0.0/0 reject` at the top refuses every client with an IPv4 address, your own administrator's session included.\n\nThe five columns:\n\n- type: `local` is the Unix socket, for clients on the same machine. `host` is TCP, the network connection of the Computer networking track, with or without TLS, the encryption that keeps the bytes private on the way. `hostssl` matches only TLS connections, and `hostnossl` only plain ones.\n- database and user: a name, a list (`payments,ledger`), `all`, or `+ops` for every member of the group ops. `all` never matches a replication connection, the kind a standby opens (a copy of the server that follows its log). A standby needs a line with the keyword `replication`, which the Replication track sets up.\n- address: a CIDR block, an address plus how many of its first bits must match. `10.20.0.0/16` fixes the first 16 of the address's 32 bits, so it covers 10.20.0.0 to 10.20.255.255, and `/32` is one address. An IPv4 block, written with dots, never matches an IPv6 client, whose address uses colons. And `psql -h localhost` often connects from `::1`, the machine's own IPv6 address, past any `127.0.0.1/32` line.\n- method: `scram-sha-256` proves the client knows the password without sending it. It's the default way passwords are stored since PostgreSQL 14, and the older MD5 passwords are deprecated in 18, on their way out. `peer` takes the operating system's user name on the socket as proof. `cert` checks a TLS client certificate, a signed file that names the client. `trust` asks nothing, and `reject` refuses.\n\n`trust` from 127.0.0.1 is fine in a container on your laptop and nowhere else. On a real server you want `peer` on the socket for the administrators, `hostssl ... scram-sha-256` or `cert` from each network the apps connect from, and a last line that rejects the rest.\n\nThe server reads the file when it starts and on every reload. `SELECT * FROM pg_hba_file_rules` reads the file as it is now, with an `error` column for each line the server can't understand, so check it before you reload. A reload of a file with errors keeps the old rules (the log says `pg_hba.conf was not reloaded`), and a server started with one doesn't start at all. Keep one session open while you reload, and test with a second connection before you close it. The open session stays in even if the new rules shut everyone else out.\n\nNext, we'll decide what they may do once inside.",
-      "try": {
-        "title": "Lock out one connection, then find the way around it",
-        "minutes": 5,
-        "steps": [
-          "Start the database if it isn't running (`docker compose -f env/postgres.yml up -d --wait`, from the `labs` folder). Insert a reject line at the top of pg_hba.conf and reload. `sed -i` edits a file in place, and `-u postgres` runs it as the file's owner.",
-          "Read the rules the server now has. Predict which of the four connections gets in: TCP to course, TCP to the database sfz, the socket to course, and `-h localhost` to course.",
-          "Run them, then take the line out again with the last two commands."
-        ],
-        "code": {
-          "lang": "bash",
-          "title": "in the labs folder",
-          "src": "docker compose -f env/postgres.yml exec -u postgres db \\\n  sed -i '1i host  course  sfz  127.0.0.1/32  reject' /var/lib/postgresql/18/docker/pg_hba.conf\ndocker compose -f env/postgres.yml exec db psql -U sfz -d course -c \"SELECT pg_reload_conf()\"\ndocker compose -f env/postgres.yml exec db psql -U sfz -d course -c \"SELECT rule_number, line_number, type,\n  database, user_name, address, auth_method FROM pg_hba_file_rules ORDER BY rule_number\"\n\ndocker compose -f env/postgres.yml exec db psql -h 127.0.0.1 -U sfz -d course -c \"SELECT 1\"\ndocker compose -f env/postgres.yml exec db psql -h 127.0.0.1 -U sfz -d sfz -c \"SELECT 'in' AS result\"\ndocker compose -f env/postgres.yml exec db psql -U sfz -d course -c \"SELECT 'in' AS result\"\ndocker compose -f env/postgres.yml exec db psql -h localhost -U sfz -d course -c \"SELECT inet_client_addr()\"\n\ndocker compose -f env/postgres.yml exec -u postgres db sed -i '1d' /var/lib/postgresql/18/docker/pg_hba.conf\ndocker compose -f env/postgres.yml exec db psql -U sfz -d course -c \"SELECT pg_reload_conf()\"\n"
-        },
-        "expect": "The new line is rule 1, and the image's own rules follow at their line numbers in the file:\n\n```postgresql\n rule_number | line_number | type  |   database    | user_name |  address  |  auth_method\n-------------+-------------+-------+---------------+-----------+-----------+---------------\n           1 |           1 | host  | {course}      | {sfz}     | 127.0.0.1 | reject\n           2 |         118 | local | {all}         | {all}     |           | trust\n           3 |         120 | host  | {all}         | {all}     | 127.0.0.1 | trust\n           4 |         122 | host  | {all}         | {all}     | ::1       | trust\n           5 |         125 | local | {replication} | {all}     |           | trust\n           6 |         126 | host  | {replication} | {all}     | 127.0.0.1 | trust\n           7 |         127 | host  | {replication} | {all}     | ::1       | trust\n           8 |         129 | host  | {all}         | {all}     | all       | scram-sha-256\n(8 rows)\n```\n\nThen the four connections:\n\n```text\npsql: error: connection to server at \"127.0.0.1\", port 5432 failed: FATAL:  pg_hba.conf rejects connection for host \"127.0.0.1\", user \"sfz\", database \"course\", no encryption\n result\n--------\n in\n result\n--------\n in\n inet_client_addr\n------------------\n ::1\n```\n\nTCP to course matched line 1 and was refused. TCP to the database sfz skipped line 1 (wrong database) and matched rule 3. The socket is `local`, which line 1 doesn't cover. And `localhost` connected from `::1`, an IPv6 address, so the IPv4 block on line 1 never matched it, and rule 4 let it in. A rule meant to keep someone out has to cover both kinds of address and the socket."
-      },
-      "refs": [
-        {
-          "title": "PostgreSQL 18: The pg_hba.conf file",
-          "url": "https://www.postgresql.org/docs/18/auth-pg-hba-conf.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Who may do what: an owner role, and an app role that can only do its job",
-      "body": "The Docker image gives you one account to log in as, `sfz`, and it's a superuser: an account that skips every check. Picture the payments program logging in as it. Then a bug, or an attacker who slips their own SQL into a request, can do anything: `DROP TABLE payments`, or read every customer's email address.\n\nPostgreSQL has one kind of account, the **role**. A role with the `LOGIN` attribute can connect, and `CREATE USER name` is short for `CREATE ROLE name LOGIN`. A role without it works as a group: `GRANT ops TO asha` makes the role asha a member of ops, and she gets what ops may do. Roles belong to the whole cluster, so they live in `global/`. Every table belongs to a role too. Whoever creates it owns it, and only the owner, or a superuser, can change it with ALTER or remove it with DROP. So the fix is two roles with two jobs:\n\n```sql\nCREATE ROLE ledger_owner NOLOGIN;                 -- owns the schema and its tables; nobody logs in as it\nCREATE SCHEMA ledger AUTHORIZATION ledger_owner;  -- migrations run as an admin after SET ROLE ledger_owner\nCREATE ROLE payments_app LOGIN PASSWORD '...';    -- the service\nGRANT USAGE ON SCHEMA ledger TO payments_app;     -- it may look up objects in the schema\nGRANT SELECT, INSERT, UPDATE ON ledger.payments, ledger.refunds TO payments_app;\nGRANT INSERT ON ledger.audit_log TO payments_app; -- append-only: no SELECT, UPDATE or DELETE\n```\n\nA schema is a named folder of tables inside a database, here `ledger`. `ledger_owner` owns it and its tables, and nobody logs in as it. Migrations, the scripts that create and change tables as the app grows, run as an administrator who first switches with `SET ROLE ledger_owner`. `payments_app` is what the program logs in as, and it gets only the verbs it uses.\n\nA privilege is one verb on one object: SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, and since PostgreSQL 17 MAINTAIN (upkeep commands such as VACUUM and REINDEX). psql prints them as letters with `\\dp payments`: `payments_app=arw/sfz` is INSERT (a, for append), SELECT (r, read) and UPDATE (w, write), granted by sfz. No GRANT gives DROP; it comes only with ownership. A refused statement fails with the error code SQLSTATE 42501, `permission denied for table audit_log`.\n\nTwo traps wait here. First, `GRANT ... ON ALL TABLES IN SCHEMA ledger` covers the tables that exist today, so the table that next week's migration adds is closed to the app. `ALTER DEFAULT PRIVILEGES FOR ROLE ledger_owner IN SCHEMA ledger GRANT SELECT, INSERT, UPDATE ON TABLES TO payments_app` sets the grants for tables that ledger_owner creates later, and `FOR ROLE` must name the role that will run the CREATE TABLE. Second, the `public` schema, the one every database starts with. Up to PostgreSQL 14, every role could create tables in it. Since 15 it belongs to `pg_database_owner`, and everyone else only gets USAGE (`=U/pg_database_owner` in `\\dn+`). A database upgraded from 14 keeps the old rule, though, until you run `REVOKE CREATE ON SCHEMA public FROM PUBLIC`.\n\nRow-level security narrows this to rows. `ALTER TABLE payments ENABLE ROW LEVEL SECURITY` and `CREATE POLICY merchant_rows ON payments USING (merchant_id = current_setting('app.merchant_id')::bigint)` make every query on the table see only the rows the policy allows, as if its condition were added to the query's WHERE clause, its filter. Here a session sees only one shop's payments (the labs call shops merchants). With row-level security on and no policy, a role sees no rows at all. The table's owner, superusers and roles with BYPASSRLS skip policies unless the owner sets `FORCE ROW LEVEL SECURITY`. It suits keeping shops apart inside one shared table, and it doesn't replace the GRANTs.\n\n**A program that can do anything will, on its worst day. Give it the verbs it uses and nothing else.** Next, we'll measure what a connection costs.",
-      "try": {
-        "title": "A role that can read and write payments, and nothing else",
-        "minutes": 5,
-        "steps": [
-          "Start the database if it isn't running (`docker compose -f env/postgres.yml up -d --wait`, from the `labs` folder). In psql as sfz (`docker compose -f env/postgres.yml exec db psql -U sfz -d course`), create the role, grant it two tables, and look at the privileges with `\\dp payments` and `\\dn+ public`.",
-          "Open a second psql as the new role: `docker compose -f env/postgres.yml exec db psql -U payments_app -d course` (the socket line says trust, so no password is asked here). Predict which of the statements below succeed, then run them.",
-          "Clean up as sfz: `DROP OWNED BY payments_app; DROP ROLE payments_app;`."
-        ],
-        "code": {
-          "lang": "postgresql",
-          "title": "psql: first as sfz, then as payments_app",
-          "src": "-- as sfz\nCREATE ROLE payments_app LOGIN PASSWORD 'app-secret';\nGRANT SELECT, INSERT, UPDATE ON payments, refunds TO payments_app;\n\\dp payments\n\\dn+ public\n\n-- as payments_app\nSELECT current_user, count(*) FROM payments;\nBEGIN; UPDATE payments SET status = 'succeeded' WHERE payment_id = 36; ROLLBACK;\nSELECT count(*) FROM customers;\nDROP TABLE payments;\nTRUNCATE refunds;\nDELETE FROM refunds WHERE refund_id = 1;\nCREATE TABLE scratch (id int);\n"
-        },
-        "expect": "As sfz, the owner's full set of letters and the new grant, and the public schema of PostgreSQL 18:\n\n```postgresql\n                                Access privileges\n Schema |   Name   | Type  |  Access privileges   | Column privileges | Policies\n--------+----------+-------+----------------------+-------------------+----------\n public | payments | table | sfz=arwdDxtm/sfz    +|                   |\n        |          |       | payments_app=arw/sfz |                   |\n\n  Name  |       Owner       |           Access privileges            |      Description\n--------+-------------------+----------------------------------------+------------------------\n public | pg_database_owner | pg_database_owner=UC/pg_database_owner+| standard public schema\n        |                   | =U/pg_database_owner                   |\n```\n\nAs payments_app, the read and the update work, and everything else is refused:\n\n```postgresql\n current_user | count\n--------------+-------\n payments_app |    37\nBEGIN\nUPDATE 1\nROLLBACK\nERROR:  permission denied for table customers\nERROR:  must be owner of table payments\nERROR:  permission denied for table refunds\nERROR:  permission denied for table refunds\nERROR:  permission denied for schema public\nLINE 1: CREATE TABLE scratch (id int);\n                     ^\n```\n\nEvery error is SQLSTATE 42501 (`\\set VERBOSITY verbose` prints it). TRUNCATE and DELETE are privileges of their own, so a role with UPDATE has neither. DROP isn't a privilege at all: only the owner may. And `=U` on the public schema means everyone may use it, and nobody but its owner may create in it."
-      },
-      "refs": [
-        {
-          "title": "PostgreSQL 18: Privileges",
-          "url": "https://www.postgresql.org/docs/18/ddl-priv.html",
-          "kind": "docs"
-        },
-        {
-          "title": "PostgreSQL 18: ALTER DEFAULT PRIVILEGES",
-          "url": "https://www.postgresql.org/docs/18/sql-alterdefaultprivileges.html",
-          "kind": "docs"
-        },
-        {
-          "title": "PostgreSQL 18: Row security policies",
-          "url": "https://www.postgresql.org/docs/18/ddl-rowsecurity.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "What a connection costs, and how a pooler shares a few of them",
-      "body": "pgbench, a benchmark tool that comes with PostgreSQL, measures what a connection costs. Eight clients look up rows by their primary key, the column that names each row, for 10 seconds. They run first on connections that stay open, then with a new connection for every transaction (`-C`), in the course's container. The numbers are transactions per second (tps):\n\n| clients connect over | connections stay open | a new one per transaction | average time to connect |\n|---|---|---|---|\n| the Unix socket, trust | 46,307 tps | 1,218 tps | 3.2 ms |\n| TCP, scram-sha-256 | 33,428 tps | 270 tps | 14.7 ms |\n\nA new connection costs a fork, the login and cold caches, the empty private memory of a new backend. And SCRAM is slow on purpose: it hashes the password, scrambling it in a way that can't be undone, 4,096 times (`scram_iterations`), so that a stolen copy of the stored password is expensive to crack. The lesson SQL from the JVM: JDBC, pools, batching and migrations saw the same from Kotlin. Opening a connection took 12 to 55 ms, and each query after that under 1 ms.\n\nAn open connection costs memory even when idle. In `ps` each backend showed about 18 MB of RSS, but most of that is shared memory and program code that every process sees. Its private memory (`Private_Dirty` in `/proc/<pid>/smaps_rollup`, a Linux file that breaks down a process's memory) was 1.5 MB after one small query. So don't add up RSS. Private memory grows with use: catalog copies for each table touched, saved plans, and `work_mem` while a sort runs.\n\n`max_connections` caps the processes. With 97 connections open on this server, an ordinary role got `FATAL: remaining connection slots are reserved for roles with the SUPERUSER attribute`. At 100, even sfz got `FATAL: sorry, too many clients already`. Raising the cap to 2,000, the opening's fix, makes that error go away. It also lets 2,000 processes fight over the same few processor cores, the slowdown that the JDBC lesson's pool sizing was about.\n\nSo keep server connections few and busy. A connection pool is a set of connections a program opens once and lends to each piece of work in turn. One program gets its own pool, sized by that lesson's formula. When many copies of a program share one server, their pools add up, and a **connection pooler** goes in between. PgBouncer, a small free program, is the usual one. Clients connect to it, on port 6432, and it holds a small set of real server connections. In transaction pooling mode, it lends a server connection to a client for one transaction only, so 1,000 client connections can share 40 server connections. In the office, it's a waiting room with a few assistants on staff, each taking the next visitor as soon as they're free.\n\nThat breaks anything a session keeps between transactions, because the next transaction may run on another server connection. A setting changed with `SET` is the usual one (`SET LOCAL`, which lasts one transaction, is safe), and `LISTEN`, which waits for messages, is another. Go deeper lists the rest. Prepared statements, queries the server has read once and reuses, used to break too. pgJDBC, the JDBC driver for PostgreSQL, switches to them on the fifth run of a PreparedStatement, and they work since PgBouncer 1.21 if `max_prepared_statements` is above 0. The program itself barely changes. Here it uses HikariCP, a popular connection pool for Java and Kotlin:\n\n```kotlin\nHikariConfig().apply {\n    jdbcUrl = \"jdbc:postgresql://pgbouncer:6432/payments\"   // PgBouncer, not db:5432\n    username = \"payments_app\"\n    maximumPoolSize = 10        // client connections to PgBouncer: cheap, it shares 40 server ones\n    // only if PgBouncer is older than 1.21 or max_prepared_statements = 0:\n    addDataSourceProperty(\"prepareThreshold\", \"0\")   // no server-side prepared statements\n}\n```\n\n**Every connection is a process. Count them the way you'd count processes.** Go deeper has a checklist for one production server.",
-      "try": {
-        "title": "Measure a connection",
-        "minutes": 5,
-        "steps": [
-          "Start the database if it isn't running (`docker compose -f env/postgres.yml up -d --wait`, from the `labs` folder). Create a scratch database `bench`, and fill it with pgbench's tables.",
-          "Run the read-only benchmark twice over the socket, without and with `-C`. Predict the ratio before you look.",
-          "Run the `-C` version once more over TCP to the container's own address, which takes the last pg_hba.conf line (scram-sha-256). Then drop `bench`."
-        ],
-        "code": {
-          "lang": "bash",
-          "title": "in the labs folder",
-          "src": "docker compose -f env/postgres.yml exec db createdb -U sfz bench\ndocker compose -f env/postgres.yml exec db pgbench -U sfz -i -s 5 -q bench\n\n# 8 clients, 4 threads, 10 seconds of primary-key SELECTs (-S), no vacuum first (-n)\ndocker compose -f env/postgres.yml exec db pgbench -U sfz -n -S -c 8 -j 4 -T 10 bench\ndocker compose -f env/postgres.yml exec db pgbench -U sfz -n -S -C -c 8 -j 4 -T 10 bench\n\n# over TCP with a password; hostname -i is the container's address\ndocker compose -f env/postgres.yml exec -e PGPASSWORD=sfz db \\\n  bash -c 'pgbench -h $(hostname -i) -U sfz -n -S -C -c 8 -j 4 -T 10 bench'\ndocker compose -f env/postgres.yml exec db dropdb -U sfz bench\n"
-        },
-        "expect": "The last lines of each run (the numbers depend on your laptop and on what else Docker is running):\n\n```text\nlatency average = 0.173 ms\ninitial connection time = 9.797 ms\ntps = 46306.649964 (without initial connection time)\n\nlatency average = 6.568 ms\naverage connection time = 3.199 ms\ntps = 1217.997700 (including reconnection times)\n\nlatency average = 29.646 ms\naverage connection time = 14.740 ms\ntps = 269.851339 (including reconnection times)\n```\n\nThe same 8 clients did 38 times fewer transactions when each one had to connect first, and 124 times fewer over TCP with SCRAM (33,428 tps with open TCP connections in the same setup). The query is the same in every run; the difference is the fork and the login. That's what a pool, in the program or in PgBouncer, saves."
-      },
-      "refs": [
-        {
-          "title": "PgBouncer: Features (pool modes, what transaction pooling supports)",
-          "url": "https://www.pgbouncer.org/features.html",
-          "kind": "docs"
-        },
-        {
-          "title": "PostgreSQL 18: pgbench",
-          "url": "https://www.postgresql.org/docs/18/pgbench.html",
-          "kind": "docs"
-        },
-        {
-          "title": "PostgreSQL 18: Connections and authentication settings",
-          "url": "https://www.postgresql.org/docs/18/runtime-config-connection.html",
-          "kind": "docs"
-        }
-      ]
-    }
+  {
+   "id": "store-03",
+   "idea": "A buffer pool keeps pages of the files in memory, so that the next read of a page needs no disk."
+  },
+  {
+   "id": "os-02",
+   "idea": "`fork()` makes a copy of a running process, with its own PID and its own memory."
+  }
+ ],
+ "warmup": {
+  "q": "Thirty payment services keep ten connections each to PostgreSQL, and new ones fail with `sorry, too many clients already`. What does each open connection cost the server?",
+  "options": [
+   "About a hundred bytes in a list of connections",
+   "One thread that shares all memory of one server process",
+   "One process of its own, with private memory, until the client leaves",
+   "Nothing until the first query"
   ],
-  "compare": {
-    "title": "Who may connect, and what a session costs: PostgreSQL next to Oracle Database",
-    "a": {
-      "label": "Oracle",
-      "lang": "text",
-      "title": "Oracle AI Database 26ai",
-      "src": "client --TCP 1521--> listener (tnslsnr, a\n                    process of its own)\n  listener.ora  addresses and services\n  sqlnet.ora    TCP.VALIDNODE_CHECKING = YES\n                TCP.INVITED_NODES = (10.20.0.0/16)\n\nthe listener hands the connection to a dedicated\nserver process: one process per session\n  THREADED_EXECUTION = TRUE  sessions as threads\n  shared server, DRCP        pooling inside the DB\n\nthe database checks the password (profiles)\na user owns a schema of the same name\nmemory: the SGA (shared) and one PGA per server\nprocess"
+  "answer": 2,
+  "why": "The postmaster forks one backend process for each connection, and the process ends when the client leaves. On the test Mac, an idle backend had about 2.7 MB of private dirty memory, and a new connection took 1.4 to 8.1 ms. PostgreSQL has no mode with a thread for each connection."
+ },
+ "sections": [
+  {
+   "h": "One process for each connection",
+   "body": "Each connection to PostgreSQL gets its own server process. The postmaster forks it when the client connects, and it ends when the client leaves.\n\nPicture the post office of the lesson \"SQL from the JVM: JDBC, pools, batching and migrations\". One connection is one clerk at one window, with one server process behind it. A new connection is a new window: somebody sets up the desk and checks an ID before the first form.\n\nStart PostgreSQL 18 from the `labs` folder and list the processes in its container. On the test Mac, nine ran before any client connected:\n\n- Process 1 is the postmaster, the program `postgres`. It listens on port 5432 and on a Unix socket, sets up the shared memory and starts the other processes.\n- The checkpointer writes changed pages to the data files, so that crash recovery starts from a recent point.\n- The background writer writes some changed pages early.\n- The WAL writer writes the log records that sessions left in memory. `wal_writer_delay` is 200 ms.\n- The autovacuum launcher, the logical replication launcher and three io workers do the rest. The io workers come with `io_method = worker`, new in PostgreSQL 18.\n\nWhen a client connects, the postmaster calls `fork()`. The copy becomes a backend: one process that serves that one connection. The PostgreSQL docs call this model \"process per user\". The box opens two clients, and two new processes appear, each with parent 1. A client on the socket shows `[local]`. A client over TCP shows its address and port.\n\nTwo kinds of memory sit around these processes. Shared memory belongs to all of them. It holds the buffer pool of the lesson \"The buffer pool\", which PostgreSQL calls `shared_buffers`: 128 MB by default, in pages of 8 kB. A page that one backend reads is in memory for the next one. Private memory belongs to one backend: copies of the catalog, plans, and `work_mem`, 4 MB by default for each sort or hash. On the test Mac, an idle backend after one small query had about 2.7 MB of private dirty memory.\n\nThe picture breaks at the hiring. A post office can open only as many windows as it has desks. A backend costs memory and a share of the same CPU cores, and `max_connections` is 100 by default.\n\nNext action: run the box, and predict the parent of the two new processes.",
+   "figure": {
+    "title": "The postmaster forks one backend per client",
+    "lead": "The messages of one connection and one query, from the top to the bottom.",
+    "svg": "<svg viewBox=\"0 0 700 315\" role=\"img\" aria-label=\"Sequence with four parties: the client connects to the postmaster on port 5432. The postmaster forks a backend. The backend checks pg_hba.conf and the password, then the client sends SELECT to the backend, which reads pages from shared buffers and returns rows.\"><line class=\"axis\" x1=\"87.5\" y1=\"46\" x2=\"87.5\" y2=\"311\"/><line class=\"axis\" x1=\"262.5\" y1=\"46\" x2=\"262.5\" y2=\"180\"/><line class=\"axis\" x1=\"262.5\" y1=\"200\" x2=\"262.5\" y2=\"276\"/><line class=\"axis\" x1=\"262.5\" y1=\"296\" x2=\"262.5\" y2=\"311\"/><line class=\"axis\" x1=\"437.5\" y1=\"46\" x2=\"437.5\" y2=\"139\"/><line class=\"axis\" x1=\"437.5\" y1=\"169\" x2=\"437.5\" y2=\"311\"/><line class=\"axis\" x1=\"612.5\" y1=\"46\" x2=\"612.5\" y2=\"311\"/><rect class=\"card sky\" x=\"12\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"87.5\" y=\"31.5\" text-anchor=\"middle\">psql client</text><rect class=\"card stone\" x=\"187\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"262.5\" y=\"31.5\" text-anchor=\"middle\">Postmaster</text><rect class=\"card mint\" x=\"362\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"437.5\" y=\"31.5\" text-anchor=\"middle\">Backend</text><rect class=\"card butter\" x=\"537\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"612.5\" y=\"31.5\" text-anchor=\"middle\">Shared buffers</text><text class=\"cap\" x=\"175\" y=\"71\" text-anchor=\"middle\">connect :5432</text><line class=\"ln\" x1=\"90.5\" y1=\"79\" x2=\"258.5\" y2=\"79\"/><path class=\"ah\" d=\"M258.5 79L250.5 75.4L250.5 82.6Z\"/><rect class=\"card acc\" x=\"315.125\" y=\"90\" width=\"69.75\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"350\" y=\"108.5\" text-anchor=\"middle\">fork()</text><line class=\"ln\" x1=\"265.5\" y1=\"126\" x2=\"433.5\" y2=\"126\"/><path class=\"ah\" d=\"M433.5 126L425.5 122.4L425.5 129.6Z\"/><rect class=\"card mint\" x=\"350.875\" y=\"139\" width=\"173.25\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"437.5\" y=\"158.5\" text-anchor=\"middle\">pg_hba.conf, login</text><text class=\"cap\" x=\"262.5\" y=\"194\" text-anchor=\"middle\">SELECT ...</text><line class=\"ln\" x1=\"90.5\" y1=\"202\" x2=\"433.5\" y2=\"202\"/><path class=\"ah\" d=\"M433.5 202L425.5 198.4L425.5 205.6Z\"/><text class=\"cap\" x=\"525\" y=\"226\" text-anchor=\"middle\">read pages</text><line class=\"ln\" x1=\"440.5\" y1=\"234\" x2=\"608.5\" y2=\"234\"/><path class=\"ah\" d=\"M608.5 234L600.5 230.4L600.5 237.6Z\"/><text class=\"cap\" x=\"525\" y=\"258\" text-anchor=\"middle\">8 kB pages</text><line class=\"ln-r\" x1=\"609.5\" y1=\"266\" x2=\"441.5\" y2=\"266\"/><path class=\"ah\" d=\"M441.5 266L449.5 269.6L449.5 262.4Z\"/><text class=\"cap\" x=\"262.5\" y=\"290\" text-anchor=\"middle\">rows</text><line class=\"ln-r\" x1=\"434.5\" y1=\"298\" x2=\"91.5\" y2=\"298\"/><path class=\"ah\" d=\"M91.5 298L99.5 301.6L99.5 294.4Z\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 315\" role=\"img\" aria-label=\"Sequence with four parties: the client connects to the postmaster on port 5432. The postmaster forks a backend. The backend checks pg_hba.conf and the password, then the client sends SELECT to the backend, which reads pages from shared buffers and returns rows.\"><line class=\"axis\" x1=\"42.5\" y1=\"46\" x2=\"42.5\" y2=\"311\"/><line class=\"axis\" x1=\"127.5\" y1=\"46\" x2=\"127.5\" y2=\"180\"/><line class=\"axis\" x1=\"127.5\" y1=\"200\" x2=\"127.5\" y2=\"276\"/><line class=\"axis\" x1=\"127.5\" y1=\"296\" x2=\"127.5\" y2=\"311\"/><line class=\"axis\" x1=\"212.5\" y1=\"46\" x2=\"212.5\" y2=\"139\"/><line class=\"axis\" x1=\"212.5\" y1=\"169\" x2=\"212.5\" y2=\"311\"/><line class=\"axis\" x1=\"297.5\" y1=\"46\" x2=\"297.5\" y2=\"311\"/><rect class=\"card sky\" x=\"3.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"42.5\" y=\"31.5\" text-anchor=\"middle\">Client</text><rect class=\"card stone\" x=\"88.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"127.5\" y=\"31.5\" text-anchor=\"middle\">Master</text><rect class=\"card mint\" x=\"173.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"212.5\" y=\"31.5\" text-anchor=\"middle\">Backend</text><rect class=\"card butter\" x=\"258.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"297.5\" y=\"31.5\" text-anchor=\"middle\">Buffers</text><text class=\"cap\" x=\"85\" y=\"71\" text-anchor=\"middle\">connect</text><line class=\"ln\" x1=\"45.5\" y1=\"79\" x2=\"123.5\" y2=\"79\"/><path class=\"ah\" d=\"M123.5 79L115.5 75.4L115.5 82.6Z\"/><rect class=\"card acc\" x=\"135.125\" y=\"90\" width=\"69.75\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"108.5\" text-anchor=\"middle\">fork()</text><line class=\"ln\" x1=\"130.5\" y1=\"126\" x2=\"208.5\" y2=\"126\"/><path class=\"ah\" d=\"M208.5 126L200.5 122.4L200.5 129.6Z\"/><rect class=\"card mint\" x=\"181.938\" y=\"139\" width=\"61.125\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"212.5\" y=\"158.5\" text-anchor=\"middle\">login</text><text class=\"cap\" x=\"127.5\" y=\"194\" text-anchor=\"middle\">SELECT</text><line class=\"ln\" x1=\"45.5\" y1=\"202\" x2=\"208.5\" y2=\"202\"/><path class=\"ah\" d=\"M208.5 202L200.5 198.4L200.5 205.6Z\"/><text class=\"cap\" x=\"255\" y=\"226\" text-anchor=\"middle\">read</text><line class=\"ln\" x1=\"215.5\" y1=\"234\" x2=\"293.5\" y2=\"234\"/><path class=\"ah\" d=\"M293.5 234L285.5 230.4L285.5 237.6Z\"/><text class=\"cap\" x=\"255\" y=\"258\" text-anchor=\"middle\">8 kB pages</text><line class=\"ln-r\" x1=\"294.5\" y1=\"266\" x2=\"216.5\" y2=\"266\"/><path class=\"ah\" d=\"M216.5 266L224.5 269.6L224.5 262.4Z\"/><text class=\"cap\" x=\"127.5\" y=\"290\" text-anchor=\"middle\">rows</text><line class=\"ln-r\" x1=\"209.5\" y1=\"298\" x2=\"46.5\" y2=\"298\"/><path class=\"ah\" d=\"M46.5 298L54.5 301.6L54.5 294.4Z\"/></svg>",
+    "caption": "The order from the PostgreSQL 18 docs, \"How Connections Are Established\". On the test Mac, each client of the box got its own process with parent 1."
+   },
+   "refs": [
+    {
+     "title": "PostgreSQL 18: How connections are established",
+     "url": "https://www.postgresql.org/docs/18/connect-estab.html",
+     "kind": "docs"
     },
-    "b": {
-      "label": "PostgreSQL 18",
-      "lang": "text",
-      "title": "PostgreSQL 18",
-      "src": "client --TCP 5432--> postmaster (the parent of\n                    every server process)\n  postgresql.conf  listen_addresses, port\n  pg_hba.conf      host payments app 10.20.0.0/16\n                   scram-sha-256  (first match wins)\n\nthe postmaster forks a backend process per\nconnection, always: there is no threaded mode\n  pooling lives outside: PgBouncer, or the\n  application's own pool\n\nthe backend checks the password per pg_hba.conf\nschemas and roles are separate things\nmemory: shared_buffers and friends (shared) and\nwork_mem per sort or hash in each backend"
-    },
-    "note": "Oracle Database is a paid database program that many large companies run. Both run one process per session by default, so a connection is expensive on both. Oracle can change that inside the database, with threaded execution or its shared servers and DRCP, which pool sessions inside the database. PostgreSQL can't, so pooling has to happen in the program or in PgBouncer. The access check is split differently. Oracle's listener, a separate process, decides which networks may reach the database, and the database checks the password. PostgreSQL does both in pg_hba.conf, line by line, in the new backend before it runs anything. And an Oracle user is its schema, while a PostgreSQL schema is a folder with an owner, which is what makes the owner role and app role pattern easy."
-  },
-  "worked": {
-    "title": "Setting up the payments database on a server with 32 GB of memory and 8 cores",
-    "steps": [
-      {
-        "say": "Start from the machine: 32 GB of RAM, 8 cores, an SSD, and nothing else running on it. Put the settings in `postgresql.auto.conf` with ALTER SYSTEM, each with its reason next to it. (If a tool manages your machines' settings, give it a file under `conf.d` instead.)",
-        "lang": "sql",
-        "code": "-- 1. memory, connections, checkpoints, logging\nALTER SYSTEM SET listen_addresses = '10.20.0.5';        -- the app network only\nALTER SYSTEM SET max_connections = 200;                  -- with PgBouncer in front\nALTER SYSTEM SET shared_buffers = '8GB';                 -- 25% of 32 GB\nALTER SYSTEM SET effective_cache_size = '24GB';          -- 75%: a hint to the planner\nALTER SYSTEM SET work_mem = '32MB';                      -- per sort or hash, per backend\nALTER SYSTEM SET maintenance_work_mem = '1GB';           -- VACUUM, CREATE INDEX\nALTER SYSTEM SET max_wal_size = '8GB';                   -- checkpoints by time, not by WAL\nALTER SYSTEM SET checkpoint_timeout = '15min';\nALTER SYSTEM SET random_page_cost = 1.1;                 -- SSD\nALTER SYSTEM SET log_min_duration_statement = '500ms';"
-      },
-      {
-        "say": "Reload, then ask which settings are still waiting. The postmaster ones need a restart, which you plan for a quiet moment; everything else is already live.",
-        "lang": "sql",
-        "code": "-- 2. what does the reload not cover?\nSELECT pg_reload_conf();\nSELECT name, setting, unit FROM pg_settings WHERE pending_restart ORDER BY name;\n-- expect: listen_addresses, max_connections, shared_buffers\n-- worst case for work_mem: 200 backends x 3 sorts x 32 MB = about 19 GB, under 32 GB with 8 GB shared"
-      },
-      {
-        "say": "Write pg_hba.conf from the most specific line to the broadest, and end with a reject. Administrators come in through the socket as their operating-system user, the payments program only over TLS from its network, and the standby on a line of its own, because `all` never matches replication.",
-        "lang": "text",
-        "code": "# 3. pg_hba.conf, read top to bottom\n# TYPE   DATABASE     USER           ADDRESS        METHOD\nlocal    all          postgres                      peer\nhostssl  payments     payments_app   10.20.0.0/16   scram-sha-256\nhostssl  payments     +payments_ops  10.30.0.0/24   scram-sha-256\nhostssl  replication  replicator     10.20.1.0/24   scram-sha-256\nhost     all          all            0.0.0.0/0      reject\nhost     all          all            ::/0           reject\n# check before reloading: SELECT line_number, error FROM pg_hba_file_rules WHERE error IS NOT NULL;"
-      },
-      {
-        "say": "Create the roles. The owner owns the schema and runs migrations through SET ROLE, the program gets its verbs on its tables, and reports read everything through `pg_read_all_data`, a built-in role (PostgreSQL 14) that saves listing every table.",
-        "lang": "sql",
-        "code": "-- 4. roles\nCREATE ROLE ledger_owner NOLOGIN;\nCREATE SCHEMA ledger AUTHORIZATION ledger_owner;\nCREATE ROLE payments_app LOGIN PASSWORD :'app_password';\nGRANT USAGE ON SCHEMA ledger TO payments_app;\nALTER DEFAULT PRIVILEGES FOR ROLE ledger_owner IN SCHEMA ledger\n    GRANT SELECT, INSERT, UPDATE ON TABLES TO payments_app;\nCREATE ROLE reports LOGIN PASSWORD :'reports_password';\nGRANT pg_read_all_data TO reports;\nGRANT payments_ops TO asha;                              -- a person, through a group role"
-      },
-      {
-        "say": "Check the result as the roles will see it, before the program is pointed at the server. `has_table_privilege` answers without logging in as the role.",
-        "lang": "sql",
-        "code": "-- 5. what can payments_app do on a table the owner created?\nSET ROLE ledger_owner;\nCREATE TABLE ledger.payouts (payout_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, amount_minor bigint NOT NULL);\nRESET ROLE;\nSELECT has_table_privilege('payments_app', 'ledger.payouts', 'INSERT') AS can_insert,   -- true\n       has_table_privilege('payments_app', 'ledger.payouts', 'DELETE') AS can_delete;   -- false"
-      }
-    ]
-  },
-  "lab": {
-    "title": "A pg_hba.conf evaluator, a settings reader, and a role that can only do its job",
-    "minutes": 15,
-    "needs": [
-      "Docker"
-    ],
-    "files": [
-      "labs/sql/src/main/kotlin/sfz/store/l14/Hba.kt",
-      "labs/sql/src/main/kotlin/sfz/store/l14/Settings.kt",
-      "labs/sql/src/main/resources/sfz/store/l14/least_privilege.sql"
-    ],
-    "run": "./gradlew :sql:test --tests 'sfz.store.l14.*'",
-    "steps": [
-      "With Docker running, run the tests from the `labs` folder. 23 of the 29 fail. `HbaTest` needs no database; `SettingsTest` and `LeastPrivilegeTest` run against PostgreSQL 18 in a container.",
-      "`Hba.kt` models pg_hba.conf. `parse` and `ipBytes` are given. Write `inCidr` first (the bit comparison), then `decide`: walk the lines, and let the first line whose type, database, user and address all match decide. The tests include the lockout, the IPv6 `localhost`, `all` against a standby, and the Docker image's own file with the Try it's reject line on top.",
-      "`Settings.kt` reads the real server: map each `pg_settings.context` to `HowToChange`, read a list of settings in the order asked, and list the names with `pending_restart`. Two tests run ALTER SYSTEM and `pg_reload_conf()` against the container and check what changed.",
-      "`least_privilege.sql` is what was shipped in a hurry: `GRANT ALL ON ALL TABLES`. Read its comment for what payments_app must and must not do, and rewrite it. The tests log in as payments_app with its password, over TCP and scram-sha-256, and expect SQLSTATE 42501 for each refusal.",
-      "Run the tests until all 29 pass."
-    ],
-    "hints": [
-      "`inCidr`: `val a = ipBytes(address)` and `val n = ipBytes(cidr.substringBefore('/'))`; if the sizes differ, false. For bit `i` of the prefix, `val mask = 0x80 ushr (i % 8)` and compare `a[i / 8].toInt() and mask` with the same bits of `n`.",
-      "`decide`: write four small functions, one per column, and return at the first line where all four say yes. For a replication connection, the database column matches only the keyword `replication`; `+ops` matches the user ops and any user with ops in `memberOf`.",
-      "`read`: `SELECT name, setting, unit, context, pending_restart FROM pg_settings WHERE name = ANY (?)` with `ps.setArray(1, conn.createArrayOf(\"text\", names.toTypedArray()))`. Collect the rows into a map by name, then map `names` in order and throw for a missing one.",
-      "Roles: list the verbs per table (SELECT, INSERT, UPDATE on payments and refunds; INSERT alone on audit_log), then add `ALTER DEFAULT PRIVILEGES FOR ROLE ledger_owner IN SCHEMA ledger GRANT ... ON TABLES TO payments_app`. Without `FOR ROLE ledger_owner`, the default applies to tables the superuser creates, and the test that creates a new table, `ledger.chargebacks`, as ledger_owner fails."
-    ],
-    "done_when": "All 29 tests in `HbaTest`, `SettingsTest` and `LeastPrivilegeTest` pass."
-  },
-  "drill": {
-    "title": "A read-only role and its pg_hba.conf line, from memory",
+    {
+     "title": "PostgreSQL 18: Resource consumption",
+     "url": "https://www.postgresql.org/docs/18/runtime-config-resource.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Count the processes, then add two",
     "minutes": 4,
-    "prompt": "Without looking, write the SQL that creates a login role `reports` that can read every table in the schema `ledger`, including tables that `ledger_owner` creates later, and nothing else. Then write the pg_hba.conf line that lets it connect to the database `payments` from 10.40.0.0/24 with a password, over TLS only. Say where in the file the line goes, and what makes it take effect.",
-    "answer": {
-      "lang": "sql",
-      "src": "CREATE ROLE reports LOGIN PASSWORD 'long-random-secret';\nGRANT USAGE ON SCHEMA ledger TO reports;                       -- look inside the schema\nGRANT SELECT ON ALL TABLES IN SCHEMA ledger TO reports;        -- the tables that exist now\nALTER DEFAULT PRIVILEGES FOR ROLE ledger_owner IN SCHEMA ledger\n    GRANT SELECT ON TABLES TO reports;                         -- the ones ledger_owner adds later\n\n-- pg_hba.conf, above any broader host line and above the final reject:\n-- hostssl  payments  reports  10.40.0.0/24  scram-sha-256\n-- check it, then apply it without a restart:\nSELECT line_number, error FROM pg_hba_file_rules WHERE error IS NOT NULL;\nSELECT pg_reload_conf();"
-    }
+    "steps": [
+     "From the `labs` folder, start PostgreSQL: `docker compose -f env/postgres.yml up -d --wait`.",
+     "In terminal 1, list the processes. Count them.",
+     "Start the two sleeping clients in terminals 2 and 3.",
+     "In terminal 1, list the processes again, and read `pg_stat_activity`."
+    ],
+    "code": {
+     "lang": "bash",
+     "title": "three terminals, in the labs folder",
+     "src": "# terminal 1\ndocker compose -f env/postgres.yml exec db ps -u postgres -o pid,ppid,rss,cmd\n\n# terminal 2: a client on the Unix socket\ndocker compose -f env/postgres.yml exec db psql -U sfz -d course -c \"SELECT pg_sleep(60)\"\n\n# terminal 3: a client over TCP\ndocker compose -f env/postgres.yml exec db psql -h 127.0.0.1 -U sfz -d course -c \"SELECT pg_sleep(60)\"\n\n# terminal 1, while both sleep\ndocker compose -f env/postgres.yml exec db ps -u postgres -o pid,ppid,rss,cmd\ndocker compose -f env/postgres.yml exec db psql -U sfz -d course \\\n  -c \"SELECT pid, backend_type, usename, datname, client_addr, state FROM pg_stat_activity ORDER BY pid\"\n"
+    },
+    "expect": "Before the clients, nine processes. While the two clients sleep, two more children of process 1:\n\n```text\n  PID  PPID   RSS CMD\n    1     0 33256 postgres -c shared_preload_libraries=pg_stat_statements -c track_io_timing=on\n   75     1  9844 postgres: io worker 0\n   76     1  7212 postgres: io worker 1\n   77     1  6932 postgres: io worker 2\n   78     1  6212 postgres: checkpointer\n   79     1  6696 postgres: background writer\n   81     1 10608 postgres: walwriter\n   82     1  9612 postgres: autovacuum launcher\n   83     1  8768 postgres: logical replication launcher\n  157     1 15972 postgres: sfz course 127.0.0.1(55078) SELECT\n  158     1 15816 postgres: sfz course [local] SELECT\n```\n\n`pg_stat_activity` lists the helpers, the two clients and the backend of the psql that asks (180):\n\n```postgresql\n pid |         backend_type         | usename | datname | client_addr | state\n-----+------------------------------+---------+---------+-------------+--------\n  75 | io worker                    |         |         |             |\n ...\n  83 | logical replication launcher | sfz     |         |             |\n 157 | client backend               | sfz     | course  | 127.0.0.1   | active\n 158 | client backend               | sfz     | course  |             | active\n 180 | client backend               | sfz     | course  |             | active\n(11 rows)\n```\n\nYour PIDs, ports and RSS can be different. RSS counts shared pages too, so do not add it up."
+   }
   },
-  "recap": [
-    "A PostgreSQL server is a postmaster that forks one backend process per connection, a few helper processes (checkpointer, background writer, WAL writer, autovacuum, io workers), and shared memory with `shared_buffers` that every backend uses. `work_mem` and the catalog copies are private to each backend.",
-    "initdb creates the data directory: `base/` with one folder per database, `global/`, `pg_wal/` and the settings files. ALTER SYSTEM writes postgresql.auto.conf, which wins over postgresql.conf, and `-c` on the command line wins over both.",
-    "A setting's context in `pg_settings` says how a change applies: postmaster needs a restart, sighup a reload, and superuser and user can also be SET in a session. After a reload, `pending_restart` lists what still waits.",
-    "pg_hba.conf is read from the top, and the first line that matches type, database, user and address decides, with no second chance. Specific lines first, a reject last, both kinds of address covered, and `pg_hba_file_rules` checked before every reload.",
-    "Give each program a LOGIN role with only the verbs it uses, keep ownership (and so DROP) with a NOLOGIN owner role, and set ALTER DEFAULT PRIVILEGES FOR ROLE the owner for future tables. Refusals fail with 42501.",
-    "The limit: a connection costs milliseconds to open and a megabyte or two to keep, and PostgreSQL has no cheaper kind. Keep connections few, pool them in the program, and put PgBouncer in front when many programs add up, after checking they keep nothing in the session."
-  ],
-  "closing": "We started with an office that hires an assistant for every visitor, and a payments program asking for 2,000 of them. PostgreSQL works the same way: each connection is a process with memory of its own. So the fix is fewer, busier connections, and a pooler when many programs share one server.\n\nIf you can reach a PostgreSQL server, run `SELECT state, count(*) FROM pg_stat_activity GROUP BY state;` and see how many connections sit idle, each one a process.\n\nThat ends the Storage engines and query execution track. Next, the Caching and in-memory data track stops asking the database the same question thousands of times a second. It finds out why a small copy kept close by answers most requests.",
-  "quiz": [
+  {
+   "h": "The data folder: reload or restart",
+   "body": "A server keeps everything in one data directory. `ALTER SYSTEM` writes a setting to `postgresql.auto.conf`, and the context of the setting says if a reload is enough or a restart is necessary.\n\n`initdb` makes the directory. On PostgreSQL 18 it printed `Data page checksums are enabled.` first: page checksums are on by default now. With a checksum, a page that the disk damaged fails when PostgreSQL reads it. PostgreSQL calls one data directory and its server a cluster, which is not the cluster of Neo4j.\n\nOn the test Mac, the data directory of the image was `/var/lib/postgresql/18/docker`. It holds these parts:\n\n- `base/`: one folder for each database, named by its OID. The table `payments` is the file `base/16492/17439`.\n- `global/`: the data of the full cluster, for example the roles and the list of databases.\n- `pg_wal/`: the write-ahead log, in files of 16 MB.\n- `pg_hba.conf`, `postgresql.conf` and `postgresql.auto.conf`: the settings.\n\n`postgresql.auto.conf` comes after `postgresql.conf`, so its values win. A `-c name=value` on the command line of the server wins over both.\n\nA change applies only when the server reads the files again. The column `context` of `pg_settings` says when:\n\n| context | settings on the test Mac | a change applies |\n|---|---|---|\n| user | 151 | after a reload, or at once with `SET` in one session |\n| sighup | 105 | after a reload, `SELECT pg_reload_conf()` |\n| postmaster | 70 | after a restart |\n| superuser | 53 | after a reload, or with `SET` by a superuser |\n| internal | 20 | never: fixed at build or at `initdb` |\n\nA reload sends SIGHUP to the postmaster, and it passes the signal to each child. `pg_reload_conf()` only sends the signal. On the test Mac, a `SHOW work_mem` right after it still printed 4MB, and after `SELECT pg_sleep(1)` it printed 16MB. A restart stops each process and drops each connection. A restart setting that changed gets `pending_restart = true`, and the log says `parameter \"shared_buffers\" cannot be changed without restarting the server`.\n\nThe box changes three settings. On the test Mac, after the reload, `work_mem` was 16MB and `shared_buffers` was still 128MB. After the restart, `shared_buffers` was 256MB.\n\nNext action: run the box, and predict which of the three settings is live after the reload.",
+   "figure": {
+    "title": "A reload applies work_mem, not shared_buffers",
+    "lead": "The path of the three changes of the box, from left to right.",
+    "svg": "<svg viewBox=\"0 0 700 72\" role=\"img\" aria-label=\"Flow in four stages: ALTER SYSTEM writes postgresql.auto.conf. pg_reload_conf makes work_mem 16MB live. shared_buffers gets pending_restart. A restart makes it 256MB.\"><rect class=\"card sky\" x=\"10\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"82.25\" y=\"34\" text-anchor=\"middle\">ALTER SYSTEM</text><text class=\"cap sm\" x=\"82.25\" y=\"50\" text-anchor=\"middle\">auto.conf written</text><rect class=\"card mint\" x=\"188.5\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"260.75\" y=\"34\" text-anchor=\"middle\">reload</text><text class=\"cap sm\" x=\"260.75\" y=\"50\" text-anchor=\"middle\">work_mem 16MB</text><line class=\"ln\" x1=\"158.5\" y1=\"36\" x2=\"182.5\" y2=\"36\"/><path class=\"ah\" d=\"M182.5 36L174.5 32.4L174.5 39.6Z\"/><rect class=\"card acc\" x=\"367\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"439.25\" y=\"34\" text-anchor=\"middle\">pending_restart</text><text class=\"cap sm on-acc\" x=\"439.25\" y=\"50\" text-anchor=\"middle\">shared_buffers</text><line class=\"ln\" x1=\"337\" y1=\"36\" x2=\"361\" y2=\"36\"/><path class=\"ah\" d=\"M361 36L353.0 32.4L353.0 39.6Z\"/><rect class=\"card mint\" x=\"545.5\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"617.75\" y=\"34\" text-anchor=\"middle\">restart</text><text class=\"cap sm\" x=\"617.75\" y=\"50\" text-anchor=\"middle\">256MB</text><line class=\"ln\" x1=\"515.5\" y1=\"36\" x2=\"539.5\" y2=\"36\"/><path class=\"ah\" d=\"M539.5 36L531.5 32.4L531.5 39.6Z\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 298\" role=\"img\" aria-label=\"Flow: ALTER SYSTEM, then reload makes work_mem live, shared_buffers waits with pending_restart, a restart applies it.\"><rect class=\"card sky\" x=\"10\" y=\"4\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"28\" text-anchor=\"middle\">ALTER SYSTEM</text><text class=\"cap sm\" x=\"170\" y=\"44\" text-anchor=\"middle\">postgresql.auto.conf written</text><rect class=\"card mint\" x=\"10\" y=\"82\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"106\" text-anchor=\"middle\">pg_reload_conf()</text><text class=\"cap sm\" x=\"170\" y=\"122\" text-anchor=\"middle\">work_mem is 16MB</text><line class=\"ln\" x1=\"170\" y1=\"60\" x2=\"170\" y2=\"77\"/><path class=\"ah\" d=\"M170 77L173.6 69.0L166.4 69.0Z\"/><rect class=\"card acc\" x=\"10\" y=\"160\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"184\" text-anchor=\"middle\">pending_restart</text><text class=\"cap sm on-acc\" x=\"170\" y=\"200\" text-anchor=\"middle\">shared_buffers waits</text><line class=\"ln\" x1=\"170\" y1=\"138\" x2=\"170\" y2=\"155\"/><path class=\"ah\" d=\"M170 155L173.6 147.0L166.4 147.0Z\"/><rect class=\"card mint\" x=\"10\" y=\"238\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"262\" text-anchor=\"middle\">restart</text><text class=\"cap sm\" x=\"170\" y=\"278\" text-anchor=\"middle\">shared_buffers is 256MB</text><line class=\"ln\" x1=\"170\" y1=\"216\" x2=\"170\" y2=\"233\"/><path class=\"ah\" d=\"M170 233L173.6 225.0L166.4 225.0Z\"/></svg>",
+    "caption": "Run of the box on the test Mac with PostgreSQL 18.7. `work_mem` has the context user, `shared_buffers` the context postmaster."
+   },
+   "refs": [
     {
-      "q": "pg_hba.conf has `host all all 10.0.0.0/8 scram-sha-256` on line 1 and `host payments payments_app 10.20.0.0/16 trust` on line 2. The payments program connects from 10.20.3.4 with a wrong password. What happens?",
-      "options": [
-        "It gets in: PostgreSQL uses the most specific matching line, line 2",
-        "It's refused: line 1 matched first, its password check failed, and PostgreSQL never reads line 2",
-        "It gets in after line 1 fails, because PostgreSQL moves on to the next matching line",
-        "It's refused with `no pg_hba.conf entry`, because two lines match"
-      ],
-      "answer": 1,
-      "why": "Only the first line whose type, database, user and address match is used. 10.20.3.4 is inside 10.0.0.0/8, so line 1 decides: SCRAM, a wrong password, refused with the error code 28P01. There's no second chance and no most-specific rule, which is why the first and third options fail. To trust that network you'd have to move line 2 above line 1, which is also how a broad line in the wrong place locks everyone out."
+     "title": "PostgreSQL 18: Database file layout",
+     "url": "https://www.postgresql.org/docs/18/storage-file-layout.html",
+     "kind": "docs"
     },
     {
-      "q": "From The buffer pool: the buffer pool is a fixed set of page slots, set up when the server starts. You run `ALTER SYSTEM SET shared_buffers = '8GB'` and `SELECT pg_reload_conf()`. `SHOW shared_buffers` still says 128MB. What's going on?",
-      "options": [
-        "shared_buffers has the context postmaster: the reload only set pending_restart, and the new value applies after a restart",
-        "ALTER SYSTEM failed without saying so; edit postgresql.conf by hand instead",
-        "The reload takes a while; wait a minute and SHOW will change",
-        "postgresql.auto.conf is only read by standbys"
-      ],
-      "answer": 0,
-      "why": "ALTER SYSTEM wrote the value into postgresql.auto.conf, and the reload made every process read it again. But shared_buffers is the buffer pool, shared memory the postmaster set up at start and every backend inherited, so its context is postmaster. The reload only sets `pending_restart` and logs that the parameter can't be changed without restarting the server. Editing postgresql.conf by hand would end the same way, and waiting changes nothing. Restart at a quiet moment, and SHOW says 8GB.",
-      "from": "store-03"
+     "title": "PostgreSQL 18: Setting parameters",
+     "url": "https://www.postgresql.org/docs/18/config-setting.html",
+     "kind": "docs"
     },
     {
-      "q": "To stop a nightly report from spilling to disk (writing its sorts to temporary files), a team sets `work_mem = '512MB'` for the whole server: 64 GB of RAM, 200 connections. At the next busy hour, the operating system's out-of-memory killer, which ends a process when memory runs out, ends one backend, and every session is disconnected. Why?",
-      "options": [
-        "work_mem is one limit for the whole server, so the server can't use more than 512 MB",
-        "work_mem comes out of shared_buffers, which shrank to make room",
-        "work_mem applies to each sort or hash in each backend, so many backends running plans with several of them can use many times 512 MB at once",
-        "The out-of-memory killer ends any process that uses more than 512 MB"
-      ],
-      "answer": 2,
-      "why": "Every sort and every hash step in every running query may use up to work_mem (a hash twice that, with hash_mem_multiplier = 2). Two hundred backends running queries with two hash steps each could ask for 400 GB. When one backend is killed, the postmaster ends all the others too, because the dead process may have left shared memory half-written. Keep the server's default small and raise it for the report alone: `ALTER ROLE reports SET work_mem = '512MB'`, or `SET work_mem` inside the report's session."
-    },
-    {
-      "q": "A month ago the reporting role got `GRANT SELECT ON ALL TABLES IN SCHEMA ledger TO reports`. Today a migration, run as ledger_owner, added the table `ledger.payouts`, and the report fails on it with SQLSTATE 42501. What lets every future table through without a GRANT in each migration?",
-      "options": [
-        "Run the same GRANT ... ON ALL TABLES once more; from then on it includes new tables",
-        "Make reports the owner of the schema ledger",
-        "`ALTER DEFAULT PRIVILEGES IN SCHEMA ledger GRANT SELECT ON TABLES TO reports`, run as the superuser",
-        "`ALTER DEFAULT PRIVILEGES FOR ROLE ledger_owner IN SCHEMA ledger GRANT SELECT ON TABLES TO reports`"
-      ],
-      "answer": 3,
-      "why": "ON ALL TABLES grants on the tables that exist when it runs, so running it again only fixes today. Default privileges apply to objects that one role creates later, the role named in FOR ROLE. Without it, they belong to the role running the statement, the superuser, who isn't the one creating the tables, which is why the third option fails. Ownership would hand the reporting role DROP and ALTER, the opposite of giving it only what it needs."
-    },
-    {
-      "q": "In SQL from the JVM: JDBC, pools, batching and migrations, we sized one program's pool from the database's cores. Now 30 copies of the payments program each run a HikariCP pool of 10 against one 8-core PostgreSQL with `max_connections = 100`, and new copies fail with `remaining connection slots are reserved for roles with the SUPERUSER attribute`. What do you change?",
-      "options": [
-        "Raise max_connections to 400 so every copy fits",
-        "Put PgBouncer in transaction pooling mode in front, with a server pool of a few dozen connections, after checking the program keeps no session state (SET, LISTEN, advisory locks)",
-        "Make the program's role a superuser so it can use the reserved slots",
-        "Lower the pools' connection timeout so the copies give up sooner"
-      ],
-      "answer": 1,
-      "why": "300 client connections mean 300 backend processes for 8 cores. Raising the cap trades an error for a slower server, the overload that lesson's pool formula avoids, which makes the first option a trap. PgBouncer lets the 300 client connections share a small set of server connections, one transaction at a time, which breaks only session state kept between transactions. A superuser program is the danger of this lesson's roles section, and a shorter timeout fails faster without adding room.",
-      "from": "sql-10"
+     "title": "PostgreSQL 18: pg_settings",
+     "url": "https://www.postgresql.org/docs/18/view-pg-settings.html",
+     "kind": "docs"
     }
-  ],
-  "flashcards": [
-    {
-      "front": "What does the postmaster do when a client connects?",
-      "back": "It forks a backend process that serves that one connection until the client disconnects. The postmaster itself never runs queries."
+   ],
+   "try": {
+    "title": "Change three settings, then restart",
+    "minutes": 6,
+    "steps": [
+     "Run the first command: the data directory and the file of `payments`.",
+     "Open psql, and run the session. Predict each SHOW before you run it.",
+     "Restart, read `shared_buffers` again, then reset the settings and restart again."
+    ],
+    "code": {
+     "lang": "bash",
+     "title": "in the labs folder",
+     "src": "docker compose -f env/postgres.yml exec db psql -U sfz -d course -c \"SHOW data_directory\" -c \"SELECT pg_relation_filepath('payments')\"\n\ndocker compose -f env/postgres.yml exec db psql -U sfz -d course\n-- in psql:\nALTER SYSTEM SET work_mem = '16MB';\nALTER SYSTEM SET log_min_duration_statement = '250ms';\nALTER SYSTEM SET shared_buffers = '256MB';\nSELECT pg_reload_conf();\nSELECT pg_sleep(1);\nSHOW work_mem;\nSHOW shared_buffers;\nSELECT name, setting, unit, pending_restart FROM pg_settings WHERE pending_restart;\n\\q\n\ndocker compose -f env/postgres.yml restart db\ndocker compose -f env/postgres.yml exec db psql -U sfz -d course -c \"SHOW shared_buffers\" -c \"ALTER SYSTEM RESET ALL\"\ndocker compose -f env/postgres.yml restart db\n"
     },
-    {
-      "front": "postgresql.conf, postgresql.auto.conf, `-c` on the command line: which wins?",
-      "back": "`-c` beats both, and postgresql.auto.conf (written by ALTER SYSTEM, read second) beats postgresql.conf."
-    },
-    {
-      "front": "How do you tell whether a setting needs a restart?",
-      "back": "`SELECT context FROM pg_settings WHERE name = '...'`: postmaster needs a restart, sighup a reload, and user and superuser can also be SET in a session. After a reload, `pending_restart` shows what still waits."
-    },
-    {
-      "front": "Line 1 of pg_hba.conf matches, and the password is wrong. Does PostgreSQL try line 2?",
-      "back": "No. The first matching line decides, and there's no second chance. The client is refused."
-    },
-    {
-      "front": "Why can `psql -h localhost` get past a `host ... 127.0.0.1/32 reject` line?",
-      "back": "localhost may connect from ::1, the machine's IPv6 address, and an IPv4 line never matches an IPv6 client."
-    },
-    {
-      "front": "What does ALTER DEFAULT PRIVILEGES change?",
-      "back": "The grants on objects created later by the role named in FOR ROLE (or the current role). Objects that already exist keep theirs."
-    },
-    {
-      "front": "What breaks behind PgBouncer in transaction pooling mode?",
-      "back": "Anything a session keeps between transactions: SET without LOCAL, LISTEN, session advisory locks, WITH HOLD cursors, temporary tables kept across transactions, and SQL PREPARE."
-    }
-  ],
-  "terms": [
-    {
-      "term": "Postmaster",
-      "plain": "The first PostgreSQL process: it listens for connections, sets up shared memory and forks every other process."
-    },
-    {
-      "term": "Backend",
-      "plain": "The process forked for one client connection; it runs that client's queries until the client disconnects."
-    },
-    {
-      "term": "shared_buffers",
-      "plain": "PostgreSQL's buffer pool: table and index pages kept in shared memory, used by every backend."
-    },
-    {
-      "term": "Data directory (PGDATA)",
-      "plain": "The one folder that holds a cluster's databases, write-ahead log and settings files; initdb creates it."
-    },
-    {
-      "term": "Cluster (PostgreSQL)",
-      "plain": "One data directory and the server running on it: a set of databases, roles and settings."
-    },
-    {
-      "term": "pg_hba.conf",
-      "plain": "The file of rules, read from the top, that decides whether a connection may log in and how it must prove who it is."
-    },
-    {
-      "term": "Role",
-      "plain": "PostgreSQL's account: with LOGIN it can connect; without it, it's a group that passes its privileges to its members."
-    },
-    {
-      "term": "Connection pooler",
-      "plain": "A program such as PgBouncer that lets many client connections share a few server connections."
-    }
-  ],
-  "explain_back": {
-    "prompt": "At the lunchtime peak, the payments database starts refusing connections, and someone proposes setting max_connections to 2,000. Explain to them what a connection is on the server, what it costs, and what you'd do instead.",
-    "answer": "On PostgreSQL every connection is a process. The postmaster forks a backend for each client, the backend checks pg_hba.conf and the password, and then it stays alive, holding its own memory, until the client disconnects. Opening one took 3 to 15 ms in our measurement, and an idle one held about 1.5 MB of private memory, more as it saves catalog entries and plans, and every sort in a query it runs can take work_mem on top. The refusals mean the programs' pools add up to more than max_connections. Raising the cap to 2,000 would swap the error for 2,000 processes fighting over a handful of cores, and for a work_mem worst case nobody has multiplied out. I'd first add up the pools and shrink each one toward what the cores can serve, as the SQL track's pool sizing did. If many copies of the program still need many client connections, I'd put PgBouncer in transaction pooling mode in front, with a few dozen server connections. Before that, I'd check that the program doesn't rely on session-level SET, LISTEN or advisory locks, and set max_prepared_statements for pgJDBC's prepared statements."
+    "expect": "```text\n        data_directory\n-------------------------------\n /var/lib/postgresql/18/docker\n pg_relation_filepath\n----------------------\n base/16492/17439\n```\n\nIn psql, after the reload:\n\n```postgresql\n work_mem\n----------\n 16MB\n shared_buffers\n----------------\n 128MB\n      name      | setting | unit | pending_restart\n----------------+---------+------+-----------------\n shared_buffers | 16384   | 8kB  | t\n```\n\nAfter the restart, `SHOW shared_buffers` prints `256MB`, and `ALTER SYSTEM RESET ALL` empties `postgresql.auto.conf`. The second restart puts 128MB back. `shared_buffers` counts pages of 8 kB, so 16384 pages are 128 MB. Your OIDs can be different. Headers and row counts are not shown."
+   }
   },
-  "deeper": {
-    "minutes": 10,
-    "body": "Eleven settings worth changing on the first day, on a server that runs only PostgreSQL:\n\n| setting | default | start with | why |\n|---|---|---|---|\n| `listen_addresses` | localhost | the addresses apps connect to | localhost refuses every client on another machine (the Docker image sets `'*'`, every address) |\n| `max_connections` | 100 | 100 to 300 | each one can be a process, and shared memory is sized for it |\n| `shared_buffers` | 128MB | 25% of RAM | the buffer pool; the operating system's page cache holds more, and above 40% rarely helps |\n| `work_mem` | 4MB | 16 to 64MB | per sort or hash, per backend: 200 backends × 3 sorts × 64 MB is about 38 GB |\n| `log_min_duration_statement` | -1, off | 250ms to 1s | logs every statement slower than that, with its duration |\n| `effective_cache_size` | 4GB | 50 to 75% of RAM | it sets aside nothing: it tells the planner how much data is probably in memory |\n| `maintenance_work_mem` | 64MB | 512MB to 1GB | for VACUUM and CREATE INDEX; each autovacuum worker may take it |\n| `wal_level` | replica | replica | enough log for standbys and backups of the log (the Replication track) |\n| `max_wal_size` | 1GB | 4 to 16GB | a checkpoint starts when this much log piles up; too small, and they come every few seconds |\n| `checkpoint_timeout` | 5min | 15min | fewer checkpoints write fewer full copies of pages into the log, but crash recovery takes longer |\n| `random_page_cost` | 4 | 1.1 on SSD | 4 prices a random read like a spinning disk, so the planner avoids index scans |\n\nWhy processes and not threads? A backend that crashes, from a bug in an add-on or a bad memory access, can't be trusted not to have scribbled on shared memory. So when any backend dies abnormally, the postmaster tells every other backend to exit, sets up shared memory again and runs crash recovery from the write-ahead log. Every session drops for a few seconds, but no damage spreads. Separate processes also let the kernel count and kill one session at a time. The price is the fork and the memory per process this lesson measured.\n\nLinux's out-of-memory killer prefers big processes, and in PostgreSQL's case killing one backend restarts all of them. The PostgreSQL documentation recommends `vm.overcommit_memory = 2` on servers that run only the database, so an allocation fails with an error in one query instead of the kernel killing a process later (see \"Managing kernel resources\", Linux memory overcommit). In containers, give the database a memory limit that covers shared_buffers plus the worst case of work_mem you allow.\n\nIf you knew an older PostgreSQL, one process is missing from the list in the first section: there's no statistics collector any more. Since PostgreSQL 15, the counters behind the `pg_stat_*` views live in shared memory.\n\nHuge pages: shared_buffers is one big block of memory, and with 4 KB pages the kernel's page tables for 8 GB of it, times every backend that touches it, cost real memory and misses in the TLB, the processor's small cache of page-table entries. `huge_pages = try` (the default) uses 2 MB pages if the kernel has them set aside, and `SHOW shared_memory_size_in_huge_pages` tells you how many to set aside with `vm.nr_hugepages`.\n\nConfiguration tools and ALTER SYSTEM can fight. A tool such as Ansible writes postgresql.conf, and an administrator's ALTER SYSTEM quietly wins from postgresql.auto.conf. PostgreSQL 17 added `allow_alter_system = off` for servers whose settings belong to a tool.\n\npg_hba.conf has more than this lesson used: `include_dir` for a folder of rule files, `@file` lists of roles, regular expressions after a leading slash (PostgreSQL 16), `pg_ident.conf` maps for `peer` and `cert`, and the `oauth` method in PostgreSQL 18, which checks login tokens from another service through a validator library.\n\nBehind PgBouncer in transaction pooling mode, these break, because each one lives in the session and the next transaction may get another server connection: `SET` without `LOCAL`, `LISTEN`, session advisory locks (locks a program takes by number), temporary tables kept across transactions, `WITH HOLD` cursors and SQL-level `PREPARE`.\n\nLog what reaches the front door: `log_connections` became a list in PostgreSQL 18, for example `log_connections = 'receipt,authentication,authorization,setup_durations'`. The last option logs how long each stage of a new connection took, the same costs pgbench measured.\n\nA checklist for one production server, one line per section of this lesson and a few beyond it:\n\n- `listen_addresses` on the addresses the programs use, and port 5432 reachable from nowhere else.\n- pg_hba.conf with `peer` on the socket for administrators, `hostssl ... scram-sha-256` or `cert` for each program's network and a final `reject`, checked in `pg_hba_file_rules` before every reload.\n- shared_buffers at 25% of RAM, effective_cache_size at 50 to 75%, work_mem multiplied out, random_page_cost 1.1 on SSD, and one planned restart for the postmaster settings.\n- max_wal_size and checkpoint_timeout large enough that the log shows `checkpoint starting: time`, not `wal` (log_checkpoints is on by default since 15).\n- log_min_duration_statement set, and pg_stat_statements loaded.\n- an owner role per schema, a login role per program with default privileges, no program as superuser, and CREATE on public revoked in databases upgraded from 14 or older.\n- pools that add up to well under max_connections, and PgBouncer when they don't.\n- page checksums on (the default since 18), plus backups and a standby, which the Replication track's lesson PostgreSQL replication, backups and failover sets up."
-  },
-  "sources": [
+  {
+   "h": "pg_hba.conf: the first match decides",
+   "body": "A new backend reads `pg_hba.conf` from the top, and the first line that matches the connection decides. No later line gets a turn.\n\nHBA means host-based authentication. Each line has five columns:\n\n1. Type: `local` is the Unix socket, `host` is TCP, and `hostssl` is TCP with TLS only.\n2. Database: a name, a list, or `all`. `all` does not match a replication connection, which needs the keyword `replication`.\n3. User: a name, `all`, or `+ops` for each member of the group `ops`.\n4. Address: a CIDR block such as `10.20.0.0/16`. An IPv4 block never matches an IPv6 client.\n5. Method: `scram-sha-256` checks a password without sending it, `peer` trusts the operating system user on the socket, `trust` asks nothing, and `reject` refuses.\n\nIn the post office, the file is the list at the door, and the guard reads it from the top. If the matching line says `reject`, the client goes home, even if a later line trusts it. If no line matches, the client gets `no pg_hba.conf entry for host`. So put narrow lines first and a reject line last.\n\nThe box puts `host course sfz 127.0.0.1/32 reject` at the top and tries four connections. On the test Mac:\n\n- TCP to `course` from 127.0.0.1 failed with `pg_hba.conf rejects connection`.\n- TCP to the database `sfz` got in: line 1 names only `course`.\n- The socket got in: line 1 is `host`, not `local`.\n- `-h localhost` got in from `::1`, an IPv6 address, past the IPv4 block.\n\nSo a line that keeps somebody out must cover the socket and both kinds of address.\n\nThe image of the lab trusts each local connection. That is good for a lab on your laptop only. A real server uses `peer` on the socket for administrators, `hostssl ... scram-sha-256` from each network of the services, and a last `reject` line.\n\nThe server reads the file at start and at each reload. `pg_hba_file_rules` shows the file as it is now, with an `error` column for a bad line, so read it before you reload. Keep one session open during the reload, and test with a second one.\n\nNext action: run the box, and predict which of the four connections get in.",
+   "figure": {
+    "title": "Each client stops at the first line it matches",
+    "lead": "Five of the eight rules after the box, from the top. Under each rule: the connection of the box that it decided.",
+    "svg": "<svg viewBox=\"0 0 700 316\" role=\"img\" aria-label=\"pg_hba.conf after the box, read from the top. Rule 1, host course sfz 127.0.0.1/32 reject, refuses TCP to course. Rule 2, local all all trust, lets the socket in. Rule 3 lets TCP to the database sfz in. Rule 4, for ::1, lets localhost in. The last rule asks other addresses for a password.\"><text class=\"cap mute\" x=\"350\" y=\"16\" text-anchor=\"middle\">pg_hba.conf, read from the top</text><rect class=\"card acc\" x=\"130\" y=\"26\" width=\"440\" height=\"48\" rx=\"6\"/><text class=\"lbl code on-acc\" x=\"350\" y=\"48\" text-anchor=\"middle\">host course sfz 127.0.0.1/32 reject</text><text class=\"cap sm on-acc\" x=\"350\" y=\"64\" text-anchor=\"middle\">rule 1: TCP to course: refused</text><rect class=\"card stone\" x=\"130\" y=\"84\" width=\"440\" height=\"48\" rx=\"6\"/><text class=\"lbl code\" x=\"350\" y=\"106\" text-anchor=\"middle\">local all all trust</text><text class=\"cap sm\" x=\"350\" y=\"122\" text-anchor=\"middle\">rule 2: socket to course: in</text><rect class=\"card stone\" x=\"130\" y=\"142\" width=\"440\" height=\"48\" rx=\"6\"/><text class=\"lbl code\" x=\"350\" y=\"164\" text-anchor=\"middle\">host all all 127.0.0.1/32 trust</text><text class=\"cap sm\" x=\"350\" y=\"180\" text-anchor=\"middle\">rule 3: TCP to sfz: in</text><rect class=\"card stone\" x=\"130\" y=\"200\" width=\"440\" height=\"48\" rx=\"6\"/><text class=\"lbl code\" x=\"350\" y=\"222\" text-anchor=\"middle\">host all all ::1/128 trust</text><text class=\"cap sm\" x=\"350\" y=\"238\" text-anchor=\"middle\">rule 4: localhost from ::1: in</text><rect class=\"card stone\" x=\"130\" y=\"258\" width=\"440\" height=\"48\" rx=\"6\"/><text class=\"lbl code\" x=\"350\" y=\"280\" text-anchor=\"middle\">host all all all scram-sha-256</text><text class=\"cap sm\" x=\"350\" y=\"296\" text-anchor=\"middle\">rule 8: any other address: password</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 316\" role=\"img\" aria-label=\"pg_hba.conf after the box, read from the top. Rule 1, host course sfz 127.0.0.1/32 reject, refuses TCP to course. Rule 2, local all all trust, lets the socket in. Rule 3 lets TCP to the database sfz in. Rule 4, for ::1, lets localhost in. The last rule asks other addresses for a password.\"><text class=\"cap mute\" x=\"170\" y=\"16\" text-anchor=\"middle\">pg_hba.conf, read from the top</text><rect class=\"card acc\" x=\"10\" y=\"26\" width=\"320\" height=\"48\" rx=\"6\"/><text class=\"lbl code on-acc\" x=\"170\" y=\"48\" text-anchor=\"middle\">host course sfz 127.0.0.1/32 reject</text><text class=\"cap sm on-acc\" x=\"170\" y=\"64\" text-anchor=\"middle\">TCP to course: refused</text><rect class=\"card stone\" x=\"10\" y=\"84\" width=\"320\" height=\"48\" rx=\"6\"/><text class=\"lbl code\" x=\"170\" y=\"106\" text-anchor=\"middle\">local all all trust</text><text class=\"cap sm\" x=\"170\" y=\"122\" text-anchor=\"middle\">socket to course: in</text><rect class=\"card stone\" x=\"10\" y=\"142\" width=\"320\" height=\"48\" rx=\"6\"/><text class=\"lbl code\" x=\"170\" y=\"164\" text-anchor=\"middle\">host all all 127.0.0.1/32 trust</text><text class=\"cap sm\" x=\"170\" y=\"180\" text-anchor=\"middle\">TCP to sfz: in</text><rect class=\"card stone\" x=\"10\" y=\"200\" width=\"320\" height=\"48\" rx=\"6\"/><text class=\"lbl code\" x=\"170\" y=\"222\" text-anchor=\"middle\">host all all ::1/128 trust</text><text class=\"cap sm\" x=\"170\" y=\"238\" text-anchor=\"middle\">localhost from ::1: in</text><rect class=\"card stone\" x=\"10\" y=\"258\" width=\"320\" height=\"48\" rx=\"6\"/><text class=\"lbl code\" x=\"170\" y=\"280\" text-anchor=\"middle\">host all all all scram-sha-256</text><text class=\"cap sm\" x=\"170\" y=\"296\" text-anchor=\"middle\">any other address: password</text></svg>",
+    "caption": "From `pg_hba_file_rules` and the four connections of the box, on the test Mac with PostgreSQL 18.7. Rules 5 to 7 are for replication."
+   },
+   "refs": [
     {
-      "title": "PostgreSQL 18 documentation: The pg_hba.conf file",
-      "url": "https://www.postgresql.org/docs/18/auth-pg-hba-conf.html"
-    },
-    {
-      "title": "PostgreSQL 18 documentation: Setting parameters",
-      "url": "https://www.postgresql.org/docs/18/config-setting.html"
-    },
-    {
-      "title": "PostgreSQL 18 documentation: Resource consumption",
-      "url": "https://www.postgresql.org/docs/18/runtime-config-resource.html"
-    },
-    {
-      "title": "PostgreSQL 18 documentation: Privileges",
-      "url": "https://www.postgresql.org/docs/18/ddl-priv.html"
-    },
-    {
-      "title": "PgBouncer: Features",
-      "url": "https://www.pgbouncer.org/features.html"
+     "title": "PostgreSQL 18: The pg_hba.conf file",
+     "url": "https://www.postgresql.org/docs/18/auth-pg-hba-conf.html",
+     "kind": "docs"
     }
+   ],
+   "try": {
+    "title": "Lock out one connection",
+    "minutes": 5,
+    "steps": [
+     "Run the first block: a reject line at the top, a reload, the rules.",
+     "Predict which of the four connections get in. Then run them.",
+     "Run the last two commands. They take the line out and reload."
+    ],
+    "code": {
+     "lang": "bash",
+     "title": "in the labs folder",
+     "src": "docker compose -f env/postgres.yml exec -u postgres db \\\n  sed -i '1i host  course  sfz  127.0.0.1/32  reject' /var/lib/postgresql/18/docker/pg_hba.conf\ndocker compose -f env/postgres.yml exec db psql -U sfz -d course -c \"SELECT pg_reload_conf()\"\ndocker compose -f env/postgres.yml exec db psql -U sfz -d course -c \"SELECT rule_number, line_number, type, database, user_name, address, auth_method FROM pg_hba_file_rules ORDER BY rule_number\"\n\ndocker compose -f env/postgres.yml exec db psql -h 127.0.0.1 -U sfz -d course -c \"SELECT 1\"\ndocker compose -f env/postgres.yml exec db psql -h 127.0.0.1 -U sfz -d sfz -c \"SELECT 'in' AS result\"\ndocker compose -f env/postgres.yml exec db psql -U sfz -d course -c \"SELECT 'in' AS result\"\ndocker compose -f env/postgres.yml exec db psql -h localhost -U sfz -d course -c \"SELECT inet_client_addr()\"\n\ndocker compose -f env/postgres.yml exec -u postgres db sed -i '1d' /var/lib/postgresql/18/docker/pg_hba.conf\ndocker compose -f env/postgres.yml exec db psql -U sfz -d course -c \"SELECT pg_reload_conf()\"\n"
+    },
+    "expect": "```postgresql\n rule_number | line_number | type  |   database    | user_name |  address  |  auth_method\n-------------+-------------+-------+---------------+-----------+-----------+---------------\n           1 |           1 | host  | {course}      | {sfz}     | 127.0.0.1 | reject\n           2 |         118 | local | {all}         | {all}     |           | trust\n           3 |         120 | host  | {all}         | {all}     | 127.0.0.1 | trust\n           4 |         122 | host  | {all}         | {all}     | ::1       | trust\n           5 |         125 | local | {replication} | {all}     |           | trust\n           6 |         126 | host  | {replication} | {all}     | 127.0.0.1 | trust\n           7 |         127 | host  | {replication} | {all}     | ::1       | trust\n           8 |         129 | host  | {all}         | {all}     | all       | scram-sha-256\n(8 rows)\n```\n\nThen the four connections:\n\n```text\npsql: error: connection to server at \"127.0.0.1\", port 5432 failed: FATAL:  pg_hba.conf rejects connection for host \"127.0.0.1\", user \"sfz\", database \"course\", no encryption\n result\n--------\n in\n result\n--------\n in\n inet_client_addr\n------------------\n ::1\n```\n\nThe last two commands take the line out and reload. The reload outputs are not shown."
+   }
+  },
+  {
+   "h": "Roles: an owner and an app role",
+   "body": "Give the service a login role with only the verbs that it uses, and let a role with no login own the tables. Each other statement then fails with SQLSTATE 42501.\n\nThe image gives you one account, `sfz`, and it is a superuser: no check applies to it. If the payments service logs in as `sfz`, a bug or an SQL injection can drop `payments` or read each customer.\n\nPostgreSQL has one kind of account, the role. A role with `LOGIN` can connect. A role without it is a group: `GRANT ops TO asha` gives asha what `ops` has. Roles belong to the full cluster. The role that creates a table owns it, and only the owner or a superuser can `ALTER` or `DROP` it. So use two roles:\n\n- `ledger_owner`, with no login, owns the schema `ledger` and its tables. Migrations run as an administrator after `SET ROLE ledger_owner`.\n- `payments_app` logs in, and gets `USAGE` on the schema and `SELECT, INSERT, UPDATE` on its tables.\n\nA privilege is one verb on one object: SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER and MAINTAIN. `\\dp payments` prints them as letters. `payments_app=arw/sfz` is INSERT (a), SELECT (r) and UPDATE (w), granted by `sfz`. No GRANT gives DROP: only the owner can drop.\n\nThe box gives `payments_app` three verbs on `payments` and `refunds`. On the test Mac:\n\n| Statement as `payments_app` | Result |\n|---|---|\n| `SELECT count(*) FROM payments` | 37 |\n| `UPDATE payments ...` | `UPDATE 1` |\n| `SELECT count(*) FROM customers` | `permission denied for table customers` |\n| `DROP TABLE payments` | `must be owner of table payments` |\n| `TRUNCATE refunds` and `DELETE FROM refunds` | `permission denied for table refunds` |\n| `CREATE TABLE scratch (id int)` | `permission denied for schema public` |\n\nThe last line is a rule of PostgreSQL 15 and later. The schema `public` belongs to `pg_database_owner`, and other roles get only USAGE (`=U` in `\\dn+`).\n\nOne trap waits. `GRANT ... ON ALL TABLES IN SCHEMA` covers only the tables of today. `ALTER DEFAULT PRIVILEGES FOR ROLE ledger_owner` covers the tables that `ledger_owner` creates later. On the test Mac, a table that `sfz` created in the same schema got no grant, so name the role that runs the migrations.\n\nNext action: run the box, and predict which of the seven statements succeed.",
+   "no_figure": "The roles and their results are a table: seven statements, each with its result. The drawing of two roles and their grants adds no relation that the table does not show.",
+   "refs": [
+    {
+     "title": "PostgreSQL 18: Privileges",
+     "url": "https://www.postgresql.org/docs/18/ddl-priv.html",
+     "kind": "docs"
+    },
+    {
+     "title": "PostgreSQL 18: ALTER DEFAULT PRIVILEGES",
+     "url": "https://www.postgresql.org/docs/18/sql-alterdefaultprivileges.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "A role for payments, and no more",
+    "minutes": 5,
+    "steps": [
+     "Open psql as `sfz`: `docker compose -f env/postgres.yml exec db psql -U sfz -d course`.",
+     "Run the part as `sfz`, and read the letters of `\\dp`.",
+     "Open a second psql with `-U payments_app` in place of `-U sfz`.",
+     "Predict which statements succeed. Then run the part as `payments_app`."
+    ],
+    "code": {
+     "lang": "postgresql",
+     "title": "psql: first as sfz, then as payments_app",
+     "src": "-- as sfz\nCREATE ROLE payments_app LOGIN PASSWORD 'app-secret';\nGRANT SELECT, INSERT, UPDATE ON payments, refunds TO payments_app;\n\\dp payments\n\\dn+ public\n\n-- as payments_app\nSELECT current_user, count(*) FROM payments;\nBEGIN; UPDATE payments SET status = 'succeeded' WHERE payment_id = 36; ROLLBACK;\nSELECT count(*) FROM customers;\nDROP TABLE payments;\nTRUNCATE refunds;\nDELETE FROM refunds WHERE refund_id = 1;\nCREATE TABLE scratch (id int);\n"
+    },
+    "expect": "As `sfz`:\n\n```postgresql\n                                Access privileges\n Schema |   Name   | Type  |  Access privileges   | Column privileges | Policies\n--------+----------+-------+----------------------+-------------------+----------\n public | payments | table | sfz=arwdDxtm/sfz    +|                   |\n        |          |       | payments_app=arw/sfz |                   |\n\n  Name  |       Owner       |           Access privileges            |      Description\n--------+-------------------+----------------------------------------+------------------------\n public | pg_database_owner | pg_database_owner=UC/pg_database_owner+| standard public schema\n        |                   | =U/pg_database_owner                   |\n```\n\nAs `payments_app`:\n\n```postgresql\n current_user | count\n--------------+-------\n payments_app |    37\nBEGIN\nUPDATE 1\nROLLBACK\nERROR:  permission denied for table customers\nERROR:  must be owner of table payments\nERROR:  permission denied for table refunds\nERROR:  permission denied for table refunds\nERROR:  permission denied for schema public\nLINE 1: CREATE TABLE scratch (id int);\n                     ^\n```\n\nWith `\\set VERBOSITY verbose`, an error shows its code: `ERROR:  42501: permission denied for table refunds`. Clean up as `sfz`: `DROP OWNED BY payments_app; DROP ROLE payments_app;`."
+   }
+  },
+  {
+   "h": "A connection costs a fork and a login",
+   "body": "A new connection costs a fork and a login, so keep a few connections open and busy. When many services share one server, put a pooler such as PgBouncer between them.\n\nThe box runs pgbench, the benchmark of PostgreSQL. Eight clients read rows by primary key for 10 seconds. They use open connections first, then a new connection for each transaction (`-C`). On the test Mac, in three runs:\n\n- Socket, open connections: 76,398 to 91,003 transactions a second.\n- TCP with a password, open connections: 71,902 to 81,121.\n- Socket, a new connection each time: 2,668 to 2,727. Each connection took about 1.45 ms.\n- TCP with a password, a new connection each time: 493 to 513. Each connection took 7.8 to 8.1 ms.\n\nThe query was the same in each run. The difference is the fork, the login and the cold private memory of a new backend. The password login uses SCRAM, which hashes the password `scram_iterations` times, 4,096 on the test Mac, so that a stolen hash is slow to crack. The times change with the load of the computer.\n\nAn open connection also costs memory. In `ps` each backend showed about 18 MB of RSS, but most of it is shared. Its private dirty memory was about 2.7 MB.\n\n`max_connections` caps the backends at 100, and 3 of them are for superusers. On the test Mac, with 97 sessions open, a normal role got `remaining connection slots are reserved for roles with the SUPERUSER attribute`. At 100, `sfz` got `sorry, too many clients already`. A cap of 2,000 removes the error, and 2,000 processes then fight for the same CPU cores.\n\nA pool in your service, such as HikariCP, keeps its connections open and lends them out. When thirty services each keep ten, the pools add up. PgBouncer sits between them and holds a few server connections. In transaction mode, it lends a server connection to a client for one transaction only. In the post office, that is a queue in front of a few windows.\n\nTransaction mode breaks what a session keeps between transactions. The PgBouncer feature page lists `SET`, `LISTEN`, `WITH HOLD` cursors, `PREPARE` and session advisory locks. Protocol-level prepared statements work if `max_prepared_statements` is above 0.\n\nNext action: run the box, and predict the ratio between the two socket runs.",
+   "figure": {
+    "title": "Reconnecting makes a query 150 times slower",
+    "lead": "The time of one transaction for one client, in ms: 8 clients divided by the transactions a second, mean of three runs.",
+    "svg": "<svg viewBox=\"0 0 700 156\" role=\"img\" aria-label=\"Bars: TCP with a new connection each time 15.9 ms per transaction, socket with a new connection 2.97 ms, TCP open 0.10 ms, socket open 0.09 ms.\"><line class=\"axis\" x1=\"197.125\" y1=\"12\" x2=\"197.125\" y2=\"148\"/><text class=\"lbl\" x=\"10\" y=\"33\">TCP, new each time</text><rect class=\"bar acc\" x=\"197.125\" y=\"17\" width=\"417.872\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"33\" text-anchor=\"end\">15.9 ms</text><text class=\"lbl\" x=\"10\" y=\"67\">Socket, new each time</text><rect class=\"bar peach\" x=\"197.125\" y=\"51\" width=\"78.0553\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"67\" text-anchor=\"end\">2.97 ms</text><text class=\"lbl\" x=\"10\" y=\"101\">TCP, open</text><rect class=\"bar sky\" x=\"197.125\" y=\"85\" width=\"2.73325\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"101\" text-anchor=\"end\">0.10 ms</text><text class=\"lbl\" x=\"10\" y=\"135\">Socket, open</text><rect class=\"bar sky\" x=\"197.125\" y=\"119\" width=\"2.47044\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"135\" text-anchor=\"end\">0.09 ms</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 194\" role=\"img\" aria-label=\"Bars: TCP new 15.9 ms, socket new 2.97 ms, TCP open 0.10 ms, socket open 0.09 ms per transaction.\"><text class=\"lbl\" x=\"10\" y=\"21\">TCP, new each time</text><rect class=\"bar acc\" x=\"10\" y=\"26\" width=\"246.077\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"40\" text-anchor=\"end\">15.9 ms</text><text class=\"lbl\" x=\"10\" y=\"67\">Socket, new each time</text><rect class=\"bar peach\" x=\"10\" y=\"72\" width=\"45.9654\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"86\" text-anchor=\"end\">2.97 ms</text><text class=\"lbl\" x=\"10\" y=\"113\">TCP, open</text><rect class=\"bar sky\" x=\"10\" y=\"118\" width=\"2\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"132\" text-anchor=\"end\">0.10 ms</text><text class=\"lbl\" x=\"10\" y=\"159\">Socket, open</text><rect class=\"bar sky\" x=\"10\" y=\"164\" width=\"2\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"178\" text-anchor=\"end\">0.09 ms</text></svg>",
+    "caption": "From pgbench on PostgreSQL 18.7 in Docker on the test Mac, `-S -c 8 -j 4 -T 10`: 84,693, 77,234, 2,693 and 503 transactions a second. TCP uses scram-sha-256."
+   },
+   "refs": [
+    {
+     "title": "PostgreSQL 18: pgbench",
+     "url": "https://www.postgresql.org/docs/18/pgbench.html",
+     "kind": "docs"
+    },
+    {
+     "title": "PostgreSQL 18: Connections and authentication",
+     "url": "https://www.postgresql.org/docs/18/runtime-config-connection.html",
+     "kind": "docs"
+    },
+    {
+     "title": "PgBouncer: Features",
+     "url": "https://www.pgbouncer.org/features.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Measure the cost of a connection",
+    "minutes": 5,
+    "steps": [
+     "Create the scratch database `bench`, and fill it with the first two commands.",
+     "Predict the ratio of the two socket runs. Then run them.",
+     "Run the TCP run, then drop `bench`."
+    ],
+    "code": {
+     "lang": "bash",
+     "title": "in the labs folder",
+     "src": "docker compose -f env/postgres.yml exec db createdb -U sfz bench\ndocker compose -f env/postgres.yml exec db pgbench -U sfz -i -s 5 -q bench\n\n# 8 clients, 4 threads, 10 seconds of primary-key SELECTs (-S), no vacuum first (-n)\ndocker compose -f env/postgres.yml exec db pgbench -U sfz -n -S -c 8 -j 4 -T 10 bench | tail -2\ndocker compose -f env/postgres.yml exec db pgbench -U sfz -n -S -C -c 8 -j 4 -T 10 bench | tail -2\n\n# over TCP with a password; hostname -i is the address of the container\ndocker compose -f env/postgres.yml exec -e PGPASSWORD=sfz db \\\n  bash -c 'pgbench -h $(hostname -i) -U sfz -n -S -C -c 8 -j 4 -T 10 bench | tail -2'\ndocker compose -f env/postgres.yml exec db dropdb -U sfz bench\n"
+    },
+    "expect": "One run on the test Mac (the setup lines are not shown):\n\n```text\ninitial connection time = 2.711 ms\ntps = 76397.526959 (without initial connection time)\naverage connection time = 1.432 ms\ntps = 2726.523004 (including reconnection times)\naverage connection time = 8.088 ms\ntps = 492.871255 (including reconnection times)\n```\n\nThe same 8 clients did about 28 times fewer transactions when each one connected first. Over TCP with a password, they did about 150 times fewer than the open TCP runs of the text. Your numbers depend on your computer and on what else Docker runs."
+   }
+  }
+ ],
+ "analogy": "Picture the post office of the lesson on JDBC. Each connection is one clerk at one window, with one server process behind it. A new connection is a new window: somebody sets up the desk and checks an ID before the first form. The list of rules at the door is `pg_hba.conf`, and the guard stops at the first rule that fits. PgBouncer is one queue in front of a few windows.\n\nThe picture breaks at the number of windows. A post office that opens 2,000 windows needs 2,000 desks. PostgreSQL needs memory for each backend, and all of them share the same few CPU cores.",
+ "in_your_world": "On a PostgreSQL server that you can reach, run `SELECT state, count(*) FROM pg_stat_activity GROUP BY state;`. Each idle row is a process with its own memory. Check which role your service uses: if it is the owner of the tables or a superuser, give it a role with only its verbs. Before you add PgBouncer in transaction mode, search your code for `SET`, `LISTEN` and advisory locks.",
+ "mistake": "The usual mistake is to raise `max_connections` when `sorry, too many clients already` appears. The error goes away, and each new connection is one more process with its own memory, on the same CPU cores. Count the connections of all pools together first. Then shrink the pools, or put PgBouncer in front.",
+ "worked": {
+  "title": "Set up a service role that also covers future tables",
+  "steps": [
+   {
+    "say": "Create the owner with no login, its schema, and the login role of the service. The service may look up objects in the schema.",
+    "lang": "sql",
+    "code": "CREATE ROLE ledger_owner NOLOGIN;\nCREATE SCHEMA ledger AUTHORIZATION ledger_owner;\nCREATE ROLE payments_app LOGIN PASSWORD 'app-secret';\nGRANT USAGE ON SCHEMA ledger TO payments_app;"
+   },
+   {
+    "say": "Give the verbs for each table that `ledger_owner` creates later. `FOR ROLE` names the role that runs the migrations.",
+    "lang": "sql",
+    "code": "ALTER DEFAULT PRIVILEGES FOR ROLE ledger_owner IN SCHEMA ledger\n    GRANT SELECT, INSERT, UPDATE ON TABLES TO payments_app;"
+   },
+   {
+    "say": "Run a migration as the owner, and check the result without a login as the service. On the test Mac, the service had INSERT and did not have DELETE.",
+    "lang": "sql",
+    "code": "SET ROLE ledger_owner;\nCREATE TABLE ledger.payouts (payout_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, amount_minor bigint NOT NULL);\nRESET ROLE;\nSELECT has_table_privilege('payments_app', 'ledger.payouts', 'INSERT') AS can_insert,   -- t\n       has_table_privilege('payments_app', 'ledger.payouts', 'DELETE') AS can_delete;   -- f"
+   },
+   {
+    "say": "Check the trap. A table that `sfz` creates in the same schema gets no grant, because the default privileges belong to `ledger_owner`.",
+    "lang": "sql",
+    "code": "CREATE TABLE ledger.fees (id int);    -- as sfz\nSELECT has_table_privilege('payments_app', 'ledger.fees', 'SELECT') AS can_read_fees;   -- f"
+   }
   ]
+ },
+ "lab": {
+  "title": "An HBA evaluator, a settings reader and a least-privilege role",
+  "minutes": 15,
+  "needs": [
+   "Docker"
+  ],
+  "files": [
+   "labs/sql/src/main/kotlin/sfz/store/l14/Hba.kt",
+   "labs/sql/src/main/kotlin/sfz/store/l14/Settings.kt",
+   "labs/sql/src/main/resources/sfz/store/l14/least_privilege.sql"
+  ],
+  "run": "./gradlew :sql:test --tests 'sfz.store.l14.*'",
+  "steps": [
+   "Run the tests from the `labs` folder with Docker on. On the test Mac, 23 of 29 failed.",
+   "In `Hba.kt`, write `inCidr`, then `decide`: the first line whose type, database, user and address match decides.",
+   "In `Settings.kt`, map each `pg_settings.context` to `HowToChange`, read settings in order, and list the pending restarts.",
+   "Rewrite `least_privilege.sql` from its comment. The tests log in as `payments_app` and expect SQLSTATE 42501 for each refusal.",
+   "Run the tests again until all 29 pass."
+  ],
+  "hints": [
+   "`inCidr`: if the two addresses have different lengths, return false. For bit `i`, the mask is `0x80 ushr (i % 8)` on byte `i / 8`.",
+   "`decide`: a replication connection matches only the database keyword `replication`; `+ops` matches each member of `ops`.",
+   "`least_privilege.sql`: list the verbs for each table, then add `ALTER DEFAULT PRIVILEGES FOR ROLE ledger_owner IN SCHEMA ledger`."
+  ],
+  "done_when": "All 29 tests in `HbaTest`, `SettingsTest` and `LeastPrivilegeTest` pass."
+ },
+ "drill": {
+  "title": "A read-only role and its HBA line",
+  "minutes": 4,
+  "prompt": "Close the lesson. Write the SQL for a login role `reports` that reads each table of the schema `ledger` and nothing else. Include the tables that `ledger_owner` creates later. Then write the `pg_hba.conf` line that lets it connect to `payments` from 10.40.0.0/24 with a password, over TLS only. Say where the line goes and how it takes effect.",
+  "answer": {
+   "lang": "sql",
+   "src": "CREATE ROLE reports LOGIN PASSWORD 'long-random-secret';\nGRANT USAGE ON SCHEMA ledger TO reports;\nGRANT SELECT ON ALL TABLES IN SCHEMA ledger TO reports;        -- the tables of today\nALTER DEFAULT PRIVILEGES FOR ROLE ledger_owner IN SCHEMA ledger\n    GRANT SELECT ON TABLES TO reports;                         -- the tables of later\n\n-- pg_hba.conf, above each broader host line and above the last reject:\n-- hostssl  payments  reports  10.40.0.0/24  scram-sha-256\nSELECT line_number, error FROM pg_hba_file_rules WHERE error IS NOT NULL;\nSELECT pg_reload_conf();\n"
+  }
+ },
+ "recap": [
+  "The postmaster forks one backend process for each connection, next to a few helper processes and the shared memory with `shared_buffers`.",
+  "One data directory holds each database, the log and the settings, and the context of a setting says if a reload is enough.",
+  "`pg_hba.conf` is read from the top, and the first line that matches type, database, user and address decides.",
+  "A service gets a login role with only its verbs, and a role with no login owns the tables and covers future tables.",
+  "A new connection costs a fork and a login, so keep connections few and pooled, and put PgBouncer in front of many services."
+ ],
+ "quiz": [
+  {
+   "q": "You run `ALTER SYSTEM SET shared_buffers = '256MB'` and `SELECT pg_reload_conf()`. What does `SHOW shared_buffers` print?",
+   "options": [
+    "256MB, because the reload read the file",
+    "128MB, and `pending_restart` is true for the setting",
+    "An error, because the setting needs `SET`",
+    "256MB in new sessions and 128MB in old ones"
+   ],
+   "answer": 1,
+   "why": "`shared_buffers` has the context postmaster: shared memory is set up at start. On the test Mac, the reload kept 128MB, `pending_restart` was true, and the log said that the setting cannot change without a restart. After the restart it was 256MB."
+  },
+  {
+   "q": "The first line of `pg_hba.conf` is `host all all 0.0.0.0/0 reject`. Below it is `host all all 127.0.0.1/32 trust`. What occurs to a TCP client from 127.0.0.1?",
+   "options": [
+    "It gets in, because the trust line is more exact",
+    "It is refused, because the first matching line decides",
+    "It gets a password prompt",
+    "The server does not reload the file"
+   ],
+   "answer": 1,
+   "why": "The backend reads from the top and stops at the first line that matches. 127.0.0.1 is in 0.0.0.0/0, so the reject line decides. A client from `::1` gets in, because an IPv4 block does not match IPv6."
+  },
+  {
+   "q": "`payments_app` has SELECT, INSERT and UPDATE on `refunds`. What does `TRUNCATE refunds` do?",
+   "options": [
+    "It works, because UPDATE covers each row",
+    "It fails with `permission denied for table refunds`",
+    "It works in a transaction only",
+    "It fails with `must be owner of table refunds`"
+   ],
+   "answer": 1,
+   "why": "TRUNCATE is a privilege of its own, and so is DELETE. On the test Mac, both failed with SQLSTATE 42501. `must be owner` is the error of DROP, which no GRANT gives."
+  },
+  {
+   "q": "In the lesson on JDBC, a service keeps a pool of connections. Thirty copies of the service keep ten each. What is the best change when the server runs out of slots?",
+   "options": [
+    "Raise `max_connections` to 2,000",
+    "Open a new connection for each query",
+    "Count all pools together, then shrink them or add PgBouncer",
+    "Change each connection to a thread"
+   ],
+   "answer": 2,
+   "why": "300 connections are 300 processes. A higher cap moves the problem to memory and CPU. A new connection for each query was about 150 times slower over TCP on the test Mac. PgBouncer lets many client connections share a few server connections.",
+   "from": "sql-10"
+  },
+  {
+   "q": "A service moves to PgBouncer in transaction mode. It sets `SET search_path = ledger` once after it connects. What can occur?",
+   "options": [
+    "Nothing: PgBouncer keeps the setting for the client",
+    "A later transaction runs on another server connection without the setting",
+    "PgBouncer refuses the connection",
+    "PostgreSQL applies the setting to each connection"
+   ],
+   "answer": 1,
+   "why": "In transaction mode, PgBouncer lends a server connection for one transaction only. The PgBouncer feature page lists SET as not compatible with transaction pooling. Put the setting in the role (`ALTER ROLE ... SET`) or use `SET LOCAL` in each transaction."
+  }
+ ],
+ "terms": [
+  {
+   "term": "Postmaster",
+   "plain": "The first process of a PostgreSQL server. It listens for connections and forks a backend for each one."
+  },
+  {
+   "term": "Backend",
+   "plain": "One server process that serves one connection until the client leaves."
+  },
+  {
+   "term": "Data directory",
+   "plain": "The folder with all databases, the write-ahead log and the settings files of one server."
+  },
+  {
+   "term": "Setting context",
+   "plain": "The column of `pg_settings` that says if a change needs a reload, a restart or only `SET`."
+  },
+  {
+   "term": "pg_hba.conf",
+   "plain": "The list of rules that decides who can connect; the first line that matches decides."
+  },
+  {
+   "term": "Role",
+   "plain": "The one kind of account in PostgreSQL. With LOGIN it can connect; without it, it is a group."
+  },
+  {
+   "term": "Connection pooler",
+   "plain": "A program such as PgBouncer that lets many client connections share a few server connections."
+  }
+ ],
+ "explain_back": {
+  "prompt": "A colleague wants to raise `max_connections` from 100 to 2,000 for thirty payment services. Explain what a connection costs PostgreSQL, and what you suggest.",
+  "answer": "Each connection is a backend process that the postmaster forks, with its own private memory, about 2.7 MB when idle on the test Mac and more after work. A new connection also costs a fork and a login: over TCP with a password it took about 8 ms, and pgbench did about 150 times fewer transactions when each one connected first. A cap of 2,000 removes the error, but 2,000 processes fight for the same CPU cores. I suggest counting the connections of all pools together, making each pool small, and putting PgBouncer in transaction mode in front. First I check that the services keep nothing in the session, such as SET or LISTEN."
+ },
+ "deeper": {
+  "minutes": 10,
+  "body": "Row-level security narrows the grants to rows. With `ALTER TABLE payments ENABLE ROW LEVEL SECURITY` and a policy, each query sees only the rows that the policy allows. The owner and superusers skip the policy unless the owner sets `FORCE ROW LEVEL SECURITY`. The PostgreSQL 18 page \"Row Security Policies\" gives the rules; this lesson did not run them.\n\nPgBouncer has three pool modes. Session mode keeps a server connection for the full client connection, and each feature works. Transaction mode lends it for one transaction. Statement mode lends it for one statement and forbids transactions of more than one statement. The PgBouncer feature page has the full table of what each mode supports.\n\n`scram_iterations` was 4096 on the test Mac. A higher value makes a stolen hash slower to crack, and it makes each login slower too, which the reconnect runs of the box show."
+ },
+ "sources": [
+  {
+   "title": "PostgreSQL 18: How connections are established",
+   "url": "https://www.postgresql.org/docs/18/connect-estab.html"
+  },
+  {
+   "title": "PostgreSQL 18: Database file layout",
+   "url": "https://www.postgresql.org/docs/18/storage-file-layout.html"
+  },
+  {
+   "title": "PostgreSQL 18: The pg_hba.conf file",
+   "url": "https://www.postgresql.org/docs/18/auth-pg-hba-conf.html"
+  },
+  {
+   "title": "PostgreSQL 18: Privileges",
+   "url": "https://www.postgresql.org/docs/18/ddl-priv.html"
+  },
+  {
+   "title": "PgBouncer: Features",
+   "url": "https://www.pgbouncer.org/features.html"
+  }
+ ]
 }

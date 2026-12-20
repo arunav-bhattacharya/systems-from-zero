@@ -1,483 +1,428 @@
 {
-  "id": "cache-02",
-  "title": "Inside an in-memory store: how Redis executes commands",
-  "minutes": 40,
-  "goal": "By the end, you can explain why a store that keeps everything in memory is fast, follow how Redis runs every command in turn on one thread, predict when one slow command makes everyone wait, and connect to Redis from Java and Kotlin.",
-  "opening": "Picture a small post office with one clerk and six windows. The clerk serves the first window, then the second, and so on round the room, finishing each job before starting the next. Most jobs take seconds, so the queues stay short. Then a customer asks for four hundred parcels to be weighed, and every window waits.\n\nRedis, a program that keeps data in memory and answers requests over the network, works much like that clerk. A single thread, one line of work inside the program, runs every command, one at a time. It's easy to hear \"one thread\" and think \"slow\", and to reach for more threads when it stalls. Both instincts miss what's going on.\n\nWhy caches work showed that a copy kept close by answers most lookups, and that the copy often lives in Redis. In this lesson, we'll see why a store in memory is fast, follow its one thread through many clients, freeze it with one slow command, and connect from Java and Kotlin. Before we start, make a guess, and keep it in mind.",
-  "warmup": {
-    "q": "Researchers took a classic database program built to keep its data on disk, and loaded all of the data into memory, so it never had to wait for the disk. Then they counted the instructions the CPU ran for each order in a standard test. Where did most of the instructions go?",
-    "options": [
-      "Waiting for the disk anyway, because the program still read its files",
-      "The real work: reading and changing the records each order needed",
-      "Bookkeeping built for disks: finding blocks of data in memory, locks, and a log for recovering from crashes",
-      "Copying data between the operating system and the program"
-    ],
-    "answer": 2,
-    "why": "Harizopoulos and colleagues measured Shore, a classic disk-based database, with all of its data in RAM. About a third of the instructions went to the code that manages pages in memory, and roughly 14%, 16% and 12% to latches, locks and the log. About 1/60 did the order's useful work. No disk reads happened, so the first option can't be it, and with everything in memory there was no copying from the operating system either. The second option is the tempting one, because work is what you'd expect a program to spend its time on. A store that lives in memory is fast mainly because it drops that bookkeeping. The first section starts there."
+ "id": "cache-02",
+ "format": 2,
+ "title": "Inside an in-memory store: how Redis executes commands",
+ "minutes": 65,
+ "goal": "By the end, you can say why a store in memory is fast, and follow how Redis runs each command on one thread. You can also predict when one slow command makes each client wait, and talk to Redis from Java and Kotlin.",
+ "before": [
+  {
+   "id": "cache-01",
+   "idea": "A cache keeps copies close by; the round trip to the store costs far more than the work inside it."
   },
-  "sections": [
-    {
-      "h": "Why a store that lives in memory is fast: no machinery built for disks",
-      "body": "Let's start with a problem the payments program from Why caches work runs into. It runs as several copies on several servers, so that one crash doesn't stop the card readers. When a card reader gets no answer, it sends the same payment again, and the retry may reach a different copy. That copy must answer one question fast: have I already charged this payment? A `HashMap` inside each copy can't tell, because one copy can't see another's memory. The database can, for the price of a query on every check. What the copies need is one map they all share, kept in memory, on the network.\n\nWould such a store beat a database that already holds all of its data in memory? It does, by a wide margin, and not for the reason most people guess. In 2008, Harizopoulos, Abadi, Madden and Stonebraker tested Shore, a classic database program built for disks. They loaded TPC-C, a standard test that imitates a company taking orders, into its memory, so no order ever waited for the disk. Then they counted the CPU's instructions. About a third went to the buffer manager, the code that finds pages (fixed-size blocks of data) in memory and holds them in place. The buffer pool, in the Storage engines track, built one. About 14% went to latches, short locks that stop two threads from changing one page at once. Another 16% went to locks on records, and 12% to writing the log that lets the program recover from a crash. Only about 1/60 of the instructions did the order's useful work, and stripping the rest made the program about 20 times faster.\n\nSo an **in-memory store** keeps its data as plain structures in memory, such as a hash table (the structure inside a `HashMap`) whose entries point straight at their values, and never turns them into pages and back. If it uses the disk at all, it writes a log or a snapshot on the side (Persistence and replication, lesson 9), and reads never come from that copy. Redis is the best-known store built this way.\n\nThe simplest shared map is a server holding a `HashMap<String, byte[]>` behind two commands, `SET key value` and `GET key`. It breaks as soon as the copies change values. Say two copies count a card's payments today. Both `GET` 41, both add one, and both `SET` 42, so one payment goes uncounted. (The worked example loses four counts in five this way.) So the server should know the shape of each value and change it itself. A **key** is a name such as `payment:42`, and its value has a type. Redis has strings, hashes (small maps of fields), lists, sets, sorted sets, and more in the next two lessons. `INCR auths:card:7` adds one on the server. `HINCRBY payment:43 amount 50` changes one field of a hash. A command that doesn't fit the value's type fails with `WRONGTYPE`. Types like these are easy to offer when everything lives in memory, and hard to build on pages of a disk.\n\nMemory makes Redis fast, and the network decides how fast. On the lab machine, a `GET` from a Java program to Redis took about 214 microseconds from start to finish. Redis spent about half a microsecond of that running the command. That's the ladder from Why caches work again: the round trip is the expensive rung.\n\nYou'll meet Redis's twin, too. Redis was free software under the BSD license up to version 7.2. In March 2024, the company behind it moved 7.4 and later to licenses that let anyone read the code but limit how other companies may sell it as a service. Eight days later, the Linux Foundation launched Valkey, a fork (an independent copy) of Redis 7.2.4 under BSD, backed by AWS, Google Cloud and others. Redis 8.0 added AGPLv3, a free license, as a third choice. Today, Redis Open Source is at 8.10.3 (the labs pin `redis:8.10.3`) and Valkey at 9.1.3. Everything in this lesson works on both.\n\nOne server, and thousands of programs sending it commands at once. Next, we'll see how it serves them all.",
-      "try": {
-        "title": "Start Redis and poke it",
-        "minutes": 4,
-        "steps": [
-          "From the `labs` folder, start the server: `docker compose -f env/redis.yml up -d`. Docker is a tool that runs programs in sealed boxes called containers, and this command starts Redis 8.10.3 in one, in the background.",
-          "Open a prompt with `docker compose -f env/redis.yml exec redis redis-cli`. `redis-cli` is Redis's own command-line tool: you type a command, and it prints the reply. Type the commands below, one at a time.",
-          "Before the last three, predict: what does `TYPE` say, and what happens when you `GET` a hash?",
-          "Leave the server running for the rest of the lesson. When you're done for the day, stop it and delete its data with `docker compose -f env/redis.yml down -v`."
-        ],
-        "code": {
-          "lang": "text",
-          "title": "at the redis-cli prompt",
-          "src": "PING\nSET payment:42 approved\nGET payment:42\nINCR auths:today\nINCR auths:today\nHSET payment:43 status approved amount 1250 currency EUR\nHINCRBY payment:43 amount 50\nTYPE payment:43\nGET payment:43\nINFO server"
-        },
-        "expect": "`PING` answers `PONG`, and `GET payment:42` prints `\"approved\"`. The two `INCR`s print `(integer) 1` and `(integer) 2`: the key didn't exist, so Redis started from 0. `HSET` prints `(integer) 3` (three new fields), and `HINCRBY` prints `(integer) 1300`, worked out on the server. `TYPE payment:43` says `hash`, and `GET payment:43` fails with `(error) WRONGTYPE Operation against a key holding the wrong kind of value`. In the long `INFO server` output, find `redis_version:8.10.3` and `multiplexing_api:epoll`. The second line says how Redis watches many connections at once: through epoll, a feature of Linux. The next section opens that up."
-      },
-      "refs": [
-        {
-          "title": "Harizopoulos et al., OLTP Through the Looking Glass, and What We Found There (SIGMOD 2008)",
-          "url": "https://faculty.cc.gatech.edu/~jarulraj/courses/4420-s19/papers/02-inmemory/hstore-lookingglass.pdf",
-          "kind": "read"
-        },
-        {
-          "title": "Designing Data-Intensive Applications, 2nd edition, chapter 4 (keeping everything in memory)",
-          "url": "https://dataintensive.net/",
-          "kind": "read"
-        },
-        {
-          "title": "Redis licenses",
-          "url": "https://redis.io/legal/licenses/",
-          "kind": "read"
-        },
-        {
-          "title": "Linux Foundation launches Valkey",
-          "url": "https://www.linuxfoundation.org/press/linux-foundation-launches-open-source-valkey-community",
-          "kind": "read"
-        }
-      ],
-      "aside": {
-        "title": "So is Redis a cache or a database?",
-        "body": "It can be either, and the difference is in how you use it. When Redis holds copies of rows from a database, like the shop details in Why caches work, it's a cache: lose it, and the program fills it again. When it holds the only copy, like the note that a payment was already charged, it's the system of record, the place where the fact lives. Redis can write its data to disk so that a restart doesn't lose it, and lesson 9 shows how. Choose the settings for the job: a cache can afford to forget, and a record can't."
-      }
-    },
-    {
-      "h": "One thread runs every command, one after another, to the end",
-      "body": "Now the server has thousands of clients: programs connected to it over the network, all sending commands. A connection is an open line between two programs, and each client has its own. How should one server program serve them all?\n\nThe obvious design gives each connection its own thread, its own line of work. A program can run many threads at once, on different CPU cores or by taking turns. Each thread reads its client's command, runs it and writes the reply. This breaks in two places. Ten thousand connections need ten thousand threads, each with memory of its own, and the operating system spends much of its time switching between them. Worse, two threads can now touch the same key at the same moment. Two `INCR auths:card:7` commands both read 41, both write 42, and one count is lost: the race from the last section, now inside the server. To stop it, every key needs a lock, a marker that lets only one thread in at a time. Then every command pays for locking, even when nobody else is near its key.\n\nRedis goes the other way: one thread runs every command, like the clerk. But that thread must never sit waiting on one quiet connection while others have work. So it asks the operating system instead, through a system call, a request a program makes to the operating system. On Linux, that call is `epoll_wait`: \"here are 10,000 connections; tell me which ones have bytes waiting, and let me sleep until at least one does.\" Then the thread serves only those. This loop is the **event loop**, and it repeats four steps:\n\n1. Ask the operating system which connections have bytes waiting. If none do, sleep until one does.\n2. For each ready client, read the bytes and cut them into complete commands.\n3. Run each command against memory, to the end, and put the reply in that client's outgoing buffer, a holding area for bytes not yet sent.\n4. Before sleeping again, send the waiting replies.\n\nStep 3 is the picture to keep for the whole track. Commands from different clients never overlap. While `INCR auths:card:7` runs, nothing else can read or write anything. So every single command is **atomic**: it happens as one step, and no client ever sees it half done. Fifty copies of the payments program calling `INCR` on one key never lose a count, and Redis needs no locks to promise that. Nobody else is running.\n\nThe price is the same fact seen from the other side. A command that takes 1.5 seconds holds the only thread for 1.5 seconds, and every other client waits, whatever key it wants. On the lab server, a `GET` costs about half a microsecond of that thread's time, so one 1.5-second command costs as much as three million `GET`s. The usual culprits are commands whose cost grows with the size of a key. `KEYS *` lists every key on the server. `HGETALL` and `SMEMBERS` read a whole key, which may hold a million entries. `DEL` of a huge key frees all of it at once. And a long Lua script holds the thread until it ends. A Lua script is a small program, in the Lua language, that Redis runs as one command. (Serial execution, in the Transactions track, puts scripts to work.) Here a script is the easiest way to keep Redis busy on purpose.\n\nThe post office picture holds, and it breaks only on speed. A clerk needs a minute per customer, and Redis about half a microsecond. So queues that would be hopeless at a post office stay invisible in Redis, until one slow request arrives. **One thread runs every command to the end. A slow command makes everyone wait.**\n\nStep through the loop below with three clients; its last two frames show one slow script freezing the others. After that, we'll ask what Redis's other threads are for.",
-      "stepper": {
-        "title": "The event loop serves three clients",
-        "intro": "Click Next to follow one pass of the loop, then a slow script.",
-        "frames": [
-          {
-            "svg": "<svg viewBox=\"0 0 640 300\" role=\"img\" aria-label=\"Three clients have sent INCR, GET and SET; the event loop is asleep in epoll_wait\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"105\" y=\"22\" text-anchor=\"middle\">clients</text><text class=\"t-s t-m\" x=\"330\" y=\"22\" text-anchor=\"middle\">main thread</text><text class=\"t-s t-m\" x=\"545\" y=\"22\" text-anchor=\"middle\">memory</text><rect class=\"box\" x=\"20\" y=\"36\" width=\"170\" height=\"66\" rx=\"8\"/><text class=\"t\" x=\"32\" y=\"56\" text-anchor=\"start\">client A</text><text class=\"t-s t-code\" x=\"32\" y=\"76\" text-anchor=\"start\">INCR auths:today</text><text class=\"t-s t-m\" x=\"32\" y=\"94\" text-anchor=\"start\">sent, waiting</text><rect class=\"box\" x=\"20\" y=\"120\" width=\"170\" height=\"66\" rx=\"8\"/><text class=\"t\" x=\"32\" y=\"140\" text-anchor=\"start\">client B</text><text class=\"t-s t-code\" x=\"32\" y=\"160\" text-anchor=\"start\">GET card:7</text><text class=\"t-s t-m\" x=\"32\" y=\"178\" text-anchor=\"start\">sent, waiting</text><rect class=\"box\" x=\"20\" y=\"204\" width=\"170\" height=\"66\" rx=\"8\"/><text class=\"t\" x=\"32\" y=\"224\" text-anchor=\"start\">client C</text><text class=\"t-s t-code\" x=\"32\" y=\"244\" text-anchor=\"start\">SET card:9 blocked</text><text class=\"t-s t-m\" x=\"32\" y=\"262\" text-anchor=\"start\">sent, waiting</text><rect class=\"box\" x=\"230\" y=\"96\" width=\"200\" height=\"110\" rx=\"8\"/><text class=\"t\" x=\"330\" y=\"120\" text-anchor=\"middle\">event loop</text><text class=\"t-s\" x=\"330\" y=\"146\" text-anchor=\"middle\">asleep in epoll_wait</text><text class=\"t-s t-m\" x=\"330\" y=\"168\" text-anchor=\"middle\">using no CPU</text><rect class=\"box\" x=\"470\" y=\"36\" width=\"150\" height=\"234\" rx=\"8\"/><text class=\"t-s t-code\" x=\"484\" y=\"62\" text-anchor=\"start\">auths:today</text><text class=\"t-s\" x=\"484\" y=\"80\" text-anchor=\"start\">41</text><text class=\"t-s t-code\" x=\"484\" y=\"112\" text-anchor=\"start\">card:7</text><text class=\"t-s\" x=\"484\" y=\"130\" text-anchor=\"start\">ok</text><text class=\"t-s t-code\" x=\"484\" y=\"162\" text-anchor=\"start\">card:9</text><text class=\"t-s t-m\" x=\"484\" y=\"180\" text-anchor=\"start\">(none)</text><text class=\"t-s t-code\" x=\"484\" y=\"212\" text-anchor=\"start\">payment:42</text><text class=\"t-s\" x=\"484\" y=\"230\" text-anchor=\"start\">approved</text><text class=\"t-s t-m\" x=\"330\" y=\"292\" text-anchor=\"middle\">t = 0 ms</text></svg>",
-            "say": "Three clients have each sent one command. The bytes wait inside the operating system, one buffer per connection. The main thread is asleep in `epoll_wait` and uses no CPU."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 640 300\" role=\"img\" aria-label=\"The loop wakes, sees three readable sockets and parses client A's INCR\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"105\" y=\"22\" text-anchor=\"middle\">clients</text><text class=\"t-s t-m\" x=\"330\" y=\"22\" text-anchor=\"middle\">main thread</text><text class=\"t-s t-m\" x=\"545\" y=\"22\" text-anchor=\"middle\">memory</text><rect class=\"box-a\" x=\"20\" y=\"36\" width=\"170\" height=\"66\" rx=\"8\"/><text class=\"t\" x=\"32\" y=\"56\" text-anchor=\"start\">client A</text><text class=\"t-s t-code\" x=\"32\" y=\"76\" text-anchor=\"start\">INCR auths:today</text><text class=\"t-s t-a\" x=\"32\" y=\"94\" text-anchor=\"start\">being read</text><rect class=\"box\" x=\"20\" y=\"120\" width=\"170\" height=\"66\" rx=\"8\"/><text class=\"t\" x=\"32\" y=\"140\" text-anchor=\"start\">client B</text><text class=\"t-s t-code\" x=\"32\" y=\"160\" text-anchor=\"start\">GET card:7</text><text class=\"t-s t-m\" x=\"32\" y=\"178\" text-anchor=\"start\">sent, waiting</text><rect class=\"box\" x=\"20\" y=\"204\" width=\"170\" height=\"66\" rx=\"8\"/><text class=\"t\" x=\"32\" y=\"224\" text-anchor=\"start\">client C</text><text class=\"t-s t-code\" x=\"32\" y=\"244\" text-anchor=\"start\">SET card:9 blocked</text><text class=\"t-s t-m\" x=\"32\" y=\"262\" text-anchor=\"start\">sent, waiting</text><rect class=\"box\" x=\"230\" y=\"96\" width=\"200\" height=\"110\" rx=\"8\"/><text class=\"t\" x=\"330\" y=\"120\" text-anchor=\"middle\">event loop</text><text class=\"t-s\" x=\"330\" y=\"146\" text-anchor=\"middle\">epoll: A, B, C readable</text><text class=\"t-s t-a\" x=\"330\" y=\"168\" text-anchor=\"middle\">read + parse A</text><rect class=\"box\" x=\"470\" y=\"36\" width=\"150\" height=\"234\" rx=\"8\"/><text class=\"t-s t-code\" x=\"484\" y=\"62\" text-anchor=\"start\">auths:today</text><text class=\"t-s\" x=\"484\" y=\"80\" text-anchor=\"start\">41</text><text class=\"t-s t-code\" x=\"484\" y=\"112\" text-anchor=\"start\">card:7</text><text class=\"t-s\" x=\"484\" y=\"130\" text-anchor=\"start\">ok</text><text class=\"t-s t-code\" x=\"484\" y=\"162\" text-anchor=\"start\">card:9</text><text class=\"t-s t-m\" x=\"484\" y=\"180\" text-anchor=\"start\">(none)</text><text class=\"t-s t-code\" x=\"484\" y=\"212\" text-anchor=\"start\">payment:42</text><text class=\"t-s\" x=\"484\" y=\"230\" text-anchor=\"start\">approved</text><line class=\"ln-a\" x1=\"190\" y1=\"69\" x2=\"228\" y2=\"151\" marker-end=\"url(#arr)\"/><text class=\"t-s t-m\" x=\"330\" y=\"292\" text-anchor=\"middle\">t = 0 ms</text></svg>",
-            "say": "The operating system wakes the loop: three connections have bytes waiting. The loop reads A's bytes and cuts them into one complete command, `INCR auths:today`."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 640 300\" role=\"img\" aria-label=\"The loop executes INCR to completion: auths:today goes from 41 to 42 and the reply is queued for A\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"105\" y=\"22\" text-anchor=\"middle\">clients</text><text class=\"t-s t-m\" x=\"330\" y=\"22\" text-anchor=\"middle\">main thread</text><text class=\"t-s t-m\" x=\"545\" y=\"22\" text-anchor=\"middle\">memory</text><rect class=\"box-a\" x=\"20\" y=\"36\" width=\"170\" height=\"66\" rx=\"8\"/><text class=\"t\" x=\"32\" y=\"56\" text-anchor=\"start\">client A</text><text class=\"t-s t-code\" x=\"32\" y=\"76\" text-anchor=\"start\">INCR auths:today</text><text class=\"t-s t-a\" x=\"32\" y=\"94\" text-anchor=\"start\">reply :42 queued</text><rect class=\"box\" x=\"20\" y=\"120\" width=\"170\" height=\"66\" rx=\"8\"/><text class=\"t\" x=\"32\" y=\"140\" text-anchor=\"start\">client B</text><text class=\"t-s t-code\" x=\"32\" y=\"160\" text-anchor=\"start\">GET card:7</text><text class=\"t-s t-m\" x=\"32\" y=\"178\" text-anchor=\"start\">sent, waiting</text><rect class=\"box\" x=\"20\" y=\"204\" width=\"170\" height=\"66\" rx=\"8\"/><text class=\"t\" x=\"32\" y=\"224\" text-anchor=\"start\">client C</text><text class=\"t-s t-code\" x=\"32\" y=\"244\" text-anchor=\"start\">SET card:9 blocked</text><text class=\"t-s t-m\" x=\"32\" y=\"262\" text-anchor=\"start\">sent, waiting</text><rect class=\"box-a\" x=\"230\" y=\"96\" width=\"200\" height=\"110\" rx=\"8\"/><text class=\"t\" x=\"330\" y=\"120\" text-anchor=\"middle\">event loop</text><text class=\"t-s t-a\" x=\"330\" y=\"146\" text-anchor=\"middle\">execute</text><text class=\"t-s t-code\" x=\"330\" y=\"168\" text-anchor=\"middle\">INCR auths:today</text><rect class=\"box\" x=\"470\" y=\"36\" width=\"150\" height=\"234\" rx=\"8\"/><text class=\"t-s t-code\" x=\"484\" y=\"62\" text-anchor=\"start\">auths:today</text><text class=\"t-s t-a\" x=\"484\" y=\"80\" text-anchor=\"start\">42</text><text class=\"t-s t-code\" x=\"484\" y=\"112\" text-anchor=\"start\">card:7</text><text class=\"t-s\" x=\"484\" y=\"130\" text-anchor=\"start\">ok</text><text class=\"t-s t-code\" x=\"484\" y=\"162\" text-anchor=\"start\">card:9</text><text class=\"t-s t-m\" x=\"484\" y=\"180\" text-anchor=\"start\">(none)</text><text class=\"t-s t-code\" x=\"484\" y=\"212\" text-anchor=\"start\">payment:42</text><text class=\"t-s\" x=\"484\" y=\"230\" text-anchor=\"start\">approved</text><line class=\"ln-a\" x1=\"432\" y1=\"151\" x2=\"468\" y2=\"58\" marker-end=\"url(#arr)\"/><text class=\"t-s t-m\" x=\"330\" y=\"292\" text-anchor=\"middle\">t = 0 ms</text></svg>",
-            "say": "The loop runs `INCR` from start to finish: read 41, add 1, store 42. No other command can run during that half a microsecond, so nobody ever sees a half-done increment. The reply `:42` goes into A's outgoing buffer. It isn't sent yet."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 640 300\" role=\"img\" aria-label=\"The loop reads and runs client B's GET and queues its reply\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"105\" y=\"22\" text-anchor=\"middle\">clients</text><text class=\"t-s t-m\" x=\"330\" y=\"22\" text-anchor=\"middle\">main thread</text><text class=\"t-s t-m\" x=\"545\" y=\"22\" text-anchor=\"middle\">memory</text><rect class=\"box\" x=\"20\" y=\"36\" width=\"170\" height=\"66\" rx=\"8\"/><text class=\"t\" x=\"32\" y=\"56\" text-anchor=\"start\">client A</text><text class=\"t-s t-code\" x=\"32\" y=\"76\" text-anchor=\"start\">INCR auths:today</text><text class=\"t-s\" x=\"32\" y=\"94\" text-anchor=\"start\">reply :42 queued</text><rect class=\"box-a\" x=\"20\" y=\"120\" width=\"170\" height=\"66\" rx=\"8\"/><text class=\"t\" x=\"32\" y=\"140\" text-anchor=\"start\">client B</text><text class=\"t-s t-code\" x=\"32\" y=\"160\" text-anchor=\"start\">GET card:7</text><text class=\"t-s t-a\" x=\"32\" y=\"178\" text-anchor=\"start\">reply ok queued</text><rect class=\"box\" x=\"20\" y=\"204\" width=\"170\" height=\"66\" rx=\"8\"/><text class=\"t\" x=\"32\" y=\"224\" text-anchor=\"start\">client C</text><text class=\"t-s t-code\" x=\"32\" y=\"244\" text-anchor=\"start\">SET card:9 blocked</text><text class=\"t-s t-m\" x=\"32\" y=\"262\" text-anchor=\"start\">sent, waiting</text><rect class=\"box-a\" x=\"230\" y=\"96\" width=\"200\" height=\"110\" rx=\"8\"/><text class=\"t\" x=\"330\" y=\"120\" text-anchor=\"middle\">event loop</text><text class=\"t-s t-a\" x=\"330\" y=\"146\" text-anchor=\"middle\">execute</text><text class=\"t-s t-code\" x=\"330\" y=\"168\" text-anchor=\"middle\">GET card:7</text><rect class=\"box\" x=\"470\" y=\"36\" width=\"150\" height=\"234\" rx=\"8\"/><text class=\"t-s t-code\" x=\"484\" y=\"62\" text-anchor=\"start\">auths:today</text><text class=\"t-s\" x=\"484\" y=\"80\" text-anchor=\"start\">42</text><text class=\"t-s t-code\" x=\"484\" y=\"112\" text-anchor=\"start\">card:7</text><text class=\"t-s\" x=\"484\" y=\"130\" text-anchor=\"start\">ok</text><text class=\"t-s t-code\" x=\"484\" y=\"162\" text-anchor=\"start\">card:9</text><text class=\"t-s t-m\" x=\"484\" y=\"180\" text-anchor=\"start\">(none)</text><text class=\"t-s t-code\" x=\"484\" y=\"212\" text-anchor=\"start\">payment:42</text><text class=\"t-s\" x=\"484\" y=\"230\" text-anchor=\"start\">approved</text><line class=\"ln-a\" x1=\"190\" y1=\"153\" x2=\"228\" y2=\"151\" marker-end=\"url(#arr)\"/><line class=\"ln-a\" x1=\"432\" y1=\"151\" x2=\"468\" y2=\"108\" marker-end=\"url(#arr)\"/><text class=\"t-s t-m\" x=\"330\" y=\"292\" text-anchor=\"middle\">t = 0 ms</text></svg>",
-            "say": "Next client. The loop reads B's `GET card:7`, runs it and queues the reply. If B had sent three commands, they would run in the order B sent them."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 640 300\" role=\"img\" aria-label=\"The loop runs client C's SET; three commands have now run one after another\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"105\" y=\"22\" text-anchor=\"middle\">clients</text><text class=\"t-s t-m\" x=\"330\" y=\"22\" text-anchor=\"middle\">main thread</text><text class=\"t-s t-m\" x=\"545\" y=\"22\" text-anchor=\"middle\">memory</text><rect class=\"box\" x=\"20\" y=\"36\" width=\"170\" height=\"66\" rx=\"8\"/><text class=\"t\" x=\"32\" y=\"56\" text-anchor=\"start\">client A</text><text class=\"t-s t-code\" x=\"32\" y=\"76\" text-anchor=\"start\">INCR auths:today</text><text class=\"t-s\" x=\"32\" y=\"94\" text-anchor=\"start\">reply :42 queued</text><rect class=\"box\" x=\"20\" y=\"120\" width=\"170\" height=\"66\" rx=\"8\"/><text class=\"t\" x=\"32\" y=\"140\" text-anchor=\"start\">client B</text><text class=\"t-s t-code\" x=\"32\" y=\"160\" text-anchor=\"start\">GET card:7</text><text class=\"t-s\" x=\"32\" y=\"178\" text-anchor=\"start\">reply ok queued</text><rect class=\"box-a\" x=\"20\" y=\"204\" width=\"170\" height=\"66\" rx=\"8\"/><text class=\"t\" x=\"32\" y=\"224\" text-anchor=\"start\">client C</text><text class=\"t-s t-code\" x=\"32\" y=\"244\" text-anchor=\"start\">SET card:9 blocked</text><text class=\"t-s t-a\" x=\"32\" y=\"262\" text-anchor=\"start\">reply +OK queued</text><rect class=\"box-a\" x=\"230\" y=\"96\" width=\"200\" height=\"110\" rx=\"8\"/><text class=\"t\" x=\"330\" y=\"120\" text-anchor=\"middle\">event loop</text><text class=\"t-s t-a\" x=\"330\" y=\"146\" text-anchor=\"middle\">execute</text><text class=\"t-s t-code\" x=\"330\" y=\"168\" text-anchor=\"middle\">SET card:9 blocked</text><rect class=\"box\" x=\"470\" y=\"36\" width=\"150\" height=\"234\" rx=\"8\"/><text class=\"t-s t-code\" x=\"484\" y=\"62\" text-anchor=\"start\">auths:today</text><text class=\"t-s\" x=\"484\" y=\"80\" text-anchor=\"start\">42</text><text class=\"t-s t-code\" x=\"484\" y=\"112\" text-anchor=\"start\">card:7</text><text class=\"t-s\" x=\"484\" y=\"130\" text-anchor=\"start\">ok</text><text class=\"t-s t-code\" x=\"484\" y=\"162\" text-anchor=\"start\">card:9</text><text class=\"t-s t-a\" x=\"484\" y=\"180\" text-anchor=\"start\">blocked</text><text class=\"t-s t-code\" x=\"484\" y=\"212\" text-anchor=\"start\">payment:42</text><text class=\"t-s\" x=\"484\" y=\"230\" text-anchor=\"start\">approved</text><line class=\"ln-a\" x1=\"190\" y1=\"237\" x2=\"228\" y2=\"151\" marker-end=\"url(#arr)\"/><line class=\"ln-a\" x1=\"432\" y1=\"151\" x2=\"468\" y2=\"158\" marker-end=\"url(#arr)\"/><text class=\"t-s t-m\" x=\"330\" y=\"292\" text-anchor=\"middle\">t = 0 ms</text></svg>",
-            "say": "Then C's `SET`. Three commands from three connections ran one after another, each to the end, on one thread."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 640 300\" role=\"img\" aria-label=\"Before sleeping again, the loop writes all queued replies to the three sockets\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"105\" y=\"22\" text-anchor=\"middle\">clients</text><text class=\"t-s t-m\" x=\"330\" y=\"22\" text-anchor=\"middle\">main thread</text><text class=\"t-s t-m\" x=\"545\" y=\"22\" text-anchor=\"middle\">memory</text><rect class=\"box\" x=\"20\" y=\"36\" width=\"170\" height=\"66\" rx=\"8\"/><text class=\"t\" x=\"32\" y=\"56\" text-anchor=\"start\">client A</text><text class=\"t-s t-code\" x=\"32\" y=\"76\" text-anchor=\"start\">INCR auths:today</text><text class=\"t-s t-ok\" x=\"32\" y=\"94\" text-anchor=\"start\">got :42</text><rect class=\"box\" x=\"20\" y=\"120\" width=\"170\" height=\"66\" rx=\"8\"/><text class=\"t\" x=\"32\" y=\"140\" text-anchor=\"start\">client B</text><text class=\"t-s t-code\" x=\"32\" y=\"160\" text-anchor=\"start\">GET card:7</text><text class=\"t-s t-ok\" x=\"32\" y=\"178\" text-anchor=\"start\">got ok</text><rect class=\"box\" x=\"20\" y=\"204\" width=\"170\" height=\"66\" rx=\"8\"/><text class=\"t\" x=\"32\" y=\"224\" text-anchor=\"start\">client C</text><text class=\"t-s t-code\" x=\"32\" y=\"244\" text-anchor=\"start\">SET card:9 blocked</text><text class=\"t-s t-ok\" x=\"32\" y=\"262\" text-anchor=\"start\">got +OK</text><rect class=\"box\" x=\"230\" y=\"96\" width=\"200\" height=\"110\" rx=\"8\"/><text class=\"t\" x=\"330\" y=\"120\" text-anchor=\"middle\">event loop</text><text class=\"t-s t-a\" x=\"330\" y=\"146\" text-anchor=\"middle\">write all replies</text><text class=\"t-s t-m\" x=\"330\" y=\"168\" text-anchor=\"middle\">then epoll_wait again</text><rect class=\"box\" x=\"470\" y=\"36\" width=\"150\" height=\"234\" rx=\"8\"/><text class=\"t-s t-code\" x=\"484\" y=\"62\" text-anchor=\"start\">auths:today</text><text class=\"t-s\" x=\"484\" y=\"80\" text-anchor=\"start\">42</text><text class=\"t-s t-code\" x=\"484\" y=\"112\" text-anchor=\"start\">card:7</text><text class=\"t-s\" x=\"484\" y=\"130\" text-anchor=\"start\">ok</text><text class=\"t-s t-code\" x=\"484\" y=\"162\" text-anchor=\"start\">card:9</text><text class=\"t-s\" x=\"484\" y=\"180\" text-anchor=\"start\">blocked</text><text class=\"t-s t-code\" x=\"484\" y=\"212\" text-anchor=\"start\">payment:42</text><text class=\"t-s\" x=\"484\" y=\"230\" text-anchor=\"start\">approved</text><line class=\"ln-a\" x1=\"230\" y1=\"151\" x2=\"192\" y2=\"69\" marker-end=\"url(#arr)\"/><line class=\"ln-a\" x1=\"230\" y1=\"151\" x2=\"192\" y2=\"153\" marker-end=\"url(#arr)\"/><line class=\"ln-a\" x1=\"230\" y1=\"151\" x2=\"192\" y2=\"237\" marker-end=\"url(#arr)\"/><text class=\"t-s t-m\" x=\"330\" y=\"292\" text-anchor=\"middle\">t = 0.1 ms</text></svg>",
-            "say": "Before it sleeps again, the loop sends every queued reply. With `io-threads` above 1, I/O threads would do this sending, and the reading and cutting from the second frame. The main thread would still run every command."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 640 300\" role=\"img\" aria-label=\"Client A runs a 1.5 second Lua script; client B's GET arrives and sits unread\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"105\" y=\"22\" text-anchor=\"middle\">clients</text><text class=\"t-s t-m\" x=\"330\" y=\"22\" text-anchor=\"middle\">main thread</text><text class=\"t-s t-m\" x=\"545\" y=\"22\" text-anchor=\"middle\">memory</text><rect class=\"box-a\" x=\"20\" y=\"36\" width=\"170\" height=\"66\" rx=\"8\"/><text class=\"t\" x=\"32\" y=\"56\" text-anchor=\"start\">client A</text><text class=\"t-s t-code\" x=\"32\" y=\"76\" text-anchor=\"start\">EVAL busy 1500 ms</text><text class=\"t-s t-a\" x=\"32\" y=\"94\" text-anchor=\"start\">script running</text><rect class=\"box-bad\" x=\"20\" y=\"120\" width=\"170\" height=\"66\" rx=\"8\"/><text class=\"t\" x=\"32\" y=\"140\" text-anchor=\"start\">client B</text><text class=\"t-s t-code\" x=\"32\" y=\"160\" text-anchor=\"start\">GET payment:42</text><text class=\"t-s t-bad\" x=\"32\" y=\"178\" text-anchor=\"start\">sent at 300 ms: unread</text><rect class=\"box-dim\" x=\"20\" y=\"204\" width=\"170\" height=\"66\" rx=\"8\"/><text class=\"t\" x=\"32\" y=\"224\" text-anchor=\"start\">client C</text><text class=\"t-s t-code\" x=\"32\" y=\"244\" text-anchor=\"start\">(nothing sent)</text><text class=\"t-s t-m\" x=\"32\" y=\"262\" text-anchor=\"start\"></text><rect class=\"box-bad\" x=\"230\" y=\"96\" width=\"200\" height=\"110\" rx=\"8\"/><text class=\"t\" x=\"330\" y=\"120\" text-anchor=\"middle\">event loop</text><text class=\"t-s t-bad\" x=\"330\" y=\"146\" text-anchor=\"middle\">inside the script</text><text class=\"t-s t-code\" x=\"330\" y=\"168\" text-anchor=\"middle\">EVAL (1,500 ms)</text><rect class=\"box\" x=\"470\" y=\"36\" width=\"150\" height=\"234\" rx=\"8\"/><text class=\"t-s t-code\" x=\"484\" y=\"62\" text-anchor=\"start\">auths:today</text><text class=\"t-s\" x=\"484\" y=\"80\" text-anchor=\"start\">42</text><text class=\"t-s t-code\" x=\"484\" y=\"112\" text-anchor=\"start\">card:7</text><text class=\"t-s\" x=\"484\" y=\"130\" text-anchor=\"start\">ok</text><text class=\"t-s t-code\" x=\"484\" y=\"162\" text-anchor=\"start\">card:9</text><text class=\"t-s\" x=\"484\" y=\"180\" text-anchor=\"start\">blocked</text><text class=\"t-s t-code\" x=\"484\" y=\"212\" text-anchor=\"start\">payment:42</text><text class=\"t-s\" x=\"484\" y=\"230\" text-anchor=\"start\">approved</text><text class=\"t-s t-m\" x=\"330\" y=\"292\" text-anchor=\"middle\">t = 300 ms</text></svg>",
-            "say": "Now A sends a Lua script that spins for 1.5 seconds. At 300 ms, B sends `GET payment:42`. B's bytes reach the operating system, but the only thread that could read them is busy inside the script. B waits."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 640 300\" role=\"img\" aria-label=\"The script ends at 1,500 ms; only then does the loop read and answer B's GET\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"105\" y=\"22\" text-anchor=\"middle\">clients</text><text class=\"t-s t-m\" x=\"330\" y=\"22\" text-anchor=\"middle\">main thread</text><text class=\"t-s t-m\" x=\"545\" y=\"22\" text-anchor=\"middle\">memory</text><rect class=\"box\" x=\"20\" y=\"36\" width=\"170\" height=\"66\" rx=\"8\"/><text class=\"t\" x=\"32\" y=\"56\" text-anchor=\"start\">client A</text><text class=\"t-s t-code\" x=\"32\" y=\"76\" text-anchor=\"start\">EVAL busy 1500 ms</text><text class=\"t-s t-ok\" x=\"32\" y=\"94\" text-anchor=\"start\">got (integer) 1</text><rect class=\"box-a\" x=\"20\" y=\"120\" width=\"170\" height=\"66\" rx=\"8\"/><text class=\"t\" x=\"32\" y=\"140\" text-anchor=\"start\">client B</text><text class=\"t-s t-code\" x=\"32\" y=\"160\" text-anchor=\"start\">GET payment:42</text><text class=\"t-s t-bad\" x=\"32\" y=\"178\" text-anchor=\"start\">answered 1,200 ms late</text><rect class=\"box-dim\" x=\"20\" y=\"204\" width=\"170\" height=\"66\" rx=\"8\"/><text class=\"t\" x=\"32\" y=\"224\" text-anchor=\"start\">client C</text><text class=\"t-s t-code\" x=\"32\" y=\"244\" text-anchor=\"start\">(nothing sent)</text><text class=\"t-s t-m\" x=\"32\" y=\"262\" text-anchor=\"start\"></text><rect class=\"box-a\" x=\"230\" y=\"96\" width=\"200\" height=\"110\" rx=\"8\"/><text class=\"t\" x=\"330\" y=\"120\" text-anchor=\"middle\">event loop</text><text class=\"t-s t-a\" x=\"330\" y=\"146\" text-anchor=\"middle\">execute</text><text class=\"t-s t-code\" x=\"330\" y=\"168\" text-anchor=\"middle\">GET payment:42</text><rect class=\"box\" x=\"470\" y=\"36\" width=\"150\" height=\"234\" rx=\"8\"/><text class=\"t-s t-code\" x=\"484\" y=\"62\" text-anchor=\"start\">auths:today</text><text class=\"t-s\" x=\"484\" y=\"80\" text-anchor=\"start\">42</text><text class=\"t-s t-code\" x=\"484\" y=\"112\" text-anchor=\"start\">card:7</text><text class=\"t-s\" x=\"484\" y=\"130\" text-anchor=\"start\">ok</text><text class=\"t-s t-code\" x=\"484\" y=\"162\" text-anchor=\"start\">card:9</text><text class=\"t-s\" x=\"484\" y=\"180\" text-anchor=\"start\">blocked</text><text class=\"t-s t-code\" x=\"484\" y=\"212\" text-anchor=\"start\">payment:42</text><text class=\"t-s\" x=\"484\" y=\"230\" text-anchor=\"start\">approved</text><line class=\"ln-a\" x1=\"190\" y1=\"153\" x2=\"228\" y2=\"151\" marker-end=\"url(#arr)\"/><line class=\"ln-a\" x1=\"432\" y1=\"151\" x2=\"468\" y2=\"208\" marker-end=\"url(#arr)\"/><text class=\"t-s t-m\" x=\"330\" y=\"292\" text-anchor=\"middle\">t = 1,500 ms</text></svg>",
-            "say": "At 1,500 ms the script returns. Only now does the loop read B's `GET`, which costs about half a microsecond of work. B waited 1,200 ms for it. Every client that sent anything during the script waited the same way, whatever key it asked for."
-          }
-        ]
-      },
-      "try": {
-        "title": "Freeze the server with one script",
-        "minutes": 5,
-        "steps": [
-          "Open two terminals (windows where you type commands) in the `labs` folder. In terminal 2, type this, but don't press Enter yet: `docker compose -f env/redis.yml exec redis redis-cli GET payment:42`.",
-          "In terminal 1, run the command below. Its Lua script spins on the server's CPU for 3,000 ms. Switch to terminal 2 at once and press Enter. Predict: when does `\"approved\"` appear?",
-          "Run the script again with `7000` in place of `3000`, then the GET. Wait. When the GET gives up, stop the script from terminal 2: `docker compose -f env/redis.yml exec redis redis-cli SCRIPT KILL`."
-        ],
-        "code": {
-          "lang": "bash",
-          "title": "terminal 1",
-          "src": "docker compose -f env/redis.yml exec redis redis-cli EVAL \"local stop = os.clock() + ARGV[1] / 1000 while os.clock() < stop do end return 1\" 0 3000"
-        },
-        "expect": "The GET hangs, and prints `\"approved\"` a moment after terminal 1 prints `(integer) 1`. A different connection and an unrelated key made no difference. With 7000 ms the GET doesn't wait to the end. At the 5-second mark, it fails with `(error) BUSY Redis is busy running a script. You can only call SCRIPT KILL or SHUTDOWN NOSAVE.` Five seconds is the default `busy-reply-threshold`. From then on, Redis pauses the script now and then to answer other clients, but only with that error, so that you can send `SCRIPT KILL`. It prints `OK`, and terminal 1 gets `(error) ERR Script killed by user with SCRIPT KILL...`. The kill works only because the script hasn't written anything. A script that has written can only be stopped with `SHUTDOWN NOSAVE`, which stops the whole server."
-      },
-      "refs": [
-        {
-          "title": "Scripting with Lua",
-          "url": "https://redis.io/docs/latest/develop/programmability/eval-intro/",
-          "kind": "docs"
-        },
-        {
-          "title": "Diagnosing latency issues",
-          "url": "https://redis.io/docs/latest/operate/oss_and_stack/management/optimization/latency/",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Redis has several threads, and still only one runs commands",
-      "body": "If one thread runs everything, two questions follow. Some jobs are slow by nature: writing a copy of 2 GB of data to disk, or freeing the memory of a key with ten million members. Who does those without freezing the loop? And the server has 8 or 16 CPU cores. Is one thread really all Redis uses?\n\nFor the slow chores, Redis hands the work to helpers that never run commands. The settings file that ships with Redis 8.10, `redis.conf`, calls Redis \"mostly single threaded\":\n\n- Background threads, named `bio_*` (background I/O, for input and output), close files and free memory. One of them also pushes Redis's log of writes, its record of every change, onto the disk with `fsync`, the system call that makes the disk really store the bytes. Delete a huge key with `UNLINK`, and it returns at once while a background thread frees the memory. Plain `DEL` frees it on the main thread, while everyone waits.\n- To save a snapshot of the whole dataset, Redis starts a copy of itself with `fork`, the system call that copies a running program. That child process writes the file, while the parent keeps serving clients (lesson 9).\n\nFor the cores, look at where the time goes for a small command. Running a `GET` takes half a microsecond. Reading the request from the connection, cutting it into a command and writing the reply are system calls plus copying, and together they often cost more than the command itself. So Redis 6 added **I/O threads**: helpers that do steps 2 and 4 of the loop, reading, cutting and writing, for many connections in parallel. The main thread still runs every command in step 3. Redis 8.0 shipped a new version of them.\n\nI/O threads are off by default: the setting `io-threads 1` means the main thread does all the reading and writing itself. The settings file says to turn them on only on machines with 4 or more cores, and to leave one core spare. That's 3 I/O threads on 4 cores, and 7 on 8. Redis measured up to 112% more throughput (requests handled per second) for 8.0, with 8 I/O threads on a server with many cores. That's the company's own test, and the gain depends on the mix of commands.\n\nWhat I/O threads can't do is run two commands at once, or make one command faster. They help a server that spends its time moving bytes for many small commands over thousands of connections. They do nothing for one slow `HGETALL`. So when someone says \"add threads\", first ask which step of the loop is busy.\n\nOther servers that work like Redis, such as Valkey, draw the line in other places, and Go deeper compares three of them. Whichever thread does the reading, the bytes follow one format. Next, we'll read it.",
-      "try": {
-        "title": "Count the server's threads",
-        "minutes": 4,
-        "steps": [
-          "List the threads of the running server with the command below. Inside its container, the server is process 1 (a process is a running program). Linux keeps one folder per thread under `/proc/1/task`, and the file `comm` in each holds the thread's name.",
-          "Start a throwaway server with four I/O threads: `docker run --rm -d --name sfz-io4 -m 128m redis:8.10.3 redis-server --io-threads 4`. List its threads with the same loop, using `docker exec sfz-io4` in place of `docker compose -f env/redis.yml exec redis`.",
-          "Try to change it while it runs: `docker exec sfz-io4 redis-cli CONFIG SET io-threads 2`. Then remove it: `docker rm -f sfz-io4`."
-        ],
-        "code": {
-          "lang": "bash",
-          "title": "terminal",
-          "src": "docker compose -f env/redis.yml exec redis sh -c 'for t in /proc/1/task/*; do cat $t/comm; done'"
-        },
-        "expect": "The default server lists six threads: `redis-server` (the main thread, the only one that runs commands), `bio_close_file`, `bio_aof`, `bio_lazy_free`, and two `jemalloc_bg_thd`. Those last two belong to jemalloc, the code inside Redis that hands out memory. The `--io-threads 4` server adds `io_thd_1`, `io_thd_2` and `io_thd_3`; the main thread counts as I/O thread 0. `CONFIG SET io-threads 2` fails with `can't set immutable config`: you pick the number of I/O threads when the server starts."
-      },
-      "refs": [
-        {
-          "title": "redis.conf for Redis 8.10 (see THREADED I/O)",
-          "url": "https://raw.githubusercontent.com/redis/redis/8.10/redis.conf",
-          "kind": "docs"
-        },
-        {
-          "title": "Redis 8 is now GA",
-          "url": "https://redis.io/blog/redis-8-ga/",
-          "kind": "read"
-        },
-        {
-          "title": "Valkey 8.0 release candidate (I/O threading)",
-          "url": "https://valkey.io/blog/valkey-8-0-0-rc1/",
-          "kind": "read"
-        }
-      ]
-    },
-    {
-      "h": "Commands travel as RESP, and clients now speak RESP3",
-      "body": "A connection carries a stream of bytes with no gaps or markers in it. If a client sends two commands quickly, the server may receive both in one read, or half of one. So both sides need a rule for where one command ends and the next begins.\n\nThe simplest rule is lines of text: `SET payment:42 approved`, then a newline. Redis still accepts that from a person typing into a raw connection. It breaks as soon as a value contains a space or a newline, and values do. A value might be a JSON document (a common text format for structured data), a saved Java object, or any bytes at all. Quoting rules would force the server to inspect every byte of every value.\n\nThe fix is to send each length first. That's **RESP**, the Redis serialization protocol: the agreed format for turning commands and replies into bytes. A command is an array of strings, each with its length in bytes in front:\n\n```text\n*2\\r\\n$3\\r\\nGET\\r\\n$10\\r\\npayment:42\\r\\n\n```\n\nRead it as: an array (`*`) of 2 elements, a 3-byte string (`$3`) `GET`, and a 10-byte string `payment:42`. `\\r\\n` is a carriage return and a line feed, the two characters that end a line. Because the server knows each length in advance, it reads exactly that many bytes and never looks inside them. The first byte of a reply says what kind of reply it is: `+OK` is a short status, `:42` a whole number, `$8` an 8-byte string, `$-1` no value, and `-ERR` an error.\n\nThat version is RESP2, the standard since Redis 2.0. It has one gap: structured replies come back as flat lists. `HGETALL` returns `status`, `approved`, `amount`, `1250`, and the client has to know to pair them up. RESP3, available since Redis 6.0, adds real maps (`%`), sets (`~`), decimal numbers, true and false, a null (`_`), and push messages, which the server sends without being asked. Client-side caching, where Redis tells a program that its own copy is out of date, relies on those. Every connection starts in RESP2 and switches when the client sends `HELLO 3`.\n\nBoth client libraries in this track, Jedis and Lettuce, send `HELLO 3` when they connect. Jedis 8 made that its default, and falls back to RESP2 if the server refuses. You'll rarely look at RESP yourself. You need it when a program between your code and Redis breaks the traffic, when a reply's type surprises your code, or when you read a recording of network traffic.\n\nNobody should write RESP by hand, though. Next, we'll pick a library that writes it for us.",
-      "try": {
-        "title": "Talk RESP over a plain connection",
-        "minutes": 4,
-        "steps": [
-          "Run `RespDemo` (Java) or `RespDemoKt` (Kotlin) from the `labs` folder. It opens a plain network connection (a socket) to port 6379, the number Redis listens on, with no library at all. It sends commands as raw RESP and prints every byte both ways, with `\\r\\n` made visible.",
-          "Before you look, predict the reply bytes for `INCR auths:today` and for `INCR payment:42`.",
-          "Compare `HGETALL payment:45` and `GET payment:404` before and after `HELLO 3`. What changed?"
-        ],
-        "code": {
-          "lang": "java",
-          "title": "RespDemo.java",
-          "src": "package sfz.cache.l02.demo;\n\nimport java.io.IOException;\nimport java.io.InputStream;\nimport java.io.OutputStream;\nimport java.net.Socket;\nimport java.nio.charset.StandardCharsets;\n\n/** Speaks RESP to Redis over a plain socket, with no client library, and prints every byte. */\npublic class RespDemo {\n    public static void main(String[] args) throws IOException {\n        try (Socket socket = new Socket(\"localhost\", 6379)) {\n            OutputStream out = socket.getOutputStream();\n            InputStream in = socket.getInputStream();\n            send(out, in, \"PING\");\n            send(out, in, \"SET\", \"payment:42\", \"approved\");\n            send(out, in, \"GET\", \"payment:42\");\n            send(out, in, \"GET\", \"payment:404\");\n            send(out, in, \"INCR\", \"auths:today\");\n            send(out, in, \"INCR\", \"payment:42\");\n            send(out, in, \"HSET\", \"payment:45\", \"status\", \"approved\", \"amount\", \"1250\");\n            send(out, in, \"HGETALL\", \"payment:45\");\n            send(out, in, \"HELLO\", \"3\");                    // switch this connection to RESP3\n            send(out, in, \"HGETALL\", \"payment:45\");\n            send(out, in, \"GET\", \"payment:404\");\n        }\n    }\n\n    // a command is an array of bulk strings: *<count>, then $<length> and the bytes of each word\n    static void send(OutputStream out, InputStream in, String... words) throws IOException {\n        StringBuilder cmd = new StringBuilder(\"*\" + words.length + \"\\r\\n\");\n        for (String w : words) {\n            cmd.append('$').append(w.getBytes(StandardCharsets.UTF_8).length).append(\"\\r\\n\").append(w).append(\"\\r\\n\");\n        }\n        out.write(cmd.toString().getBytes(StandardCharsets.UTF_8));\n        out.flush();\n        // good enough for a demo: on loopback a short reply arrives in one read\n        byte[] buf = new byte[8192];\n        int n = in.read(buf);\n        System.out.println(\"> \" + show(cmd.toString(), 200));\n        System.out.println(\"< \" + show(new String(buf, 0, n, StandardCharsets.UTF_8), 90));\n    }\n\n    static String show(String s, int max) {\n        String visible = s.replace(\"\\r\\n\", \"\\\\r\\\\n\");\n        return visible.length() <= max ? visible : visible.substring(0, max) + \"... (\" + s.length() + \" bytes)\";\n    }\n}\n",
-          "run": "./gradlew :redis:demo -Pmain=sfz.cache.l02.demo.RespDemo",
-          "file": "labs/redis/src/demo/java/sfz/cache/l02/demo/RespDemo.java",
-          "alt": {
-            "lang": "kotlin",
-            "title": "RespDemo.kt",
-            "src": "package sfz.cache.l02.demo\n\nimport java.io.InputStream\nimport java.io.OutputStream\nimport java.net.Socket\n\n/** Speaks RESP to Redis over a plain socket, with no client library, and prints every byte. */\nfun main() {\n    Socket(\"localhost\", 6379).use { socket ->\n        val out = socket.getOutputStream()\n        val inp = socket.getInputStream()\n        send(out, inp, \"PING\")\n        send(out, inp, \"SET\", \"payment:42\", \"approved\")\n        send(out, inp, \"GET\", \"payment:42\")\n        send(out, inp, \"GET\", \"payment:404\")\n        send(out, inp, \"INCR\", \"auths:today\")\n        send(out, inp, \"INCR\", \"payment:42\")\n        send(out, inp, \"HSET\", \"payment:45\", \"status\", \"approved\", \"amount\", \"1250\")\n        send(out, inp, \"HGETALL\", \"payment:45\")\n        send(out, inp, \"HELLO\", \"3\")                    // switch this connection to RESP3\n        send(out, inp, \"HGETALL\", \"payment:45\")\n        send(out, inp, \"GET\", \"payment:404\")\n    }\n}\n\n// a command is an array of bulk strings: *<count>, then $<length> and the bytes of each word\nprivate fun send(out: OutputStream, inp: InputStream, vararg words: String) {\n    val cmd = buildString {\n        append(\"*${words.size}\\r\\n\")\n        for (w in words) append(\"$${w.toByteArray().size}\\r\\n$w\\r\\n\")\n    }\n    out.write(cmd.toByteArray())\n    out.flush()\n    // good enough for a demo: on loopback a short reply arrives in one read\n    val buf = ByteArray(8192)\n    val n = inp.read(buf)\n    println(\"> \" + show(cmd, 200))\n    println(\"< \" + show(String(buf, 0, n), 90))\n}\n\nprivate fun show(s: String, max: Int): String {\n    val visible = s.replace(\"\\r\\n\", \"\\\\r\\\\n\")\n    return if (visible.length <= max) visible else visible.take(max) + \"... (${s.length} bytes)\"\n}\n",
-            "run": "./gradlew :redis:demo -Pmain=sfz.cache.l02.demo.RespDemoKt",
-            "file": "labs/redis/src/demo/kotlin/sfz/cache/l02/demo/RespDemo.kt"
-          }
-        },
-        "expect": "`PING` gets `+PONG\\r\\n`, and the first `INCR auths:today` gets `:1\\r\\n` (higher if you ran the first Try it). `INCR payment:42` gets `-ERR value is not an integer or out of range\\r\\n`. Before `HELLO 3`, `HGETALL payment:45` returns a flat array, `*4\\r\\n$6\\r\\nstatus\\r\\n...`, and the client has to pair the items up itself. After it, the same command returns a map, `%2\\r\\n...`, holding two field-value pairs. A missing key is `$-1\\r\\n` in RESP2 and `_\\r\\n` in RESP3. The reply to `HELLO 3` is itself a map of about 690 bytes (the exact size depends on your connection's id number) that starts with the server's name, `version 8.10.3` and `proto 3`."
-      },
-      "refs": [
-        {
-          "title": "Redis serialization protocol specification",
-          "url": "https://redis.io/docs/latest/develop/reference/protocol-spec/",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "This track uses Jedis, and Lettuce where Kotlin needs it",
-      "body": "Nobody wants to count bytes by hand, so programs talk to Redis through a client library: code you add to your program that writes and reads RESP for you. Java has two popular ones, Jedis and Lettuce, and the choice that matters inside them is how your program's threads share connections.\n\nThe first design is a pool. The library keeps several connections open. A call borrows one, sends one command, waits for the reply and gives the connection back. While one thread waits, others use other connections. Every call blocks its thread: the thread stops and waits for one round trip. Threads queue when all the connections are busy. Jedis's pool holds at most 8 connections unless you configure more, so 200 threads on 8 connections take turns. This is Jedis.\n\nThe second design is multiplexing: one connection shared by every thread. Calls write their commands onto the same connection back to back, without waiting for each other. Redis answers the commands on a connection in the order they arrived, so the library keeps a queue of callers and hands each reply to the next caller in line. One connection carries thousands of calls at once. The cost is that your code gets something to wait on instead of a plain value. It might be a future (an object that will hold the answer later), a callback, or a paused coroutine, Kotlin's light way to wait without blocking a thread. This is Lettuce.\n\nJedis 8.0.2 gives you one `RedisClient`, built with `RedisClient.builder()`, with the pool behind it. Lettuce 7.9.0 offers four styles of call: plain blocking calls, futures (`RedisFuture`), a style built on a library called Project Reactor, which treats answers as streams of events, and Kotlin coroutines. The coroutine style needs two extra libraries and one annotation in your code, and the compare below shows them.\n\n**This track teaches with Jedis.** One call is one command and one reply, so your code matches what you'd type at the `redis-cli` prompt, line for line. The lessons stay about Redis instead of about futures. Lettuce shows up where it changes the picture: Kotlin coroutines, and many calls sharing one connection.\n\nOne trap: both libraries name their main class `RedisClient`. In a file that uses both, write one of them with its full package name, as the Try it below does. Here's Jedis, in Java and then in Kotlin:\n\n```java\nRedisClient redis = RedisClient.builder().hostAndPort(\"localhost\", 6379).build();\nredis.set(\"payment:42\", \"approved\");\nString status = redis.get(\"payment:42\");          // blocks until the reply arrives\n```\n\n```kotlin\nval redis = RedisClient.builder().hostAndPort(\"localhost\", 6379).build()\nredis.set(\"payment:42\", \"approved\")\nval status: String? = redis.get(\"payment:42\")     // GET of a missing key returns null\n```\n\nNow a program can talk to Redis. Next, we'll ask which types to store, and what each one costs in memory.",
-      "try": {
-        "title": "Ask the server who connected",
-        "minutes": 3,
-        "steps": [
-          "Run `ClientsDemo` (Java) or `ClientsDemoKt` (Kotlin). Each one does the same `GET` through both libraries, then asks the server for its list of connections. The Java version uses Lettuce's futures, and the Kotlin version its coroutines.",
-          "Read the last two lines. They're the server's own view of each connection, from the command `CLIENT LIST`."
-        ],
-        "code": {
-          "lang": "java",
-          "title": "ClientsDemo.java",
-          "src": "package sfz.cache.l02.demo;\n\nimport io.lettuce.core.RedisFuture;\nimport io.lettuce.core.api.StatefulRedisConnection;\nimport io.lettuce.core.api.async.RedisAsyncCommands;\nimport redis.clients.jedis.RedisClient;\n\nimport java.util.concurrent.TimeUnit;\nimport java.util.regex.Matcher;\nimport java.util.regex.Pattern;\n\n/** The same GET through Jedis (blocking) and Lettuce (async), then how each one connected. */\npublic class ClientsDemo {\n    public static void main(String[] args) throws Exception {\n        // Jedis 8: one RedisClient, a pool of connections behind it, blocking calls\n        try (RedisClient jedis = RedisClient.builder().hostAndPort(\"localhost\", 6379).build()) {\n            jedis.set(\"payment:42\", \"approved\");\n            System.out.println(\"Jedis   GET payment:42 -> \" + jedis.get(\"payment:42\"));\n\n            // Lettuce 7: one connection shared by every caller, calls return futures\n            io.lettuce.core.RedisClient lettuce = io.lettuce.core.RedisClient.create(\"redis://localhost:6379\");\n            try (StatefulRedisConnection<String, String> conn = lettuce.connect()) {\n                RedisAsyncCommands<String, String> async = conn.async();\n                RedisFuture<String> reply = async.get(\"payment:42\");        // returns at once\n                System.out.println(\"Lettuce GET payment:42 -> \" + reply.get(1, TimeUnit.SECONDS));\n\n                // ask the server how each library connected\n                String list = async.clientList().get(1, TimeUnit.SECONDS);\n                Pattern fields = Pattern.compile(\"(resp=\\\\d+) (lib-name=\\\\S+) (lib-ver=\\\\S+)\");\n                for (String line : list.split(\"\\n\")) {\n                    Matcher m = fields.matcher(line);\n                    if (m.find() && !m.group(2).equals(\"lib-name=\")) {\n                        System.out.println(m.group(1) + \" \" + m.group(2) + \" \" + m.group(3));\n                    }\n                }\n            } finally {\n                lettuce.shutdown();\n            }\n        }\n    }\n}\n",
-          "run": "./gradlew :redis:demo -Pmain=sfz.cache.l02.demo.ClientsDemo",
-          "file": "labs/redis/src/demo/java/sfz/cache/l02/demo/ClientsDemo.java",
-          "alt": {
-            "lang": "kotlin",
-            "title": "ClientsDemo.kt",
-            "src": "package sfz.cache.l02.demo\n\nimport io.lettuce.core.ExperimentalLettuceCoroutinesApi\nimport io.lettuce.core.api.coroutines\nimport kotlinx.coroutines.runBlocking\nimport redis.clients.jedis.RedisClient\n\n/** The same GET through Jedis (blocking) and Lettuce (coroutines), then how each one connected. */\n@OptIn(ExperimentalLettuceCoroutinesApi::class)\nfun main() {\n    // Jedis 8: one RedisClient, a pool of connections behind it, blocking calls\n    RedisClient.builder().hostAndPort(\"localhost\", 6379).build().use { jedis ->\n        jedis.set(\"payment:42\", \"approved\")\n        println(\"Jedis   GET payment:42 -> \" + jedis.get(\"payment:42\"))\n\n        // Lettuce 7: one connection shared by every caller; coroutines suspend instead of blocking\n        val lettuce = io.lettuce.core.RedisClient.create(\"redis://localhost:6379\")\n        try {\n            lettuce.connect().use { conn ->\n                val redis = conn.coroutines()\n                val list = runBlocking {\n                    println(\"Lettuce GET payment:42 -> \" + redis.get(\"payment:42\"))   // suspends\n                    redis.clientList().orEmpty()        // ask the server how each library connected\n                }\n                val fields = Regex(\"\"\"(resp=\\d+) (lib-name=\\S+) (lib-ver=\\S+)\"\"\")\n                list.lineSequence()\n                    .mapNotNull { fields.find(it) }\n                    .filter { it.groupValues[2] != \"lib-name=\" }\n                    .forEach { println(it.groupValues.drop(1).joinToString(\" \")) }\n            }\n        } finally {\n            lettuce.shutdown()\n        }\n    }\n}\n",
-            "run": "./gradlew :redis:demo -Pmain=sfz.cache.l02.demo.ClientsDemoKt",
-            "file": "labs/redis/src/demo/kotlin/sfz/cache/l02/demo/ClientsDemo.kt"
-          }
-        },
-        "expect": "Both versions print `approved` twice, then `resp=3 lib-name=jedis lib-ver=8.0.2` and `resp=3 lib-name=Lettuce lib-ver=7.9.0.RELEASE/1d7b2b2`. Both libraries switched to RESP3 with `HELLO 3`, and both told the server their name and version with `CLIENT SETINFO`. So on a Redis that many programs share, `CLIENT LIST` shows which library and version every connection uses."
-      },
-      "refs": [
-        {
-          "title": "Jedis v7 to v8 migration guide",
-          "url": "https://redis.github.io/jedis/migration-guides/v7-to-v8/",
-          "kind": "docs"
-        },
-        {
-          "title": "Lettuce Kotlin API",
-          "url": "https://redis.github.io/lettuce/user-guide/kotlin-api/",
-          "kind": "docs"
-        }
-      ]
-    }
+  {
+   "id": "store-03",
+   "idea": "A buffer pool keeps pages in memory and pins them while a thread reads them."
+  },
+  {
+   "id": "os-11",
+   "idea": "With epoll, one thread asks the kernel which of many connections have bytes waiting."
+  }
+ ],
+ "warmup": {
+  "q": "A database built for disks gets all its data in RAM, so it never waits for the disk. Where do most of its CPU instructions go for one order?",
+  "options": [
+   "Waiting for the disk anyway",
+   "The useful work of the order",
+   "Bookkeeping built for disks: the buffer manager, locks, latches and the log",
+   "Copies between the kernel and the program"
   ],
-  "compare": {
-    "title": "Lettuce from Java and from Kotlin: one connection, two styles",
-    "java": {
-      "title": "PaymentStatus.java",
-      "src": "// Lettuce async: every call returns a RedisFuture at once\nRedisClient client = RedisClient.create(\"redis://localhost:6379\");\ntry (StatefulRedisConnection<String, String> conn = client.connect()) {\n    RedisAsyncCommands<String, String> redis = conn.async();\n    RedisFuture<String> status = redis.get(\"payment:42\");\n    RedisFuture<Long> auths = redis.incr(\"auths:today\");\n    // both commands are already on the wire; now wait for the replies\n    System.out.println(status.get(1, TimeUnit.SECONDS) + \" \" + auths.get(1, TimeUnit.SECONDS));\n} finally {\n    client.shutdown();\n}"
+  "answer": 2,
+  "why": "Harizopoulos and colleagues measured Shore with all data in RAM: 34.6% buffer manager, 16.3% locking, 14.2% latching, 11.9% logging, and about 1/60 useful work. The first part starts there."
+ },
+ "sections": [
+  {
+   "h": "Memory skips the machinery of disks",
+   "body": "A store in memory is fast because it keeps data in plain structures and skips the machinery that disk databases run. RAM alone is not the reason.\n\nThe payments service of the lesson \"Why caches work\" runs as several copies. A card reader that gets no answer sends the payment again, and the retry can reach another copy. That copy must know fast if the payment was already charged. A `HashMap` in one copy cannot see the memory of another. So the copies need one shared map in memory, on the network.\n\nIs such a store faster than a database that already has each page in memory? In 2008, Harizopoulos, Abadi, Madden and Stonebraker measured Shore, a database built for disks, with all its data in RAM. For one TPC-C order, they counted the CPU instructions of each part:\n\n- The buffer manager, which finds pages in memory and holds them in place: 34.6%.\n- Locks on records: 16.3%. Latches, short locks on one page: 14.2%. The log: 11.9%.\n- The useful work of the order: about 1/60 of the total.\n\nShore did about 640 transactions a second. With those parts taken out, one thread did about 12,700, about 20 times faster. The lesson \"The buffer pool\" built the first of those parts.\n\nAn in-memory store keeps its data as plain structures, such as a hash table whose entries point straight at their values. If it uses the disk at all, it writes a log or a snapshot on the side, and reads never come from there. Redis is the best-known store built this way.\n\nA key such as `payment:42` names a value, and the value has a type: string, hash, list, set, sorted set. `INCR auths:today` adds one on the server. `HINCRBY payment:43 amount 50` changes one field of a hash. A command that does not fit the type fails with `WRONGTYPE`.\n\nThe network decides the rest. On the test Mac, a `GET` from Java to Redis in Docker took 229 to 250 µs. Redis spent 0.26 to 0.29 µs of its thread on it. That is the ladder of \"Why caches work\": the round trip is the expensive rung.\n\nRedis up to 7.2 used the BSD license. Redis 8 and later come under RSALv2, SSPLv1 or AGPLv3, and the labs pin `redis:8.10.3`.\n\nNext action: start Redis, and predict what `TYPE payment:43` prints.",
+   "figure": {
+    "title": "A disk database in RAM spent 77% on bookkeeping",
+    "lead": "The share of CPU instructions for one TPC-C New Order in Shore, with all data in memory.",
+    "svg": "<svg viewBox=\"0 0 700 190\" role=\"img\" aria-label=\"Bars: buffer manager 34.6% of instructions, locking 16.3%, latching 14.2%, logging 11.9%, useful work about one sixtieth.\"><line class=\"axis\" x1=\"136.75\" y1=\"12\" x2=\"136.75\" y2=\"182\"/><text class=\"lbl\" x=\"10\" y=\"33\">Buffer manager</text><rect class=\"bar acc\" x=\"136.75\" y=\"17\" width=\"393.575\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"33\" text-anchor=\"end\">34.6%</text><text class=\"lbl\" x=\"10\" y=\"67\">Locking</text><rect class=\"bar sky\" x=\"136.75\" y=\"51\" width=\"185.412\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"67\" text-anchor=\"end\">16.3%</text><text class=\"lbl\" x=\"10\" y=\"101\">Latching</text><rect class=\"bar sky\" x=\"136.75\" y=\"85\" width=\"161.525\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"101\" text-anchor=\"end\">14.2%</text><text class=\"lbl\" x=\"10\" y=\"135\">Logging</text><rect class=\"bar sky\" x=\"136.75\" y=\"119\" width=\"135.363\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"135\" text-anchor=\"end\">11.9%</text><text class=\"lbl\" x=\"10\" y=\"169\">Useful work</text><rect class=\"bar mint\" x=\"136.75\" y=\"153\" width=\"19.3375\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"169\" text-anchor=\"end\">about 1/60</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 240\" role=\"img\" aria-label=\"Bars: buffer manager 34.6%, locking 16.3%, latching 14.2%, logging 11.9%, useful work about 1/60.\"><text class=\"lbl\" x=\"10\" y=\"21\">Buffer manager</text><rect class=\"bar acc\" x=\"10\" y=\"26\" width=\"191.814\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"40\" text-anchor=\"end\">34.6%</text><text class=\"lbl\" x=\"10\" y=\"67\">Locking</text><rect class=\"bar sky\" x=\"10\" y=\"72\" width=\"90.3631\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"86\" text-anchor=\"end\">16.3%</text><text class=\"lbl\" x=\"10\" y=\"113\">Latching</text><rect class=\"bar sky\" x=\"10\" y=\"118\" width=\"78.7212\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"132\" text-anchor=\"end\">14.2%</text><text class=\"lbl\" x=\"10\" y=\"159\">Logging</text><rect class=\"bar sky\" x=\"10\" y=\"164\" width=\"65.9706\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"178\" text-anchor=\"end\">11.9%</text><text class=\"lbl\" x=\"10\" y=\"205\">Useful work</text><rect class=\"bar mint\" x=\"10\" y=\"210\" width=\"9.42437\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"224\" text-anchor=\"end\">about 1/60</text></svg>",
+    "caption": "From Figure 1 of Harizopoulos et al., SIGMOD 2008, not a run of this course. The rest of the 1.73 million instructions went to other code."
+   },
+   "refs": [
+    {
+     "title": "Harizopoulos et al., OLTP Through the Looking Glass, and What We Found There (SIGMOD 2008)",
+     "url": "https://faculty.cc.gatech.edu/~jarulraj/courses/4420-s19/papers/02-inmemory/hstore-lookingglass.pdf",
+     "kind": "read"
     },
-    "kotlin": {
-      "title": "PaymentStatus.kt",
-      "src": "// Lettuce coroutines: calls suspend instead of returning futures\n@OptIn(ExperimentalLettuceCoroutinesApi::class)\nsuspend fun printStatus(client: RedisClient) {\n    client.connect().use { conn ->\n        val redis = conn.coroutines()\n        coroutineScope {\n            val status = async { redis.get(\"payment:42\") }\n            val auths = async { redis.incr(\"auths:today\") }\n            println(\"${status.await()} ${auths.await()}\")\n        }\n    }\n}"
+    {
+     "title": "Redis licenses",
+     "url": "https://redis.io/legal/licenses/",
+     "kind": "read"
+    }
+   ],
+   "try": {
+    "title": "Start Redis and try five types",
+    "minutes": 4,
+    "steps": [
+     "From the `labs` folder, start Redis: `docker compose -f env/redis.yml up -d --wait`.",
+     "Open a prompt: `docker compose -f env/redis.yml exec redis redis-cli`.",
+     "Type the commands one at a time. Before the last three, predict what `TYPE` says.",
+     "Keep the server on for the rest of the lesson."
+    ],
+    "code": {
+     "lang": "text",
+     "title": "at the redis-cli prompt",
+     "src": "PING\nSET payment:42 approved\nGET payment:42\nINCR auths:today\nINCR auths:today\nHSET payment:43 status approved amount 1250 currency EUR\nHINCRBY payment:43 amount 50\nTYPE payment:43\nGET payment:43\nINFO server\n"
     },
-    "note": "Both versions put two commands on one connection before waiting for either reply, so the `INCR` doesn't wait a whole round trip for the `GET`. Java does it with futures, objects that hold an answer once it arrives. Kotlin does it with coroutines, `async` and `await`, and the code reads from top to bottom. The coroutine style is a layer over Lettuce's reactive style, which is built on Project Reactor. That's why it needs the libraries `kotlinx-coroutines-core` and `kotlinx-coroutines-reactive`, and the annotation `@ExperimentalLettuceCoroutinesApi`, which says you accept an API that may still change. Jedis code looks the same in both languages: it blocks, so there's nothing to translate."
+    "expect": "On the test Mac, with a new server:\n\n```text\nPONG\nOK\n\"approved\"\n(integer) 1\n(integer) 2\n(integer) 3\n(integer) 1300\nhash\n(error) WRONGTYPE Operation against a key holding the wrong kind of value\n```\n\nThe key `auths:today` did not exist, so Redis started from 0. `HINCRBY` worked out 1300 on the server. In the `INFO server` output, find `redis_version:8.10.3` and `multiplexing_api:epoll`: Redis watches its connections with epoll, a feature of Linux."
+   }
   },
-  "worked": {
-    "title": "Count payments from eight threads without losing any",
-    "steps": [
-      {
-        "say": "A nightly job counts today's payments in Redis. Eight worker threads share one Jedis `RedisClient`, and each one reads the counter, adds 1 and writes it back. Predict what it prints after 8,000 calls.",
-        "code": "RedisClient redis = RedisClient.builder().hostAndPort(\"localhost\", 6379).build();\nExecutorService pool = Executors.newFixedThreadPool(8);\nfor (int i = 0; i < 8_000; i++) {\n    pool.submit(() -> {\n        String v = redis.get(\"auths:today\");                  // 1. read\n        long n = v == null ? 0 : Long.parseLong(v);           // 2. add\n        redis.set(\"auths:today\", String.valueOf(n + 1));      // 3. write\n    });\n}\npool.shutdown();\npool.awaitTermination(1, TimeUnit.MINUTES);\nSystem.out.println(redis.get(\"auths:today\"));",
-        "lang": "java",
-        "alt_lang": "kotlin",
-        "alt_code": "val redis = RedisClient.builder().hostAndPort(\"localhost\", 6379).build()\nval pool = Executors.newFixedThreadPool(8)\nrepeat(8_000) {\n    pool.submit {\n        val v: String? = redis.get(\"auths:today\")             // 1. read\n        val n = v?.toLong() ?: 0L                             // 2. add\n        redis.set(\"auths:today\", (n + 1).toString())          // 3. write\n    }\n}\npool.shutdown()\npool.awaitTermination(1, TimeUnit.MINUTES)\nprintln(redis.get(\"auths:today\"))"
-      },
-      {
-        "say": "Three runs against the lab server printed 1,611, then 1,654, then 1,628. About four counts in five vanished. Each command was atomic, but the pair wasn't. Between one thread's `GET` and its `SET`, the event loop ran other threads' commands, so several threads read the same old value and wrote the same new one. It's the race from the first section, with a network round trip widening the gap.",
-        "code": "",
-        "lang": ""
-      },
-      {
-        "say": "Let the server do the read, the add and the write as one command. `INCR` runs to the end inside the loop, so nothing can come between its read and its write. The same job now prints 8000 on every run.",
-        "code": "for (int i = 0; i < 8_000; i++) {\n    pool.submit(() -> redis.incr(\"auths:today\"));   // one command: read, add and write on the server\n}",
-        "lang": "java",
-        "alt_lang": "kotlin",
-        "alt_code": "repeat(8_000) {\n    pool.submit { redis.incr(\"auths:today\") }       // one command: read, add and write on the server\n}"
-      },
-      {
-        "say": "With Lettuce, all 8,000 `INCR`s can share a single connection, with no pool of threads at all. In Java, each `incr` returns a future at once, and `CompletableFuture.allOf` waits for all of them. In Kotlin, 8,000 coroutines each pause until their reply arrives, while the commands queue up on the one connection. The Kotlin version took about 230 ms on the lab server (it depends on your machine and Docker) and printed 8000.",
-        "code": "RedisAsyncCommands<String, String> redis = conn.async();\nList<CompletableFuture<Long>> calls = new ArrayList<>();\nfor (int i = 0; i < 8_000; i++) calls.add(redis.incr(\"auths:today\").toCompletableFuture());\nCompletableFuture.allOf(calls.toArray(new CompletableFuture[0])).join();\nSystem.out.println(redis.get(\"auths:today\").get());   // 8000",
-        "lang": "java",
-        "alt_lang": "kotlin",
-        "alt_code": "val redis = conn.coroutines()\ncoroutineScope {\n    repeat(8_000) { launch { redis.incr(\"auths:today\") } }   // 8,000 coroutines, one connection\n}\nprintln(redis.get(\"auths:today\"))   // 8000"
-      }
-    ]
-  },
-  "lab": {
-    "title": "Model the event loop, then catch the real one blocking",
-    "minutes": 15,
-    "needs": [
-      "Docker"
-    ],
-    "files": [
-      "labs/redis/src/main/kotlin/sfz/cache/l02/EventLoop.kt",
-      "labs/redis/src/main/java/sfz/cache/l02/SlowScriptProbe.java"
-    ],
-    "run": "./gradlew :redis:test --tests 'sfz.cache.l02.*'",
-    "steps": [
-      "Run the tests once from the `labs` folder with the command above. All eight fail. Five are in `EventLoopTest`, a model of the loop that needs no Docker. Three are in `SlowScriptProbeTest`, which run against a real Redis 8.10 that Testcontainers, a library for tests, starts in a container for you.",
-      "Write `EventLoop.runUntilIdle()` in `EventLoop.kt`. The comment above it lists the four steps. The model counts time in ticks of a clock. Take the snapshot of arrived commands once per pass, before you run any of them.",
-      "Run `./gradlew :redis:test --tests 'sfz.cache.l02.EventLoopTest'` until its five tests pass. Read the test `a command that arrives during a pass waits for the next pass`: the real loop behaves the same way.",
-      "Write `timeGet` and `timeGetDuringScript` in `SlowScriptProbe.java`. Start the script on the `scripts` client in a background thread, sleep `HEAD_START_MS`, time the `GET` on the `app` client, then wait for the script to finish.",
-      "Run all eight tests. The Docker tests take a few seconds, because they block the server on purpose."
-    ],
-    "hints": [
-      "`pending.filter { it.arrivedAt <= clock }` gives you the snapshot. Loop over `clients`, and inside that over the snapshot's entries for that client, so each client's commands keep their order.",
-      "If nothing has arrived, set `clock = pending.minOf { it.arrivedAt }` and go round again. Without that, an idle loop spins forever and the test runs out of time.",
-      "`CompletableFuture.supplyAsync(() -> scripts.eval(BUSY_SCRIPT, 0, String.valueOf(scriptMillis)))` runs the script in the background. Call `join()` on it before you return, so a script error fails the call."
-    ],
-    "done_when": "All eight tests in `sfz.cache.l02` pass."
-  },
-  "drill": {
-    "title": "Write the slow-script probe from memory",
+  {
+   "h": "One thread runs each command to its end",
+   "body": "One thread runs each command of each client, one after another, to its end. So each single command is atomic, and one slow command makes each client wait.\n\nThe obvious design gives each connection its own thread. It breaks in two places. Ten thousand connections need ten thousand threads, each with its own memory. Worse, two threads can touch the same key at once. Two `INCR auths:today` both read 41, both write 42, and one count is lost. To stop that, each key needs a lock, and each command pays for it.\n\nPicture the post office of the lesson on JDBC, with one clerk for all windows. The clerk serves the first window, then the second, round the room, and ends each job before the next. With one pair of hands, two customers never take the same parcel, so the clerk locks nothing.\n\nRedis works like that clerk. Its main thread never waits at one quiet connection. It asks the kernel, with the system call `epoll_wait`, which connections have bytes waiting, and sleeps until one does. This loop is the **event loop**:\n\n1. Ask the kernel which connections have bytes waiting; sleep if none do.\n2. For each ready client, read the bytes and cut them into complete commands.\n3. Run each command against memory, to its end, and put the reply in the output buffer of that client.\n4. Before the next sleep, send the waiting replies.\n\nCommands from different clients never overlap. While `INCR auths:today` runs, nothing else reads or writes. So each command is **atomic**: no client ever sees it half done, and Redis needs no lock for that.\n\nThe price is the same fact. A command that takes 3 seconds holds the only thread for 3 seconds, and each other client waits, whatever key it wants. On the test Mac, a `GET` used about 0.3 µs of the thread. One second of a slow command costs as much as about three million `GET`s. The usual causes are commands whose cost grows with a key. Examples are `KEYS *`, `HGETALL` on a huge hash, `DEL` of a huge key and a long Lua script.\n\nThe picture breaks on speed. A clerk needs a minute for each customer, and Redis less than a microsecond. So the queues stay invisible until one slow request arrives.\n\nNext action: run the box, and predict when `\"approved\"` appears.",
+   "figure": {
+    "title": "The loop runs each command to its end, in turn",
+    "lead": "One pass of the Redis event loop with two clients, from the top to the bottom.",
+    "svg": "<svg viewBox=\"0 0 700 327\" role=\"img\" aria-label=\"Sequence: client A sends INCR and client B sends GET. The kernel wakes the event loop with two ready connections. The loop runs INCR to its end, then GET, and sends both replies before it sleeps again.\"><line class=\"axis\" x1=\"87.5\" y1=\"46\" x2=\"87.5\" y2=\"323\"/><line class=\"axis\" x1=\"262.5\" y1=\"46\" x2=\"262.5\" y2=\"57\"/><line class=\"axis\" x1=\"262.5\" y1=\"77\" x2=\"262.5\" y2=\"323\"/><line class=\"axis\" x1=\"437.5\" y1=\"46\" x2=\"437.5\" y2=\"121\"/><line class=\"axis\" x1=\"437.5\" y1=\"156\" x2=\"437.5\" y2=\"288\"/><line class=\"axis\" x1=\"437.5\" y1=\"308\" x2=\"437.5\" y2=\"323\"/><line class=\"axis\" x1=\"612.5\" y1=\"46\" x2=\"612.5\" y2=\"121\"/><line class=\"axis\" x1=\"612.5\" y1=\"156\" x2=\"612.5\" y2=\"171\"/><line class=\"axis\" x1=\"612.5\" y1=\"201\" x2=\"612.5\" y2=\"215\"/><line class=\"axis\" x1=\"612.5\" y1=\"245\" x2=\"612.5\" y2=\"323\"/><rect class=\"card sky\" x=\"12\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"87.5\" y=\"31.5\" text-anchor=\"middle\">Client A</text><rect class=\"card sky\" x=\"187\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"262.5\" y=\"31.5\" text-anchor=\"middle\">Client B</text><rect class=\"card stone\" x=\"362\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"437.5\" y=\"31.5\" text-anchor=\"middle\">Kernel (epoll)</text><rect class=\"card butter\" x=\"537\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"612.5\" y=\"31.5\" text-anchor=\"middle\">Event loop</text><text class=\"cap\" x=\"262.5\" y=\"71\" text-anchor=\"middle\">INCR auths:today</text><line class=\"ln\" x1=\"90.5\" y1=\"79\" x2=\"433.5\" y2=\"79\"/><path class=\"ah\" d=\"M433.5 79L425.5 75.4L425.5 82.6Z\"/><text class=\"cap\" x=\"350\" y=\"103\" text-anchor=\"middle\">GET payment:42</text><line class=\"ln\" x1=\"265.5\" y1=\"111\" x2=\"433.5\" y2=\"111\"/><path class=\"ah\" d=\"M433.5 111L425.5 107.4L425.5 114.6Z\"/><rect class=\"card acc\" x=\"434.062\" y=\"122\" width=\"181.875\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"525\" y=\"140.5\" text-anchor=\"middle\">2 connections ready</text><line class=\"ln\" x1=\"440.5\" y1=\"158\" x2=\"608.5\" y2=\"158\"/><path class=\"ah\" d=\"M608.5 158L600.5 154.4L600.5 161.6Z\"/><rect class=\"card butter\" x=\"522.75\" y=\"171\" width=\"173.25\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"609.375\" y=\"190.5\" text-anchor=\"middle\">run INCR: 41 to 42</text><rect class=\"card butter\" x=\"522.75\" y=\"215\" width=\"173.25\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"609.375\" y=\"234.5\" text-anchor=\"middle\">run GET to its end</text><text class=\"cap\" x=\"350\" y=\"270\" text-anchor=\"middle\">:42</text><line class=\"ln-r\" x1=\"609.5\" y1=\"278\" x2=\"91.5\" y2=\"278\"/><path class=\"ah\" d=\"M91.5 278L99.5 281.6L99.5 274.4Z\"/><text class=\"cap\" x=\"437.5\" y=\"302\" text-anchor=\"middle\">$8 approved</text><line class=\"ln-r\" x1=\"609.5\" y1=\"310\" x2=\"266.5\" y2=\"310\"/><path class=\"ah\" d=\"M266.5 310L274.5 313.6L274.5 306.4Z\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 327\" role=\"img\" aria-label=\"Sequence: client A sends INCR and client B sends GET. The kernel wakes the event loop with two ready connections. The loop runs INCR to its end, then GET, and sends both replies before it sleeps again.\"><line class=\"axis\" x1=\"42.5\" y1=\"46\" x2=\"42.5\" y2=\"323\"/><line class=\"axis\" x1=\"127.5\" y1=\"46\" x2=\"127.5\" y2=\"57\"/><line class=\"axis\" x1=\"127.5\" y1=\"77\" x2=\"127.5\" y2=\"323\"/><line class=\"axis\" x1=\"212.5\" y1=\"46\" x2=\"212.5\" y2=\"288\"/><line class=\"axis\" x1=\"212.5\" y1=\"308\" x2=\"212.5\" y2=\"323\"/><line class=\"axis\" x1=\"297.5\" y1=\"46\" x2=\"297.5\" y2=\"171\"/><line class=\"axis\" x1=\"297.5\" y1=\"201\" x2=\"297.5\" y2=\"215\"/><line class=\"axis\" x1=\"297.5\" y1=\"245\" x2=\"297.5\" y2=\"323\"/><rect class=\"card sky\" x=\"3.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"42.5\" y=\"31.5\" text-anchor=\"middle\">A</text><rect class=\"card sky\" x=\"88.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"127.5\" y=\"31.5\" text-anchor=\"middle\">B</text><rect class=\"card stone\" x=\"173.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"212.5\" y=\"31.5\" text-anchor=\"middle\">Kernel</text><rect class=\"card butter\" x=\"258.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"297.5\" y=\"31.5\" text-anchor=\"middle\">Loop</text><text class=\"cap\" x=\"127.5\" y=\"71\" text-anchor=\"middle\">INCR</text><line class=\"ln\" x1=\"45.5\" y1=\"79\" x2=\"208.5\" y2=\"79\"/><path class=\"ah\" d=\"M208.5 79L200.5 75.4L200.5 82.6Z\"/><text class=\"cap\" x=\"170\" y=\"103\" text-anchor=\"middle\">GET</text><line class=\"ln\" x1=\"130.5\" y1=\"111\" x2=\"208.5\" y2=\"111\"/><path class=\"ah\" d=\"M208.5 111L200.5 107.4L200.5 114.6Z\"/><rect class=\"card acc\" x=\"215.812\" y=\"122\" width=\"78.375\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"255\" y=\"140.5\" text-anchor=\"middle\">2 ready</text><line class=\"ln\" x1=\"215.5\" y1=\"158\" x2=\"293.5\" y2=\"158\"/><path class=\"ah\" d=\"M293.5 158L285.5 154.4L285.5 161.6Z\"/><rect class=\"card butter\" x=\"231.75\" y=\"171\" width=\"104.25\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"283.875\" y=\"190.5\" text-anchor=\"middle\">INCR to 42</text><rect class=\"card butter\" x=\"257.625\" y=\"215\" width=\"78.375\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"296.812\" y=\"234.5\" text-anchor=\"middle\">run GET</text><text class=\"cap\" x=\"170\" y=\"270\" text-anchor=\"middle\">:42</text><line class=\"ln-r\" x1=\"294.5\" y1=\"278\" x2=\"46.5\" y2=\"278\"/><path class=\"ah\" d=\"M46.5 278L54.5 281.6L54.5 274.4Z\"/><text class=\"cap\" x=\"212.5\" y=\"302\" text-anchor=\"middle\">approved</text><line class=\"ln-r\" x1=\"294.5\" y1=\"310\" x2=\"131.5\" y2=\"310\"/><path class=\"ah\" d=\"M131.5 310L139.5 313.6L139.5 306.4Z\"/></svg>",
+    "caption": "The four steps of the loop as the text names them. The replies wait in the output buffers until the end of the pass."
+   },
+   "refs": [
+    {
+     "title": "Redis: Scripting with Lua",
+     "url": "https://redis.io/docs/latest/develop/programmability/eval-intro/",
+     "kind": "docs"
+    },
+    {
+     "title": "Redis: Diagnosing latency issues",
+     "url": "https://redis.io/docs/latest/operate/oss_and_stack/management/optimization/latency/",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Freeze the server with one script",
     "minutes": 5,
-    "prompt": "Close the lab. In a blank file, write `timeGetDuringScript(scripts, app, key, millis)`. It starts a busy Lua script on one client in the background, waits 200 ms, times a `GET` on the other client, waits for the script, and returns the GET's milliseconds. Write the Lua too. Then compare with the answer. Did you remember why the script needs its own thread?",
-    "answer": {
-      "lang": "java",
-      "src": "static final String BUSY = \"local stop = os.clock() + tonumber(ARGV[1]) / 1000 while os.clock() < stop do end return 1\";\n\nstatic long timeGetDuringScript(RedisClient scripts, RedisClient app, String key, long millis) throws InterruptedException {\n    CompletableFuture<Object> script = CompletableFuture.supplyAsync(\n            () -> scripts.eval(BUSY, 0, String.valueOf(millis)));   // eval blocks a pool thread, not us\n    Thread.sleep(200);                                               // head start: the script is running\n    long t0 = System.nanoTime();\n    app.get(key);                                                    // waits for the script to end\n    long ms = (System.nanoTime() - t0) / 1_000_000;\n    script.join();\n    return ms;\n}",
-      "alt": {
-        "lang": "kotlin",
-        "src": "const val BUSY = \"local stop = os.clock() + tonumber(ARGV[1]) / 1000 while os.clock() < stop do end return 1\"\n\nfun timeGetDuringScript(scripts: RedisClient, app: RedisClient, key: String, millis: Long): Long {\n    val script = CompletableFuture.supplyAsync { scripts.eval(BUSY, 0, millis.toString()) }   // eval blocks a pool thread\n    Thread.sleep(200)                       // head start: the script is running\n    val t0 = System.nanoTime()\n    app.get(key)                            // waits for the script to end\n    val ms = (System.nanoTime() - t0) / 1_000_000\n    script.join()\n    return ms\n}"
-      }
-    }
+    "steps": [
+     "In terminal 2, type `docker compose -f env/redis.yml exec redis redis-cli GET payment:42`, and do not press Enter yet.",
+     "In terminal 1, run the box. Switch to terminal 2 at once and press Enter.",
+     "Run the box again with `7000` in place of `3000`, then the GET.",
+     "When the GET fails, run `docker compose -f env/redis.yml exec redis redis-cli SCRIPT KILL`."
+    ],
+    "code": {
+     "lang": "bash",
+     "title": "terminal 1",
+     "src": "docker compose -f env/redis.yml exec redis redis-cli EVAL \"local stop = os.clock() + ARGV[1] / 1000 while os.clock() < stop do end return 1\" 0 3000\n"
+    },
+    "expect": "The GET hangs, and prints `\"approved\"` just after terminal 1 prints `(integer) 1`. On the test Mac, with the GET sent 0.3 seconds after the script, three runs took 2.78 and 2.79 seconds. Another connection and another key made no difference.\n\nWith 7000, the GET does not wait to the end. At 5 seconds of script time, it fails:\n\n```text\nBUSY Redis is busy running a script. You can only call SCRIPT KILL or SHUTDOWN NOSAVE.\n```\n\nFive seconds is the default `busy-reply-threshold`. `SCRIPT KILL` prints `OK`, and terminal 1 gets `ERR Script killed by user with SCRIPT KILL...`. The kill works because the script wrote nothing."
+   }
   },
-  "recap": [
-    "A store that lives in memory is fast mainly because it keeps data in plain structures. It skips the page handling, latches, locks and log records that a disk-based database runs even when all of its data is in memory.",
-    "Redis keeps typed values (strings, hashes, lists, sets, sorted sets) in memory, and commands such as `INCR` change them on the server, so a client rarely has to read, change and write back.",
-    "One thread runs every command, one after another, each to the end. That makes every single command atomic, without any locks.",
-    "The same fact is the limit: one slow command (`KEYS *`, `HGETALL` on a huge hash, a long Lua script) makes every other client wait. Background threads, a forked child and optional I/O threads (`io-threads`, off by default) do side work and never run commands, so more threads can't fix it.",
-    "Clients speak RESP, which sends the length of every piece before its bytes. Jedis 8 and Lettuce 7.9 switch to RESP3 with `HELLO 3`. This track teaches with Jedis's blocking `RedisClient`, and uses Lettuce for Kotlin coroutines and shared connections.",
-    "Redis 8 comes under RSALv2, SSPLv1 or AGPLv3, and is at 8.10.3 now. Valkey (9.1.3) is the BSD-licensed fork, and both run everything in this lesson."
-  ],
-  "closing": "We started with a post office clerk who serves every window in turn. Redis works the same way: one thread finishes each command before it starts the next. That makes every command atomic, and it lets one slow command hold up everyone.\n\nWith the lab server running, type `SLOWLOG GET` at the `redis-cli` prompt. It lists the commands that took longer than 10 ms, and how long each one took. Run this lesson's slow script first, and watch it turn up there.\n\nNext, we'll look at the types Redis stores, and find out why one more item can make a key ten times bigger.",
-  "quiz": [
+  {
+   "h": "More threads, and one runs commands",
+   "body": "Redis has several threads, and only the main thread runs commands. The other threads do slow chores and move bytes.\n\nThe `redis.conf` of Redis 8.10 says that Redis is \"mostly single threaded\". The box lists the threads of the lab server. On the test Mac it had six:\n\n- `redis-server`, the main thread, the only one that runs commands.\n- `bio_close_file`, `bio_aof` and `bio_lazy_free`: background threads that close files, write the append-only file to disk and free memory.\n- Two `jemalloc_bg_thd`, which belong to jemalloc, the memory allocator inside Redis.\n\n`UNLINK` of a huge key returns at once, and `bio_lazy_free` frees the memory. Plain `DEL` frees it on the main thread, while each client waits. On the lab server, `lazyfree-lazy-user-del` is `no`, so `DEL` keeps that behaviour. To save a snapshot, Redis forks a child process that writes the file, and the parent keeps serving clients.\n\nFor a small command, steps 2 and 4 of the loop often cost more than step 3. Reading, cutting and writing are system calls and copies. I/O threads do those steps for many connections in parallel, and the main thread still runs each command.\n\nI/O threads are off by default: `io-threads` is 1, and the main thread does all the reading and writing. `redis.conf` says to use 3 I/O threads on 4 cores, and 7 on 8. A server started with `--io-threads 4` showed `io_thd_1`, `io_thd_2` and `io_thd_3` on the test Mac; the main thread counts as the first. You choose the number at the start: `CONFIG SET io-threads 2` failed with `can't set immutable config`.\n\nI/O threads cannot run two commands at once, and they cannot make one command faster. They help a server that moves bytes for many small commands. They do nothing for one slow `HGETALL`. So when somebody says \"add threads\", first ask which step of the loop is busy.\n\nNext action: run the box, and predict how many threads the default server has.",
+   "figure": {
+    "title": "I/O threads move bytes; the main thread runs",
+    "lead": "The four steps of the event loop, and which threads can do each step.",
+    "svg": "<svg viewBox=\"0 0 700 72\" role=\"img\" aria-label=\"Flow in four steps: wait with epoll on the main thread, read and parse on the main or I/O threads, run on the main thread only, write on the main or I/O threads.\"><rect class=\"card stone\" x=\"10\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"82.25\" y=\"34\" text-anchor=\"middle\">wait</text><text class=\"cap sm\" x=\"82.25\" y=\"50\" text-anchor=\"middle\">main thread</text><rect class=\"card sky\" x=\"188.5\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"260.75\" y=\"34\" text-anchor=\"middle\">read, parse</text><text class=\"cap sm\" x=\"260.75\" y=\"50\" text-anchor=\"middle\">I/O threads too</text><line class=\"ln\" x1=\"158.5\" y1=\"36\" x2=\"182.5\" y2=\"36\"/><path class=\"ah\" d=\"M182.5 36L174.5 32.4L174.5 39.6Z\"/><rect class=\"card acc\" x=\"367\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"439.25\" y=\"34\" text-anchor=\"middle\">run</text><text class=\"cap sm on-acc\" x=\"439.25\" y=\"50\" text-anchor=\"middle\">main thread only</text><line class=\"ln\" x1=\"337\" y1=\"36\" x2=\"361\" y2=\"36\"/><path class=\"ah\" d=\"M361 36L353.0 32.4L353.0 39.6Z\"/><rect class=\"card sky\" x=\"545.5\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"617.75\" y=\"34\" text-anchor=\"middle\">write</text><text class=\"cap sm\" x=\"617.75\" y=\"50\" text-anchor=\"middle\">I/O threads too</text><line class=\"ln\" x1=\"515.5\" y1=\"36\" x2=\"539.5\" y2=\"36\"/><path class=\"ah\" d=\"M539.5 36L531.5 32.4L531.5 39.6Z\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 298\" role=\"img\" aria-label=\"Flow: wait with epoll on the main thread, read and parse on the main or I/O threads, run on the main thread only, write on the main or I/O threads.\"><rect class=\"card stone\" x=\"10\" y=\"4\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"28\" text-anchor=\"middle\">wait</text><text class=\"cap sm\" x=\"170\" y=\"44\" text-anchor=\"middle\">epoll_wait on the main thread</text><rect class=\"card sky\" x=\"10\" y=\"82\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"106\" text-anchor=\"middle\">read and parse</text><text class=\"cap sm\" x=\"170\" y=\"122\" text-anchor=\"middle\">main thread or I/O threads</text><line class=\"ln\" x1=\"170\" y1=\"60\" x2=\"170\" y2=\"77\"/><path class=\"ah\" d=\"M170 77L173.6 69.0L166.4 69.0Z\"/><rect class=\"card acc\" x=\"10\" y=\"160\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"184\" text-anchor=\"middle\">run the command</text><text class=\"cap sm on-acc\" x=\"170\" y=\"200\" text-anchor=\"middle\">main thread only</text><line class=\"ln\" x1=\"170\" y1=\"138\" x2=\"170\" y2=\"155\"/><path class=\"ah\" d=\"M170 155L173.6 147.0L166.4 147.0Z\"/><rect class=\"card sky\" x=\"10\" y=\"238\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"262\" text-anchor=\"middle\">write the reply</text><text class=\"cap sm\" x=\"170\" y=\"278\" text-anchor=\"middle\">main thread or I/O threads</text><line class=\"ln\" x1=\"170\" y1=\"216\" x2=\"170\" y2=\"233\"/><path class=\"ah\" d=\"M170 233L173.6 225.0L166.4 225.0Z\"/></svg>",
+    "caption": "From the THREADED I/O part of `redis.conf` for Redis 8.10. The thread names come from the box on the test Mac."
+   },
+   "refs": [
     {
-      "q": "From Why caches work: on the lab server, a `GET` took about 214 µs from start to finish, and Redis spent about half a microsecond of it running the command. The payments program sends 20 `GET`s one after another for each payment. Where does the time go, and what would cut it?",
-      "options": [
-        "Round trips: about 4 ms of waiting for 10 µs of work. Fetching all 20 keys in one round trip (`MGET`, or a pipeline) would cut it",
-        "Running the commands: a faster CPU for Redis would cut it",
-        "Reading RESP: switching the clients to RESP3 would cut it",
-        "Redis's single thread: turning on `io-threads` would cut it"
-      ],
-      "answer": 0,
-      "why": "Twenty round trips in a row at about 214 µs is about 4.3 ms, against about 10 µs of running commands. The network rung of the ladder from Why caches work dominates. One `MGET` (a command that reads many keys at once) or a pipeline (sending many commands before reading any reply) pays one round trip for all 20. A faster CPU or RESP3 shaves the tiny part. I/O threads spread the reading and writing over more cores, but they don't remove a single round trip.",
-      "from": "cache-01"
-    },
-    {
-      "q": "Two copies of the payments program take 100 off the same balance at the same moment, each with `String v = redis.get(\"balance:7\"); redis.set(\"balance:7\", String.valueOf(Long.parseLong(v) - 100));`. Each command is atomic. Is the balance safe?",
-      "options": [
-        "Yes, because each command is atomic",
-        "No: both copies can read the same balance before either writes, so one of the two changes is lost",
-        "Yes, as long as both copies share one Jedis `RedisClient`",
-        "No, because the `GET` and the `SET` may travel over two different connections from the pool"
-      ],
-      "answer": 1,
-      "why": "Atomic commands don't make a sequence of commands atomic. The loop can run the other copy's `GET` between your `GET` and your `SET`. Use one command that does the whole job (`DECRBY balance:7 100`), or a script or transaction (Serial execution: Redis MULTI, WATCH and Lua, in the Transactions track). Which connection carries each command doesn't matter either. The gap is between two commands on the server, and sharing one client or one connection doesn't close it."
-    },
-    {
-      "q": "For a few seconds every hour, every Redis request gets slow: the slowest 1% take 900 ms instead of 1 ms, whatever key they ask for. During the spike, one CPU core on the Redis server is at 100% and the others are idle. What do you check first?",
-      "options": [
-        "Turn on `io-threads 4` to use the idle cores",
-        "Give the Jedis pool more connections, so more requests are in flight",
-        "Look in `SLOWLOG GET` for one slow command that runs at that time",
-        "Switch the clients to RESP3, so replies are read faster"
-      ],
-      "answer": 2,
-      "why": "Every key slowing down together, with one core busy, is the mark of one long command holding the only thread that runs commands. `SLOWLOG GET`, which lists the commands that took longer than 10 ms, names it. I/O threads and more connections can't help, because the bottleneck is running commands, and that stays on one thread."
-    },
-    {
-      "q": "Which of these does Redis 8.10 do away from the main thread, with its default settings?",
-      "options": [
-        "Running `GET` and `SET`",
-        "Running Lua scripts",
-        "Reading and parsing commands from client connections",
-        "Freeing the memory of a big key deleted with `UNLINK`"
-      ],
-      "answer": 3,
-      "why": "`UNLINK` hands the memory to the `bio_lazy_free` background thread. Commands and scripts always run on the main thread. Reading and parsing move to I/O threads only when you start the server with `io-threads` above 1, and the default is 1. That third option is the trap: it's true only after you change a setting."
-    },
-    {
-      "q": "PostgreSQL, a popular database program, has every page of the `merchants` table in its own memory cache, so finding a shop never touches the disk. Redis holds the same shops as hashes. Why does Redis still need far less CPU work per lookup?",
-      "options": [
-        "It doesn't: once the data is in memory, both do the same work",
-        "Redis squeezes its values smaller, so there's less to read",
-        "PostgreSQL still runs machinery built for disks: finding and holding the page in memory, latches, locks, and reading and planning SQL. Redis looks the key up in a hash table on one thread",
-        "Redis keeps its data in the CPU's caches, and PostgreSQL in RAM"
-      ],
-      "answer": 2,
-      "why": "Having the pages in memory removes the wait for the disk, not the code built around pages. When Harizopoulos and colleagues measured a disk-based database with all its data in RAM, page handling, latches, locks and logging took most of the instructions, and useful work about 1/60. PostgreSQL also reads and plans each SQL question. Redis keeps plain structures in memory and, with one thread running commands, needs no latches or locks. A whole dataset doesn't fit in a CPU's caches, so the last option can't be it."
+     "title": "redis.conf for Redis 8.10 (THREADED I/O)",
+     "url": "https://raw.githubusercontent.com/redis/redis/8.10/redis.conf",
+     "kind": "docs"
     }
-  ],
-  "flashcards": [
-    {
-      "front": "How many threads run commands in Redis 8?",
-      "back": "One, the main thread. Background threads, a forked child and optional I/O threads do side work, never commands."
+   ],
+   "try": {
+    "title": "Count the threads of the server",
+    "minutes": 4,
+    "steps": [
+     "List the threads of the lab server with the first command.",
+     "Start a second server with four I/O threads, and list its threads.",
+     "Try to change `io-threads` while it runs, then remove the server."
+    ],
+    "code": {
+     "lang": "bash",
+     "title": "in the labs folder",
+     "src": "docker compose -f env/redis.yml exec redis sh -c 'for t in /proc/1/task/*; do cat $t/comm; done'\n\ndocker run --rm -d --name sfz-io4 -m 128m redis:8.10.3 redis-server --io-threads 4\ndocker exec sfz-io4 sh -c 'for t in /proc/1/task/*; do cat $t/comm; done'\ndocker exec sfz-io4 redis-cli CONFIG SET io-threads 2\ndocker rm -f sfz-io4\n"
     },
-    {
-      "front": "Why can fifty clients call `INCR` on one key without losing a count?",
-      "back": "The event loop runs each command to the end before it starts the next, so no other command can run between INCR's read and its write."
-    },
-    {
-      "front": "What does `io-threads 4` change?",
-      "back": "Three extra threads, plus the main one, read from connections, cut the bytes into commands and write the replies. Commands still run one at a time on the main thread. You can set it only when the server starts."
-    },
-    {
-      "front": "What happens to other clients while a Lua script runs?",
-      "back": "They wait. After `busy-reply-threshold` (5 s by default), they get BUSY errors until the script ends or someone sends `SCRIPT KILL`."
-    },
-    {
-      "front": "How does a client switch its connection to RESP3?",
-      "back": "It sends `HELLO 3`. Jedis 8 and Lettuce 7.9 both do this when they connect."
-    },
-    {
-      "front": "Why is a store in memory faster than a disk-based database that has all its data in memory?",
-      "back": "It skips the machinery built for disks: page handling, latches, locks and log records. In a 2008 measurement those took most of the instructions, and useful work about 1/60."
-    }
-  ],
-  "terms": [
-    {
-      "term": "In-memory store",
-      "plain": "A store that keeps all its data in RAM as plain structures, and uses the disk only for a log or a snapshot."
-    },
-    {
-      "term": "Thread",
-      "plain": "One line of work inside a program. A program can run many threads at once."
-    },
-    {
-      "term": "Event loop",
-      "plain": "A loop that waits for connections with bytes waiting, runs what arrived, and sends the replies. Redis's main thread is one."
-    },
-    {
-      "term": "Atomic",
-      "plain": "Happens as one step. Other clients see it either not started or finished, never halfway."
-    },
-    {
-      "term": "epoll",
-      "plain": "The Linux feature a server uses to ask which of thousands of connections have bytes waiting, without one thread per connection."
-    },
-    {
-      "term": "I/O threads",
-      "plain": "Optional helper threads (`io-threads`) that read, cut and write bytes for the main thread. They never run commands."
-    },
-    {
-      "term": "RESP",
-      "plain": "The Redis serialization protocol: every string goes with its length first, plus whole numbers, arrays and errors. RESP3 adds maps, sets, a null and push messages."
-    },
-    {
-      "term": "Multiplexing",
-      "plain": "Many callers sharing one connection: commands go out back to back, and replies are matched to callers in order."
-    }
-  ],
-  "explain_back": {
-    "prompt": "A teammate says: \"Redis has only one thread, so it can't keep up with us. Let's turn on I/O threads so it runs our commands in parallel.\" Explain what's right and what's wrong in that, in your own words.",
-    "answer": "Redis does run commands on one thread, one at a time, each to the end. That's why each command is atomic, and why one slow command makes everyone wait. But one thread is rarely the limit for small commands: a `GET` costs about half a microsecond. I/O threads don't run commands in parallel. They take over reading from connections, cutting the bytes into commands and writing replies, which helps when the server spends its time moving bytes for many connections. If our problem is that every request gets slow now and then, the likely cause is one slow command whose cost grows with the size of a key, and I/O threads won't touch it. I'd check `SLOWLOG GET` first, and replace the slow command with one that works in small steps, such as `SCAN` in place of `KEYS`."
+    "expect": "On the test Mac, the lab server listed six threads:\n\n```text\nredis-server\nbio_close_file\nbio_aof\nbio_lazy_free\njemalloc_bg_thd\njemalloc_bg_thd\n```\n\nThe server with `--io-threads 4` added `io_thd_1`, `io_thd_2` and `io_thd_3`. `CONFIG SET io-threads 2` printed `ERR CONFIG SET failed (possibly related to argument 'io-threads') - can't set immutable config`."
+   }
   },
-  "deeper": {
-    "minutes": 10,
-    "body": "The 2008 measurement is worth reading in full. With its data in memory and logging on, Shore ran about 640 New Order transactions (one kind of order in the test) a second. The authors then removed one piece at a time: logging, locking, latching, then the buffer manager. The fully stripped engine ran about 12,700 a second on one thread, about 20 times faster, and a hand-written program doing only the useful work about 46,500. No single piece dominated, which is why tuning one of them in a disk-based database never closes the gap. H-Store, a research system, and VoltDB after it came from the same group and the same argument. Split the data into parts, run each part's work one job at a time on one thread, and keep everything in memory. *Designing Data-Intensive Applications*, 2nd edition, chapter 4, makes the same point about in-memory databases and cites this paper.\n\nWhy is one thread fast enough? Most commands touch one key and finish in well under a microsecond, and the data is already in RAM. With no second thread, there are no locks to take, and no data passed back and forth between the caches of different CPU cores. For small commands, the expensive part is usually the system calls: one `read` and one `write` per command per client. Pipelining attacks that cost: send many commands, read many replies, and pay for the system calls once (Serial execution, in the Transactions track, uses it). I/O threads spread the same cost over several cores.\n\nThe real loop is a little richer than the lab's model. When a client has sent several commands at once, Redis reads a buffer's worth of bytes and runs every complete command in it before moving on to the next client. That's why a pipelined batch from one client runs back to back, and why a client that sends a huge batch can delay the clients after it in the same pass.\n\nA tip for writing busy scripts. On the lab server, a script that looped on `redis.call('TIME')` until 2,000 ms had passed ran for 5 seconds instead. Inside a script, `TIME` kept returning the moment the script started, and it moved only when the 5-second busy handling began. `os.clock()` measures the CPU time the script has used, which keeps moving, so the lab uses it. A script that waits on the server's clock won't work for the same reason, and you shouldn't want a script that waits anyway.\n\nOther servers that speak Redis's protocol split the work differently. Valkey 8.0 reworked its I/O threads to run alongside the main thread and hand it commands in batches. Its announcement reports up to 1.2 million requests a second on one AWS machine, up from 380,000 (again the makers' own figure). It still runs commands on one thread. Dragonfly splits the keys into shards, one per thread, so every core runs commands for its own keys. That buys throughput, and the price is coordination whenever one command touches keys in two shards. In version 2.1 (November 2026), Dragonfly moved to its own source-available license, free in production up to 100 vCPUs. Memcached, the older pure cache, runs several worker threads over one shared table guarded by locks, and stores only plain bytes.\n\nThe licenses in detail: Redis 7.4 to 7.8 came under RSALv2 or SSPLv1, Redis's own license and MongoDB's, both of which let you read and change the code but restrict offering it as a service. From 8.0, you may also take it under AGPLv3, a free license that asks anyone who offers a changed version over a network to publish their changes. Jedis and Lettuce themselves are under the MIT license.\n\nLettuce is built on Netty, a Java library for network programs. Netty runs an event loop of its own, so a Lettuce connection and the Redis server it talks to work in much the same way.\n\nIf you want the source, `src/ae.c` in the Redis repository is the event loop library (it wraps epoll on Linux and kqueue on macOS), and `src/networking.c` reads commands and writes replies."
-  },
-  "sources": [
+  {
+   "h": "Commands travel as RESP",
+   "body": "Each command travels as RESP, the Redis serialization protocol: an array of strings, each with its length in bytes first. So the server reads each piece without looking inside it.\n\nA connection carries a stream of bytes with no markers. Two quick commands can arrive in one read, or half of one in a read. Lines of text break as soon as a value holds a space or a newline, and values hold JSON or any bytes. So RESP sends each length first:\n\n```text\n*2\\r\\n$3\\r\\nGET\\r\\n$10\\r\\npayment:42\\r\\n\n```\n\nRead it as an array (`*`) of 2 elements: a string of 3 bytes (`$3`), `GET`, and a string of 10 bytes, `payment:42`. `\\r\\n` ends each part. The first byte of a reply gives its type:\n\n| First byte | Type | Example on the test Mac |\n|---|---|---|\n| `+` | short status | `+OK` |\n| `-` | error | `-ERR value is not an integer or out of range` |\n| `:` | integer | `:1` |\n| `$` | string with its length | `$8`, then `approved`; `$-1` is no value |\n| `*` | array | `*4` for the 4 items of a hash |\n\nThat is RESP2, the standard since Redis 2.0. Its gap: a hash comes back as a flat list, and the client must pair the items. RESP3, which Redis 6.0 added, has maps (`%`), sets (`~`), a null (`_`) and push messages. Each connection starts in RESP2 and changes when the client sends `HELLO 3`.\n\nOn the test Mac, `RespDemo` sent `HGETALL payment:45` before and after `HELLO 3`. Before, the reply started with `*4`, a flat array. After, it started with `%2`, a map of two pairs. A missing key was `$-1` before and `_` after. The reply to `HELLO 3` was a map of 688 or 689 bytes, by the id of the connection, with `version 8.10.3` and `proto 3`.\n\nYou rarely read RESP yourself. You need it when a proxy breaks the traffic, when a reply type surprises your code, or when you read a capture of network traffic.\n\nNext action: run `RespDemo`, and predict the reply to `INCR payment:42`.",
+   "no_figure": "The bytes of one command and the reply types are code and a table in the text. A drawing of the same bytes adds nothing that the code block does not show.",
+   "refs": [
     {
-      "title": "Harizopoulos, Abadi, Madden and Stonebraker, OLTP Through the Looking Glass, and What We Found There (SIGMOD 2008)",
-      "url": "https://faculty.cc.gatech.edu/~jarulraj/courses/4420-s19/papers/02-inmemory/hstore-lookingglass.pdf"
-    },
-    {
-      "title": "Diagnosing latency issues (Redis docs)",
-      "url": "https://redis.io/docs/latest/operate/oss_and_stack/management/optimization/latency/"
-    },
-    {
-      "title": "Redis serialization protocol specification",
-      "url": "https://redis.io/docs/latest/develop/reference/protocol-spec/"
-    },
-    {
-      "title": "redis.conf for Redis 8.10",
-      "url": "https://raw.githubusercontent.com/redis/redis/8.10/redis.conf"
-    },
-    {
-      "title": "Dragonfly v2.1 release notes (the license change)",
-      "url": "https://github.com/dragonflydb/dragonfly/releases/tag/v2.1"
+     "title": "Redis serialization protocol specification",
+     "url": "https://redis.io/docs/latest/develop/reference/protocol-spec/",
+     "kind": "docs"
     }
+   ],
+   "try": {
+    "title": "Talk RESP over a plain socket",
+    "minutes": 4,
+    "steps": [
+     "Run `RespDemo` from the `labs` folder. It sends raw RESP to port 6379 and prints each byte.",
+     "Before you look, predict the reply to `INCR payment:42`.",
+     "Compare `HGETALL payment:45` before and after `HELLO 3`."
+    ],
+    "code": {
+     "lang": "java",
+     "title": "RespDemo.java",
+     "src": "package sfz.cache.l02.demo;\n\nimport java.io.IOException;\nimport java.io.InputStream;\nimport java.io.OutputStream;\nimport java.net.Socket;\nimport java.nio.charset.StandardCharsets;\n\n/** Speaks RESP to Redis over a plain socket, with no client library, and prints every byte. */\npublic class RespDemo {\n    public static void main(String[] args) throws IOException {\n        try (Socket socket = new Socket(\"localhost\", 6379)) {\n            OutputStream out = socket.getOutputStream();\n            InputStream in = socket.getInputStream();\n            send(out, in, \"PING\");\n            send(out, in, \"SET\", \"payment:42\", \"approved\");\n            send(out, in, \"GET\", \"payment:42\");\n            send(out, in, \"GET\", \"payment:404\");\n            send(out, in, \"INCR\", \"auths:today\");\n            send(out, in, \"INCR\", \"payment:42\");\n            send(out, in, \"HSET\", \"payment:45\", \"status\", \"approved\", \"amount\", \"1250\");\n            send(out, in, \"HGETALL\", \"payment:45\");\n            send(out, in, \"HELLO\", \"3\");                    // switch this connection to RESP3\n            send(out, in, \"HGETALL\", \"payment:45\");\n            send(out, in, \"GET\", \"payment:404\");\n        }\n    }\n\n    // a command is an array of bulk strings: *<count>, then $<length> and the bytes of each word\n    static void send(OutputStream out, InputStream in, String... words) throws IOException {\n        StringBuilder cmd = new StringBuilder(\"*\" + words.length + \"\\r\\n\");\n        for (String w : words) {\n            cmd.append('$').append(w.getBytes(StandardCharsets.UTF_8).length).append(\"\\r\\n\").append(w).append(\"\\r\\n\");\n        }\n        out.write(cmd.toString().getBytes(StandardCharsets.UTF_8));\n        out.flush();\n        // good enough for a demo: on loopback a short reply arrives in one read\n        byte[] buf = new byte[8192];\n        int n = in.read(buf);\n        System.out.println(\"> \" + show(cmd.toString(), 200));\n        System.out.println(\"< \" + show(new String(buf, 0, n, StandardCharsets.UTF_8), 90));\n    }\n\n    static String show(String s, int max) {\n        String visible = s.replace(\"\\r\\n\", \"\\\\r\\\\n\");\n        return visible.length() <= max ? visible : visible.substring(0, max) + \"... (\" + s.length() + \" bytes)\";\n    }\n}\n",
+     "file": "labs/redis/src/demo/java/sfz/cache/l02/demo/RespDemo.java",
+     "run": "./gradlew :redis:demo -Pmain=sfz.cache.l02.demo.RespDemo",
+     "alt": {
+      "lang": "kotlin",
+      "title": "RespDemo.kt",
+      "src": "package sfz.cache.l02.demo\n\nimport java.io.InputStream\nimport java.io.OutputStream\nimport java.net.Socket\n\n/** Speaks RESP to Redis over a plain socket, with no client library, and prints every byte. */\nfun main() {\n    Socket(\"localhost\", 6379).use { socket ->\n        val out = socket.getOutputStream()\n        val inp = socket.getInputStream()\n        send(out, inp, \"PING\")\n        send(out, inp, \"SET\", \"payment:42\", \"approved\")\n        send(out, inp, \"GET\", \"payment:42\")\n        send(out, inp, \"GET\", \"payment:404\")\n        send(out, inp, \"INCR\", \"auths:today\")\n        send(out, inp, \"INCR\", \"payment:42\")\n        send(out, inp, \"HSET\", \"payment:45\", \"status\", \"approved\", \"amount\", \"1250\")\n        send(out, inp, \"HGETALL\", \"payment:45\")\n        send(out, inp, \"HELLO\", \"3\")                    // switch this connection to RESP3\n        send(out, inp, \"HGETALL\", \"payment:45\")\n        send(out, inp, \"GET\", \"payment:404\")\n    }\n}\n\n// a command is an array of bulk strings: *<count>, then $<length> and the bytes of each word\nprivate fun send(out: OutputStream, inp: InputStream, vararg words: String) {\n    val cmd = buildString {\n        append(\"*${words.size}\\r\\n\")\n        for (w in words) append(\"$${w.toByteArray().size}\\r\\n$w\\r\\n\")\n    }\n    out.write(cmd.toByteArray())\n    out.flush()\n    // good enough for a demo: on loopback a short reply arrives in one read\n    val buf = ByteArray(8192)\n    val n = inp.read(buf)\n    println(\"> \" + show(cmd, 200))\n    println(\"< \" + show(String(buf, 0, n), 90))\n}\n\nprivate fun show(s: String, max: Int): String {\n    val visible = s.replace(\"\\r\\n\", \"\\\\r\\\\n\")\n    return if (visible.length <= max) visible else visible.take(max) + \"... (${s.length} bytes)\"\n}\n",
+      "file": "labs/redis/src/demo/kotlin/sfz/cache/l02/demo/RespDemo.kt",
+      "run": "./gradlew :redis:demo -Pmain=sfz.cache.l02.demo.RespDemoKt"
+     }
+    },
+    "expect": "The lines of one run on the test Mac (`>` is sent, `<` is received):\n\n```text\n> *2\\r\\n$3\\r\\nGET\\r\\n$10\\r\\npayment:42\\r\\n\n< $8\\r\\napproved\\r\\n\n> *2\\r\\n$4\\r\\nINCR\\r\\n$10\\r\\npayment:42\\r\\n\n< -ERR value is not an integer or out of range\\r\\n\n> *2\\r\\n$7\\r\\nHGETALL\\r\\n$10\\r\\npayment:45\\r\\n\n< *4\\r\\n$6\\r\\nstatus\\r\\n$8\\r\\napproved\\r\\n$6\\r\\namount\\r\\n$4\\r\\n1250\\r\\n\n```\n\nAfter `HELLO 3`, the same `HGETALL` came back as `%2\\r\\n...`, and `GET payment:404` as `_\\r\\n`. The first `INCR auths:today` printed `:1`, or more if you ran the first box."
+   }
+  },
+  {
+   "h": "Jedis blocks, Lettuce shares one line",
+   "body": "A client library writes RESP for you. Jedis lends each call a connection from a pool and blocks; Lettuce lets many calls share one connection.\n\nThe first design is a pool. The library keeps a few connections open, and a call borrows one, sends one command, waits for the reply and gives it back. Each call blocks its thread for one round trip. On the test Mac, the pool of Jedis 8.0.2 held at most 8 connections by default (`ConnectionPoolConfig().getMaxTotal()`). So 200 threads share 8 connections in turns.\n\nThe second design multiplexes: all callers share one connection. Calls write their commands onto the same connection back to back. Redis answers the commands of one connection in order, so the library hands each reply to the next caller in its queue. Your code gets a future or a paused coroutine to wait on. That is Lettuce 7.9.0.\n\nThis track teaches with Jedis. One call is one command and one reply, so the code matches what you type at the `redis-cli` prompt. Lettuce comes in where it changes the picture: Kotlin coroutines, and many calls on one connection. Both libraries name their main class `RedisClient`, so in a file that uses both, write one with its package name.\n\n`ClientsDemo` does the same `GET` through both libraries and reads `CLIENT LIST`. On the test Mac, both connections showed `resp=3`: both libraries sent `HELLO 3`. Both also sent their name and version.\n\nAtomic means one command, not three. Eight threads that share one Jedis client and do `GET`, add one, `SET` lose counts. On the test Mac, 8,000 calls left 1,644, 1,639 and 1,612 in three runs. Between a `GET` and its `SET`, the loop ran the commands of other threads. With `INCR`, the read, the add and the write are one command, and each run printed 8000.\n\nNext action: run `ClientsDemo`, and read the two lines of `CLIENT LIST`.",
+   "figure": {
+    "title": "GET then SET from 8 threads kept 1 count in 5",
+    "lead": "The counter after 8,000 calls from 8 threads that share one Jedis client: mean of three runs.",
+    "svg": "<svg viewBox=\"0 0 700 88\" role=\"img\" aria-label=\"Bars: with GET, add one and SET, the counter ended at 1,632 of 8,000; with INCR at 8,000.\"><line class=\"axis\" x1=\"128.125\" y1=\"12\" x2=\"128.125\" y2=\"80\"/><text class=\"lbl\" x=\"10\" y=\"33\">GET, add, SET</text><rect class=\"bar acc\" x=\"128.125\" y=\"17\" width=\"103.377\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"33\" text-anchor=\"end\">1,632</text><text class=\"lbl\" x=\"10\" y=\"67\">INCR</text><rect class=\"bar mint\" x=\"128.125\" y=\"51\" width=\"506.75\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"67\" text-anchor=\"end\">8,000</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 102\" role=\"img\" aria-label=\"Bars: GET, add, SET left 1,632 of 8,000; INCR left 8,000.\"><text class=\"lbl\" x=\"10\" y=\"21\">GET, add, SET</text><rect class=\"bar acc\" x=\"10\" y=\"26\" width=\"54.0345\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"40\" text-anchor=\"end\">1,632</text><text class=\"lbl\" x=\"10\" y=\"67\">INCR</text><rect class=\"bar mint\" x=\"10\" y=\"72\" width=\"264.875\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"86\" text-anchor=\"end\">8,000</text></svg>",
+    "caption": "Redis 8.10.3 in Docker on the test Mac, Jedis 8.0.2. Runs: 1,644, 1,639 and 1,612; INCR 8,000 each time."
+   },
+   "refs": [
+    {
+     "title": "Jedis v7 to v8 migration guide",
+     "url": "https://redis.github.io/jedis/migration-guides/v7-to-v8/",
+     "kind": "docs"
+    },
+    {
+     "title": "Lettuce Kotlin API",
+     "url": "https://redis.github.io/lettuce/user-guide/kotlin-api/",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Ask the server who connected",
+    "minutes": 3,
+    "steps": [
+     "Run `ClientsDemo` from the `labs` folder. The Java version uses Lettuce futures, the Kotlin version coroutines.",
+     "Read the last two lines: the view of the server, from `CLIENT LIST`."
+    ],
+    "code": {
+     "lang": "java",
+     "title": "ClientsDemo.java",
+     "src": "package sfz.cache.l02.demo;\n\nimport io.lettuce.core.RedisFuture;\nimport io.lettuce.core.api.StatefulRedisConnection;\nimport io.lettuce.core.api.async.RedisAsyncCommands;\nimport redis.clients.jedis.RedisClient;\n\nimport java.util.concurrent.TimeUnit;\nimport java.util.regex.Matcher;\nimport java.util.regex.Pattern;\n\n/** The same GET through Jedis (blocking) and Lettuce (async), then how each one connected. */\npublic class ClientsDemo {\n    public static void main(String[] args) throws Exception {\n        // Jedis 8: one RedisClient, a pool of connections behind it, blocking calls\n        try (RedisClient jedis = RedisClient.builder().hostAndPort(\"localhost\", 6379).build()) {\n            jedis.set(\"payment:42\", \"approved\");\n            System.out.println(\"Jedis   GET payment:42 -> \" + jedis.get(\"payment:42\"));\n\n            // Lettuce 7: one connection shared by every caller, calls return futures\n            io.lettuce.core.RedisClient lettuce = io.lettuce.core.RedisClient.create(\"redis://localhost:6379\");\n            try (StatefulRedisConnection<String, String> conn = lettuce.connect()) {\n                RedisAsyncCommands<String, String> async = conn.async();\n                RedisFuture<String> reply = async.get(\"payment:42\");        // returns at once\n                System.out.println(\"Lettuce GET payment:42 -> \" + reply.get(1, TimeUnit.SECONDS));\n\n                // ask the server how each library connected\n                String list = async.clientList().get(1, TimeUnit.SECONDS);\n                Pattern fields = Pattern.compile(\"(resp=\\\\d+) (lib-name=\\\\S+) (lib-ver=\\\\S+)\");\n                for (String line : list.split(\"\\n\")) {\n                    Matcher m = fields.matcher(line);\n                    if (m.find() && !m.group(2).equals(\"lib-name=\")) {\n                        System.out.println(m.group(1) + \" \" + m.group(2) + \" \" + m.group(3));\n                    }\n                }\n            } finally {\n                lettuce.shutdown();\n            }\n        }\n    }\n}\n",
+     "file": "labs/redis/src/demo/java/sfz/cache/l02/demo/ClientsDemo.java",
+     "run": "./gradlew :redis:demo -Pmain=sfz.cache.l02.demo.ClientsDemo",
+     "alt": {
+      "lang": "kotlin",
+      "title": "ClientsDemo.kt",
+      "src": "package sfz.cache.l02.demo\n\nimport io.lettuce.core.ExperimentalLettuceCoroutinesApi\nimport io.lettuce.core.api.coroutines\nimport kotlinx.coroutines.runBlocking\nimport redis.clients.jedis.RedisClient\n\n/** The same GET through Jedis (blocking) and Lettuce (coroutines), then how each one connected. */\n@OptIn(ExperimentalLettuceCoroutinesApi::class)\nfun main() {\n    // Jedis 8: one RedisClient, a pool of connections behind it, blocking calls\n    RedisClient.builder().hostAndPort(\"localhost\", 6379).build().use { jedis ->\n        jedis.set(\"payment:42\", \"approved\")\n        println(\"Jedis   GET payment:42 -> \" + jedis.get(\"payment:42\"))\n\n        // Lettuce 7: one connection shared by every caller; coroutines suspend instead of blocking\n        val lettuce = io.lettuce.core.RedisClient.create(\"redis://localhost:6379\")\n        try {\n            lettuce.connect().use { conn ->\n                val redis = conn.coroutines()\n                val list = runBlocking {\n                    println(\"Lettuce GET payment:42 -> \" + redis.get(\"payment:42\"))   // suspends\n                    redis.clientList().orEmpty()        // ask the server how each library connected\n                }\n                val fields = Regex(\"\"\"(resp=\\d+) (lib-name=\\S+) (lib-ver=\\S+)\"\"\")\n                list.lineSequence()\n                    .mapNotNull { fields.find(it) }\n                    .filter { it.groupValues[2] != \"lib-name=\" }\n                    .forEach { println(it.groupValues.drop(1).joinToString(\" \")) }\n            }\n        } finally {\n            lettuce.shutdown()\n        }\n    }\n}\n",
+      "file": "labs/redis/src/demo/kotlin/sfz/cache/l02/demo/ClientsDemo.kt",
+      "run": "./gradlew :redis:demo -Pmain=sfz.cache.l02.demo.ClientsDemoKt"
+     }
+    },
+    "expect": "On the test Mac both versions printed:\n\n```text\nJedis   GET payment:42 -> approved\nLettuce GET payment:42 -> approved\nresp=3 lib-name=jedis lib-ver=8.0.2\nresp=3 lib-name=Lettuce lib-ver=7.9.0.RELEASE/1d7b2b2\n```\n\nOn a Redis that many services share, `CLIENT LIST` shows which library and version each connection uses."
+   }
+  }
+ ],
+ "analogy": "Picture the post office of the lesson on JDBC, now with one clerk for all windows. The clerk serves the first window, then the second, round the room, and ends each job before the next. With one pair of hands, two customers never grab the same parcel, so the clerk locks nothing. The clerk is the main thread, the windows are the connections, and each job is a command. A customer who asks for four hundred parcels to be weighed makes each window wait.\n\nThe picture breaks on speed. A clerk needs a minute for each customer, and Redis less than a microsecond, so the queues stay invisible until one slow job arrives.",
+ "in_your_world": "On a Redis that you can reach, run `SLOWLOG GET 10`. Each entry is a command that held the main thread longer than 10 ms, the default of `slowlog-log-slower-than`. Then search your code for `KEYS`, `HGETALL` on keys that grow, and `DEL` of big keys, and change them to `SCAN`, `HSCAN` and `UNLINK`.",
+ "mistake": "The usual mistake is to read \"each command is atomic\" as \"my code is atomic\". A `GET`, a change in your code and a `SET` are three commands, and the loop runs other clients between them. On the test Mac, 8,000 such calls from 8 threads kept about 1,600. Use one command such as `INCR`, or a script.",
+ "compare": {
+  "title": "Two commands on one Lettuce connection, in Java and Kotlin",
+  "java": {
+   "title": "PaymentStatus.java",
+   "src": "// Lettuce async: each call returns a RedisFuture at once\nRedisClient client = RedisClient.create(\"redis://localhost:6379\");\ntry (StatefulRedisConnection<String, String> conn = client.connect()) {\n    RedisAsyncCommands<String, String> redis = conn.async();\n    RedisFuture<String> status = redis.get(\"payment:42\");\n    RedisFuture<Long> auths = redis.incr(\"auths:today\");\n    // both commands are already on the connection; now wait for the replies\n    System.out.println(status.get(1, TimeUnit.SECONDS) + \" \" + auths.get(1, TimeUnit.SECONDS));\n} finally {\n    client.shutdown();\n}"
+  },
+  "kotlin": {
+   "title": "PaymentStatus.kt",
+   "src": "// Lettuce coroutines: calls suspend instead of returning futures\n@OptIn(ExperimentalLettuceCoroutinesApi::class)\nsuspend fun printStatus(client: RedisClient) {\n    client.connect().use { conn ->\n        val redis = conn.coroutines()\n        coroutineScope {\n            val status = async { redis.get(\"payment:42\") }\n            val auths = async { redis.incr(\"auths:today\") }\n            println(\"${status.await()} ${auths.await()}\")\n        }\n    }\n}"
+  },
+  "note": "Both versions put two commands on one connection before they wait for a reply. Java uses futures; Kotlin uses coroutines with `async` and `await`, and needs `kotlinx-coroutines-reactive` and the annotation `@ExperimentalLettuceCoroutinesApi`. On the test Mac, after `DEL auths:today`, the Java version printed `approved 1` and the Kotlin version then `approved 2`. Jedis code looks the same in both languages, because it blocks."
+ },
+ "worked": {
+  "title": "Count payments from eight threads without losing any",
+  "steps": [
+   {
+    "say": "A nightly job counts the payments of the day in Redis. Eight threads share one Jedis `RedisClient`, and each one reads the counter, adds 1 and writes it back. Predict what it prints after 8,000 calls.",
+    "lang": "java",
+    "code": "RedisClient redis = RedisClient.builder().hostAndPort(\"localhost\", 6379).build();\nExecutorService pool = Executors.newFixedThreadPool(8);\nfor (int i = 0; i < 8_000; i++) {\n    pool.submit(() -> {\n        String v = redis.get(\"auths:today\");                  // 1. read\n        long n = v == null ? 0 : Long.parseLong(v);           // 2. add\n        redis.set(\"auths:today\", String.valueOf(n + 1));      // 3. write\n    });\n}\npool.shutdown();\npool.awaitTermination(1, TimeUnit.MINUTES);\nSystem.out.println(redis.get(\"auths:today\"));",
+    "alt_lang": "kotlin",
+    "alt_code": "val redis = RedisClient.builder().hostAndPort(\"localhost\", 6379).build()\nval pool = Executors.newFixedThreadPool(8)\nrepeat(8_000) {\n    pool.submit {\n        val v: String? = redis.get(\"auths:today\")             // 1. read\n        val n = v?.toLong() ?: 0L                             // 2. add\n        redis.set(\"auths:today\", (n + 1).toString())          // 3. write\n    }\n}\npool.shutdown()\npool.awaitTermination(1, TimeUnit.MINUTES)\nprintln(redis.get(\"auths:today\"))"
+   },
+   {
+    "say": "Three runs on the test Mac printed 1,644, 1,639 and 1,612. About four counts in five were lost. Each command was atomic, and the pair was not: several threads read the same old value and wrote the same new one."
+   },
+   {
+    "say": "Let the server do the read, the add and the write as one command. `INCR` runs to its end inside the loop, so nothing comes between its read and its write. The same job printed 8000 in each of three runs.",
+    "lang": "java",
+    "code": "for (int i = 0; i < 8_000; i++) {\n    pool.submit(() -> redis.incr(\"auths:today\"));   // one command: read, add and write on the server\n}",
+    "alt_lang": "kotlin",
+    "alt_code": "repeat(8_000) {\n    pool.submit { redis.incr(\"auths:today\") }       // one command: read, add and write on the server\n}"
+   }
   ]
+ },
+ "lab": {
+  "title": "Model the event loop, then catch the real one",
+  "minutes": 15,
+  "needs": [
+   "Docker"
+  ],
+  "files": [
+   "labs/redis/src/main/kotlin/sfz/cache/l02/EventLoop.kt",
+   "labs/redis/src/main/java/sfz/cache/l02/SlowScriptProbe.java"
+  ],
+  "run": "./gradlew :redis:test --tests 'sfz.cache.l02.*'",
+  "steps": [
+   "Run the tests from the `labs` folder with Docker on. On the test Mac, all 8 failed: 5 in `EventLoopTest`, 3 in `SlowScriptProbeTest`.",
+   "In `EventLoop.kt`, write `runUntilIdle()`. Take the snapshot of arrived commands once for each pass, before you run any of them.",
+   "Run `EventLoopTest` until its 5 tests pass, and read `a command that arrives during a pass waits for the next pass`.",
+   "In `SlowScriptProbe.java`, write `timeGet` and `timeGetDuringScript`. Start the script in a background thread, sleep `HEAD_START_MS`, then time the `GET`.",
+   "Run all 8 tests. Testcontainers starts Redis 8.10 for the Docker tests."
+  ],
+  "hints": [
+   "`pending.filter { it.arrivedAt <= clock }` gives the snapshot. Loop over `clients`, then over the snapshot entries of that client, so the commands of each client keep their order.",
+   "If no command arrived yet, set `clock = pending.minOf { it.arrivedAt }` and go round again. Without that, an idle loop spins forever.",
+   "`CompletableFuture.supplyAsync(() -> scripts.eval(BUSY_SCRIPT, 0, String.valueOf(scriptMillis)))` runs the script in the background. Call `join()` before you return."
+  ],
+  "done_when": "All 8 tests in `sfz.cache.l02` pass."
+ },
+ "drill": {
+  "title": "Write the slow-script probe from memory",
+  "minutes": 5,
+  "prompt": "Close the lab. Write `timeGetDuringScript(scripts, app, key, millis)`. It starts a busy Lua script on one client in the background, waits 200 ms, and times a `GET` on the other client. Then it waits for the script and returns the milliseconds of the GET. Why does the script need its own thread?",
+  "answer": {
+   "lang": "java",
+   "src": "static final String BUSY = \"local stop = os.clock() + tonumber(ARGV[1]) / 1000 while os.clock() < stop do end return 1\";\n\nstatic long timeGetDuringScript(RedisClient scripts, RedisClient app, String key, long millis) throws InterruptedException {\n    CompletableFuture<Object> script = CompletableFuture.supplyAsync(\n            () -> scripts.eval(BUSY, 0, String.valueOf(millis)));   // eval blocks a pool thread, not us\n    Thread.sleep(200);                                               // head start: the script is running\n    long t0 = System.nanoTime();\n    app.get(key);                                                    // waits for the script to end\n    long ms = (System.nanoTime() - t0) / 1_000_000;\n    script.join();\n    return ms;\n}",
+   "alt": {
+    "lang": "kotlin",
+    "src": "const val BUSY = \"local stop = os.clock() + tonumber(ARGV[1]) / 1000 while os.clock() < stop do end return 1\"\n\nfun timeGetDuringScript(scripts: RedisClient, app: RedisClient, key: String, millis: Long): Long {\n    val script = CompletableFuture.supplyAsync { scripts.eval(BUSY, 0, millis.toString()) }   // blocks a pool thread\n    Thread.sleep(200)                                                // head start: the script is running\n    val t0 = System.nanoTime()\n    app.get(key)                                                     // waits for the script to end\n    val ms = (System.nanoTime() - t0) / 1_000_000\n    script.join()\n    return ms\n}"
+   }
+  }
+ },
+ "recap": [
+  "A store in memory is fast because it skips the buffer manager, latches, locks and log of a disk database.",
+  "Redis keeps typed values, and commands such as `INCR` change them on the server.",
+  "One thread runs each command to its end, so each single command is atomic with no lock.",
+  "One slow command makes each client wait; other threads free memory, write files and move bytes, and never run commands.",
+  "RESP sends each length first; Jedis 8 and Lettuce 7.9 switch to RESP3 with `HELLO 3`.",
+  "Atomic means one command: a `GET` and a `SET` from your code are two commands, and they lose counts."
+ ],
+ "quiz": [
+  {
+   "q": "In \"Why caches work\", the round trip costs far more than the work. On the test Mac, a `GET` took about 240 µs from Java and about 0.3 µs of the Redis thread. A payment sends 20 `GET`s one after another. Where does the time go?",
+   "options": [
+    "Into the round trips: about 5 ms of waiting for about 6 µs of work",
+    "Into the commands: Redis needs a faster CPU",
+    "Into the main thread, which is busy with other clients",
+    "Into RESP parsing on the client"
+   ],
+   "answer": 0,
+   "why": "20 round trips of about 240 µs are about 5 ms, and 20 commands of 0.3 µs are 6 µs. Fetch the 20 keys in one round trip with `MGET` or a pipeline.",
+   "from": "cache-01"
+  },
+  {
+   "q": "Two copies of a service take 100 from the same balance at the same moment, each with `GET`, a change in code, then `SET`. Is the result safe because each Redis command is atomic?",
+   "options": [
+    "Yes: atomic commands make the pair atomic",
+    "No: both copies can read the same balance before either writes",
+    "Yes, if both use the same Jedis pool",
+    "No: `SET` fails when another client wrote first"
+   ],
+   "answer": 1,
+   "why": "Each command is atomic, and the pair is not. The loop can run the GET of the other copy between your GET and your SET, as the worked example showed."
+  },
+  {
+   "q": "For 3 to 5 seconds each hour, each Redis request is slow, whatever its key. One CPU core of Redis is at 100%. What do you look at first?",
+   "options": [
+    "The network between the services and Redis",
+    "`SLOWLOG GET`, for one slow command at that time",
+    "The number of I/O threads",
+    "The memory of the server"
+   ],
+   "answer": 1,
+   "why": "One busy core and slow requests for each key point to one long command on the main thread. `SLOWLOG GET` lists each command over 10 ms by default."
+  },
+  {
+   "q": "Which of these does Redis 8.10 do away from the main thread, with its default settings?",
+   "options": [
+    "Running a Lua script",
+    "Freeing the memory of a big key deleted with `UNLINK`",
+    "Running `HGETALL` on a big hash",
+    "Reading the commands of each client"
+   ],
+   "answer": 1,
+   "why": "`bio_lazy_free` frees the memory of `UNLINK`. Scripts and commands always run on the main thread, and with `io-threads 1` the main thread also reads the commands."
+  },
+  {
+   "q": "A Lua script runs for two seconds. Client C asks for `card:9`, a key that the script never touches. Does C wait?",
+   "options": [
+    "No: another key needs no wait",
+    "No: an I/O thread answers C",
+    "Yes: the only thread that runs commands is busy",
+    "Only if C uses the same connection"
+   ],
+   "answer": 2,
+   "why": "The script holds the main thread to its end. On the test Mac, a GET of another key on another connection waited for the script in each run."
+  }
+ ],
+ "terms": [
+  {
+   "term": "In-memory store",
+   "plain": "A store that keeps all its data in RAM as plain structures, and uses the disk only for a log or a snapshot."
+  },
+  {
+   "term": "Event loop",
+   "plain": "A loop that asks which connections have bytes waiting, runs what arrived, and sends the replies."
+  },
+  {
+   "term": "Atomic",
+   "plain": "Done as one step: other clients see it not started or done, never half done."
+  },
+  {
+   "term": "epoll",
+   "plain": "The Linux system call that tells one thread which of many connections have bytes waiting."
+  },
+  {
+   "term": "I/O threads",
+   "plain": "Optional threads (`io-threads`) that read, parse and write for the main thread. They never run commands."
+  },
+  {
+   "term": "RESP",
+   "plain": "The Redis serialization protocol: each string with its length first. RESP3 adds maps, sets, a null and push messages."
+  },
+  {
+   "term": "Multiplexing",
+   "plain": "Many callers share one connection; the replies go back to the callers in order."
+  }
+ ],
+ "explain_back": {
+  "prompt": "A colleague says: \"Redis has one thread, so it cannot be fast, and we must add threads when it stalls.\" Explain how Redis runs commands and what you check when it stalls.",
+  "answer": "Redis keeps its data in memory as plain structures and runs each command on one main thread, one after another, to its end. A GET used about 0.3 µs of that thread on the test Mac, while the round trip from Java was about 240 µs, so the thread is rarely the limit. One thread also makes each command atomic with no locks. When Redis stalls, one long command is the usual cause, because each client waits for it. I check `SLOWLOG GET` and look for `KEYS`, big `HGETALL`, big `DEL` or long scripts. I/O threads help only when the reading and writing of many small commands is the busy step."
+ },
+ "deeper": {
+  "minutes": 10,
+  "body": "The 2008 paper took Shore apart one piece at a time: logging, locking, latching, then the buffer manager. The full engine did about 640 New Order and Payment transactions a second; the stripped kernel did about 12,700 on one thread. The figure of the first part comes from its Figure 1.\n\nThe scripts of this lesson spin on `os.clock()`, the CPU time that the script used. So each run keeps the main thread busy for the time that you ask.\n\nRedis 6.0 added RESP3 as an opt-in, with `HELLO` to change the protocol of a connection. From Redis 7, both RESP2 and RESP3 clients can call each core command, and the reply types can differ. The protocol page of the Redis docs lists each type and its first byte."
+ },
+ "sources": [
+  {
+   "title": "Harizopoulos, Abadi, Madden and Stonebraker, OLTP Through the Looking Glass, and What We Found There (SIGMOD 2008)",
+   "url": "https://faculty.cc.gatech.edu/~jarulraj/courses/4420-s19/papers/02-inmemory/hstore-lookingglass.pdf"
+  },
+  {
+   "title": "redis.conf for Redis 8.10",
+   "url": "https://raw.githubusercontent.com/redis/redis/8.10/redis.conf"
+  },
+  {
+   "title": "Redis serialization protocol specification",
+   "url": "https://redis.io/docs/latest/develop/reference/protocol-spec/"
+  },
+  {
+   "title": "Redis licenses",
+   "url": "https://redis.io/legal/licenses/"
+  },
+  {
+   "title": "Redis: Diagnosing latency issues",
+   "url": "https://redis.io/docs/latest/operate/oss_and_stack/management/optimization/latency/"
+  }
+ ]
 }
