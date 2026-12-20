@@ -440,6 +440,9 @@ def minutes(L, video=0):
 VIDEO_MIN = 5.1   # tcp-handshake.mp4, 306 s
 words, t = minutes(L, VIDEO_MIN)
 L["minutes"] = int(5 * round(t / 5))
+# the stage: the lesson in steps, at the top of the page (brief/gen/net07_stage.py)
+from net07_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/net-07.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out, words, "words", round(t, 1), "min ->", L["minutes"])

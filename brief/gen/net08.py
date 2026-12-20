@@ -390,6 +390,9 @@ def minutes(L, video=0):
 VIDEO_MIN = 4.7   # tcp-congestion.mp4, 280 s
 words, t = minutes(L, VIDEO_MIN)
 L["minutes"] = int(5 * round(t / 5))
+# the stage: the lesson in steps, at the top of the page (brief/gen/net08_stage.py)
+from net08_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/net-08.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out, words, "words", round(t, 1), "min ->", L["minutes"])

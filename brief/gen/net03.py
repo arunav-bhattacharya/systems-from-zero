@@ -420,6 +420,10 @@ L = {
  ]
 }
 
+# the stage: the lesson in steps, at the top of the page (brief/gen/net03_stage.py), added by another agent
+from net03_stage import STAGE
+L["stage"] = STAGE
+
 VIDEO_MIN = 4.6
 words = sum(len(re.sub(r"```.*?```", "", s["body"], flags=re.S).split()) for s in L["sections"])
 t = words / 130 + sum(s["try"]["minutes"] for s in L["sections"]) + 3 * len(L["lab"]["steps"]) + len(L["quiz"]) + 1 \

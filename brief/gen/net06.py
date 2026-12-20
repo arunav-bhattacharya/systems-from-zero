@@ -446,6 +446,9 @@ def minutes(L, video=0):
 
 words, t = minutes(L)
 L["minutes"] = int(5 * round(t / 5))
+# the stage: the lesson in steps, at the top of the page (brief/gen/net06_stage.py)
+from net06_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/net-06.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out, words, "words", round(t, 1), "min ->", L["minutes"])

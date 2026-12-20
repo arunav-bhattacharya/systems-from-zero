@@ -493,6 +493,10 @@ def minutes(L):
     return words, t
 
 
+# the stage: the lesson in steps, at the top of the page (brief/gen/net01_stage.py), added by another agent
+from net01_stage import STAGE
+L["stage"] = STAGE
+
 VIDEO_MIN = 4.5
 words, t = minutes(L)
 L["minutes"] = int(5 * round(t / 5))
