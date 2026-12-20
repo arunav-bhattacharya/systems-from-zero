@@ -512,6 +512,9 @@ L = {
   {"title": "TiDB: Timestamp Oracle (TSO)", "url": TIDB_TSO}
  ]
 }
+# the stage: the lesson in six steps, at the top of the page (brief/gen/cons06_stage.py), added by another agent
+from cons06_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/cons-06.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

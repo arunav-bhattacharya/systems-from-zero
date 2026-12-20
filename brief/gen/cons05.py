@@ -524,6 +524,9 @@ L = {
   {"title": "KIP-595: A Raft protocol for the metadata quorum", "url": KIP595}
  ]
 }
+# the stage: the lesson in six steps, at the top of the page (brief/gen/cons05_stage.py), added by another agent
+from cons05_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/cons-05.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)
