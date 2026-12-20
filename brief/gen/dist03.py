@@ -440,6 +440,9 @@ L = {
   {"title": "AWS: Precision clock and time synchronization on your EC2 instance", "url": EC2TIME}
  ]
 }
+# the stage: the lesson in six steps, at the top of the page (brief/gen/dist03_stage.py), added by another agent
+from dist03_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/dist-03.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

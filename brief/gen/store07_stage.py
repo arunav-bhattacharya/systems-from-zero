@@ -68,7 +68,7 @@ STAGE = {
             "set": {"index": {"rows": ["4241", "4242", "4243"]}, "watch": {"value": .1}},
             "beats": [
                 {"say": "A caller asks Mia for the payments of card 4242. The table is a thick book of 23,818 pages.",
-                 "voice": "A caller asks Mia for the payments of card four two four two. The table is a thick book of twenty-three thousand eight hundred eighteen pages.",
+                 "voice": "A caller asks Mia for the payments of card four thousand two hundred forty-two. The table is a thick book of twenty-three thousand eight hundred eighteen pages.",
                  "mark": ["book"],
                  "notes": [["top", "the book: the table in its heap file", "sand"]]},
                 {"say": "With no index, PostgreSQL reads each page: 23.7 to 27.1 ms.",
@@ -207,7 +207,7 @@ STAGE = {
                  "mark": ["book"], "set": {"book": {"all": True}, "index": {"bad": None}, "watch": {"value": .8}},
                  "notes": [["right", "setBigDecimal: (payment_id)::numeric", "danger"]]},
                 {"say": "The fix: a range on the bare column, and ids sent with `setLong`. Card 4242 costs 17 pages again.",
-                 "voice": "The fix: a range on the bare column, and ids sent with set long. Card four two four two costs seventeen pages again.",
+                 "voice": "The fix: a range on the bare column, and ids sent with set long. Card four thousand two hundred forty-two costs seventeen pages again.",
                  "mark": ["book"], "set": {"book": {"all": False, "slips": 8}, "index": {"rows": ["4241", "4242", "4243"], "hot": 1},
                                            "watch": {"value": .1}},
                  "move": [[MI, "req", 0], [IB, "req", 600], [IB, "back", 1200, "back"]],

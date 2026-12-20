@@ -439,6 +439,9 @@ L = {
   {"title": "Linux man page: pid_namespaces(7)", "url": PIDNS}
  ]
 }
+# the stage: the lesson in six steps, at the top of the page (brief/gen/dist04_stage.py), added by another agent
+from dist04_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/dist-04.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)
