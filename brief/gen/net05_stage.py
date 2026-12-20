@@ -148,7 +148,7 @@ STAGE = {
             "show": SHOW,
             "beats": [
                 {"say": "First she needs his MAC. With IPv4, ARP asks each house.",
-                 "voice": "First she needs his M A C. With I P v four, A R P asks each house.",
+                 "voice": "First she needs the address of his card. The old way asks each house.",
                  "mark": ["others"], "move": [[A_B, "msg", 0], [A_O, "msg", 0]],
                  "notes": [["top", "ARP: each card reads it", "danger"]]},
                 {"say": "Neighbor discovery asks only the group of Ben's address, and only Ben's card joined it.",
@@ -159,7 +159,7 @@ STAGE = {
                  "mark": ["anna"], "move": [[A_B, "back", 0, "back"]], "links": {A_O: "dashed"},
                  "notes": [["left", "MAC e6:a7:d8:37:ed:43", "mint"]]},
                 {"say": "In the code, these are ICMPv6 messages. The other houses sleep through the question.",
-                 "voice": "In the code, these are I C M P v six messages. The other houses sleep through the question.",
+                 "voice": "In the code, these are I C M P v six messages, sent to one group. The other houses sleep through the question.",
                  "mark": ["others"], "links": {A_O: "dashed"}},
                 {"say": "Ben's house has a new door, IPv6, and an old door, IPv4. Which one will Anna use?",
                  "voice": "Ben's house has a new door, I P v six, and an old door, I P v four. Which one will Anna use?",
