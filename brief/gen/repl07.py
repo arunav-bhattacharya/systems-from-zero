@@ -392,6 +392,10 @@ L = {
   {"title": "Cassandra 5.0: Read repair", "url": CASS + "read_repair.html"}
  ]
 }
+# the stage: the lesson in four steps, at the top of the page (brief/gen/repl07_stage.py)
+from repl07_stage import STAGE
+L["stage"] = STAGE
+
 out = ROOT / "content/lessons/repl-07.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

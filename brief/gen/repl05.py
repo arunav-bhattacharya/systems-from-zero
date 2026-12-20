@@ -467,6 +467,10 @@ L = {
   {"title": "MySQL 8.4: Group Replication limitations", "url": "https://dev.mysql.com/doc/refman/8.4/en/group-replication-limitations.html"}
  ]
 }
+# the stage: the lesson in five steps, at the top of the page (brief/gen/repl05_stage.py)
+from repl05_stage import STAGE
+L["stage"] = STAGE
+
 out = ROOT / "content/lessons/repl-05.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

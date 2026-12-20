@@ -357,6 +357,10 @@ L = {
   {"title": "PowerSync: Writing client changes", "url": "https://docs.powersync.com/installation/app-backend-setup/writing-client-changes"}
  ]
 }
+# the stage: the lesson in four steps, at the top of the page (brief/gen/repl06_stage.py)
+from repl06_stage import STAGE
+L["stage"] = STAGE
+
 out = ROOT / "content/lessons/repl-06.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

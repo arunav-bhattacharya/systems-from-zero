@@ -425,6 +425,10 @@ L = {
   {"title": "DataStax Java driver 4.17: Query timestamps", "url": DRIVER}
  ]
 }
+# the stage: the lesson in four steps, at the top of the page (brief/gen/repl08_stage.py)
+from repl08_stage import STAGE
+L["stage"] = STAGE
+
 out_path = ROOT / "content/lessons/repl-08.json"
 out_path.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out_path)
