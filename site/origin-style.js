@@ -45,7 +45,7 @@
     ['PT Serif', 'Serif', 'wght@400;700'], ['Vollkorn', 'Serif', 'wght@400..800'], ['Gelasio', 'Serif', 'wght@400..700'], ['Noto Serif', 'Serif', 'wght@400..800'],
     
     
-    ['Playpen Sans', 'Hand', 'wght@400..800'], ['Mali', 'Hand', 'wght@400;500;600;700'], ['Klee One', 'Hand', 'wght@400;600'],
+    ['Playpen Sans', 'Hand', 'wght@100..800'], ['Mali', 'Hand', 'wght@400;500;600;700'], ['Klee One', 'Hand', 'wght@400;600'],
     ['Cause', 'Hand', 'wght@400..800'], ['Delius', 'Hand', ''], ['Iansui', 'Hand', '']
   ];
   FONTS.push(['Grandstander', 'Rounded', 'wght@400..800'], ['Bricolage Grotesque', 'Sans', 'opsz,wght@12..96,400..800']);
@@ -110,6 +110,12 @@
   try { var saved = JSON.parse(localStorage.getItem(KEY)) || {};
     // Pure white became the default paper (owner): a saved warm white from before was the old default, not a choice, so drop it once
     if (!localStorage.getItem('origin-tone-2')) { if (saved.tone === 'warm') delete saved.tone; localStorage.setItem('origin-tone-2', '1'); }
+    // Playpen Sans at 350 became the default face (owner): a saved Inter or 400 was the old default, not a choice, so drop it once
+    if (!localStorage.getItem('origin-font-3')) {
+      ['text', 'title', 'diagram'].forEach(function (j) { if (saved[j] === 'Inter') delete saved[j]; });
+      ['weight', 'dweight'].forEach(function (j) { if (Number(saved[j]) === 400) delete saved[j]; });
+      localStorage.setItem('origin-font-3', '1');
+    }
     for (k in DEF) if (valid(k, saved[k])) st[k] = clean(k, saved[k]); } catch (e) { /* storage is optional */ }
   location.search.replace(/[?&]([a-z]+)=([^&]+)/g, function (_, key, v) { v = decodeURIComponent(v.replace(/\+/g, ' ')); if (valid(key, v)) st[key] = clean(key, v); });
   function valid(key, v) {
@@ -281,25 +287,28 @@
     return pk;
   }
   function build() {
-    var kids = [];
-    kids.push(h('h3', { text: 'Theme' }));
-    parts.theme = ['light', 'dark'].map(function (t) { var b = h('button', { type: 'button', text: t === 'light' ? 'Light' : 'Dark' }); b.addEventListener('click', function () { set('theme', t); }); return [t, b]; });
-    kids.push(h('div', { class: 'o-style__seg' }, parts.theme.map(function (p) { return p[1]; })));
-    kids.push(h('h3', { text: 'Accent' }));
-    parts.accent = ACCENTS.map(function (a) { var b = h('button', { type: 'button', title: a[1], 'aria-label': 'Accent: ' + a[1], style: 'background:' + a[2] }); b.addEventListener('click', function () { set('accent', a[0]); }); return [a[0], b]; });
-    kids.push(h('div', { class: 'o-style__sw' }, parts.accent.map(function (p) { return p[1]; })));
+    // The card: a header with Reset, then sections. Each row is a label and its control, in one column of labels.
+    var line = function (label, ctl) { return h('div', { class: 'o-style__line' }, [h('span', { text: label }), ctl]); };
+    var sec = function (title, kids) { return h('section', { class: 'o-style__sec' }, [h('h3', { text: title })].concat(kids)); };
     var seg = function (key, list) {
       parts[key] = list.map(function (t) { var b = h('button', { type: 'button', text: t[1] }); b.addEventListener('click', function () { set(key, t[0]); }); return [t[0], b]; });
       return h('div', { class: 'o-style__seg' }, parts[key].map(function (p) { return p[1]; }));
     };
-    kids.push(h('h3', { text: 'Paper colour' }), seg('tone', TONES));
-    kids.push(h('h3', { text: 'Paper texture' }));
-    parts.paper = PAPERS.map(function (p) { var b = h('button', { type: 'button' }, [h('b', { class: 'o-paper--' + p[0] }), document.createTextNode(p[1])]); b.addEventListener('click', function () { set('paper', p[0]); }); return [p[0], b]; });
-    kids.push(h('div', { class: 'o-style__paper' }, parts.paper.map(function (p) { return p[1]; })));
+    var r = h('button', { type: 'button', class: 'o-style__reset', text: 'Reset', title: 'Reset to the defaults of this course' });
+    r.addEventListener('click', reset);
+    var kids = [h('div', { class: 'o-style__head' }, [h('h2', { text: 'Style' }), r])];
+
+    parts.theme = ['light', 'dark'].map(function (t) { var b = h('button', { type: 'button', text: t === 'light' ? 'Light' : 'Dark' }); b.addEventListener('click', function () { set('theme', t); }); return [t, b]; });
+    parts.accent = ACCENTS.map(function (a) { var b = h('button', { type: 'button', title: a[1], 'aria-label': 'Accent: ' + a[1], style: 'background:' + a[2] }); b.addEventListener('click', function () { set('accent', a[0]); }); return [a[0], b]; });
+    parts.paper = PAPERS.map(function (p) { var b = h('button', { type: 'button', title: p[1], 'aria-label': 'Texture: ' + p[1] }, [h('b', { class: 'o-paper--' + p[0] }), h('small', { text: p[1] })]); b.addEventListener('click', function () { set('paper', p[0]); }); return [p[0], b]; });
+    kids.push(sec('Appearance', [
+      line('Theme', h('div', { class: 'o-style__seg' }, parts.theme.map(function (p) { return p[1]; }))),
+      line('Accent', h('div', { class: 'o-style__sw' }, parts.accent.map(function (p) { return p[1]; }))),
+      line('Paper', seg('tone', TONES)),
+      line('Texture', h('div', { class: 'o-style__paper' }, parts.paper.map(function (p) { return p[1]; })))
+    ]));
 
     // Font, size and weight. One switch chooses what they change: the text, the diagrams or the code.
-    // So the menu has one font list and two sliders in view, not three lists and four sliders.
-    kids.push(h('h3', { text: 'Font, size and weight' }));
     parts.sliders = {}; parts.groups = {};
     var range = function (key, label, what) {
       var lim = LIMITS[key], out = h('output');
@@ -313,20 +322,18 @@
       b.addEventListener('click', function () { tab = j[0]; pickers.forEach(function (pk) { pk.open(false); }); sync(); });
       return [j[0], b];
     });
-    kids.push(h('div', { class: 'o-style__seg' }, parts.tab.map(function (p) { return p[1]; })));
+    var type = [h('div', { class: 'o-style__seg o-style__tabs' }, parts.tab.map(function (p) { return p[1]; }))];
     JOBS.forEach(function (j) {
       var g = [picker(j[0], j[1], j[2]).wrap];
       if (j[3]) g.push(range(j[3], 'Size', j[1]), range(j[4], 'Weight', j[1]));
-      if (j[0] === 'text') g.push(h('p', { class: 'o-style__note', text: 'Titles follow the text: the same font and the same change of weight.' }));
-      if (j[0] === 'diagram') g.push(h('p', { class: 'o-style__note', text: 'For every label inside a figure.' }));
+      if (j[0] === 'text') g.push(h('p', { class: 'o-style__note', text: 'Titles use the same font.' }));
+      if (j[0] === 'diagram') g.push(h('p', { class: 'o-style__note', text: 'Every label inside a figure.' }));
       if (j[0] === 'code') g.push(h('div', { class: 'o-style__row o-style__row--seg' }, [h('span', { text: 'Theme' }), seg('codetheme', CODE_THEMES)]),
         h('p', { class: 'o-style__note', text: 'Code is as large as the text.' }));
       parts.groups[j[0]] = h('div', { class: 'o-style__group' }, g);
-      kids.push(parts.groups[j[0]]);
+      type.push(parts.groups[j[0]]);
     });
-    var r = h('button', { type: 'button', class: 'o-style__reset', text: 'Reset to the Origin defaults' });
-    r.addEventListener('click', reset);
-    kids.push(r);
+    kids.push(sec('Type', type));
     panel = h('div', { class: 'o-style', id: 'o-style', role: 'dialog', 'aria-label': 'Style', hidden: '' }, kids);
     panel.addEventListener('click', function (e) { pickers.forEach(function (pk) { if (!pk.wrap.contains(e.target)) pk.open(false); }); });
     return panel;

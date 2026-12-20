@@ -35,7 +35,10 @@ const js = ["bundle.js", "library.js", ...fs.readdirSync(path.join(ROOT, "site/s
 const fonts = [["Inter", 400, "inter-400.woff2"], ["Inter", 500, "inter-500.woff2"], ["Inter", 600, "inter-600.woff2"], ["Inter", 700, "inter-700.woff2"],
   ["JetBrains Mono", 400, "jetbrains-mono-400.woff2"], ["JetBrains Mono", 600, "jetbrains-mono-600.woff2"]]
   .map(([f, w, file]) => `@font-face{font-family:'${f}';font-weight:${w};src:url(data:font/woff2;base64,${fs.readFileSync(path.join(ROOT, "site/fonts", file)).toString("base64")}) format('woff2')}`).join("");
-const page = (theme, width) => `<!doctype html><html data-theme="${theme}" style="--font-text:'Inter',sans-serif;--font-display:'Inter',sans-serif;--font-diagram:'Inter',sans-serif;--dw:700;--dt:1;--dlh:0;--ds:1"><meta charset="utf-8"><style>${fonts}${css}
+// The labels are measured in the default face of the site (build.py, OriginDefaults): Playpen Sans at 350. STAGE_FONT=Inter STAGE_DTW=400 checks the old face.
+const SF = process.env.STAGE_FONT || "Playpen Sans", SW = Number(process.env.STAGE_DTW || 350);
+const sfLink = SF === "Inter" ? "" : `<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=${SF.replace(/ /g, "+")}:wght@100..800&display=block">`;
+const page = (theme, width) => `<!doctype html><html data-theme="${theme}" style="--font-text:'${SF}',sans-serif;--font-display:'${SF}',sans-serif;--font-diagram:'${SF}',sans-serif;--dtw:${SW};--tw:${SW};--dw:700;--dt:1;--dlh:0;--ds:1"><meta charset="utf-8">${sfLink}<style>${fonts}${css}
   body{margin:0;padding:20px;font-size:16px;width:${width}px;box-sizing:content-box} .beat{margin:0 0 12px} .beat .ido-stage__canvas{padding:0}</style><body><div id="stage"></div><div id="beats"></div><script>${js}</script></body></html>`;
 const sheet = (theme, shots) => `<!doctype html><html data-theme="${theme}"><meta charset="utf-8"><style>${css} body{margin:0;padding:16px;background:var(--paper)} h2{font:600 14px/1.4 system-ui;color:var(--ink);margin:18px 0 8px}
   .g{display:grid;gap:12px;align-items:start} img{width:100%;display:block}</style><body>${shots.map(([title, cols, imgs]) => `<h2>${title}</h2><div class="g" style="grid-template-columns:repeat(${cols},1fr)">${imgs.map((b) => `<img src="data:image/png;base64,${b.toString("base64")}">`).join("")}</div>`).join("")}</body></html>`;
@@ -52,7 +55,7 @@ const sheet = (theme, shots) => `<!doctype html><html data-theme="${theme}"><met
       p.on("pageerror", (e) => problems.push(`${mode} ERROR ${e}`));
       await p.setContent(page(theme, width));
       // a label is measured with the label font, so load each weight before the first drawing
-      await p.evaluate(() => Promise.all([400, 500, 600, 700].map((w) => document.fonts.load(w + " 12px Inter"))));
+      await p.evaluate((SF) => Promise.all([300, 400, 500, 600, 700].map((w) => document.fonts.load(w + " 12px \"" + SF + "\""))), SF);
       const beats = await p.evaluate(({ L, mode }) => {
         const S = L.stage;
         JWStage.mount(document.getElementById("stage"), S, { id: L.id, parts: L.sections.map((x) => x.h.replace(/`([^`]+)`/g, "<code>$1</code>")) });

@@ -1405,12 +1405,12 @@
   function avGroup() {
     const card = document.getElementById("o-style"); if (!card) return;
     let box = document.getElementById("o-av");
-    if (!box) { box = document.createElement("div"); box.id = "o-av"; card.insertBefore(box, card.querySelector(".o-style__reset")); }
-    const seg = (key, label, opts, cur) => `<div class="o-style__row o-style__row--seg"><span>${label}</span><div class="o-style__seg" role="group" aria-label="${label}">${opts.map(([k, w]) => `<button type="button" data-av="${key}" data-v="${k}" aria-pressed="${cur === k}">${w}</button>`).join("")}</div></div>`;
+    if (!box) { box = document.createElement("section"); box.id = "o-av"; box.className = "o-style__sec"; card.appendChild(box); }
+    const seg = (key, label, opts, cur) => `<div class="o-style__row o-style__row--seg"><span>${label}</span><div class="o-style__seg" role="group" aria-label="Video ${label.toLowerCase()}">${opts.map(([k, w]) => `<button type="button" data-av="${key}" data-v="${k}" aria-pressed="${cur === k}">${w}</button>`).join("")}</div></div>`;
     const off = !scoreOn(), d = sdb();
-    box.innerHTML = `<h3>Audio and video</h3>${seg("vstyle", "Video style", [["iso", "House 3D"], ["manim", "Manim"]], vstyle())}${seg("vscore", "Background score", [["on", "On"], ["off", "Off"]], off ? "off" : "on")}
-      <label class="o-style__row${off ? " is-off" : ""}"><span>Score level</span><input type="range" data-avlvl min="${SDB.min}" max="${SDB.max}" step="1" value="${d}" aria-label="Background score level" aria-valuetext="${sdbName(d)}"${off ? " disabled" : ""}><output>${sdbName(d)}</output></label>
-      <p class="o-style__note">House 3D: the story video of a lesson. Manim: the short videos of its parts. A lesson that has one of them only shows that one. The score plays with the House 3D videos.</p>`;
+    box.innerHTML = `<h3>Video</h3>${seg("vstyle", "Style", [["iso", "House 3D"], ["manim", "Manim"]], vstyle())}${seg("vscore", "Score", [["on", "On"], ["off", "Off"]], off ? "off" : "on")}
+      <label class="o-style__row${off ? " is-off" : ""}"><span>Level</span><input type="range" data-avlvl min="${SDB.min}" max="${SDB.max}" step="1" value="${d}" aria-label="Background score level" aria-valuetext="${sdbName(d)}"${off ? " disabled" : ""}><output>${sdbName(d)}</output></label>
+      <p class="o-style__note">House 3D is the story video of a lesson; Manim, the short videos of its parts. The background score plays with House 3D.</p>`;
   }
   avGroup();
   document.addEventListener("click", (ev) => {

@@ -432,7 +432,7 @@ def page(course, mode, data=None):
             # the defaults of this course for the Style menu: Inter, and the light theme (a theme saved by the first look still counts)
             f'<script>(function(){{var t;try{{t=JSON.parse(localStorage.getItem("{KEY}")||"{{}}").theme}}catch(e){{}}'
             f'window.OriginLocalFonts={json.dumps(LOCAL_FONTS)};'
-            f'window.OriginDefaults={{text:"Inter",title:"Inter",diagram:"Inter",theme:t==="dark"?"dark":"light"}}}})();</script>\n'
+            f'window.OriginDefaults={{text:"Playpen Sans",title:"Playpen Sans",diagram:"Playpen Sans",weight:350,dweight:350,theme:t==="dark"?"dark":"light"}}}})();</script>\n'
             f'<script>{style_js}</script>\n'
             f'<div id="app"></div>\n'
             f'<script type="application/json" id="course">{data}</script>\n'
