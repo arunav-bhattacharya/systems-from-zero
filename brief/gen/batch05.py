@@ -380,6 +380,9 @@ L = {
   {"title": "parquet-java: parquet-hadoop configuration", "url": PJ}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/batch05_stage.py)
+from batch05_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/batch-05.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

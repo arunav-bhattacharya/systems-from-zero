@@ -386,6 +386,9 @@ L = {
   {"title": "FlinkCEP 2.3", "url": CEP}
  ]
 }
+# the stage: the lesson in five steps, at the top of the page (brief/gen/stream06_stage.py)
+from stream06_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/stream-06.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

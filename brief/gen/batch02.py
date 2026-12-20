@@ -426,6 +426,9 @@ L = {
   {"title": "Adam Drake: Command-line tools can be 235x faster than your Hadoop cluster (2014)", "url": "https://adamdrake.com/command-line-tools-can-be-235x-faster-than-your-hadoop-cluster.html"}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/batch02_stage.py)
+from batch02_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/batch-02.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

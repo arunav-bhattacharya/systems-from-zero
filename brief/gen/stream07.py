@@ -395,6 +395,9 @@ L = {
   {"title": "Spark 4.3 Structured Streaming programming guide", "url": SPARK}
  ]
 }
+# the stage: the lesson in five steps, at the top of the page (brief/gen/stream07_stage.py)
+from stream07_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/stream-07.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

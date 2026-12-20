@@ -385,6 +385,9 @@ L = {
   {"title": "Armbrust et al.: Lakehouse (CIDR 2021)", "url": "https://www.cidrdb.org/cidr2021/papers/cidr2021_paper17.pdf"}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/batch03_stage.py)
+from batch03_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/batch-03.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

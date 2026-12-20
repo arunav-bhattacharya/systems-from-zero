@@ -470,6 +470,9 @@ L = {
   {"title": "KIP-129: Streams Exactly-Once Semantics", "url": KIP129}
  ]
 }
+# the stage: the lesson in five steps, at the top of the page (brief/gen/stream05_stage.py)
+from stream05_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/stream-05.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

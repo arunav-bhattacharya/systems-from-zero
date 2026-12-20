@@ -383,6 +383,9 @@ L = {
   {"title": "Amazon S3 API: ListObjectsV2", "url": LIST}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/batch04_stage.py)
+from batch04_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/batch-04.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)
