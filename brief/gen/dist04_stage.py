@@ -179,7 +179,7 @@ STAGE = {
                  "voice": "In the code, the damage demo freezes both workers at random.",
                  "mark": ["ivy", "ben"]},
                 {"say": "With 3 s freezes, the naive worker wrote late 1,282 times, the careful one 88.",
-                 "voice": "With three second freezes, the naive worker wrote late one thousand two hundred eighty-two times, and the careful worker only eighty-eight times.",
+                 "voice": "With three second freezes, the naive worker wrote late one thousand two hundred eighty-two times. The careful worker wrote late eighty-eight times.",
                  "mark": ["ledger"], "move": [[I_L, "write", 0], [I_L, "write", 600]],
                  "notes": [["top", "naive 1,282, careful 88", "plain"]]},
                 {"say": "Margins of 0, 200 or 500 ms each gave 88. A freeze that hurts lasts longer than 1 s.",
