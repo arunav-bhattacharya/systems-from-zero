@@ -182,7 +182,7 @@ STAGE = {
                  "mark": ["bank"], "move": [[O_L, "req", 0], [L_B, "msg", 600]],
                  "notes": [["top", "two charges for one coffee", "danger"]]},
                 {"say": "Now Omar keeps the slip number of the first order. Before the charge, Leo pins that number on the rail.",
-                 "mark": ["rail"], "set": {"rail": {"orders": ["7f3a"], "slots": 4}},
+                 "mark": ["rail"], "set": {"rail": {"orders": ["7f"], "slots": 4}},
                  "move": [[O_L, "req", 0], [L_R, "write", 600]],
                  "notes": [["left", "the slip number: the idempotency key", "sand"]]},
                 {"say": "The retry finds the slip and gets 409 Conflict. After the charge, the slip says `DONE` for 24 hours.",
@@ -201,7 +201,7 @@ STAGE = {
                       "A charge, then a crash: Redis cannot know"],
             "callout": ["warn", "Rule", "Write DONE only if the key still holds your own PENDING."],
             "show": ["leo", "omar", "bank", "rail", "tally", "glass"],
-            "set": {"tally": {"total": "5", "marks": 5}, "rail": {"orders": ["7f3a"], "slots": 4}},
+            "set": {"tally": {"total": "5", "marks": 5}, "rail": {"orders": ["7f"], "slots": 4}},
             "links": {T_L: "hide", L_J: "hide"},
             "beats": [
                 {"say": "A client bug reuses an old key for a new payment. So the slip also holds a hash of the order.",
