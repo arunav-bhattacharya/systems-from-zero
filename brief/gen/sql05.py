@@ -608,6 +608,9 @@ L = {
   {"title": "PostgreSQL 12 release notes", "url": "https://www.postgresql.org/docs/release/12.0/"}
  ]
 }
+# the stage: the lesson in five steps, at the top of the page (brief/gen/sql05_stage.py)
+from sql05_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/sql-05.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

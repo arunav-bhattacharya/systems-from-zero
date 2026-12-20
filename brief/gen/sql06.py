@@ -524,6 +524,9 @@ L = {
   {"title": "PostgreSQL 18: SELECT", "url": PG + "sql-select.html"}
  ]
 }
+# the stage: the lesson in five steps, at the top of the page (brief/gen/sql06_stage.py)
+from sql06_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/sql-06.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

@@ -558,6 +558,9 @@ L = {
   {"title": "PostgreSQL 18: Unsupported features of the SQL standard", "url": PG + "unsupported-features-sql-standard.html"}
  ]
 }
+# the stage: the lesson in five steps, at the top of the page (brief/gen/sql07_stage.py)
+from sql07_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/sql-07.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)
