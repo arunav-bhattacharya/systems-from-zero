@@ -186,6 +186,33 @@ def figure(f):
     return out
 
 
+SHORT_HEADS = {}
+for _p in sorted((ROOT / "content" / "short-heads").glob("*.json")):
+    SHORT_HEADS.update(json.loads(_p.read_text()))
+
+
+def short_heads(L):
+    """Short part headings, figure titles, try titles and stage step titles (content/short-heads/*.json, keyed by
+    lesson id, then h / fig / try / step, then the position). The lesson file keeps the long text; the page shows the
+    short one. Anchors are numbered (#s0, #s1), so no link changes."""
+    S = SHORT_HEADS.get(L.get("id"))
+    if not S:
+        return L
+    L = json.loads(json.dumps(L))
+    for i, s in enumerate(L.get("sections", [])):
+        k = str(i)
+        if k in S.get("h", {}):
+            s["h"] = S["h"][k]
+        if k in S.get("fig", {}) and isinstance(s.get("figure"), dict) and s["figure"].get("title"):
+            s["figure"]["title"] = S["fig"][k]
+        if k in S.get("try", {}) and isinstance(s.get("try"), dict):
+            s["try"]["title"] = S["try"][k]
+    for i, st in enumerate((L.get("stage") or {}).get("steps", []) if isinstance(L.get("stage"), dict) else []):
+        if str(i) in S.get("step", {}):
+            st["title"] = S["step"][str(i)]
+    return L
+
+
 def lesson(L, n, track):
     secs = []
     for s in L.get("sections", []):
@@ -348,7 +375,7 @@ def compile_course():
                 print(f"skipping {ref['id']}: it does not pass site/validate.py yet", file=sys.stderr)
             elif lp.exists():
                 try:
-                    data = json.loads(lp.read_text())
+                    data = short_heads(json.loads(lp.read_text()))
                     l = out["lessons"][ref["id"]] = lesson(data, i, t)
                     m = validate.lab_module(data, t)
                     if m and m not in mods:
