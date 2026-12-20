@@ -535,6 +535,9 @@ L = {
   {"title": "Amazon SQS: visibility timeout", "url": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html"}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/msg01_stage.py)
+from msg01_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/msg-01.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

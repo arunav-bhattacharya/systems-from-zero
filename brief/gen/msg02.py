@@ -495,6 +495,9 @@ L = {
   {"title": "Apache Kafka 4.4 documentation: Topic configs", "url": K + "configuration/topic-configs/"}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/msg02_stage.py)
+from msg02_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/msg-02.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

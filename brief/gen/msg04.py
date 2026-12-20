@@ -453,6 +453,9 @@ L = {
   {"title": "KIP-966: Eligible Leader Replicas", "url": KIP966}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/msg04_stage.py)
+from msg04_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/msg-04.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)
