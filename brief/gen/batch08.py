@@ -356,6 +356,9 @@ def estimate(L, videos):
 
 
 L["minutes"], WORDS = estimate(L, 4.8)
+# the stage: the lesson in four steps, at the top of the page (brief/gen/batch08_stage.py)
+from batch08_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/batch-08.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out, L["minutes"], "minutes,", WORDS, "words")

@@ -414,6 +414,9 @@ L = {
   {"title": "Apache Kafka documentation: log compaction", "url": "https://kafka.apache.org/documentation/#compaction"}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/stream03_stage.py), added by another agent
+from stream03_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/stream-03.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

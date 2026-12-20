@@ -37,11 +37,11 @@ figshot: 0 problems. Wide and phone, light and dark, all looked at.
 
 ## Analogy
 
-Postcards from a friend on holiday: the postmark is the event time and the letterbox day is the processing time. The
-latest postmark plus a few days is the watermark with its grace. This is the picture of the old lesson and of the video
-`watermarks`. `analogies.py` shows postcards in net-06 for UDP: cards that travel alone and arrive out of order. That
-is the same idea, extended here with the postmark, and the analogy text says it ("each card travels alone"). The
-picture breaks at triggers, and the text says so.
+Café branches post their paper receipts to head office: the time printed on a receipt is the event time, and the day
+it lands at head office is the processing time. The latest printed time plus a few days is the watermark with its
+grace. A receipt already stands for a payment row in this course. The writer first chose postcards, but net-06 uses
+postcards for UDP, so the coordinator changed the picture (one picture per idea). The old video `watermarks` still
+uses postcards. The picture breaks at triggers, and the text says so.
 
 ## Measured facts
 

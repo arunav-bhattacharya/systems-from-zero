@@ -355,6 +355,9 @@ L = {
   {"title": "Flink 2.3: generating watermarks", "url": FLINK_WM}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/stream04_stage.py), added by another agent
+from stream04_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/stream-04.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

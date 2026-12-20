@@ -403,6 +403,9 @@ L = {
   {"title": "PostgreSQL 18: ALTER TABLE", "url": "https://www.postgresql.org/docs/18/sql-altertable.html"}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/stream02_stage.py), added by another agent
+from stream02_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/stream-02.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

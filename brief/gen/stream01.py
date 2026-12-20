@@ -447,6 +447,9 @@ L = {
   {"title": "Debezium: PostgreSQL connector", "url": DBZ}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/stream01_stage.py), added by another agent
+from stream01_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/stream-01.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)
