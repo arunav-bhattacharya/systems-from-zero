@@ -1,404 +1,358 @@
 {
-  "id": "batch-08",
-  "title": "The optimizer, AQE, skew and caching",
-  "minutes": 40,
-  "goal": "By the end, you can read the four plans Spark's optimizer makes and say what each rule changed, predict what AQE will change when a shuffle ends, find and fix a join where one key holds most of the rows, and decide when keeping a result in memory pays for itself.",
-  "opening": "Picture a supermarket on a Saturday morning, with 16 tills open. Fifteen queues move quickly. At the last till, one customer is buying a restaurant's shopping for the week, and everyone behind them waits. One till got the work of eight.\n\nSpark, the program that spreads a big job over many computers, meets this when one shop has far more payments than the rest. It sends all of a shop's payments to one task, a piece of work that runs on one processor core. It's tempting to open more tills, since that usually spreads the work. In Spark, that means more partitions (slices of the table). But the trolley still goes through one till.\n\nIn The shuffle, partitioning and joins, we saw Spark send equal keys to one task and choose a join from a guess about sizes. In this lesson, we'll watch Spark's optimizer rewrite a query and change its plan once real sizes are known. Then we'll split one busy key over many tasks, and keep a result in memory for a second use. Before we start, make a guess, and keep it in mind.",
-  "warmup": {
-    "q": "A join runs as 16 tasks at the same time, like 16 tills. One shop has 30% of all the payments, so the task that gets that shop has about 8 times as many rows as the middle task. The other 15 tasks take about 40 ms each. About how long does the whole join take?",
-    "options": [
-      "About 40 ms, because the tasks run at the same time",
-      "About 16 x 40 = 640 ms, because the tasks run one after another",
-      "About 8 x 40 ms: as long as the one task that got the big shop",
-      "About 40 ms, because Spark spreads the big shop's rows over all 16 tasks"
-    ],
-    "answer": 2,
-    "why": "Spark sends every row of one key to one task, so the task that owns the big shop fetches about 346,000 rows while the middle task fetches about 43,000: 8 times as many. A join ends when its last task ends, so everyone waits for the slow till. Spark doesn't spread one key over many tasks by itself. AQE's skew handling and salting, in the third section, do that, and the demo there measures all of it."
+ "id": "batch-08",
+ "format": 2,
+ "title": "The optimizer, AQE, skew and caching",
+ "minutes": 55,
+ "goal": "By the end, you can read the plans of the optimizer, name the rule of each change, and predict what AQE changes at a shuffle. You can also split a hot key in a join, and decide when a cache pays.",
+ "before": [
+  {
+   "id": "batch-07",
+   "idea": "A sort-merge join shuffles both sides by the key, and a broadcast hash join copies the small side to each executor."
   },
-  "sections": [
-    {
-      "h": "How Spark's optimizer rewrites a query, one rule at a time",
-      "body": "Let's start with a question from the team that hunts for fraud: card payments from the Netherlands over 1,000 euros, at shops with category code 5001. A category code is a number that says what kind of shop it is. The demo's codes run from 5000 to 5019, and they're made up. Here it is in SQL, the language most databases use for questions about tables:\n\n```sql\nSELECT m.merchant_name, p.amount_cents\nFROM payments p JOIN merchants m ON p.merchant_id = m.merchant_id\nWHERE p.card_country = 'NL' AND m.mcc = 5001 AND p.amount_cents > 100 * 1000\n```\n\n`FROM ... JOIN ... ON` matches each payment (`p`) with its shop (`m`; the code calls shops merchants). `WHERE` keeps the rows that pass all three tests, and `SELECT` names the two columns to send back.\n\nRead literally, the query says: join every payment to its shop, then keep the rows that match. Version 1 runs it that way. The join handles all 1,000,000 payments with all six of their columns, and the filter then throws away about 996 rows in every 1,000. One card in 8 is Dutch, one shop in 20 has code 5001, and 60% of amounts are above 100,000 cents. A person would filter each table first and carry only the three columns the answer needs. Version 2 is a program that makes those edits for every query, by itself.\n\nThat program is **Catalyst**, Spark's optimizer, the part that decides how a query should run. It holds a query as a tree of steps, called operators. Each step sits above the steps that feed it: here a `Filter` with a `Join` under it, and a table at each bottom end. A rule is a small function that takes a tree, looks for one pattern and returns a rewritten tree. `PushDownPredicates` looks for a filter above a join, splits its condition at each `AND`, and moves each part down to the table whose columns it tests. `ColumnPruning` removes columns that no step above uses. `ConstantFolding` works out `100 * 1000` once, instead of once per row. Catalyst runs groups of rules again and again, until a pass changes nothing.\n\n`explain(\"extended\")` prints the four forms the query goes through:\n\n1. Parsed: the tree as you wrote it. Names carry a quote mark, as in `'UnresolvedRelation [payments]`, because nothing has been looked up yet.\n2. Analyzed: names looked up in the catalog, Spark's list of tables and their columns. `payments` becomes a table of Parquet files (a file format that stores each column on its own) with six typed columns. A misspelled column fails here, before any work runs.\n3. Optimized: rules applied. The filter is split three ways: `card_country = 'NL'` and `amount_cents > 100000` go down the payments side, and `mcc = 5001` goes down the shops side. Another rule, `InferFiltersFromConstraints`, adds `isnotnull(merchant_id)`: a payment with no shop number can never match a shop, so it can go early.\n4. Physical: each step becomes an operator that can run. The shops are few, so the join becomes a broadcast hash join, which copies the small table to every task (The shuffle, partitioning and joins). The scan gets `PushedFilters` and a three-column `ReadSchema`: the file reader is told to skip what fails the filter and to read three columns only. That's the pushdown from lesson 5, Columnar files: Parquet internals and pushdown.\n\nWhen the plan runs, Spark fuses steps that can work on the same rows one after another. The `*(1)` in front of them means it wrote one Java method for the whole chain, so a row doesn't travel through a separate call for every step.\n\nIn the Try it, Spark tried 100 optimizer rules on this query, and 6 changed it. Catalyst has two blind spots. It can't see inside your own code. A Kotlin lambda (a function written inline) or a UDF (a function you register for queries to call) is closed to it, so no filter is pushed through it. The next lesson, Spark 4 for JVM engineers, shows this. And every choice in step 4 rests on size estimates. Next, we'll see what happens when they're wrong.",
-      "try": {
-        "title": "Watch the filter move",
-        "minutes": 4,
-        "steps": [
-          "From the `labs` folder, run `OptimizerDemo`. It sets up a million payments and 500 shops as tables, plans the fraud team's query and prints the four plans, without running anything.",
-          "Before you read: in the optimized plan, which side of the join will `mcc = 5001` be on, and what will `100 * 1000` have become?",
-          "Compare the `Filter` in the analyzed plan with the ones in the optimized plan. Which rule in the list at the end made each change?"
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "OptimizerDemo.kt",
-          "src": "package sfz.batch.l08.demo\n\nimport scala.jdk.javaapi.CollectionConverters\n\n/**\n * One SQL query through Catalyst's four plans, and the optimizer rules that changed it. Nothing\n * runs: explain() only plans.\n */\nfun main() {\n    val spark = demoSpark()\n    demoPayments(spark).createOrReplaceTempView(\"payments\")\n    demoMerchants(spark).createOrReplaceTempView(\"merchants\")\n    val df = spark.sql(\n        \"\"\"\n        SELECT m.merchant_name, p.amount_cents\n        FROM payments p JOIN merchants m ON p.merchant_id = m.merchant_id\n        WHERE p.card_country = 'NL' AND m.mcc = 5001 AND p.amount_cents > 100 * 1000\n        \"\"\".trimIndent()\n    )\n    val qe = df.queryExecution()\n    println(\"== 1. parsed: your words, nothing looked up yet ==\")\n    println(clean(qe.logical()))\n    println(\"== 2. analyzed: names resolved against the catalog ==\")\n    println(clean(qe.analyzed()))\n    println(\"== 3. optimized: rewritten by rules ==\")\n    println(clean(qe.optimizedPlan()))\n    println(\"== 4. physical: the operators that will run ==\")\n    println(clean(qe.executedPlan()))\n    val prefix = \"org.apache.spark.sql.catalyst.optimizer.\"\n    val fired = CollectionConverters.asJava(qe.tracker().rules())\n        .filter { (name, s) -> name.startsWith(prefix) && s.numEffectiveInvocations() > 0 }\n        .keys.map { it.removePrefix(prefix) }.sorted()\n    val tried = CollectionConverters.asJava(qe.tracker().rules()).keys.count { it.startsWith(prefix) }\n    println(\"optimizer rules tried: $tried, rules that changed the plan: ${fired.size}\")\n    fired.forEach { println(\"  $it\") }\n    spark.stop()\n}\n",
-          "run": "./gradlew :bigdata:demo -Pmain=sfz.batch.l08.demo.OptimizerDemoKt",
-          "file": "labs/bigdata/src/demo/kotlin/sfz/batch/l08/demo/OptimizerDemo.kt"
-        },
-        "expect": "```text\n== 1. parsed: your words, nothing looked up yet ==\n'Project ['m.merchant_name, 'p.amount_cents]\n+- 'Filter ((('p.card_country = NL) AND ('m.mcc = 5001)) AND ('p.amount_cents > (100 * 1000)))\n   +- 'Join Inner, ('p.merchant_id = 'm.merchant_id)\n      :- 'SubqueryAlias p\n      :  +- 'UnresolvedRelation [payments], [], false\n      +- 'SubqueryAlias m\n         +- 'UnresolvedRelation [merchants], [], false\n(analyzed plan trimmed)\n== 3. optimized: rewritten by rules ==\nProject [merchant_name, amount_cents]\n+- Join Inner, (merchant_id = merchant_id)\n   :- Project [merchant_id, amount_cents]\n   :  +- Filter (((isnotnull(card_country) AND isnotnull(amount_cents)) AND ((card_country = NL) AND (amount_cents > 100000))) AND isnotnull(merchant_id))\n   :     +- Relation [payment_id,merchant_id,card_country,status,amount_cents,card_id] parquet\n   +- Project [cast(id as int) AS merchant_id, concat(Merchant , cast(id as string)) AS merchant_name]\n      +- Filter (cast(((id % 20) + 5000) as int) = 5001)\n         +- Range (0, 500, step=1, splits=Some(2))\n(physical plan trimmed)\noptimizer rules tried: 100, rules that changed the plan: 6\n  CollapseProject\n  ColumnPruning\n  ConstantFolding\n  InferFiltersFromConstraints\n  Optimizer$FinishAnalysis\n  PushDownPredicates\n```\n\nThe parsed plan has the whole `Filter` above the `Join`, with quoted names that nothing has looked up yet. In the optimized plan the filter is gone from the top. The payments side has `card_country = NL` and `amount_cents > 100000` (the `100 * 1000` was worked out), plus `isnotnull` checks that `InferFiltersFromConstraints` added. The shops side has the `mcc` test, pushed all the way down to the `Range` that makes up the demo's shops. A `Project [merchant_id, amount_cents]`, a step that keeps only those columns, now sits on the payments side: `ColumnPruning` dropped the other four. The physical scan reads three columns, those two plus `card_country`, which the filter needs. `Optimizer$FinishAnalysis` cleaned up what analysis left behind, such as the `SubqueryAlias` and `View` wrappers."
-      },
-      "refs": [
-        {
-          "title": "Spark SQL: Relational Data Processing in Spark (SIGMOD 2015), section 4: Catalyst",
-          "url": "https://people.csail.mit.edu/matei/papers/2015/sigmod_spark_sql.pdf",
-          "kind": "read"
-        }
-      ]
-    },
-    {
-      "h": "Changing the plan halfway: AQE uses real sizes at each shuffle",
-      "body": "Catalyst plans before a single row is read, so it plans from estimates. For a file, the estimate is its size on disk. After a filter, Spark usually can't tell how many rows survive, so it keeps the estimate of the whole input.\n\nThe Try it shows how far off that can be. It looks for payments made with cards that also made one very large payment. So it joins a million payments with the payments over 2,499 euros, on `card_id`, the card's number. The planner estimates the flagged side at 3.9 MiB (about 4 MB): the two columns it reads, as if the filter kept every row. It really has 747 rows. Spark broadcasts a side whose estimate is below `spark.sql.autoBroadcastJoinThreshold`. The demo's tables are about a thousand times smaller than a real day of payments, so it lowers that limit from 10 MB to 1 MB to match. Now 3.9 MiB looks too big, and Spark plans a sort-merge join, which shuffles both tables by key and sorts them (The shuffle, partitioning and joins).\n\nA supermarket manager decides how many tills to open from last week's numbers. A careful one also walks the floor at ten o'clock and moves staff to where the queues really are. Version 1 is the first manager: plan once and live with it. That's Spark with AQE off: both sides shuffled and sorted, for a table of 747 rows.\n\nVersion 2 is the careful manager: plan again once you know. The shuffle gives Spark a natural pause. A shuffle is the step that moves rows between tasks so that rows with the same key meet. Every map task, the kind that writes the shuffle's files, must finish before any reduce task, the kind that reads them, can start. So when the last map task is done, the driver (the program that plans the job) knows exactly how many bytes went to each reduce task. **Adaptive query execution** (AQE), on by default since Spark 3.2, uses that pause. It cuts the physical plan into query stages at every `Exchange`, Spark's word for a shuffle. It runs the stages whose inputs are ready, each as a job of its own (a job is a batch of work Spark schedules in one go). Each time one finishes, AQE optimizes the rest of the plan again, with measured sizes in place of guesses. The stepper below walks through it.\n\nAt each pause, AQE can change three things. It merges small neighbouring partitions (`AQEShuffleRead coalesced`, from the last lesson). It switches a sort-merge join to a broadcast hash join when one side turned out smaller than `spark.sql.adaptive.autoBroadcastJoinThreshold`, which equals the planning limit unless you set it. And it splits skewed partitions, which is the next section. Spark 4.3 added a fourth, on by default. It turns a sort-merge join into a shuffled hash join, which skips the sort, when each partition's lookup table looks small enough to build. The labs' Spark 4.1 does that only if you set `spark.sql.adaptive.maxShuffledHashJoinLocalMapThreshold`.\n\nHow much does it buy? When AQE arrived in Spark 3.0, still off by default, Databricks (the company founded by Spark's creators) measured it on TPC-DS, a standard set of analytics queries. 32 queries ran more than 1.1 times faster, the best of them 8 times faster. Nearly all of that came from merging partitions and switching joins, because TPC-DS data has no skew. The skew handling paid off on real company data instead.\n\nThe plan shows all of this. Before the action (the call, such as `collect()`, that makes Spark run), `explain()` prints `AdaptiveSparkPlan isFinalPlan=false` and the plan from estimates. After it, you see the final plan, with `ShuffleQueryStage` and `BroadcastQueryStage` lines for the stages that ran. In the Try it, the final plan has a `BroadcastHashJoin`, and the run took about half as long.\n\nThe switch comes late, so it isn't free. Both map stages ran before AQE could compare the two sides. So the million payments were still written to shuffle files: 8.66 MB with AQE on, the same as with it off. AQE then reads those files where they are, with a local reader (`AQEShuffleRead local`), so nothing crosses the network and nothing is sorted. Here the manager picture breaks: a manager can move staff at any minute, but AQE changes the plan only between stages. Spark's tuning guide says it plainly: this is better than going on with the sort-merge join, and worse than planning the broadcast from the start. When you know a side is small, the last lesson's `broadcast()` hint still wins.\n\nAQE fixes a wrong guess about a whole table. Next comes a problem it finds much harder: one key too big for its task.",
-      "aside": {
-        "title": "Why doesn't Spark count the rows first, then plan?",
-        "body": "Counting means reading the data, and reading the data is most of the work the plan is meant to organise. Spark can store counts ahead of time: `ANALYZE TABLE` collects row counts and per-column numbers, and the cost-based optimizer in Go deeper uses them, but few teams keep them fresh. Table formats such as Iceberg (lesson 11) keep row counts for every file, which helps. AQE's measured sizes come almost free, because the map tasks had to run anyway."
-      },
-      "stepper": {
-        "title": "Catalyst plans from estimates, then AQE plans again when a stage ends",
-        "intro": "The flagged-cards join from the Try it, from the first tree to the plan that really ran. The query reads the payments table twice: as `p` for every payment, and as `f` for the flagged ones.",
-        "frames": [
-          {
-            "svg": "<svg viewBox=\"0 0 680 400\" role=\"img\" aria-label=\"Parsed plan: a filter above a join of two unresolved relations\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"340\" y=\"28\" text-anchor=\"middle\">1. parsed: the query as a tree, names not looked up yet</text><rect class=\"box\" x=\"200.0\" y=\"50\" width=\"280\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"73\" text-anchor=\"middle\">Aggregate: count by card_country</text><rect class=\"box\" x=\"200.0\" y=\"104\" width=\"280\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"127\" text-anchor=\"middle\">Filter: f.amount_cents &gt; 249900</text><rect class=\"box\" x=\"200.0\" y=\"158\" width=\"280\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"181\" text-anchor=\"middle\">Join: p.card_id = f.card_id</text><rect class=\"box\" x=\"60.0\" y=\"320\" width=\"220\" height=\"36\" rx=\"8\"/><text class=\"t-s t-code\" x=\"170\" y=\"343\" text-anchor=\"middle\">'payments AS p</text><rect class=\"box\" x=\"400.0\" y=\"320\" width=\"220\" height=\"36\" rx=\"8\"/><text class=\"t-s t-code\" x=\"510\" y=\"343\" text-anchor=\"middle\">'payments AS f</text><line class=\"ln\" x1=\"340\" y1=\"86\" x2=\"340\" y2=\"104\"/><line class=\"ln\" x1=\"340\" y1=\"140\" x2=\"340\" y2=\"158\"/><line class=\"ln\" x1=\"280\" y1=\"194\" x2=\"170\" y2=\"320\"/><line class=\"ln\" x1=\"400\" y1=\"194\" x2=\"510\" y2=\"320\"/><text class=\"t-s t-m\" x=\"340\" y=\"384\" text-anchor=\"middle\">the quote marks unresolved names</text></svg>",
-            "say": "Your query becomes a tree of steps. `Aggregate` counts the rows per country at the top, and the filter on the big amounts sits above the join, where you wrote it. The names carry quote marks: nothing has been checked against the catalog yet."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 400\" role=\"img\" aria-label=\"Analyzed plan: both relations resolved to Parquet files with typed columns\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"340\" y=\"28\" text-anchor=\"middle\">2. analyzed: names resolved against the catalog</text><rect class=\"box\" x=\"200.0\" y=\"50\" width=\"280\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"73\" text-anchor=\"middle\">Aggregate: count by card_country</text><rect class=\"box\" x=\"200.0\" y=\"104\" width=\"280\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"127\" text-anchor=\"middle\">Filter: f.amount_cents &gt; 249900</text><rect class=\"box\" x=\"200.0\" y=\"158\" width=\"280\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"181\" text-anchor=\"middle\">Join: p.card_id = f.card_id</text><rect class=\"box\" x=\"55.0\" y=\"320\" width=\"230\" height=\"36\" rx=\"8\"/><text class=\"t-s t-a\" x=\"170\" y=\"343\" text-anchor=\"middle\">parquet p: 6 columns</text><rect class=\"box\" x=\"395.0\" y=\"320\" width=\"230\" height=\"36\" rx=\"8\"/><text class=\"t-s t-a\" x=\"510\" y=\"343\" text-anchor=\"middle\">parquet f: 6 columns</text><line class=\"ln\" x1=\"340\" y1=\"86\" x2=\"340\" y2=\"104\"/><line class=\"ln\" x1=\"340\" y1=\"140\" x2=\"340\" y2=\"158\"/><line class=\"ln\" x1=\"280\" y1=\"194\" x2=\"170\" y2=\"320\"/><line class=\"ln\" x1=\"400\" y1=\"194\" x2=\"510\" y2=\"320\"/><text class=\"t-s t-m\" x=\"340\" y=\"384\" text-anchor=\"middle\">a misspelled column would fail here, before any job</text></svg>",
-            "say": "**Analysis** looks every name up in the catalog. `payments` is a Parquet table with six typed columns, read twice under two names. A misspelled column would fail here, before any job runs."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 400\" role=\"img\" aria-label=\"Optimized plan: the filter moved below the join onto the f side, and each scan reads two columns\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"340\" y=\"28\" text-anchor=\"middle\">3. optimized: PushDownPredicates and ColumnPruning fired</text><rect class=\"box\" x=\"200.0\" y=\"50\" width=\"280\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"73\" text-anchor=\"middle\">Aggregate: count by card_country</text><rect class=\"box\" x=\"200.0\" y=\"158\" width=\"280\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"181\" text-anchor=\"middle\">Join: p.card_id = f.card_id</text><rect class=\"box-a\" x=\"390.0\" y=\"266\" width=\"240\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"510\" y=\"289\" text-anchor=\"middle\">Filter: amount_cents &gt; 249900</text><rect class=\"box\" x=\"50.0\" y=\"320\" width=\"240\" height=\"36\" rx=\"8\"/><text class=\"t-s t-a\" x=\"170\" y=\"343\" text-anchor=\"middle\">p: card_id, card_country</text><rect class=\"box\" x=\"390.0\" y=\"320\" width=\"240\" height=\"36\" rx=\"8\"/><text class=\"t-s t-a\" x=\"510\" y=\"343\" text-anchor=\"middle\">f: card_id, amount_cents</text><line class=\"ln\" x1=\"340\" y1=\"86\" x2=\"340\" y2=\"158\"/><line class=\"ln\" x1=\"280\" y1=\"194\" x2=\"170\" y2=\"320\"/><line class=\"ln\" x1=\"400\" y1=\"194\" x2=\"510\" y2=\"266\"/><line class=\"ln\" x1=\"510\" y1=\"302\" x2=\"510\" y2=\"320\"/><text class=\"t-s t-m\" x=\"340\" y=\"384\" text-anchor=\"middle\">the filter now runs before the join, on one side</text></svg>",
-            "say": "**Optimization** applies rules until nothing changes. `PushDownPredicates` moved the filter below the join onto the `f` side, the only side it tests, and `ColumnPruning` cut each scan to the two columns the query uses."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 400\" role=\"img\" aria-label=\"Physical plan from estimates: a sort-merge join with a shuffle under each side\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-a\" x=\"340\" y=\"28\" text-anchor=\"middle\">4. physical: AdaptiveSparkPlan isFinalPlan=false</text><rect class=\"box\" x=\"200.0\" y=\"50\" width=\"280\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"73\" text-anchor=\"middle\">Aggregate: count by card_country</text><rect class=\"box-a\" x=\"200.0\" y=\"158\" width=\"280\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"181\" text-anchor=\"middle\">SortMergeJoin</text><rect class=\"box-a\" x=\"50.0\" y=\"212\" width=\"240\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"170\" y=\"235\" text-anchor=\"middle\">Exchange hash(card_id)</text><rect class=\"box-a\" x=\"390.0\" y=\"212\" width=\"240\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"510\" y=\"235\" text-anchor=\"middle\">Exchange hash(card_id)</text><rect class=\"box\" x=\"390.0\" y=\"266\" width=\"240\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"510\" y=\"289\" text-anchor=\"middle\">Filter: amount_cents &gt; 249900</text><rect class=\"box\" x=\"50.0\" y=\"320\" width=\"240\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"170\" y=\"343\" text-anchor=\"middle\">Scan p (pushed filters)</text><rect class=\"box\" x=\"390.0\" y=\"320\" width=\"240\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"510\" y=\"343\" text-anchor=\"middle\">Scan f (pushed filters)</text><line class=\"ln\" x1=\"340\" y1=\"86\" x2=\"340\" y2=\"158\"/><line class=\"ln\" x1=\"280\" y1=\"194\" x2=\"170\" y2=\"212\"/><line class=\"ln\" x1=\"400\" y1=\"194\" x2=\"510\" y2=\"212\"/><line class=\"ln\" x1=\"170\" y1=\"248\" x2=\"170\" y2=\"320\"/><line class=\"ln\" x1=\"510\" y1=\"248\" x2=\"510\" y2=\"266\"/><line class=\"ln\" x1=\"510\" y1=\"302\" x2=\"510\" y2=\"320\"/><text class=\"t-s t-m\" x=\"340\" y=\"384\" text-anchor=\"middle\">estimate for f: 3.9 MiB, over the 1 MB broadcast limit</text></svg>",
-            "say": "**Physical planning** picks operators from size estimates. The planner thinks `f` is 3.9 MiB, as if the filter kept every row, which is over the demo's 1 MB broadcast limit. So it picks a **sort-merge join**, with an `Exchange` (a shuffle) under each side. AQE wraps it all, and `isFinalPlan=false` means the plan may still change."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 400\" role=\"img\" aria-label=\"AQE cuts the plan at each Exchange into query stages and runs the two map sides\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"340\" y=\"28\" text-anchor=\"middle\">5. AQE: one query stage per Exchange; the join waits</text><rect class=\"box-dim\" x=\"200.0\" y=\"50\" width=\"280\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"73\" text-anchor=\"middle\">Aggregate: count by card_country</text><rect class=\"box-dim\" x=\"200.0\" y=\"158\" width=\"280\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"181\" text-anchor=\"middle\">SortMergeJoin</text><rect class=\"box\" x=\"50.0\" y=\"212\" width=\"240\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"170\" y=\"235\" text-anchor=\"middle\">Exchange hash(card_id)</text><rect class=\"box\" x=\"390.0\" y=\"212\" width=\"240\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"510\" y=\"235\" text-anchor=\"middle\">Exchange hash(card_id)</text><rect class=\"box\" x=\"390.0\" y=\"266\" width=\"240\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"510\" y=\"289\" text-anchor=\"middle\">Filter: amount_cents &gt; 249900</text><rect class=\"box\" x=\"50.0\" y=\"320\" width=\"240\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"170\" y=\"343\" text-anchor=\"middle\">Scan p (pushed filters)</text><rect class=\"box\" x=\"390.0\" y=\"320\" width=\"240\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"510\" y=\"343\" text-anchor=\"middle\">Scan f (pushed filters)</text><line class=\"ln\" x1=\"340\" y1=\"86\" x2=\"340\" y2=\"158\"/><line class=\"ln\" x1=\"280\" y1=\"194\" x2=\"170\" y2=\"212\"/><line class=\"ln\" x1=\"400\" y1=\"194\" x2=\"510\" y2=\"212\"/><line class=\"ln\" x1=\"170\" y1=\"248\" x2=\"170\" y2=\"320\"/><line class=\"ln\" x1=\"510\" y1=\"248\" x2=\"510\" y2=\"266\"/><line class=\"ln\" x1=\"510\" y1=\"302\" x2=\"510\" y2=\"320\"/><path class=\"ln-d\" d=\"M 40 204 H 300 V 362 H 40 Z\"/><path class=\"ln-d\" d=\"M 380 204 H 640 V 362 H 380 Z\"/><text class=\"t-s t-a\" x=\"170\" y=\"376\" text-anchor=\"middle\">query stage 0: map side, running</text><text class=\"t-s t-a\" x=\"510\" y=\"376\" text-anchor=\"middle\">query stage 1: map side, running</text><text class=\"t-s t-m\" x=\"340\" y=\"384\" text-anchor=\"middle\"></text></svg>",
-            "say": "AQE cuts the plan at each `Exchange` into **query stages** and runs the ones whose inputs are ready: both map sides, as separate jobs. The join stage waits, because it needs their shuffle output."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 400\" role=\"img\" aria-label=\"Both map stages finish; the shuffle statistics give the real size of each side\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"340\" y=\"28\" text-anchor=\"middle\">6. stage boundary: real sizes replace the estimates</text><rect class=\"box-dim\" x=\"200.0\" y=\"50\" width=\"280\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"73\" text-anchor=\"middle\">Aggregate: count by card_country</text><rect class=\"box-dim\" x=\"200.0\" y=\"158\" width=\"280\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"181\" text-anchor=\"middle\">SortMergeJoin</text><rect class=\"box-ok\" x=\"50.0\" y=\"212\" width=\"240\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"170\" y=\"235\" text-anchor=\"middle\">Exchange hash(card_id)</text><rect class=\"box-ok\" x=\"390.0\" y=\"212\" width=\"240\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"510\" y=\"235\" text-anchor=\"middle\">Exchange hash(card_id)</text><rect class=\"box\" x=\"390.0\" y=\"266\" width=\"240\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"510\" y=\"289\" text-anchor=\"middle\">Filter: amount_cents &gt; 249900</text><rect class=\"box\" x=\"50.0\" y=\"320\" width=\"240\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"170\" y=\"343\" text-anchor=\"middle\">Scan p (pushed filters)</text><rect class=\"box\" x=\"390.0\" y=\"320\" width=\"240\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"510\" y=\"343\" text-anchor=\"middle\">Scan f (pushed filters)</text><line class=\"ln\" x1=\"340\" y1=\"86\" x2=\"340\" y2=\"158\"/><line class=\"ln\" x1=\"280\" y1=\"194\" x2=\"170\" y2=\"212\"/><line class=\"ln\" x1=\"400\" y1=\"194\" x2=\"510\" y2=\"212\"/><line class=\"ln\" x1=\"170\" y1=\"248\" x2=\"170\" y2=\"320\"/><line class=\"ln\" x1=\"510\" y1=\"248\" x2=\"510\" y2=\"266\"/><line class=\"ln\" x1=\"510\" y1=\"302\" x2=\"510\" y2=\"320\"/><path class=\"ln-d\" d=\"M 40 204 H 300 V 362 H 40 Z\"/><path class=\"ln-d\" d=\"M 380 204 H 640 V 362 H 380 Z\"/><text class=\"t-s t-ok\" x=\"170\" y=\"376\" text-anchor=\"middle\">stage 0 done: 1,000,000 rows shuffled</text><text class=\"t-s t-ok\" x=\"510\" y=\"376\" text-anchor=\"middle\">stage 1 done: 747 rows, a few KB</text><text class=\"t-s t-m\" x=\"340\" y=\"384\" text-anchor=\"middle\"></text></svg>",
-            "say": "Both map stages finish, and the driver now has **real sizes** from the shuffle: the payments side wrote a million rows, the flagged side only 747 rows, a few kilobytes. These numbers replace the estimates."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 400\" role=\"img\" aria-label=\"AQE re-plans: f is tiny, so the sort-merge join becomes a broadcast hash join\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-a\" x=\"340\" y=\"28\" text-anchor=\"middle\">7. re-plan: a few KB is under 1 MB, so broadcast f</text><rect class=\"box\" x=\"200.0\" y=\"50\" width=\"280\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"73\" text-anchor=\"middle\">Aggregate: count by card_country</text><rect class=\"box-a\" x=\"200.0\" y=\"158\" width=\"280\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"181\" text-anchor=\"middle\">BroadcastHashJoin</text><rect class=\"box-a\" x=\"50.0\" y=\"212\" width=\"240\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"170\" y=\"235\" text-anchor=\"middle\">AQEShuffleRead local</text><rect class=\"box-a\" x=\"390.0\" y=\"212\" width=\"240\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"510\" y=\"235\" text-anchor=\"middle\">BroadcastQueryStage</text><rect class=\"box\" x=\"390.0\" y=\"266\" width=\"240\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"510\" y=\"289\" text-anchor=\"middle\">Filter: amount_cents &gt; 249900</text><rect class=\"box\" x=\"50.0\" y=\"320\" width=\"240\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"170\" y=\"343\" text-anchor=\"middle\">Scan p (pushed filters)</text><rect class=\"box\" x=\"390.0\" y=\"320\" width=\"240\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"510\" y=\"343\" text-anchor=\"middle\">Scan f (pushed filters)</text><line class=\"ln\" x1=\"340\" y1=\"86\" x2=\"340\" y2=\"158\"/><line class=\"ln\" x1=\"280\" y1=\"194\" x2=\"170\" y2=\"212\"/><line class=\"ln\" x1=\"400\" y1=\"194\" x2=\"510\" y2=\"212\"/><line class=\"ln\" x1=\"170\" y1=\"248\" x2=\"170\" y2=\"320\"/><line class=\"ln\" x1=\"510\" y1=\"248\" x2=\"510\" y2=\"266\"/><line class=\"ln\" x1=\"510\" y1=\"302\" x2=\"510\" y2=\"320\"/><text class=\"t-s t-m\" x=\"340\" y=\"384\" text-anchor=\"middle\">p's shuffle files are read in place, no sort, no network</text></svg>",
-            "say": "AQE **plans the rest again**. A few kilobytes is under the limit, so the sort-merge join becomes a **broadcast hash join**: `f`'s rows are collected and copied to every task. The payments' shuffle files are read where they are, by a local reader, with no sort and no network fetch."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 400\" role=\"img\" aria-label=\"The final plan runs: AdaptiveSparkPlan isFinalPlan=true\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-a\" x=\"340\" y=\"28\" text-anchor=\"middle\">8. AdaptiveSparkPlan isFinalPlan=true</text><rect class=\"box\" x=\"200.0\" y=\"50\" width=\"280\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"73\" text-anchor=\"middle\">Aggregate: count by card_country</text><rect class=\"box\" x=\"200.0\" y=\"158\" width=\"280\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"181\" text-anchor=\"middle\">BroadcastHashJoin</text><rect class=\"box\" x=\"50.0\" y=\"212\" width=\"240\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"170\" y=\"235\" text-anchor=\"middle\">AQEShuffleRead local</text><rect class=\"box\" x=\"390.0\" y=\"212\" width=\"240\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"510\" y=\"235\" text-anchor=\"middle\">BroadcastQueryStage</text><rect class=\"box\" x=\"390.0\" y=\"266\" width=\"240\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"510\" y=\"289\" text-anchor=\"middle\">Filter: amount_cents &gt; 249900</text><rect class=\"box\" x=\"50.0\" y=\"320\" width=\"240\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"170\" y=\"343\" text-anchor=\"middle\">Scan p (pushed filters)</text><rect class=\"box\" x=\"390.0\" y=\"320\" width=\"240\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"510\" y=\"343\" text-anchor=\"middle\">Scan f (pushed filters)</text><line class=\"ln\" x1=\"340\" y1=\"86\" x2=\"340\" y2=\"158\"/><line class=\"ln\" x1=\"280\" y1=\"194\" x2=\"170\" y2=\"212\"/><line class=\"ln\" x1=\"400\" y1=\"194\" x2=\"510\" y2=\"212\"/><line class=\"ln\" x1=\"170\" y1=\"248\" x2=\"170\" y2=\"320\"/><line class=\"ln\" x1=\"510\" y1=\"248\" x2=\"510\" y2=\"266\"/><line class=\"ln\" x1=\"510\" y1=\"302\" x2=\"510\" y2=\"320\"/><text class=\"t-s t-m\" x=\"340\" y=\"384\" text-anchor=\"middle\">explain() after the action shows this final plan</text></svg>",
-            "say": "The rest runs with the new plan, and after the action, `explain()` shows `isFinalPlan=true` and the stages that ran. The payments' shuffle write had already happened, which is why a broadcast planned from the start is still cheaper."
-          }
-        ]
-      },
-      "try": {
-        "title": "See AQE switch the join",
-        "minutes": 4,
-        "steps": [
-          "From the `labs` folder, run `AqeDemo`. It prints the planner's size estimate for the flagged side and the rows it really has, then runs the same join with AQE off and on.",
-          "Predict: with AQE on, will the shuffle write go down? Will Spark run more jobs, or fewer?",
-          "In the final plan with AQE on, find the stage that became a broadcast, and the `AQEShuffleRead local` on the payments side."
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "AqeDemo.kt",
-          "src": "package sfz.batch.l08.demo\n\nimport org.apache.spark.sql.functions.col\n\n/**\n * Joins a million payments with the few flagged ones on card_id. Spark's estimate for the\n * filtered side is megabytes; the real size is a few kilobytes. With AQE off, Spark keeps the\n * sort-merge join it planned. With AQE on, it re-plans after the first stages and broadcasts.\n */\nfun main() {\n    val spark = demoSpark()\n    // this laptop table is 14 MB, not 14 GB: shrink the broadcast threshold from 10 MB to 1 MB to match\n    spark.conf().set(\"spark.sql.autoBroadcastJoinThreshold\", \"1MB\")\n    val log = TaskLog(spark)\n    val payments = demoPayments(spark)\n    val flagged = payments.where(col(\"amount_cents\").gt(249_900)).select(col(\"card_id\"), col(\"payment_id\").alias(\"flagged_payment\"))\n    println(\"planner's size estimate for the flagged side: ${flagged.queryExecution().optimizedPlan().stats().simpleString()}\")\n    println(\"rows it really has: ${flagged.count()}\")\n    for (aqe in listOf(false, true)) {\n        spark.conf().set(\"spark.sql.adaptive.enabled\", aqe.toString())\n        fun query() = payments.join(flagged, \"card_id\").groupBy(\"card_country\").count()\n        query().collectAsList()                                   // warm-up\n        val df = query()\n        val t0 = System.nanoTime()\n        val (jobs, stages) = log.run { df.collectAsList() }\n        val ms = (System.nanoTime() - t0) / 1e6\n        println()\n        println(\"AQE ${if (aqe) \"on\" else \"off\"}: %d job(s), tasks per stage %s, shuffle write %,d bytes, %.0f ms\"\n            .format(jobs, stages.values.map { it.size }, log.bytesWritten(), ms))\n        val plan = df.queryExecution().executedPlan()\n        if (aqe) {\n            val text = clean(plan)\n            val final = text.substringAfter(\"== Final Plan ==\").substringBefore(\"== Initial Plan ==\")\n            val initial = text.substringAfter(\"== Initial Plan ==\")\n            println(\"  initial plan: \" + planLines(initial, \"Join\").joinToString())\n            println(\"  final plan:\")\n            planLines(final, \"Join\", \"QueryStage\", \"AQEShuffleRead\", \"Exchange\").forEach { println(\"    $it\") }\n        } else {\n            planLines(plan, \"Join\", \"Exchange\").forEach { println(\"  $it\") }\n        }\n    }\n    spark.stop()\n}\n",
-          "run": "./gradlew :bigdata:demo -Pmain=sfz.batch.l08.demo.AqeDemoKt",
-          "file": "labs/bigdata/src/demo/kotlin/sfz/batch/l08/demo/AqeDemo.kt"
-        },
-        "expect": "```text\nplanner's size estimate for the flagged side: sizeInBytes=3.9 MiB\nrows it really has: 747\n\nAQE off: 1 job(s), tasks per stage [4, 4, 4, 4], shuffle write 8,657,004 bytes, 10458 ms\n  Exchange hashpartitioning(card_country, 4), ENSURE_REQUIREMENTS\n  *(5) SortMergeJoin [card_id], [card_id], Inner\n  Exchange hashpartitioning(card_id, 4), ENSURE_REQUIREMENTS\n  Exchange hashpartitioning(card_id, 4), ENSURE_REQUIREMENTS\n\nAQE on: 5 job(s), tasks per stage [4, 4, 1, 4, 1], shuffle write 8,656,999 bytes, 4765 ms\n  initial plan: SortMergeJoin [card_id], [card_id], Inner\n  final plan:\n    ResultQueryStage 4\n    AQEShuffleRead coalesced\n    ShuffleQueryStage 3\n    Exchange hashpartitioning(card_country, 4), ENSURE_REQUIREMENTS\n    *(3) BroadcastHashJoin [card_id], [card_id], Inner, BuildRight, false\n    AQEShuffleRead local\n    ShuffleQueryStage 0\n    Exchange hashpartitioning(card_id, 4), ENSURE_REQUIREMENTS\n    BroadcastQueryStage 2\n    BroadcastExchange HashedRelationBroadcastMode(List(cast(input[0, int, true] as bigint)),false)\n    AQEShuffleRead local\n    ShuffleQueryStage 1\n    Exchange hashpartitioning(card_id, 4), ENSURE_REQUIREMENTS\n```\n\nThe estimate came from file sizes and the columns read; the filter's real result, 747 rows out of a million, was invisible to the planner. AQE off ran one job with four stages and kept the sort-merge join. AQE on ran five jobs, one per query stage: the two map sides (4 tasks each), the broadcast build (1 task), the join with the partial count (4 tasks) and the final count, merged into 1 task. Its initial plan was the same sort-merge join; its final plan has a `BroadcastHashJoin` fed by a `BroadcastQueryStage`. The shuffle write is the same 8.66 MB in both runs, because the payments' map stage had already written its files before AQE planned again. The times depend on your computer and how busy it is. On a busy laptop both runs took seconds, and the ratio is what to look at."
-      },
-      "refs": [
-        {
-          "title": "Adaptive query execution (Spark SQL performance tuning)",
-          "url": "https://spark.apache.org/docs/latest/sql-performance-tuning.html",
-          "kind": "docs"
-        },
-        {
-          "title": "Adaptive Query Execution: Speeding Up Spark SQL at Runtime (Databricks, 2020)",
-          "url": "https://www.databricks.com/blog/2020/05/29/adaptive-query-execution-speeding-up-spark-sql-at-runtime.html",
-          "kind": "read"
-        }
-      ]
-    },
-    {
-      "h": "When one key is too big: skew, AQE's split and salting",
-      "body": "Back to the supermarket from the opening. In the Try it, shop 7 is a marketplace, one website through which thousands of small sellers take payments, so it has 30% of a million payments. The join with the shops runs as a sort-merge join into 16 partitions. Hash partitioning, which picks a row's partition from its key, sends every row with `merchant_id = 7` to the same partition, however many there are. So the median join task (the middle one, if you line them up by size) fetches 43,593 rows, and one task fetches 346,023, eight times as many. A stage ends when its slowest task ends, so 15 cores finish early and wait. That's the restaurant's trolley.\n\nThis is **skew**: a few keys with far more rows than the rest. The busy key is often called a hot key. The Spark UI, the web page Spark shows for a running job, gives it away: on the stage's page, the longest task runs far longer than the median.\n\nA `groupBy` mostly survives skew. Each map task adds up its own rows before the shuffle (the partial sums from the last lesson). So shop 7's 300,000 payments leave the map side as four partial sums. A join has nothing to add up early: every payment row must meet its shop's row in the same task.\n\nMore partitions don't help either. Shop 7 is one key, and it lands in one partition out of 16 or out of 2,000: more tills, same trolley. Nor does speculative execution, lesson 3's backup task, where Spark starts a second copy of a slow task. The copy reads the same hot partition and is as slow. The fixes split the key itself.\n\nThe first fix is AQE's skew join. After the map stage, AQE knows every partition's size. It calls a partition skewed when it is more than 5 times the median (`spark.sql.adaptive.skewJoin.skewedPartitionFactor`) and also bigger than 256 MB (`skewedPartitionThresholdInBytes`). It splits that partition into pieces of about 64 MB, the advisory size, and runs each piece as its own task. Each of those tasks gets a copy of the matching partition from the other side. The plan then says `SortMergeJoin(skew=true)`.\n\nThree limits matter. The thresholds are sized for clusters: the demo's hot partition is a few megabytes, so with the default settings nothing happens. AQE cuts only along the edges of the blocks the map tasks wrote. Each map task wrote one block of the hot partition, and a piece is a run of whole blocks. So with 4 map tasks, the hot partition becomes at most 4 pieces. That's what the demo got with the thresholds scaled down: 16 tasks became 19, and the busiest now fetches 86,635 rows, a quarter of before. And Spark's docs describe skew handling for sort-merge joins only.\n\nThe second fix is salting: turn the hot key into several keys by hand. On the big side, add a salt, a number from 0 to N-1 worked out from the data, such as `pmod(payment_id, 8)` (the payment number's remainder after dividing by 8). On the small side, copy each shop row N times, once per salt. Then join on `merchant_id` and the salt together. Shop 7 is now 8 keys that hash to different tasks, like one trolley unpacked over 8 tills. In the demo the busiest task dropped to 125,793 rows. That isn't an eighth of 346,023, because 8 salts hashed into 16 partitions don't land on 8 different ones: a few share a partition. You pay with N copies of the small side and a few lines of code.\n\n**Salt from the data, never from a random number.** When a task fails, Spark runs it again (The Spark execution model), and the new attempt must send every row where the first one did. With random salts, rows get lost or counted twice.\n\nBefore either fix, try the last lesson's. If the other side fits in a broadcast, a broadcast hash join never shuffles the big side, so no partition can be hot. Once the work is spread out, one waste is left: doing the same work twice.",
-      "try": {
-        "title": "Measure the hot task, then split it two ways",
-        "minutes": 5,
-        "steps": [
-          "From the `labs` folder, run `SkewDemo`. It makes a million payments where shop 7 has 30% of them, runs the join four ways and prints, for the join stage, how many shuffle rows the median task and the busiest task fetched.",
-          "Before you read: will AQE with its default settings change anything? Into how many pieces can AQE cut the hot partition, when the payments come in 4 files?",
-          "Look at the salted line. Why isn't the busiest task one eighth of 346,023?"
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "SkewDemo.kt",
-          "src": "package sfz.batch.l08.demo\n\nimport org.apache.spark.sql.Dataset\nimport org.apache.spark.sql.Row\nimport org.apache.spark.sql.functions.col\nimport org.apache.spark.sql.functions.explode\nimport org.apache.spark.sql.functions.lit\nimport org.apache.spark.sql.functions.pmod\nimport org.apache.spark.sql.functions.sequence\nimport org.apache.spark.sql.functions.sum\n\n/**\n * A million payments, 30% of them for merchant 7, joined with 500 merchants by sort-merge join\n * into 16 reduce partitions. Four ways to run it, and for each one the shuffle records every join\n * task fetched.\n */\nfun main() {\n    val spark = demoSpark()\n    spark.conf().set(\"spark.sql.autoBroadcastJoinThreshold\", \"-1\")       // force the sort-merge join\n    spark.conf().set(\"spark.sql.shuffle.partitions\", \"16\")\n    spark.conf().set(\"spark.sql.adaptive.coalescePartitions.enabled\", \"false\") // show the skew effect alone\n    val log = TaskLog(spark)\n    val payments = demoPayments(spark, \"skewed\", hotMerchant = 7)\n    val merchants = demoMerchants(spark)\n\n    fun plain(): Dataset<Row> = payments.join(merchants, \"merchant_id\")\n    fun salted(buckets: Long): Dataset<Row> =\n        payments.withColumn(\"salt\", pmod(col(\"payment_id\"), lit(buckets)))\n            .join(merchants.withColumn(\"salt\", explode(sequence(lit(0L), lit(buckets - 1)))), arrayOf(\"merchant_id\", \"salt\"))\n            .drop(\"salt\")\n\n    val cases = listOf(\n        Triple(\"AQE off\", mapOf(\"spark.sql.adaptive.enabled\" to \"false\"), ::plain),\n        Triple(\"AQE on, default thresholds\", mapOf(\"spark.sql.adaptive.enabled\" to \"true\"), ::plain),\n        Triple(\"AQE on, thresholds scaled down\", mapOf(\n            \"spark.sql.adaptive.enabled\" to \"true\",\n            \"spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes\" to \"1MB\",\n            \"spark.sql.adaptive.advisoryPartitionSizeInBytes\" to \"256KB\"), ::plain),\n        Triple(\"salted, 8 buckets, AQE off\", mapOf(\"spark.sql.adaptive.enabled\" to \"false\")) { salted(8) },\n    )\n    for ((label, conf, build) in cases) {\n        conf.forEach { (k, v) -> spark.conf().set(k, v) }\n        val df = build().groupBy(\"merchant_name\").agg(sum(\"amount_cents\"))\n        val (_, stages) = log.run { df.collectAsList() }\n        // the join stage is the one whose tasks fetched the most shuffle records\n        val join = stages.values.maxBy { it.sum() }.sorted()\n        val skew = planLines(df.queryExecution().executedPlan(), \"SortMergeJoin\").first().substringBefore(\" [\").replace(Regex(\"\"\"^\\*\\(\\d+\\) \"\"\"), \"\")\n        println(\"%-31s %-25s %2d join tasks, records fetched: median %,6d, max %,7d (%.1fx)\"\n            .format(label, skew, join.size, join[join.size / 2], join.last(), join.last().toDouble() / join[join.size / 2]))\n    }\n    spark.stop()\n}\n",
-          "run": "./gradlew :bigdata:demo -Pmain=sfz.batch.l08.demo.SkewDemoKt",
-          "file": "labs/bigdata/src/demo/kotlin/sfz/batch/l08/demo/SkewDemo.kt"
-        },
-        "expect": "```text\nAQE off                         SortMergeJoin             16 join tasks, records fetched: median 43,593, max 346,023 (7.9x)\nAQE on, default thresholds      SortMergeJoin             16 join tasks, records fetched: median 43,593, max 346,023 (7.9x)\nAQE on, thresholds scaled down  SortMergeJoin(skew=true)  19 join tasks, records fetched: median 43,619, max  86,635 (2.0x)\nsalted, 8 buckets, AQE off      SortMergeJoin             16 join tasks, records fetched: median 45,760, max 125,793 (2.7x)\n```\n\nWith AQE off, the hot task fetched 7.9 times the median: shop 7's 300,000 payments plus its partition's share of the rest. AQE with its default thresholds changed nothing, because the hot partition is a few megabytes and the threshold is 256 MB. With the thresholds scaled down, the plan says `SortMergeJoin(skew=true)`. AQE cut the hot partition into 4 pieces, one per map task (the payments are 4 files), so 16 tasks became 19, and the worst one fetched 86,635 rows. Salting needed no AQE at all and brought the worst task down to 125,793. The counts come out the same on every computer, because the demo makes the same data on every run."
-      },
-      "refs": [
-        {
-          "title": "Optimizing skew join (Spark SQL performance tuning)",
-          "url": "https://spark.apache.org/docs/latest/sql-performance-tuning.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Keeping a result for a second use: cache() and its price",
-      "body": "The Spark execution model ended with a cost of waiting until an action: every action runs its plan from the files again. Say the nightly job builds one result in the middle, totals per card, and runs two reports on it. That's two actions, so two scans of the files and two shuffles.\n\nVersion 1: write the middle result to Parquet files and read it back. It works, and it survives a crash, but it costs a full write plus a folder that someone must clean up.\n\nVersion 2: **`cache()`**. Calling it marks the DataFrame (Spark's table of rows) and does nothing else. The first action that computes the DataFrame also keeps each partition in the memory of the executor that computed it, as compressed batches of 10,000 rows, column by column. (An executor is the program on each worker computer that runs tasks.) From then on, Spark's cache manager looks for that plan inside every new query. A query whose plan contains it reads the stored batches instead, and the plan shows `InMemoryTableScan`. The match is by plan, so even a fresh `spark.read()` of the same files finds the cache. For a DataFrame, `cache()` means `persist(MEMORY_AND_DISK)`: partitions that don't fit in memory go to the executor's local disk.\n\nThe Try it measures two shared results, each read by two reports. For totals per card, a `groupBy` over a million cards, the two reports took 11.0 seconds without a cache and 1.7 seconds with one. The cache saved both from repeating the scan and the shuffle. For the captured payments (those whose money has really moved), a Parquet scan with a filter, the cache barely helped. The reports took 2.7 seconds without it and 2.3 seconds with it, and filling it took 8.4 seconds, longer than both reports together. These times come from a laptop that was very busy with other work. Yours will be shorter, so compare the ratios.\n\nSo a cache has a price list:\n\n- The first action pays extra, to encode and store every row. Cache something that's used once and you pay for nothing.\n- A cheap source doesn't need it. Parquet with pushdown and column pruning (lesson 5) is already a fast way to read data again.\n- Cached blocks share the executor's memory with the work itself: sort buffers, lookup tables, shuffle buffers. A big cache leaves less room for the next join, which then spills to disk. When the work needs the room, Spark evicts (drops) cached blocks, and they're computed again or read back from disk.\n- The cache lives until `unpersist()` or until the program ends. A program that runs for weeks and caches something per request fills its executors.\n\n**Cache a result that two actions reuse, that's costly to rebuild and that fits. Then let it go.** Cache it after the filter and the `select`, so memory holds only what the reuse needs. Call `unpersist()` in a `finally` block once the last action is done.",
-      "try": {
-        "title": "Cache a cheap result and an expensive one",
-        "minutes": 4,
-        "steps": [
-          "From the `labs` folder, run `CacheDemo`. For two shared results, it times two reports without a cache, the action that fills the cache, and the same two reports from the cache.",
-          "Before you read: which of the two results will gain from the cache, and which might not?",
-          "Compare the bytes in memory with the size of the Parquet files. Which is bigger, and why?"
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "CacheDemo.kt",
-          "src": "package sfz.batch.l08.demo\n\nimport org.apache.spark.sql.Dataset\nimport org.apache.spark.sql.Row\nimport org.apache.spark.sql.functions.col\nimport org.apache.spark.sql.functions.count\nimport org.apache.spark.sql.functions.sum\nimport java.io.File\n\n/**\n * When cache() pays and when it doesn't. Two reports run over a shared intermediate result, with and\n * without a cache: first a cheap one (a filtered Parquet scan), then an expensive one (totals per\n * card: a shuffle of a million rows).\n */\nfun main() {\n    val spark = demoSpark()\n    val path = File(\"build/l07/payments\").absolutePath\n    demoPayments(spark)\n\n    fun ms(block: () -> Unit): Double { val t0 = System.nanoTime(); block(); return (System.nanoTime() - t0) / 1e6 }\n    fun best(block: () -> Unit) = (1..3).minOf { ms(block) }\n\n    // the shared result is rebuilt by a function, so each call is a new DataFrame with the same plan\n    fun compare(label: String, shared: () -> Dataset<Row>, reports: (Dataset<Row>) -> Unit) {\n        reports(shared())                                                    // warm-up\n        val plain = best { reports(shared()) }\n        val cached = shared().cache()\n        val fill = ms { cached.count() }                                     // the first action fills the cache\n        val fromCache = best { reports(shared()) }                           // same plan: the cache manager swaps it in\n        val plan = planLines(shared().groupBy().count().queryExecution().executedPlan(), \"InMemoryTableScan\").firstOrNull() ?: \"(no cache in plan)\"\n        val info = spark.sparkContext().getRDDStorageInfo().single()\n        println(label)\n        println(\"  two reports without cache: %6.0f ms\".format(plain))\n        println(\"  filling the cache:         %6.0f ms  (%,d bytes in memory, %d partitions)\".format(fill, info.memSize(), info.numCachedPartitions()))\n        println(\"  two reports from the cache:%6.0f ms  plan reads: %s\".format(fromCache, plan))\n        cached.unpersist(true)\n    }\n\n    compare(\"cheap: captured payments, a filtered Parquet scan (%,d bytes of files)\".format(\n        File(path).listFiles { f -> f.name.endsWith(\".parquet\") }!!.sumOf { it.length() }),\n        { spark.read().parquet(path).where(col(\"status\").equalTo(\"CAPTURED\")) },\n    ) { df ->\n        df.groupBy(\"merchant_id\").agg(sum(\"amount_cents\")).collectAsList()\n        df.groupBy(\"card_country\").count().collectAsList()\n    }\n\n    compare(\"expensive: totals per card, a groupBy over a million cards\",\n        { spark.read().parquet(path).groupBy(\"card_id\").agg(sum(\"amount_cents\").alias(\"total\"), count(\"*\").alias(\"n\")) },\n    ) { df ->\n        df.where(col(\"n\").gt(2)).count()\n        df.orderBy(col(\"total\").desc()).limit(5).collectAsList()\n    }\n    spark.stop()\n}\n",
-          "run": "./gradlew :bigdata:demo -Pmain=sfz.batch.l08.demo.CacheDemoKt",
-          "file": "labs/bigdata/src/demo/kotlin/sfz/batch/l08/demo/CacheDemo.kt"
-        },
-        "expect": "```text\ncheap: captured payments, a filtered Parquet scan (14,547,753 bytes of files)\n  two reports without cache:   2733 ms\n  filling the cache:           8402 ms  (4,342,856 bytes in memory, 4 partitions)\n  two reports from the cache:  2333 ms  plan reads: InMemoryTableScan\nexpensive: totals per card, a groupBy over a million cards\n  two reports without cache:  10974 ms\n  filling the cache:          12317 ms  (8,245,592 bytes in memory, 4 partitions)\n  two reports from the cache:  1669 ms  plan reads: InMemoryTableScan\n```\n\nThe expensive result gained more than six times on the two reports; the cheap one gained little and cost more to fill than it saved. Filling a cache is a full computation plus the work of encoding every row into column batches, so a result read only once never pays it back. The cached captured payments take 4.3 MB of memory for 250,288 rows and six columns, compressed, while the Parquet files hold all million rows in 14.5 MB: Parquet's encodings (lesson 5) are tighter than the cache's. Both plans read `InMemoryTableScan` once the cache is filled. Times depend heavily on your computer and on what else it's doing."
-      },
-      "refs": [
-        {
-          "title": "Caching data (Spark SQL performance tuning)",
-          "url": "https://spark.apache.org/docs/latest/sql-performance-tuning.html",
-          "kind": "docs"
-        },
-        {
-          "title": "RDD persistence and storage levels (RDD programming guide)",
-          "url": "https://spark.apache.org/docs/latest/rdd-programming-guide.html",
-          "kind": "docs"
-        }
-      ]
-    }
+  {
+   "id": "batch-05",
+   "idea": "A Parquet reader gets the pushed filters and the columns of the query, and skips what it can."
+  }
+ ],
+ "warmup": {
+  "q": "A sort-merge join runs in 16 tasks. Merchant 7 has 30% of 1,000,000 payments, and the median task fetches 43,593 rows. You switch AQE on with its default settings. How many rows does the busiest task fetch?",
+  "options": [
+   "About 43,600, because AQE spreads merchant 7 over all tasks",
+   "346,023, the same as with AQE off",
+   "About 86,600, because AQE splits the hot partition",
+   "About 21,800, because AQE doubles the partitions"
   ],
-  "worked": {
-    "title": "Fix a nightly join that stalls on one task",
-    "steps": [
-      {
-        "say": "The nightly job joins the day's payments with a table about each shop, and it has started taking 40 minutes instead of 6. In the Spark UI, the join stage has 400 tasks: 399 finish in under 30 seconds and one runs for 35 minutes. One slow task in an otherwise fast stage is skew until proven otherwise, so find the key. (The numbers in this example are made up for teaching.)",
-        "code": "// 1. which keys have the most rows? (run on a sample or one day)\npayments.groupBy(\"merchant_id\").count()\n    .orderBy(col(\"count\").desc()).show(5)\n// merchant_id  count\n// 7            61,204,880     <- a marketplace: 31% of the day\n// 311             412,903\n// 88              398,117",
-        "lang": "kotlin"
-      },
-      {
-        "say": "First question: can the other side be broadcast? A broadcast hash join doesn't shuffle the payments, so no partition can be hot. Here it can't: the join is with a 6 GB table of risk scores per shop, far too big to copy to every executor.",
-        "code": "// 2. check the small side's real size before anything clever\nmerchantRisk.count()          // 92 million rows, about 6 GB: no broadcast",
-        "lang": "kotlin"
-      },
-      {
-        "say": "Second: is AQE allowed to split the hot partition? AQE is on by default, but a partition must be over 5 times the median and over 256 MB. The hot partition is 18 GB, so it qualifies. Check the plan for the skew marker after a run. If it's there, AQE split the partition along the map tasks' blocks.",
-        "code": "// 3. after one run, read the final plan\nresult.explain()\n// SortMergeJoin(skew=true) [merchant_id], [merchant_id], Inner\n// :- AQEShuffleRead coalesced and skewed\n// if the marker is missing: is the join a sort-merge join? is AQE on? are the thresholds right for the data?",
-        "lang": "text"
-      },
-      {
-        "say": "If AQE can't help (a join it doesn't handle, a skewed side with few map tasks, or a partition just under the threshold), salt the hot key by hand. Salt only shop 7, so the risk table grows by 15 rows, not 15 times.",
-        "code": "// 4. salt one key into 16 sub-keys\nval hot = col(\"merchant_id\").equalTo(7)\nval p = payments.withColumn(\"salt\", `when`(hot, pmod(col(\"payment_id\"), lit(16L))).otherwise(lit(0L)))\nval r = merchantRisk.withColumn(\"salt\",\n    explode(`when`(hot, sequence(lit(0L), lit(15L))).otherwise(array(lit(0L)))))\nval joined = p.join(r, arrayOf(\"merchant_id\", \"salt\")).drop(\"salt\")",
-        "lang": "kotlin"
-      },
-      {
-        "say": "Check with the same numbers you started from: the slowest task's rows and its time. The hot key now spreads over 16 tasks of about 3.8 million rows each.",
-        "code": "// 5. check: in the stage page, max task duration should now be close to the 75th percentile\n// and the join's output row count must equal the old one: salting may never add or drop a row",
-        "lang": "text"
-      }
-    ]
-  },
-  "lab": {
-    "title": "Read the optimizer, split a hot key, cache on purpose",
-    "minutes": 15,
-    "needs": [
-      "JDK 21"
-    ],
-    "files": [
-      "labs/bigdata/src/main/kotlin/sfz/batch/l08/PlanReader.kt",
-      "labs/bigdata/src/main/kotlin/sfz/batch/l08/SkewedJoin.kt",
-      "labs/bigdata/src/main/kotlin/sfz/batch/l08/NightlyReports.kt"
-    ],
-    "run": "./gradlew :bigdata:test --tests 'sfz.batch.l08.*'",
-    "steps": [
-      "Run the tests. They fail: two of the three files throw `TODO`, and `NightlyReports` runs but caches the wrong thing.",
-      "Write `PlanReader.filtersBelowJoins`. Walk the optimized plan's tree from the top and, once you've passed a `Join`, collect every `Filter` condition as SQL text. The test writes the filter above the join and expects your walk to find both halves of it below. Then write `rulesThatFired`, from the planning tracker (the record Spark keeps of which rules ran).",
-      "Write `SkewedJoin.salted`. The test data gives shop 7 30% of 40,000 payments, joined into 16 partitions with AQE off. The plain join's busiest task reads 13,938 rows; yours must read less than half of that and return exactly the same rows.",
-      "Write `SkewedJoin.aqeSkewSettings`: the settings that turn AQE on and make it treat the half-megabyte hot partition as skewed. The test runs the plain join with them and looks for `SortMergeJoin(skew=true)` in the final plan.",
-      "Fix `NightlyReports.run`. The tests check that both reports read `InMemoryTableScan`, that only the captured payments are cached, and that nothing is still cached after the run.",
-      "Run the tests until all eleven pass."
-    ],
-    "hints": [
-      "`scala.jdk.javaapi.CollectionConverters.asJava(plan.children())` gives a Java list of a step's children. Recurse with a flag that says whether a `Join` is above you. `filter.condition().sql()` gives the condition as text.",
-      "Salt from the data, not from randomness: `pmod(col(\"payment_id\"), lit(n.toLong()))`. On the shops side, `explode(sequence(lit(0L), lit(n - 1L)))` makes one row per salt. Join with `arrayOf(\"merchant_id\", \"salt\")`, then `drop(\"salt\")`.",
-      "Four settings do it: `spark.sql.adaptive.enabled`, `spark.sql.adaptive.skewJoin.enabled`, `spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes` well below 500 KB (100KB works) and `spark.sql.adaptive.advisoryPartitionSizeInBytes` below that (64KB).",
-      "`captured(payments).cache()`, both reports on that, and `unpersist()` in a `finally`."
-    ],
-    "done_when": "All eleven tests in `OptimizerTest`, `SkewTest` and `CacheTest` pass."
-  },
-  "drill": {
-    "title": "Salt a join from memory",
+  "answer": 1,
+  "why": "On the test Mac, `SkewDemo` with AQE on and the default thresholds fetched 346,023 rows in the busiest task, the same as with AQE off. A partition counts as skewed only above 256 MB, and the hot partition of the demo is a few megabytes. With the thresholds scaled down, AQE split it, and the busiest task fetched 86,635 rows."
+ },
+ "sections": [
+  {
+   "h": "Catalyst rewrites the query by rules",
+   "body": "Write the query in the order that reads well. Catalyst, the optimizer of Spark, moves each filter down to its table and drops each column that nothing uses.\n\nThe fraud team asks for card payments from the Netherlands over 1,000 euros, at merchants with category code 5001:\n\n```sql\nSELECT m.merchant_name, p.amount_cents\nFROM payments p JOIN merchants m ON p.merchant_id = m.merchant_id\nWHERE p.card_country = 'NL' AND m.mcc = 5001 AND p.amount_cents > 100 * 1000\n```\n\nRead literally, the query joins each payment to its merchant, with all six columns, and then filters. Catalyst holds the query as a tree of operators: a `Filter` above a `Join`, with a table at each bottom end. A rule is a small function that finds one pattern in the tree and returns a new tree. Catalyst runs groups of rules again and again, until a pass changes nothing.\n\n`OptimizerDemo` prints the four plans and the rules that changed the tree. On the test Mac, Spark tried 100 rules, and 6 changed the plan:\n\n1. `PushDownPredicates` split the filter at each `AND` and moved each part to the table of its column. The `mcc` test went to the merchants.\n2. `ConstantFolding` turned `100 * 1000` into `100000`, one time and not for each row.\n3. `InferFiltersFromConstraints` added `isnotnull(merchant_id)`: a payment with no merchant can never match.\n4. `ColumnPruning` and `CollapseProject` kept only the columns that the steps above use.\n\nThe physical plan then chose a `BroadcastHashJoin` for the small merchants side. Its scan shows `PushedFilters` and a `ReadSchema` of three columns: the Parquet pushdown of the lesson on columnar files.\n\nCatalyst has two limits. It cannot see inside your own lambda or UDF, so it moves no filter through one. And each choice of the physical plan rests on size estimates, which the next part tests.\n\nNext action: run `OptimizerDemo`, and predict on which side of the join `mcc = 5001` lands.",
+   "figure": {
+    "title": "Catalyst moves each filter part to its table",
+    "lead": "The plan tree of the fraud query before and after the rules. A dotted line joins a step to the step under it.",
+    "svg": "<svg viewBox=\"0 0 700 268\" role=\"img\" aria-label=\"Two versions of the plan tree of the fraud query. In the analyzed plan, one Filter with three tests sits above the Join. In the optimized plan, the Join is under the Project, and one Filter with NL and over 100000 sits on the payments side, and one with mcc 5001 on the merchants side.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Analyzed plan</text><rect class=\"card sky\" x=\"100\" y=\"36\" width=\"140\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"57.5\" text-anchor=\"middle\">Project</text><line class=\"ln-b\" x1=\"170\" y1=\"74\" x2=\"170\" y2=\"92\"/><rect class=\"card stone\" x=\"50\" y=\"96\" width=\"240\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"117\" text-anchor=\"middle\">Filter</text><text class=\"cap sm\" x=\"170\" y=\"133\" text-anchor=\"middle\">NL, mcc = 5001, &gt; 100 * 1000</text><line class=\"ln-b\" x1=\"170\" y1=\"146\" x2=\"170\" y2=\"158\"/><rect class=\"card mint\" x=\"100\" y=\"162\" width=\"140\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"183.5\" text-anchor=\"middle\">Join</text><line class=\"ln-b\" x1=\"135\" y1=\"200\" x2=\"95\" y2=\"218\"/><line class=\"ln-b\" x1=\"205\" y1=\"200\" x2=\"245\" y2=\"218\"/><rect class=\"card lilac\" x=\"14\" y=\"222\" width=\"150\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"89\" y=\"243.5\" text-anchor=\"middle\">payments</text><rect class=\"card lilac\" x=\"176\" y=\"222\" width=\"150\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"251\" y=\"243.5\" text-anchor=\"middle\">merchants</text><text class=\"lbl\" x=\"530\" y=\"18\" text-anchor=\"middle\">Optimized plan</text><rect class=\"card sky\" x=\"460\" y=\"36\" width=\"140\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"530\" y=\"57.5\" text-anchor=\"middle\">Project</text><line class=\"ln-b\" x1=\"530\" y1=\"74\" x2=\"530\" y2=\"92\"/><rect class=\"card mint\" x=\"460\" y=\"96\" width=\"140\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"530\" y=\"117.5\" text-anchor=\"middle\">Join</text><line class=\"ln-b\" x1=\"495\" y1=\"134\" x2=\"455\" y2=\"152\"/><line class=\"ln-b\" x1=\"565\" y1=\"134\" x2=\"605\" y2=\"152\"/><rect class=\"card acc\" x=\"374\" y=\"156\" width=\"150\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"449\" y=\"177\" text-anchor=\"middle\">Filter</text><text class=\"cap sm on-acc\" x=\"449\" y=\"193\" text-anchor=\"middle\">NL, &gt; 100000</text><rect class=\"card stone\" x=\"536\" y=\"156\" width=\"150\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"611\" y=\"177\" text-anchor=\"middle\">Filter</text><text class=\"cap sm\" x=\"611\" y=\"193\" text-anchor=\"middle\">mcc = 5001</text><line class=\"ln-b\" x1=\"449\" y1=\"206\" x2=\"449\" y2=\"218\"/><line class=\"ln-b\" x1=\"611\" y1=\"206\" x2=\"611\" y2=\"218\"/><rect class=\"card lilac\" x=\"374\" y=\"222\" width=\"150\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"449\" y=\"243.5\" text-anchor=\"middle\">payments</text><rect class=\"card lilac\" x=\"536\" y=\"222\" width=\"150\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"611\" y=\"243.5\" text-anchor=\"middle\">merchants</text><line class=\"axis\" x1=\"350\" y1=\"8\" x2=\"350\" y2=\"260\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 540\" role=\"img\" aria-label=\"Two versions of the plan tree of the fraud query. In the analyzed plan, one Filter with three tests sits above the Join. In the optimized plan, the Join is under the Project, and one Filter with NL and over 100000 sits on the payments side, and one with mcc 5001 on the merchants side.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Analyzed plan</text><rect class=\"card sky\" x=\"100\" y=\"36\" width=\"140\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"57.5\" text-anchor=\"middle\">Project</text><line class=\"ln-b\" x1=\"170\" y1=\"74\" x2=\"170\" y2=\"92\"/><rect class=\"card stone\" x=\"50\" y=\"96\" width=\"240\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"117\" text-anchor=\"middle\">Filter</text><text class=\"cap sm\" x=\"170\" y=\"133\" text-anchor=\"middle\">NL, mcc = 5001, &gt; 100 * 1000</text><line class=\"ln-b\" x1=\"170\" y1=\"146\" x2=\"170\" y2=\"158\"/><rect class=\"card mint\" x=\"100\" y=\"162\" width=\"140\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"183.5\" text-anchor=\"middle\">Join</text><line class=\"ln-b\" x1=\"135\" y1=\"200\" x2=\"95\" y2=\"218\"/><line class=\"ln-b\" x1=\"205\" y1=\"200\" x2=\"245\" y2=\"218\"/><rect class=\"card lilac\" x=\"14\" y=\"222\" width=\"150\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"89\" y=\"243.5\" text-anchor=\"middle\">payments</text><rect class=\"card lilac\" x=\"176\" y=\"222\" width=\"150\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"251\" y=\"243.5\" text-anchor=\"middle\">merchants</text><text class=\"lbl\" x=\"170\" y=\"290\" text-anchor=\"middle\">Optimized plan</text><rect class=\"card sky\" x=\"100\" y=\"308\" width=\"140\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"329.5\" text-anchor=\"middle\">Project</text><line class=\"ln-b\" x1=\"170\" y1=\"346\" x2=\"170\" y2=\"364\"/><rect class=\"card mint\" x=\"100\" y=\"368\" width=\"140\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"389.5\" text-anchor=\"middle\">Join</text><line class=\"ln-b\" x1=\"135\" y1=\"406\" x2=\"95\" y2=\"424\"/><line class=\"ln-b\" x1=\"205\" y1=\"406\" x2=\"245\" y2=\"424\"/><rect class=\"card acc\" x=\"14\" y=\"428\" width=\"150\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"89\" y=\"449\" text-anchor=\"middle\">Filter</text><text class=\"cap sm on-acc\" x=\"89\" y=\"465\" text-anchor=\"middle\">NL, &gt; 100000</text><rect class=\"card stone\" x=\"176\" y=\"428\" width=\"150\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"251\" y=\"449\" text-anchor=\"middle\">Filter</text><text class=\"cap sm\" x=\"251\" y=\"465\" text-anchor=\"middle\">mcc = 5001</text><line class=\"ln-b\" x1=\"89\" y1=\"478\" x2=\"89\" y2=\"490\"/><line class=\"ln-b\" x1=\"251\" y1=\"478\" x2=\"251\" y2=\"490\"/><rect class=\"card lilac\" x=\"14\" y=\"494\" width=\"150\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"89\" y=\"515.5\" text-anchor=\"middle\">payments</text><rect class=\"card lilac\" x=\"176\" y=\"494\" width=\"150\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"251\" y=\"515.5\" text-anchor=\"middle\">merchants</text><line class=\"axis\" x1=\"10\" y1=\"266\" x2=\"330\" y2=\"266\"/></svg>",
+    "caption": "From the plans that `OptimizerDemo` printed on the test Mac. The isnotnull tests and the Project steps are left out."
+   },
+   "refs": [
+    {
+     "title": "Armbrust et al.: Spark SQL, Relational Data Processing in Spark (SIGMOD 2015), section 4",
+     "url": "https://people.csail.mit.edu/matei/papers/2015/sigmod_spark_sql.pdf",
+     "kind": "read"
+    }
+   ],
+   "try": {
+    "title": "Watch the filter move",
     "minutes": 4,
-    "prompt": "Without looking, write the Kotlin that joins `payments` with `merchants` on `merchant_id`, with every key salted into 8 keys. Then write the two lines you'd check afterwards to prove that the result didn't change.",
-    "answer": {
-      "lang": "kotlin",
-      "src": "val n = 8L\nval p = payments.withColumn(\"salt\", pmod(col(\"payment_id\"), lit(n)))          // from data: a retry gets the same salt\nval m = merchants.withColumn(\"salt\", explode(sequence(lit(0L), lit(n - 1))))    // every merchant once per salt\nval joined = p.join(m, arrayOf(\"merchant_id\", \"salt\")).drop(\"salt\")\n\n// same rows as before, no more and no fewer\ncheck(joined.count() == payments.join(merchants, \"merchant_id\").count())\ncheck(joined.columns().toSet() == payments.join(merchants, \"merchant_id\").columns().toSet())"
-    }
+    "steps": [
+     "From the `labs` folder, run `OptimizerDemo`. It prints the four plans of the fraud query, and runs nothing.",
+     "Before you read the optimized plan, write where `mcc = 5001` lands, and what `100 * 1000` becomes.",
+     "Compare the `Filter` of the analyzed plan with the two of the optimized plan. Name the rule of each change."
+    ],
+    "code": {
+     "lang": "kotlin",
+     "title": "OptimizerDemo.kt",
+     "src": "package sfz.batch.l08.demo\n\nimport scala.jdk.javaapi.CollectionConverters\n\n/**\n * One SQL query through Catalyst's four plans, and the optimizer rules that changed it. Nothing\n * runs: explain() only plans.\n */\nfun main() {\n    val spark = demoSpark()\n    demoPayments(spark).createOrReplaceTempView(\"payments\")\n    demoMerchants(spark).createOrReplaceTempView(\"merchants\")\n    val df = spark.sql(\n        \"\"\"\n        SELECT m.merchant_name, p.amount_cents\n        FROM payments p JOIN merchants m ON p.merchant_id = m.merchant_id\n        WHERE p.card_country = 'NL' AND m.mcc = 5001 AND p.amount_cents > 100 * 1000\n        \"\"\".trimIndent()\n    )\n    val qe = df.queryExecution()\n    println(\"== 1. parsed: your words, nothing looked up yet ==\")\n    println(clean(qe.logical()))\n    println(\"== 2. analyzed: names resolved against the catalog ==\")\n    println(clean(qe.analyzed()))\n    println(\"== 3. optimized: rewritten by rules ==\")\n    println(clean(qe.optimizedPlan()))\n    println(\"== 4. physical: the operators that will run ==\")\n    println(clean(qe.executedPlan()))\n    val prefix = \"org.apache.spark.sql.catalyst.optimizer.\"\n    val fired = CollectionConverters.asJava(qe.tracker().rules())\n        .filter { (name, s) -> name.startsWith(prefix) && s.numEffectiveInvocations() > 0 }\n        .keys.map { it.removePrefix(prefix) }.sorted()\n    val tried = CollectionConverters.asJava(qe.tracker().rules()).keys.count { it.startsWith(prefix) }\n    println(\"optimizer rules tried: $tried, rules that changed the plan: ${fired.size}\")\n    fired.forEach { println(\"  $it\") }\n    spark.stop()\n}\n",
+     "file": "labs/bigdata/src/demo/kotlin/sfz/batch/l08/demo/OptimizerDemo.kt",
+     "run": "./gradlew :bigdata:demo -Pmain=sfz.batch.l08.demo.OptimizerDemoKt"
+    },
+    "expect": "```text\n== 3. optimized: rewritten by rules ==\nProject [merchant_name, amount_cents]\n+- Join Inner, (merchant_id = merchant_id)\n   :- Project [merchant_id, amount_cents]\n   :  +- Filter (((isnotnull(card_country) AND isnotnull(amount_cents)) AND ((card_country = NL) AND (amount_cents > 100000))) AND isnotnull(merchant_id))\n   :     +- Relation [payment_id,merchant_id,card_country,status,amount_cents,card_id] parquet\n   +- Project [cast(id as int) AS merchant_id, concat(Merchant , cast(id as string)) AS merchant_name]\n      +- Filter (cast(((id % 20) + 5000) as int) = 5001)\n         +- Range (0, 500, step=1, splits=Some(2))\n...\noptimizer rules tried: 100, rules that changed the plan: 6\n  CollapseProject\n  ColumnPruning\n  ConstantFolding\n  InferFiltersFromConstraints\n  Optimizer$FinishAnalysis\n  PushDownPredicates\n```\n\nThe output is shortened: the parsed, analyzed and physical plans come before the list. The `mcc` test is on the merchants side, down at the `Range` that makes the demo merchants. `100 * 1000` is `100000`. The physical plan has a `BroadcastHashJoin` and a scan that reads three columns. The three runs on the test Mac printed the same plans."
+   }
   },
-  "recap": [
-    "Catalyst holds a query as a tree and rewrites it with rules until nothing changes: filters move below joins, unused columns go, and constants are worked out once. `explain(\"extended\")` shows the parsed, analyzed, optimized and physical plans.",
-    "The physical plan is chosen from size estimates, and after a filter the estimate is usually the size of the whole input.",
-    "AQE runs the plan stage by stage and plans again at each shuffle with real sizes: it merges small partitions, switches to a broadcast join and splits skewed partitions.",
-    "Skew is one key with far more rows than the rest, so one task does its work while the others wait. Broadcast if you can, let AQE split it (over 5 times the median and 256 MB), or salt the key by hand, from the data.",
-    "`cache()` stores a result in executor memory on its first action and puts `InMemoryTableScan` into later plans. It pays only when the result is reused, costly to rebuild and fits; cache after the filter and `unpersist()` when done.",
-    "The limit: AQE corrects only between stages, after the work is done. A broadcast it switches to has already paid for the big side's shuffle, and Catalyst still can't see inside your own functions, which the next lesson takes up."
-  ],
-  "closing": "We started at a supermarket where one restaurant's trolley held up one till while fifteen stood idle. In Spark, that's one shop's payments in one task, and more partitions don't help. AQE splits the partition once it's big enough, and salting splits the key by hand. Around that, Catalyst rewrites every query by rules, and AQE corrects its guesses at each shuffle.\n\nNext time you run a Spark query, call `explain()` after the action, not before. Look for `isFinalPlan=true`, then for what changed from the first plan: a broadcast, a merged read, or `skew=true`.\n\nNext, we'll call Spark from a program of our own, and find out what Spark 4 does with a number it can't read.",
-  "quiz": [
+  {
+   "h": "AQE plans again at each shuffle",
+   "body": "Adaptive query execution (AQE) plans the rest of a query again at each shuffle, with the real sizes of the shuffle output. So a wrong estimate costs less.\n\nCatalyst plans before it reads a row. For a file, its estimate is the size on disk. After a filter, Spark keeps the estimate of the full input.\n\n`AqeDemo` joins 1,000,000 payments with the payments over 2,499 euros, on `card_id`. On the test Mac, the planner estimated the flagged side at 3.9 MiB, and it held 747 rows. The demo lowers `spark.sql.autoBroadcastJoinThreshold` to 1 MB, to match tables about a thousand times smaller than a real day. So the plan from estimates is a sort-merge join.\n\nAQE cuts the physical plan into query stages at each `Exchange`, and runs each query stage as a job of its own. When a stage ends, AQE knows the bytes of each shuffle partition, and it plans the rest again. It can do three things:\n\n1. Merge small neighbour partitions: `AQEShuffleRead coalesced`.\n2. Switch a sort-merge join to a broadcast hash join, when one side turned out small.\n3. Split a skewed partition of a sort-merge join: the next part.\n\nThe Spark docs say that AQE is on by default since 3.2.0. In three runs on the test Mac:\n\n- AQE off: 1 job, a `SortMergeJoin`, 325 to 406 ms.\n- AQE on: 5 jobs, one for each query stage. The initial plan was a `SortMergeJoin`, and the final plan a `BroadcastHashJoin`. 200 to 300 ms.\n\nThe switch comes late. Both map stages ran before AQE compared the sides, so the shuffle write was 8,656,999 bytes with AQE on and 8,657,004 with AQE off. AQE then reads those files in place, with `AQEShuffleRead local`, and sorts nothing. The Spark docs say that this is \"not as efficient as planning a broadcast hash join in the first place\". It is better than the sort-merge join. If you know a side is small, the `broadcast()` hint of the lesson on joins still wins.\n\nNext action: run `AqeDemo`, and predict if the shuffle write goes down with AQE on.",
+   "figure": {
+    "title": "AQE switches to a broadcast after the map stages",
+    "lead": "The query stages of the AQE run of `AqeDemo`, from the top to the bottom.",
+    "svg": "<svg viewBox=\"0 0 700 252\" role=\"img\" aria-label=\"Sequence: AQE in the driver runs the two map stages. Each stage reports the size of its shuffle output, and the flagged side is small. AQE plans the rest again and runs the join as a broadcast hash join, which reads the payments shuffle files in place.\"><line class=\"axis\" x1=\"116.667\" y1=\"46\" x2=\"116.667\" y2=\"156\"/><line class=\"axis\" x1=\"116.667\" y1=\"202\" x2=\"116.667\" y2=\"248\"/><line class=\"axis\" x1=\"350\" y1=\"46\" x2=\"350\" y2=\"213\"/><line class=\"axis\" x1=\"350\" y1=\"233\" x2=\"350\" y2=\"248\"/><line class=\"axis\" x1=\"583.333\" y1=\"46\" x2=\"583.333\" y2=\"248\"/><rect class=\"card sky\" x=\"12\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"116.667\" y=\"31.5\" text-anchor=\"middle\">AQE in the driver</text><rect class=\"card mint\" x=\"245.333\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"350\" y=\"31.5\" text-anchor=\"middle\">Map stages 0, 1</text><rect class=\"card mint\" x=\"478.667\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"583.333\" y=\"31.5\" text-anchor=\"middle\">Join stage</text><text class=\"cap\" x=\"233.333\" y=\"71\" text-anchor=\"middle\">run both map stages</text><line class=\"ln\" x1=\"119.667\" y1=\"79\" x2=\"346\" y2=\"79\"/><path class=\"ah\" d=\"M346 79L338.0 75.4L338.0 82.6Z\"/><text class=\"cap\" x=\"233.333\" y=\"103\" text-anchor=\"middle\">payments: 8.66 MB written</text><line class=\"ln-r\" x1=\"347\" y1=\"111\" x2=\"120.667\" y2=\"111\"/><path class=\"ah\" d=\"M120.667 111L128.7 114.6L128.7 107.4Z\"/><text class=\"cap\" x=\"233.333\" y=\"135\" text-anchor=\"middle\">flagged: 747 rows</text><line class=\"ln-r\" x1=\"347\" y1=\"143\" x2=\"120.667\" y2=\"143\"/><path class=\"ah\" d=\"M120.667 143L128.7 146.6L128.7 139.4Z\"/><rect class=\"card acc\" x=\"4\" y=\"156\" width=\"276.06\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"142.03\" y=\"177\" text-anchor=\"middle\">plan again: broadcast</text><text class=\"cap sm on-acc\" x=\"142.03\" y=\"193\" text-anchor=\"middle\">SortMergeJoin to BroadcastHashJoin</text><text class=\"cap\" x=\"350\" y=\"227\" text-anchor=\"middle\">BroadcastHashJoin, local read</text><line class=\"ln\" x1=\"119.667\" y1=\"235\" x2=\"579.333\" y2=\"235\"/><path class=\"ah\" d=\"M579.333 235L571.3 231.4L571.3 238.6Z\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 252\" role=\"img\" aria-label=\"Sequence: AQE in the driver runs the two map stages. Each stage reports the size of its shuffle output, and the flagged side is small. AQE plans the rest again and runs the join as a broadcast hash join, which reads the payments shuffle files in place.\"><line class=\"axis\" x1=\"56.6667\" y1=\"46\" x2=\"56.6667\" y2=\"156\"/><line class=\"axis\" x1=\"56.6667\" y1=\"202\" x2=\"56.6667\" y2=\"248\"/><line class=\"axis\" x1=\"170\" y1=\"46\" x2=\"170\" y2=\"213\"/><line class=\"axis\" x1=\"170\" y1=\"233\" x2=\"170\" y2=\"248\"/><line class=\"axis\" x1=\"283.333\" y1=\"46\" x2=\"283.333\" y2=\"248\"/><rect class=\"card sky\" x=\"3.5\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"56.6667\" y=\"31.5\" text-anchor=\"middle\">AQE</text><rect class=\"card mint\" x=\"116.833\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"170\" y=\"31.5\" text-anchor=\"middle\">Map stages</text><rect class=\"card mint\" x=\"230.167\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"283.333\" y=\"31.5\" text-anchor=\"middle\">Join</text><text class=\"cap\" x=\"113.333\" y=\"71\" text-anchor=\"middle\">run maps</text><line class=\"ln\" x1=\"59.6667\" y1=\"79\" x2=\"166\" y2=\"79\"/><path class=\"ah\" d=\"M166 79L158.0 75.4L158.0 82.6Z\"/><text class=\"cap\" x=\"113.333\" y=\"103\" text-anchor=\"middle\">8.66 MB</text><line class=\"ln-r\" x1=\"167\" y1=\"111\" x2=\"60.6667\" y2=\"111\"/><path class=\"ah\" d=\"M60.6667 111L68.7 114.6L68.7 107.4Z\"/><text class=\"cap\" x=\"113.333\" y=\"135\" text-anchor=\"middle\">747 rows</text><line class=\"ln-r\" x1=\"167\" y1=\"143\" x2=\"60.6667\" y2=\"143\"/><path class=\"ah\" d=\"M60.6667 143L68.7 146.6L68.7 139.4Z\"/><rect class=\"card acc\" x=\"4\" y=\"156\" width=\"109.08\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"58.54\" y=\"177\" text-anchor=\"middle\">plan again</text><text class=\"cap sm on-acc\" x=\"58.54\" y=\"193\" text-anchor=\"middle\">to broadcast</text><text class=\"cap\" x=\"170\" y=\"227\" text-anchor=\"middle\">broadcast join</text><line class=\"ln\" x1=\"59.6667\" y1=\"235\" x2=\"279.333\" y2=\"235\"/><path class=\"ah\" d=\"M279.333 235L271.3 231.4L271.3 238.6Z\"/></svg>",
+    "caption": "From `AqeDemo` on the test Mac: 5 jobs, tasks per stage [4, 4, 1, 4, 1]. The shuffle write did not go down."
+   },
+   "refs": [
     {
-      "q": "You write `payments.join(merchants, \"merchant_id\").where(col(\"card_country\").equalTo(\"NL\"))`, with the filter after the join. Where does `card_country = 'NL'` run in the physical plan?",
-      "options": [
-        "After the join, as written, because Spark keeps the order of your calls",
-        "Below the join on the payments side, and handed to the Parquet reader",
-        "On both sides of the join",
-        "Only in the Parquet reader, with no Filter step left in the plan"
-      ],
-      "answer": 1,
-      "why": "`PushDownPredicates` moves a filter below a join to the side whose columns it tests. `card_country` is a payments column, so the filter lands on that side, and the planner then hands it to the file reader as a pushed filter. The `Filter` step stays above the scan too, because Parquet's statistics can only skip whole groups of rows, never prove that each row matches (lesson 5). The order of your method calls doesn't decide the order the work runs in."
-    },
-    {
-      "q": "AQE is on with default settings. A sort-merge join's hot partition is 40 MB, and the median partition is 2 MB. What does AQE do about the skew?",
-      "options": [
-        "Splits it, because 40 MB is more than 5 times the median",
-        "Switches the join to a broadcast hash join",
-        "Raises the number of shuffle partitions and runs the map stage again",
-        "Nothing: the partition is under the 256 MB threshold"
-      ],
-      "answer": 3,
-      "why": "Both tests must pass: more than 5 times the median (`skewedPartitionFactor`) and more than 256 MB (`skewedPartitionThresholdInBytes`). 40 MB passes the first and fails the second, so AQE leaves it alone; that's why the lab lowers the threshold. AQE switches to a broadcast only when a whole side is under the broadcast limit, and it never runs a finished map stage again with more partitions."
-    },
-    {
-      "q": "A job calls `df.cache()`, then runs exactly one action on `df`, then ends. Compared with no cache, the job is:",
-      "options": [
-        "Faster, because the action reads from memory",
-        "The same, because `cache()` does nothing until an action",
-        "Slower, because the one action also encodes and stores every row it computes",
-        "Faster, but only if `df` fits in memory"
-      ],
-      "answer": 2,
-      "why": "`cache()` does nothing when you call it, but the first action fills the cache as it computes, and that costs extra work: building compressed column batches and storing them. Nothing ever reads them, so the job pays and gets nothing back. The demo measured filling a cache as slower than running the reports without one."
-    },
-    {
-      "q": "To fix a skewed join, you salt the big side with `rand() * 8`, a random number, and copy the small side 8 times. The results are right on your laptop. On the cluster, a few payments sometimes vanish from the output. Why?",
-      "options": [
-        "A task that failed and ran again drew different random salts, so some payments went to reduce tasks that had already fetched their blocks",
-        "`rand()` repeats itself more often on a cluster",
-        "Copying the small side drops shops with no id",
-        "AQE merges the salted partitions back together"
-      ],
-      "answer": 0,
-      "why": "Spark recovers from a failure by running the task again from its lineage, the recipe it keeps for each partition (The Spark execution model), and that's only safe when a task gives the same output every time. With `rand()`, a new attempt may send a payment to a different salt, and so to a different reduce task, than the first attempt did. The payment can then be lost or counted twice. Work the salt out from the data, for example `pmod(payment_id, 8)`."
-    },
-    {
-      "q": "From The shuffle, partitioning and joins: with AQE off, a sort-merge join of payments and shops shows an `Exchange` under each table. Now AQE is on, and it switches the join to a broadcast hash join while the job runs. How many payments were written to shuffle files?",
-      "options": [
-        "None: a broadcast join never shuffles the big table",
-        "All of them: the payments' map stage had already written its shuffle files before AQE switched",
-        "Only the payments of shops in the broadcast table",
-        "Half, because AQE stops the map stage when it decides"
-      ],
-      "answer": 1,
-      "why": "AQE decides when a stage ends, after the map stages have run, and both sides' map stages run before the join stage. So the payments were written to shuffle files just as in a planned sort-merge join. AQE then reads those files in place with a local reader, skipping the sort and the network fetch. Only a broadcast planned up front, with a `broadcast()` hint or a good estimate, avoids the write.",
-      "from": "batch-07"
+     "title": "Spark 4.1: Performance tuning, adaptive query execution",
+     "url": "https://spark.apache.org/docs/4.1.0/sql-performance-tuning.html",
+     "kind": "docs"
     }
-  ],
-  "flashcards": [
-    {
-      "front": "What are Catalyst's four plans, in order?",
-      "back": "Parsed (names not looked up yet), analyzed (names and types checked against the catalog), optimized (rewritten by rules) and physical (the operators that will run). `explain(\"extended\")` prints all four."
+   ],
+   "try": {
+    "title": "See AQE switch the join",
+    "minutes": 4,
+    "steps": [
+     "From the `labs` folder, run `AqeDemo`. It runs one join with AQE off, then on.",
+     "Before you read the output, predict if the shuffle write goes down with AQE on, and if Spark runs more jobs.",
+     "In the final plan, find the `BroadcastQueryStage` and the `AQEShuffleRead local` on the payments side."
+    ],
+    "code": {
+     "lang": "kotlin",
+     "title": "AqeDemo.kt",
+     "src": "package sfz.batch.l08.demo\n\nimport org.apache.spark.sql.functions.col\n\n/**\n * Joins a million payments with the few flagged ones on card_id. Spark's estimate for the\n * filtered side is megabytes; the real size is a few kilobytes. With AQE off, Spark keeps the\n * sort-merge join it planned. With AQE on, it re-plans after the first stages and broadcasts.\n */\nfun main() {\n    val spark = demoSpark()\n    // this laptop table is 14 MB, not 14 GB: shrink the broadcast threshold from 10 MB to 1 MB to match\n    spark.conf().set(\"spark.sql.autoBroadcastJoinThreshold\", \"1MB\")\n    val log = TaskLog(spark)\n    val payments = demoPayments(spark)\n    val flagged = payments.where(col(\"amount_cents\").gt(249_900)).select(col(\"card_id\"), col(\"payment_id\").alias(\"flagged_payment\"))\n    println(\"planner's size estimate for the flagged side: ${flagged.queryExecution().optimizedPlan().stats().simpleString()}\")\n    println(\"rows it really has: ${flagged.count()}\")\n    for (aqe in listOf(false, true)) {\n        spark.conf().set(\"spark.sql.adaptive.enabled\", aqe.toString())\n        fun query() = payments.join(flagged, \"card_id\").groupBy(\"card_country\").count()\n        query().collectAsList()                                   // warm-up\n        val df = query()\n        val t0 = System.nanoTime()\n        val (jobs, stages) = log.run { df.collectAsList() }\n        val ms = (System.nanoTime() - t0) / 1e6\n        println()\n        println(\"AQE ${if (aqe) \"on\" else \"off\"}: %d job(s), tasks per stage %s, shuffle write %,d bytes, %.0f ms\"\n            .format(jobs, stages.values.map { it.size }, log.bytesWritten(), ms))\n        val plan = df.queryExecution().executedPlan()\n        if (aqe) {\n            val text = clean(plan)\n            val final = text.substringAfter(\"== Final Plan ==\").substringBefore(\"== Initial Plan ==\")\n            val initial = text.substringAfter(\"== Initial Plan ==\")\n            println(\"  initial plan: \" + planLines(initial, \"Join\").joinToString())\n            println(\"  final plan:\")\n            planLines(final, \"Join\", \"QueryStage\", \"AQEShuffleRead\", \"Exchange\").forEach { println(\"    $it\") }\n        } else {\n            planLines(plan, \"Join\", \"Exchange\").forEach { println(\"  $it\") }\n        }\n    }\n    spark.stop()\n}\n",
+     "file": "labs/bigdata/src/demo/kotlin/sfz/batch/l08/demo/AqeDemo.kt",
+     "run": "./gradlew :bigdata:demo -Pmain=sfz.batch.l08.demo.AqeDemoKt"
     },
-    {
-      "front": "What does PushDownPredicates do to a filter above a join?",
-      "back": "It splits the condition at each AND and moves each part below the join, to the table whose columns it tests."
-    },
-    {
-      "front": "When does AQE get to change a plan?",
-      "back": "When a stage ends: once a query stage (the map side of a shuffle, or a broadcast) finishes and its real output size is known."
-    },
-    {
-      "front": "When does AQE treat a shuffle partition as skewed?",
-      "back": "When it is more than 5 times the median partition (`skewedPartitionFactor`) and more than 256 MB (`skewedPartitionThresholdInBytes`). It does this for sort-merge joins only."
-    },
-    {
-      "front": "How do you salt a join?",
-      "back": "Add a salt column worked out from the data (0 to N-1) on the big side, copy each small-side row N times with salts 0 to N-1, and join on the key and the salt together."
-    },
-    {
-      "front": "What does `cache()` do, and when?",
-      "back": "Nothing when you call it. The first action stores the result's partitions in executor memory as column batches; later plans that contain the same steps read them through `InMemoryTableScan`."
-    },
-    {
-      "front": "When does `cache()` not pay, even for a result two reports reuse?",
-      "back": "When the result is cheap to rebuild, such as a filtered Parquet scan: reading Parquet with pushdown can be as fast as reading the cache, and filling the cache costs extra."
-    }
-  ],
-  "terms": [
-    {
-      "term": "Catalyst",
-      "plain": "Spark's optimizer: it holds a query as a tree of steps and rewrites it with rules that each match one pattern."
-    },
-    {
-      "term": "Rule",
-      "plain": "A small function from a plan tree to a plan tree that matches one pattern, such as a filter above a join, and rewrites it."
-    },
-    {
-      "term": "Adaptive query execution (AQE)",
-      "plain": "Running a plan stage by stage and optimizing the rest again after each shuffle, using the real sizes of the shuffle output."
-    },
-    {
-      "term": "Query stage",
-      "plain": "The piece of an adaptive plan below one Exchange; it runs as its own job, and its measured output feeds the next round of planning."
-    },
-    {
-      "term": "Skew",
-      "plain": "Some keys having far more rows than others, so the task that owns them does most of a stage's work."
-    },
-    {
-      "term": "Salting",
-      "plain": "Splitting a hot key into several keys by adding a salt column, and copying the other side's matching rows once per salt."
-    },
-    {
-      "term": "InMemoryTableScan",
-      "plain": "The plan step that reads a cached DataFrame's stored column batches instead of computing it again."
-    }
-  ],
-  "explain_back": {
-    "prompt": "A teammate says: \"AQE is on by default, so I don't need to think about joins or skew any more.\" Explain what AQE can and can't do, using what happens when a stage ends.",
-    "answer": "AQE only acts when a stage ends. Spark runs the plan one query stage at a time, and when a stage that ends in a shuffle finishes, the driver knows the real bytes in every shuffle partition. AQE then plans the rest again with those sizes. It merges tiny partitions, switches a sort-merge join to a broadcast when one side turned out small, and splits a partition that is both over 5 times the median and over 256 MB. So it fixes bad estimates, but late. A broadcast it switches to has already paid for the big side's shuffle write, because that map stage had already run; a hint that plans the broadcast up front avoids it. Its skew handling covers only sort-merge joins, only past the thresholds and only along the map tasks' blocks. So a hot key in a 40 MB partition, or one it can't split far enough, stays slow, and salting is still your tool. And it can't change anything inside a stage that's already running. AQE removes a lot of tuning, but you still read the final plan to see what it did."
+    "expect": "```text\nplanner's size estimate for the flagged side: sizeInBytes=3.9 MiB\nrows it really has: 747\n\nAQE off: 1 job(s), tasks per stage [4, 4, 4, 4], shuffle write 8,657,004 bytes, 325 ms\n  Exchange hashpartitioning(card_country, 4), ENSURE_REQUIREMENTS\n  *(5) SortMergeJoin [card_id], [card_id], Inner\n  Exchange hashpartitioning(card_id, 4), ENSURE_REQUIREMENTS\n  Exchange hashpartitioning(card_id, 4), ENSURE_REQUIREMENTS\n\nAQE on: 5 job(s), tasks per stage [4, 4, 1, 4, 1], shuffle write 8,656,999 bytes, 200 ms\n  initial plan: SortMergeJoin [card_id], [card_id], Inner\n  final plan:\n    ResultQueryStage 4\n    AQEShuffleRead coalesced\n    ShuffleQueryStage 3\n    Exchange hashpartitioning(card_country, 4), ENSURE_REQUIREMENTS\n    *(3) BroadcastHashJoin [card_id], [card_id], Inner, BuildRight, false\n    AQEShuffleRead local\n    ShuffleQueryStage 0\n    Exchange hashpartitioning(card_id, 4), ENSURE_REQUIREMENTS\n    BroadcastQueryStage 2\n    BroadcastExchange HashedRelationBroadcastMode(List(cast(input[0, int, true] as bigint)),false)\n    AQEShuffleRead local\n    ShuffleQueryStage 1\n    Exchange hashpartitioning(card_id, 4), ENSURE_REQUIREMENTS\n```\n\nThe shuffle write is about the same in the two runs: the map stages wrote their files before AQE planned again. AQE on ran one job for each query stage. In three runs, AQE off took 325 to 406 ms and AQE on 200 to 300 ms. Your times can be different."
+   }
   },
-  "deeper": {
-    "minutes": 10,
-    "body": "Catalyst's estimates can be better than file sizes. `ANALYZE TABLE payments COMPUTE STATISTICS FOR COLUMNS merchant_id, amount_cents` stores row counts, counts of distinct values, the smallest and largest values and counts of nulls in the catalog. With `spark.sql.cbo.enabled=true`, the cost-based optimizer uses them to estimate how many rows a filter keeps and to choose the order of joins (`spark.sql.cbo.joinReorder.enabled`). Few pipelines keep those statistics fresh, which is why AQE's measured sizes matter more in practice. Table formats help here: an Iceberg table (lesson 11) keeps row counts and each column's range of values for every file.\n\nTwo tricks at run time sit between Catalyst and AQE. Dynamic partition pruning works when a table stored in folders by a column (lesson 4) is joined with a small filtered table: Spark runs the small side first and uses its keys to skip whole folders of the big table (`spark.sql.optimizer.dynamicPartitionPruning.enabled`, on by default). The plan shows it as `dynamicpruningexpression`. Runtime filters do something similar for other columns: Spark sends a Bloom filter of the join keys to the other side's scan. A Bloom filter is a compact summary of a set that can say \"definitely not in the set\" for most keys that aren't.\n\n`cache()` has two relatives. `persist(StorageLevel)` picks where blocks live: memory only, disk only, as bytes, or copied to two executors. `checkpoint()` writes the result to reliable storage and cuts the lineage (the recipe Spark keeps for computing it again), so a later failure never recomputes the costly part; it costs a full write, like writing Parquet yourself. And Spark 4.3 added an opt-in single-task mode for small queries (`spark.sql.optimizer.singleTaskExecution.enabled`), which skips shuffles entirely when the data is tiny: the optimizer deciding not to spread the work at all."
-  },
-  "sources": [
+  {
+   "h": "Skew: one hot key, one slow task",
+   "body": "One key with far more rows than the others puts them all in one task, and the stage waits for that task. Split the key: let AQE cut the hot partition, or salt the key by hand.\n\nIn `SkewDemo`, merchant 7 has 30% of 1,000,000 payments. The join with the merchants is a sort-merge join into 16 partitions. Hash partitioning sends each row of merchant 7 to the same partition. On the test Mac, the median join task fetched 43,593 rows and the busiest fetched 346,023: 7.9 times as many. The three runs gave the same counts.\n\nThat is skew, and merchant 7 is a hot key. More partitions do not help: one key lands in one partition of 16 or of 2,000. A `groupBy` mostly survives skew, because each map task adds up its rows before the shuffle. A join cannot add up early: each payment must meet the row of its merchant.\n\nThe first fix is the skew join of AQE. A partition is skewed when it is more than 5 times the median and bigger than 256 MB: the defaults printed 5.0 and 268435456b. AQE splits it into pieces, and each piece joins with a copy of the matching rows of the other side. The plan says `SortMergeJoin(skew=true)`. AQE cuts only between the blocks that the map tasks wrote, so with 4 map tasks the hot partition becomes 4 pieces at most.\n\n- AQE on, default thresholds: nothing changed. The hot partition is a few megabytes, under 256 MB.\n- AQE on, thresholds scaled down: 19 join tasks, and the busiest fetched 86,635 rows.\n\nThe second fix salts the key. Add a salt from 0 to 7 to each payment, from the data: `pmod(payment_id, 8)`. Copy each merchant row 8 times, one for each salt, and join on the merchant and the salt. With AQE off, the busiest task fetched 125,793 rows. That is not one eighth, because 8 salts in 16 partitions share some partitions.\n\nSalt from the data, never from a random number. When a task fails, Spark runs it again, and the new attempt must send each row where the first attempt did.\n\nNext action: run `SkewDemo`, and predict if AQE with its default settings changes the busiest task.",
+   "figure": {
+    "title": "Busiest task: from 346,023 to 86,635 rows",
+    "lead": "Rows that the busiest join task fetched, in four runs of the same join of `SkewDemo`. The median task fetched 43,593 rows.",
+    "svg": "<svg viewBox=\"0 0 700 174\" role=\"img\" aria-label=\"Bars: AQE off 346,023 rows, AQE with defaults 346,023, salted with 8 keys 125,793, AQE with scaled thresholds 86,635.\"><line class=\"ln-r\" x1=\"212.409\" y1=\"22\" x2=\"212.409\" y2=\"166\"/><text class=\"cap mute\" x=\"212.409\" y=\"14\" text-anchor=\"middle\">median task: 43,593</text><line class=\"axis\" x1=\"154\" y1=\"30\" x2=\"154\" y2=\"166\"/><text class=\"lbl\" x=\"10\" y=\"51\">AQE off</text><rect class=\"bar stone\" x=\"154\" y=\"35\" width=\"463.625\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"51\" text-anchor=\"end\">346,023</text><text class=\"lbl\" x=\"10\" y=\"85\">AQE, defaults</text><rect class=\"bar stone\" x=\"154\" y=\"69\" width=\"463.625\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"85\" text-anchor=\"end\">346,023</text><text class=\"lbl\" x=\"10\" y=\"119\">Salted, 8 keys</text><rect class=\"bar mint\" x=\"154\" y=\"103\" width=\"168.546\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"119\" text-anchor=\"end\">125,793</text><text class=\"lbl\" x=\"10\" y=\"153\">AQE, scaled down</text><rect class=\"bar acc\" x=\"154\" y=\"137\" width=\"116.079\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"153\" text-anchor=\"end\">86,635</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 194\" role=\"img\" aria-label=\"Bars: AQE off 346,023, defaults 346,023, salted 125,793, AQE scaled 86,635.\"><text class=\"lbl\" x=\"10\" y=\"21\">AQE off</text><rect class=\"bar stone\" x=\"10\" y=\"26\" width=\"247.625\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"40\" text-anchor=\"end\">346,023</text><text class=\"lbl\" x=\"10\" y=\"67\">AQE, defaults</text><rect class=\"bar stone\" x=\"10\" y=\"72\" width=\"247.625\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"86\" text-anchor=\"end\">346,023</text><text class=\"lbl\" x=\"10\" y=\"113\">Salted, 8 keys</text><rect class=\"bar mint\" x=\"10\" y=\"118\" width=\"90.0214\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"132\" text-anchor=\"end\">125,793</text><text class=\"lbl\" x=\"10\" y=\"159\">AQE, scaled down</text><rect class=\"bar acc\" x=\"10\" y=\"164\" width=\"61.9987\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"178\" text-anchor=\"end\">86,635</text></svg>",
+    "caption": "From `SkewDemo` on the test Mac; the same counts in three runs. Merchant 7 has 30% of 1,000,000 payments."
+   },
+   "refs": [
     {
-      "title": "Spark SQL performance tuning: AQE, skew join, caching (Spark docs)",
-      "url": "https://spark.apache.org/docs/latest/sql-performance-tuning.html"
-    },
-    {
-      "title": "Armbrust et al., Spark SQL: Relational Data Processing in Spark (SIGMOD 2015), section 4 on Catalyst",
-      "url": "https://people.csail.mit.edu/matei/papers/2015/sigmod_spark_sql.pdf"
-    },
-    {
-      "title": "RDD programming guide: RDD persistence and storage levels (Spark docs)",
-      "url": "https://spark.apache.org/docs/latest/rdd-programming-guide.html"
-    },
-    {
-      "title": "Spark configuration (Spark docs)",
-      "url": "https://spark.apache.org/docs/latest/configuration.html"
+     "title": "Spark 4.1: Performance tuning, optimizing skew join",
+     "url": "https://spark.apache.org/docs/4.1.0/sql-performance-tuning.html",
+     "kind": "docs"
     }
+   ],
+   "try": {
+    "title": "Measure the hot task, then split it",
+    "minutes": 5,
+    "steps": [
+     "From the `labs` folder, run `SkewDemo`. It runs one join four ways and prints the median and the busiest task.",
+     "Before you read the output, predict if AQE with its default settings changes anything.",
+     "Read the salted line. Write why the busiest task is not one eighth of 346,023."
+    ],
+    "code": {
+     "lang": "kotlin",
+     "title": "SkewDemo.kt",
+     "src": "package sfz.batch.l08.demo\n\nimport org.apache.spark.sql.Dataset\nimport org.apache.spark.sql.Row\nimport org.apache.spark.sql.functions.col\nimport org.apache.spark.sql.functions.explode\nimport org.apache.spark.sql.functions.lit\nimport org.apache.spark.sql.functions.pmod\nimport org.apache.spark.sql.functions.sequence\nimport org.apache.spark.sql.functions.sum\n\n/**\n * A million payments, 30% of them for merchant 7, joined with 500 merchants by sort-merge join\n * into 16 reduce partitions. Four ways to run it, and for each one the shuffle records every join\n * task fetched.\n */\nfun main() {\n    val spark = demoSpark()\n    spark.conf().set(\"spark.sql.autoBroadcastJoinThreshold\", \"-1\")       // force the sort-merge join\n    spark.conf().set(\"spark.sql.shuffle.partitions\", \"16\")\n    spark.conf().set(\"spark.sql.adaptive.coalescePartitions.enabled\", \"false\") // show the skew effect alone\n    val log = TaskLog(spark)\n    val payments = demoPayments(spark, \"skewed\", hotMerchant = 7)\n    val merchants = demoMerchants(spark)\n\n    fun plain(): Dataset<Row> = payments.join(merchants, \"merchant_id\")\n    fun salted(buckets: Long): Dataset<Row> =\n        payments.withColumn(\"salt\", pmod(col(\"payment_id\"), lit(buckets)))\n            .join(merchants.withColumn(\"salt\", explode(sequence(lit(0L), lit(buckets - 1)))), arrayOf(\"merchant_id\", \"salt\"))\n            .drop(\"salt\")\n\n    val cases = listOf(\n        Triple(\"AQE off\", mapOf(\"spark.sql.adaptive.enabled\" to \"false\"), ::plain),\n        Triple(\"AQE on, default thresholds\", mapOf(\"spark.sql.adaptive.enabled\" to \"true\"), ::plain),\n        Triple(\"AQE on, thresholds scaled down\", mapOf(\n            \"spark.sql.adaptive.enabled\" to \"true\",\n            \"spark.sql.adaptive.skewJoin.skewedPartitionThresholdInBytes\" to \"1MB\",\n            \"spark.sql.adaptive.advisoryPartitionSizeInBytes\" to \"256KB\"), ::plain),\n        Triple(\"salted, 8 buckets, AQE off\", mapOf(\"spark.sql.adaptive.enabled\" to \"false\")) { salted(8) },\n    )\n    for ((label, conf, build) in cases) {\n        conf.forEach { (k, v) -> spark.conf().set(k, v) }\n        val df = build().groupBy(\"merchant_name\").agg(sum(\"amount_cents\"))\n        val (_, stages) = log.run { df.collectAsList() }\n        // the join stage is the one whose tasks fetched the most shuffle records\n        val join = stages.values.maxBy { it.sum() }.sorted()\n        val skew = planLines(df.queryExecution().executedPlan(), \"SortMergeJoin\").first().substringBefore(\" [\").replace(Regex(\"\"\"^\\*\\(\\d+\\) \"\"\"), \"\")\n        println(\"%-31s %-25s %2d join tasks, records fetched: median %,6d, max %,7d (%.1fx)\"\n            .format(label, skew, join.size, join[join.size / 2], join.last(), join.last().toDouble() / join[join.size / 2]))\n    }\n    spark.stop()\n}\n",
+     "file": "labs/bigdata/src/demo/kotlin/sfz/batch/l08/demo/SkewDemo.kt",
+     "run": "./gradlew :bigdata:demo -Pmain=sfz.batch.l08.demo.SkewDemoKt"
+    },
+    "expect": "```text\nAQE off                         SortMergeJoin             16 join tasks, records fetched: median 43,593, max 346,023 (7.9x)\nAQE on, default thresholds      SortMergeJoin             16 join tasks, records fetched: median 43,593, max 346,023 (7.9x)\nAQE on, thresholds scaled down  SortMergeJoin(skew=true)  19 join tasks, records fetched: median 43,619, max  86,635 (2.0x)\nsalted, 8 buckets, AQE off      SortMergeJoin             16 join tasks, records fetched: median 45,760, max 125,793 (2.7x)\n```\n\nAQE with the default thresholds changed nothing: the hot partition is under 256 MB. With the thresholds scaled down, AQE cut the hot partition into 4 pieces, one for each map task, so 16 tasks became 19. The 8 salts landed in fewer than 8 partitions, so some salts share a task. The counts are the same on each computer, because the demo makes the same data in each run."
+   }
+  },
+  {
+   "h": "cache() and its price",
+   "body": "Cache a result that two actions read, that costs much to build, and that fits in memory. Then call `unpersist()`.\n\nEach action runs its plan from the files again. A nightly job that builds one result and runs two reports on it reads and shuffles two times. `cache()` marks the DataFrame and runs nothing. The first action that computes it also keeps each partition in the memory of its executor.\n\nThe Spark docs say that the cache uses \"an in-memory columnar format\". On the test Mac, `spark.sql.inMemoryColumnarStorage.batchSize` printed 10000 rows. `storageLevel()` after `cache()` printed memory and disk: a partition that does not fit goes to local disk.\n\nFrom then on, a query whose plan holds the cached plan reads the stored batches, and its plan shows `InMemoryTableScan`. `CacheDemo` times two shared results, each read by two reports. In three runs on the test Mac:\n\n- Totals for each card, a `groupBy` over 1,000,000 cards: 361 to 367 ms with no cache, 87 to 117 ms from the cache.\n- Captured payments, a Parquet scan with a filter: 160 to 180 ms with no cache, 109 to 122 ms from the cache.\n- Filling a cache took 254 to 399 ms: a full computation, plus the work to encode each row into column batches.\n\nSo the cache saved the costly result a shuffle and a scan in each report. For the cheap scan, the fill cost more than the cache saved. The times change with the load of the computer.\n\nThe price list of a cache:\n\n1. The first action pays extra. A result that one action reads never pays it back.\n2. A Parquet scan with pushdown is already a cheap way to read again.\n3. Cached blocks share the memory of the executor with sort buffers and hash tables. A big cache makes the next join spill.\n4. The cache lives until `unpersist()` or the end of the program.\n\nCache after the filter and the `select`, so memory holds only what the reports need. Call `unpersist()` in a `finally` block.\n\nNext action: run `CacheDemo`, and predict which of the two results gains from the cache.",
+   "figure": {
+    "title": "A cache cuts the costly reports to a quarter",
+    "lead": "The time of two reports, in milliseconds, with no cache and from the cache, for two shared results.",
+    "svg": "<svg viewBox=\"0 0 700 156\" role=\"img\" aria-label=\"Bars: totals for each card 361 ms with no cache and 87 ms cached; captured payments 160 ms with no cache and 109 ms cached.\"><line class=\"axis\" x1=\"171.25\" y1=\"12\" x2=\"171.25\" y2=\"148\"/><text class=\"lbl\" x=\"10\" y=\"33\">Totals, no cache</text><rect class=\"bar stone\" x=\"171.25\" y=\"17\" width=\"455\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"33\" text-anchor=\"end\">361 ms</text><text class=\"lbl\" x=\"10\" y=\"67\">Totals, cached</text><rect class=\"bar acc\" x=\"171.25\" y=\"51\" width=\"109.654\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"67\" text-anchor=\"end\">87 ms</text><text class=\"lbl\" x=\"10\" y=\"101\">Captured, no cache</text><rect class=\"bar stone\" x=\"171.25\" y=\"85\" width=\"201.662\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"101\" text-anchor=\"end\">160 ms</text><text class=\"lbl\" x=\"10\" y=\"135\">Captured, cached</text><rect class=\"bar butter\" x=\"171.25\" y=\"119\" width=\"137.382\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"135\" text-anchor=\"end\">109 ms</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 194\" role=\"img\" aria-label=\"Bars: totals 361 ms, cached 87 ms; captured 160 ms, cached 109 ms.\"><text class=\"lbl\" x=\"10\" y=\"21\">Totals, no cache</text><rect class=\"bar stone\" x=\"10\" y=\"26\" width=\"256.25\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"40\" text-anchor=\"end\">361 ms</text><text class=\"lbl\" x=\"10\" y=\"67\">Totals, cached</text><rect class=\"bar acc\" x=\"10\" y=\"72\" width=\"61.7555\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"86\" text-anchor=\"end\">87 ms</text><text class=\"lbl\" x=\"10\" y=\"113\">Captured, no cache</text><rect class=\"bar stone\" x=\"10\" y=\"118\" width=\"113.573\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"132\" text-anchor=\"end\">160 ms</text><text class=\"lbl\" x=\"10\" y=\"159\">Captured, cached</text><rect class=\"bar butter\" x=\"10\" y=\"164\" width=\"77.3719\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"178\" text-anchor=\"end\">109 ms</text></svg>",
+    "caption": "First of three runs of `CacheDemo` on the test Mac. The fill of each cache took 310 and 336 ms in that run."
+   },
+   "refs": [
+    {
+     "title": "Spark 4.1: Performance tuning, caching data",
+     "url": "https://spark.apache.org/docs/4.1.0/sql-performance-tuning.html",
+     "kind": "docs"
+    },
+    {
+     "title": "Spark 4.1: RDD programming guide, RDD persistence",
+     "url": "https://spark.apache.org/docs/4.1.0/rdd-programming-guide.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Cache a cheap and a costly result",
+    "minutes": 4,
+    "steps": [
+     "From the `labs` folder, run `CacheDemo`. It times two reports with no cache, the fill, and the reports from the cache.",
+     "Before you read the output, predict which of the two results gains from the cache.",
+     "Compare the bytes in memory with the bytes of the Parquet files."
+    ],
+    "code": {
+     "lang": "kotlin",
+     "title": "CacheDemo.kt",
+     "src": "package sfz.batch.l08.demo\n\nimport org.apache.spark.sql.Dataset\nimport org.apache.spark.sql.Row\nimport org.apache.spark.sql.functions.col\nimport org.apache.spark.sql.functions.count\nimport org.apache.spark.sql.functions.sum\nimport java.io.File\n\n/**\n * When cache() pays and when it doesn't. Two reports run over a shared intermediate result, with and\n * without a cache: first a cheap one (a filtered Parquet scan), then an expensive one (totals per\n * card: a shuffle of a million rows).\n */\nfun main() {\n    val spark = demoSpark()\n    val path = File(\"build/l07/payments\").absolutePath\n    demoPayments(spark)\n\n    fun ms(block: () -> Unit): Double { val t0 = System.nanoTime(); block(); return (System.nanoTime() - t0) / 1e6 }\n    fun best(block: () -> Unit) = (1..3).minOf { ms(block) }\n\n    // the shared result is rebuilt by a function, so each call is a new DataFrame with the same plan\n    fun compare(label: String, shared: () -> Dataset<Row>, reports: (Dataset<Row>) -> Unit) {\n        reports(shared())                                                    // warm-up\n        val plain = best { reports(shared()) }\n        val cached = shared().cache()\n        val fill = ms { cached.count() }                                     // the first action fills the cache\n        val fromCache = best { reports(shared()) }                           // same plan: the cache manager swaps it in\n        val plan = planLines(shared().groupBy().count().queryExecution().executedPlan(), \"InMemoryTableScan\").firstOrNull() ?: \"(no cache in plan)\"\n        val info = spark.sparkContext().getRDDStorageInfo().single()\n        println(label)\n        println(\"  two reports without cache: %6.0f ms\".format(plain))\n        println(\"  filling the cache:         %6.0f ms  (%,d bytes in memory, %d partitions)\".format(fill, info.memSize(), info.numCachedPartitions()))\n        println(\"  two reports from the cache:%6.0f ms  plan reads: %s\".format(fromCache, plan))\n        cached.unpersist(true)\n    }\n\n    compare(\"cheap: captured payments, a filtered Parquet scan (%,d bytes of files)\".format(\n        File(path).listFiles { f -> f.name.endsWith(\".parquet\") }!!.sumOf { it.length() }),\n        { spark.read().parquet(path).where(col(\"status\").equalTo(\"CAPTURED\")) },\n    ) { df ->\n        df.groupBy(\"merchant_id\").agg(sum(\"amount_cents\")).collectAsList()\n        df.groupBy(\"card_country\").count().collectAsList()\n    }\n\n    compare(\"expensive: totals per card, a groupBy over a million cards\",\n        { spark.read().parquet(path).groupBy(\"card_id\").agg(sum(\"amount_cents\").alias(\"total\"), count(\"*\").alias(\"n\")) },\n    ) { df ->\n        df.where(col(\"n\").gt(2)).count()\n        df.orderBy(col(\"total\").desc()).limit(5).collectAsList()\n    }\n    spark.stop()\n}\n",
+     "file": "labs/bigdata/src/demo/kotlin/sfz/batch/l08/demo/CacheDemo.kt",
+     "run": "./gradlew :bigdata:demo -Pmain=sfz.batch.l08.demo.CacheDemoKt"
+    },
+    "expect": "```text\ncheap: captured payments, a filtered Parquet scan (14,547,753 bytes of files)\n  two reports without cache:    160 ms\n  filling the cache:            336 ms  (4,342,856 bytes in memory, 4 partitions)\n  two reports from the cache:   109 ms  plan reads: InMemoryTableScan\nexpensive: totals per card, a groupBy over a million cards\n  two reports without cache:    361 ms\n  filling the cache:            310 ms  (8,245,592 bytes in memory, 4 partitions)\n  two reports from the cache:    87 ms  plan reads: InMemoryTableScan\n```\n\nThe costly result gained about four times. The cheap one gained about 50 ms on the reports, and its fill cost 336 ms. The cached captured payments take 4,342,856 bytes for about a quarter of the rows, and the Parquet files hold all 1,000,000 rows in 14,547,753 bytes. The bytes were the same in three runs, and the times changed with the load of the computer."
+   }
+  }
+ ],
+ "analogy": "Picture the coffee counter with slips on a rail and four baristas. Each slip goes to a barista by the name of its customer, so one customer is always with one barista. An office orders 40 coffees under one name, and one barista makes 40 drinks while three wait: a hot key. The manager can cut the office order into the bags it came in and give each bag to a barista: the skew join of AQE. Or the office can write 8 names on 8 slips: salting.\n\nA sticky note on the counter with the total of the morning is a cache entry. The second person who asks reads the note. The picture breaks at the note: a note costs nothing, but a Spark cache costs a full computation and memory that the next join needs.",
+ "in_your_world": "You meet skew in each payment pipeline with a marketplace or a big merchant. In the Stages tab of the Spark UI, one join task runs far longer than the median. You meet AQE in each plan of Spark 3.2 or later: `AdaptiveSparkPlan isFinalPlan=false` before the action, and `ShuffleQueryStage` lines after it. You meet a stale cache in a long-running Spark service whose executors fill up with cached blocks.",
+ "mistake": "The usual mistake is to raise the shuffle partitions to fix a slow join. If one key holds most of the rows, that key still lands in one partition, and the busiest task stays as slow. Find the key first with a `groupBy(key).count()` sorted by the count. Then broadcast the other side if it is small, let AQE split the partition, or salt the key from the data.",
+ "worked": {
+  "title": "Fix a nightly join that stalls on one task",
+  "steps": [
+   {
+    "say": "The join stage has 400 tasks: 399 end in under 30 seconds, and one runs for 35 minutes. The numbers of this example are made up. One slow task in a fast stage is skew until you prove it is not, so find the key.",
+    "lang": "kotlin",
+    "code": "payments.groupBy(\"merchant_id\").count()\n    .orderBy(col(\"count\").desc()).show(3)\n// merchant_id  count\n// 7            61,204,880     <- a marketplace: 31% of the day\n// 311             412,903\n// 88              398,117"
+   },
+   {
+    "say": "Ask first if the other side can be a broadcast. Here it cannot: it is a table of risk scores of about 6 GB.",
+    "lang": "kotlin",
+    "code": "merchantRisk.count()          // 92 million rows, about 6 GB: no broadcast"
+   },
+   {
+    "say": "Ask if AQE can split the partition. The hot partition is 18 GB: over 256 MB and over 5 times the median. After one run, read the final plan for the skew mark.",
+    "lang": "text",
+    "code": "SortMergeJoin(skew=true) [merchant_id], [merchant_id], Inner\n:- AQEShuffleRead coalesced and skewed"
+   },
+   {
+    "say": "If AQE cannot help, salt only the hot key, so the risk table grows by 15 rows and not 15 times.",
+    "lang": "kotlin",
+    "code": "val hot = col(\"merchant_id\").equalTo(7)\nval p = payments.withColumn(\"salt\", `when`(hot, pmod(col(\"payment_id\"), lit(16L))).otherwise(lit(0L)))\nval r = merchantRisk.withColumn(\"salt\",\n    explode(`when`(hot, sequence(lit(0L), lit(15L))).otherwise(array(lit(0L)))))\nval joined = p.join(r, arrayOf(\"merchant_id\", \"salt\")).drop(\"salt\")"
+   }
   ]
+ },
+ "lab": {
+  "title": "Read the optimizer, split a hot key, cache on purpose",
+  "minutes": 15,
+  "needs": [
+   "JDK 21"
+  ],
+  "files": [
+   "labs/bigdata/src/main/kotlin/sfz/batch/l08/PlanReader.kt",
+   "labs/bigdata/src/main/kotlin/sfz/batch/l08/SkewedJoin.kt",
+   "labs/bigdata/src/main/kotlin/sfz/batch/l08/NightlyReports.kt"
+  ],
+  "run": "./gradlew :bigdata:test --tests 'sfz.batch.l08.*'",
+  "steps": [
+   "Run the tests from the `labs` folder. On the test Mac, 9 of the 11 tests failed.",
+   "Write `PlanReader.filtersBelowJoins` and `rulesThatFired`, from the optimized plan and the planning tracker.",
+   "Write `SkewedJoin.salted`: the busiest task must read less than half of the plain join, with the same rows.",
+   "Write `SkewedJoin.aqeSkewSettings`, so that the final plan shows `SortMergeJoin(skew=true)`.",
+   "Fix `NightlyReports.run`: cache only the captured payments, and unpersist them. Run the tests again."
+  ],
+  "hints": [
+   "`filter.condition().sql()` gives the condition as text. Recurse with a flag that says if a `Join` is above you.",
+   "Salt from the data: `pmod(col(\"payment_id\"), lit(n.toLong()))`, and `explode(sequence(lit(0L), lit(n - 1L)))` on the merchants.",
+   "Four settings: AQE on, skew join on, a skew threshold of 100KB and an advisory size of 64KB."
+  ],
+  "done_when": "All 11 tests in `OptimizerTest`, `SkewTest` and `CacheTest` pass."
+ },
+ "drill": {
+  "title": "Salt a join from memory",
+  "minutes": 4,
+  "prompt": "Close the lab. Write the Kotlin that joins `payments` with `merchants` on `merchant_id`, with each key salted into 8 keys. Then write two checks that prove that the rows did not change.",
+  "answer": {
+   "lang": "kotlin",
+   "src": "val n = 8L\nval p = payments.withColumn(\"salt\", pmod(col(\"payment_id\"), lit(n)))          // from data: a retry gets the same salt\nval m = merchants.withColumn(\"salt\", explode(sequence(lit(0L), lit(n - 1))))    // each merchant once for each salt\nval joined = p.join(m, arrayOf(\"merchant_id\", \"salt\")).drop(\"salt\")\n\ncheck(joined.count() == payments.join(merchants, \"merchant_id\").count())\ncheck(joined.columns().toSet() == payments.join(merchants, \"merchant_id\").columns().toSet())\n"
+  }
+ },
+ "recap": [
+  "Catalyst rewrites the query tree by rules: it pushes each filter to its table, folds constants and drops unused columns.",
+  "AQE plans the rest of the query again at each shuffle with real sizes, and can switch a join to a broadcast.",
+  "A hot key makes one slow task, and AQE splits the partition along the map blocks, or salting from the data spreads the key.",
+  "A cache pays for a costly result that two actions read, costs a full computation to fill, and must be unpersisted."
+ ],
+ "quiz": [
+  {
+   "q": "You write `payments.join(merchants, \"merchant_id\").where(col(\"card_country\").equalTo(\"NL\"))`, with the filter after the join. Where does `card_country = 'NL'` run in the physical plan?",
+   "options": [
+    "After the join, in the order of your calls",
+    "On both sides of the join",
+    "Below the join on the payments side, and in the Parquet reader",
+    "Only in the Parquet reader, with no Filter step"
+   ],
+   "answer": 2,
+   "why": "`PushDownPredicates` moves a filter below a join, to the side whose columns it tests. The planner then gives it to the file reader as a pushed filter. The `Filter` step stays above the scan, because Parquet statistics skip only whole row groups.",
+   "from": "batch-05"
+  },
+  {
+   "q": "AQE is on with the default settings. The hot partition of a sort-merge join is 40 MB, and the median partition is 2 MB. What does AQE do about the skew?",
+   "options": [
+    "Nothing: the partition is under 256 MB",
+    "It splits it, because 40 MB is over 5 times the median",
+    "It switches the join to a broadcast hash join",
+    "It runs the map stage again with more partitions"
+   ],
+   "answer": 0,
+   "why": "A partition counts as skewed only if it is over 5 times the median and also over 256 MB. A partition of 40 MB passes the first test and fails the second. That is why `SkewDemo` and the lab scale the thresholds down."
+  },
+  {
+   "q": "A job calls `df.cache()`, runs one action on `df`, and ends. Compared with no cache, the job is:",
+   "options": [
+    "Faster, because the action reads from memory",
+    "The same, because `cache()` does nothing alone",
+    "Faster, but only if `df` fits in memory",
+    "Slower, because the action also encodes and stores each row"
+   ],
+   "answer": 3,
+   "why": "The first action fills the cache while it computes, and that costs extra work. Nothing reads the cache later, so the job pays and gets nothing back. In `CacheDemo`, a fill took 254 to 399 ms, more than the two reports of the cheap result with no cache."
+  },
+  {
+   "q": "You salt a skewed join with `rand()` in place of `pmod(payment_id, 8)`. Most nights the totals are correct. One night an executor dies, and a total is wrong. Why?",
+   "options": [
+    "`rand()` gives a different salt in the retried task, so rows go to other partitions",
+    "`rand()` is slower, and the job timed out",
+    "Salting never works with AQE on",
+    "A dead executor always loses rows in a join"
+   ],
+   "answer": 0,
+   "why": "A retried task must send each row to the same partition as the first attempt. With `rand()`, a retry gives new salts, so some rows land in a partition that already ran and some partitions get them twice. A salt from the data gives the same value in each attempt."
+  },
+  {
+   "q": "In the AQE run of `AqeDemo`, the final plan has a `BroadcastHashJoin`. Why is the shuffle write the same as with AQE off?",
+   "options": [
+    "AQE only changes the plan text, not the run",
+    "Both map stages wrote their files before AQE planned again",
+    "The broadcast also writes shuffle files",
+    "AQE turns the broadcast back into a sort-merge join"
+   ],
+   "answer": 1,
+   "why": "AQE plans again only when a query stage ends. The map stages of the two sides ended before AQE knew that the flagged side was small. So the payments were already in shuffle files. AQE then read them in place with a local reader."
+  }
+ ],
+ "terms": [
+  {
+   "term": "Catalyst",
+   "plain": "The optimizer of Spark: it holds a query as a tree of operators and rewrites it with rules."
+  },
+  {
+   "term": "Rule",
+   "plain": "A function from a plan tree to a plan tree that finds one pattern, such as a filter above a join, and rewrites it."
+  },
+  {
+   "term": "Adaptive query execution (AQE)",
+   "plain": "Running a plan in query stages and planning the rest again after each shuffle, with real sizes."
+  },
+  {
+   "term": "Query stage",
+   "plain": "The part of an adaptive plan below one Exchange. It runs as its own job."
+  },
+  {
+   "term": "Skew",
+   "plain": "Some keys have far more rows than others, so the task that owns them does most of the work of a stage."
+  },
+  {
+   "term": "Salting",
+   "plain": "Splitting a hot key into several keys with a salt column, and copying the matching rows of the other side once for each salt."
+  },
+  {
+   "term": "InMemoryTableScan",
+   "plain": "The plan step that reads the stored column batches of a cached DataFrame."
+  }
+ ],
+ "explain_back": {
+  "prompt": "A teammate set `spark.sql.shuffle.partitions` from 200 to 2,000 to fix a join where one task runs for 35 minutes, and nothing changed. Explain why, and what you do.",
+  "answer": "Hash partitioning sends each row of one key to one partition, so the hot merchant still lands in one partition of 2,000. The busiest task gets the same rows, and the stage waits for it. I find the key with a count for each merchant. If the other side is small, I broadcast it, so the big side does not shuffle. If not, I check that AQE splits the partition, or I salt the hot key from the data, such as `pmod(payment_id, 16)`, and copy its matching rows 16 times."
+ },
+ "deeper": {
+  "minutes": 10,
+  "body": "Catalyst can estimate better than file sizes. `ANALYZE TABLE payments COMPUTE STATISTICS FOR COLUMNS merchant_id, amount_cents` stores row counts and value ranges in the catalog. With `spark.sql.cbo.enabled` on, the cost-based optimizer uses them for filters and the order of joins. On the test Mac, `spark.sql.cbo.enabled` printed false. Few pipelines keep those statistics fresh, so the measured sizes of AQE matter more.\n\nDynamic partition pruning joins a table that is stored in folders by a column with a small filtered table. Spark runs the small side first and skips the folders of the big table that cannot match. On the test Mac, `spark.sql.optimizer.dynamicPartitionPruning.enabled` printed true.\n\n`persist(level)` picks where cached blocks live: memory only, disk only, or two copies. `checkpoint()` writes the result to reliable storage and cuts the lineage, so a later failure does not compute the costly part again."
+ },
+ "sources": [
+  {
+   "title": "Spark 4.1: Performance tuning (AQE, skew join, caching)",
+   "url": "https://spark.apache.org/docs/4.1.0/sql-performance-tuning.html"
+  },
+  {
+   "title": "Armbrust et al.: Spark SQL, Relational Data Processing in Spark (SIGMOD 2015)",
+   "url": "https://people.csail.mit.edu/matei/papers/2015/sigmod_spark_sql.pdf"
+  },
+  {
+   "title": "Spark 4.1: RDD programming guide, RDD persistence",
+   "url": "https://spark.apache.org/docs/4.1.0/rdd-programming-guide.html"
+  },
+  {
+   "title": "Spark 4.1: Configuration",
+   "url": "https://spark.apache.org/docs/4.1.0/configuration.html"
+  }
+ ]
 }

@@ -1,425 +1,407 @@
 {
-  "id": "batch-07",
-  "title": "The shuffle, partitioning and joins",
-  "minutes": 40,
-  "goal": "By the end, you can explain what a shuffle writes to disk and reads back, choose how Spark splits rows into partitions and how many partitions to ask for, and read a join's plan to see whether it moves the big table or copies the small one.",
-  "opening": "Picture the company that runs the café's card payments. Every hour, a report adds up what each shop took, and it takes about 6 minutes. Then the owners want totals per kind of shop: cafés, bookshops, grocers. Only the shops table knows each shop's kind, so a teammate adds one line, a join that matches each payment with its shop. The report now takes 25 minutes.\n\nThe shops table is tiny, so this makes no sense at first. It's easy to blame the matching, because that's the work the new line shows. The cost hides in a step the code never mentions. Spark, the program that runs the report across many computers, can only match two rows that sit on the same computer, so first it moves rows.\n\nIn The Spark execution model, we met that moving step, the shuffle, where Spark cuts a job into stages. In this lesson, we'll open it up. We'll find its files, count its cost, choose how rows get split, and pick a join that leaves the payments in place. Before we start, make a guess, and keep it in mind.",
-  "warmup": {
-    "q": "The report joins a million payments with a table of 500 shops. Spark's plan for this join moves the rows of both tables, so that each shop's payments and the shop's own row end up on the same computer. How many of the million payments does it move?",
-    "options": [
-      "None: the shops table is small, so Spark moves only the shops",
-      "500, one for each shop",
-      "All 1,000,000",
-      "Only the payments whose shop is in the shops table"
-    ],
-    "answer": 2,
-    "why": "When both tables are moved by shop number, every payment is written out and sent to the computer that handles its shop, whatever the size of the other table. The demo in the last section counted 1,000,500 rows moved for the join: every payment plus every shop. The tempting first option describes a different plan, which copies the small table to every computer and moves no payment at all. A small table only helps if Spark picks that plan, and the last section shows when it does."
+ "id": "batch-07",
+ "format": 2,
+ "title": "The shuffle, partitioning and joins",
+ "minutes": 60,
+ "goal": "By the end, you can say what a shuffle writes to disk and fetches, and choose a partitioner and a number of partitions. You can also read a join plan and see if it moves the big table or copies the small one.",
+ "before": [
+  {
+   "id": "batch-06",
+   "idea": "A wide step needs a shuffle, the `Exchange` of a plan, and the shuffle ends a stage."
   },
-  "sections": [
-    {
-      "h": "Moving each row to its key: what a shuffle writes and reads",
-      "body": "Spark works on a DataFrame, a table with named columns whose rows are cut into partitions: slices that can be worked on at the same time. Ours holds a million made-up payments in 4 partitions. Each row has a payment number, a shop number and an amount in cents. (The code calls a shop a merchant, so the shop number is `merchant_id`.) We ask Spark to cut the table again, so that each shop's payments sit together:\n\n```kotlin\npayments.repartition(4, col(\"merchant_id\"))\n```\n\nAlmost every row must move, because every partition holds payments for almost every shop. A piece of work that handles one partition is a task. Map tasks read the old partitions, and reduce tasks build the new ones, names from lesson 3, HDFS and MapReduce: the ideas that survived. Each row must reach the one reduce task that owns its shop, and that task runs later, maybe on another computer.\n\nPicture a post office at the end of the day. Four clerks each hold a sack of letters from all over town, and four vans wait outside, one per district. Version 1: each clerk carries every letter straight to its van. That breaks twice. A van may not be there yet: reduce tasks start only when the map tasks' stage is over. (A stage, from The Spark execution model, is a stretch of work between two shuffles.) And if a van breaks down, the letters inside are lost, and every clerk must send them again.\n\nVersion 2: write first, fetch later. Each clerk sorts the letters into four pigeonholes on a shelf, one per van, with a note saying where each one starts. When every clerk is done, each driver collects one pigeonhole from every shelf.\n\nSpark does the same. Each map task works out each row's reduce task with `hash(merchant_id) mod 4`. A hash is a function that turns a key into a number, the same number every time. `mod 4` keeps the remainder after dividing by 4: 0, 1, 2 or 3. The map task sorts its rows by that number and writes them to its own computer's disk, in the folder named by `spark.local.dir`. It writes one data file with four blocks back to back, and a small index file that says where each block starts and ends. Then each reduce task fetches its block from every map task's file, from the same computer or over the network. This is Spark's sort-based shuffle.\n\nThe Try it shows the files: four `.data` files of about 3.4 MB, and four `.index` files of 40 bytes each. 40 bytes is five numbers of 8 bytes, `[0, 856322, 1767340, 2547897, 3421874]`. So reduce task 1 reads bytes 856,322 to 1,767,340 of each data file.\n\nNow count the cost for M map tasks and R reduce tasks. The map side writes M data files, and the reduce side fetches M x R blocks. Each row is serialized (turned into bytes), compressed (`spark.shuffle.compress` is on by default), written to disk, read back, sent over the network and turned back into a row. In the demo, a million rows became 13.7 MB of shuffle write, and the reduce side read the same 13.7 MB. With 1,000 map tasks and 1,000 reduce tasks, that's a million blocks to fetch, most of them small.\n\nHere the post office picture breaks. A clerk clears the shelf at night, but Spark keeps shuffle files until it cleans up the DataFrame that made them. So a failed reduce task only fetches again, and running the same DataFrame twice can skip its first stage.\n\n**Every shuffle writes the whole table to disk and reads it back. Run as few as you can.** Most of this lesson is about choosing well. First, let's see what all those small blocks cost.",
-      "aside": {
-        "title": "Isn't Spark supposed to work in memory?",
-        "body": "Inside a stage, it does: a task reads a batch of rows, works on it in memory and moves on, and that's where much of Spark's speed comes from. Between stages, it writes to disk on purpose. The reduce tasks start later and may run on other computers, and a file on disk survives a task that fails. The operating system, the program that runs all the others, also keeps recently written files in memory for a while, so a small shuffle often never waits for the disk itself. So \"in memory\" describes the work inside a stage, not the handover between stages."
-      },
-      "try": {
-        "title": "Find the shuffle files on disk",
-        "minutes": 3,
-        "steps": [
-          "From the `labs` folder, run `ShuffleFilesDemo`. It tells Spark to keep its local files in `build/l06/local`, cuts a million payments by shop into 4 partitions, and lists the files the map tasks left there.",
-          "Predict before you run it: how many `.data` files will there be, and how many bytes in each `.index` file?",
-          "Use the offsets in the output to work out how many bytes reduce task 2 fetched from map task 0's file."
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "ShuffleFilesDemo.kt",
-          "src": "package sfz.batch.l07.demo\n\nimport org.apache.spark.sql.Row\nimport org.apache.spark.sql.functions.col\nimport java.io.DataInputStream\nimport java.io.File\n\n/**\n * Shuffles 1,000,000 payments by merchant_id into 4 partitions, then lists the shuffle files the\n * 4 map tasks left in spark.local.dir and decodes one index file by hand.\n */\nfun main() {\n    val local = File(\"build/l06/local\").apply { deleteRecursively(); mkdirs() }\n    val spark = demoSpark(localDir = local)\n    val log = StageLog(spark)\n    val byMerchant = payments(spark).repartition(4, col(\"merchant_id\"))\n    // the action: every reduce task reads its whole partition and throws the rows away\n    val (_, stages) = log.run { byMerchant.foreachPartition { rows: Iterator<Row> -> rows.forEach { _ -> } } }\n    for (s in stages) {\n        println(\"stage %d: %d tasks, shuffle write %,d records / %,d bytes, shuffle read %,d bytes\".format(\n            s.id, s.tasks, s.recordsWritten, s.bytesWritten, s.bytesRead))\n    }\n    val files = local.walkTopDown().filter { it.isFile && it.name.startsWith(\"shuffle_\") }.sortedBy { it.name }.toList()\n    println(\"files in spark.local.dir (blockmgr-.../xx/):\")\n    files.filter { !it.name.contains(\"checksum\") }.forEach { println(\"  %-24s %,10d bytes\".format(it.name, it.length())) }\n    // an index file is N + 1 longs: where each reduce partition's block starts in the .data file\n    val index = files.first { it.name.endsWith(\".index\") }\n    val offsets = DataInputStream(index.inputStream()).use { d -> List((index.length() / 8).toInt()) { d.readLong() } }\n    println(\"${index.name}: offsets $offsets\")\n    println(\"  so reduce task r fetches bytes offsets[r] until offsets[r + 1] of ${index.name.replace(\".index\", \".data\")}\")\n    spark.stop()\n}\n",
-          "run": "./gradlew :bigdata:demo -Pmain=sfz.batch.l07.demo.ShuffleFilesDemoKt",
-          "file": "labs/bigdata/src/demo/kotlin/sfz/batch/l07/demo/ShuffleFilesDemo.kt"
-        },
-        "expect": "```text\nstage 0: 4 tasks, shuffle write 1,000,000 records / 13,680,787 bytes, shuffle read 0 bytes\nstage 1: 4 tasks, shuffle write 0 records / 0 bytes, shuffle read 13,680,787 bytes\nfiles in spark.local.dir (blockmgr-.../xx/):\n  shuffle_0_0_0.data        3,421,874 bytes\n  shuffle_0_0_0.index              40 bytes\n  shuffle_0_1_0.data        3,420,232 bytes\n  shuffle_0_1_0.index              40 bytes\n  shuffle_0_2_0.data        3,419,284 bytes\n  shuffle_0_2_0.index              40 bytes\n  shuffle_0_3_0.data        3,419,397 bytes\n  shuffle_0_3_0.index              40 bytes\nshuffle_0_0_0.index: offsets [0, 856322, 1767340, 2547897, 3421874]\n  so reduce task r fetches bytes offsets[r] until offsets[r + 1] of shuffle_0_0_0.data\n```\n\nThe name `shuffle_0_2_0` means shuffle 0, map task 2. Stage 0 wrote exactly one record (one row) per payment, and stage 1 read back every byte that stage 0 wrote. The last offset in the index equals the size of the data file, because the four blocks fill it from end to end. Reduce task 2 fetched bytes 1,767,340 to 2,547,897 of map task 0's file: 780,557 bytes. Spark also writes a small `.checksum` file per map task, which it uses to check blocks for damage, and the demo leaves those out of the listing."
-      },
-      "refs": [
-        {
-          "title": "Shuffle operations (Spark RDD programming guide)",
-          "url": "https://spark.apache.org/docs/latest/rdd-programming-guide.html",
-          "kind": "docs"
-        },
-        {
-          "title": "Spark configuration: spark.local.dir and shuffle settings",
-          "url": "https://spark.apache.org/docs/latest/configuration.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Why small blocks make a shuffle slow, and two ways around it",
-      "body": "Look again at the M x R blocks. Each map task splits its output into R blocks, so a block's size is a map task's output divided by R. The more reduce tasks, the smaller every block.\n\nLinkedIn, the social network for jobs, measured what that does on its clusters (groups of computers that run jobs together) and published it in 2020 as the Magnet paper. Take 150 GB of map output from 1,000 map tasks. With R = 150, each block is about 1,000 KB; with R = 1,500, 100 KB; with R = 15,000, 10 KB. On LinkedIn's clusters the average block was only tens of KB, and billions of them were fetched every day from hard disks.\n\nThat matters because of how a hard disk reads. An arm moves over a spinning platter to the right spot, and each move takes several milliseconds. A big file read from start to end pays for one move; a million small blocks spread over the disk pay a million times. LinkedIn found that about 15% of its cluster's compute time went to tasks waiting for shuffle blocks. Moving 150 GB as 10 KB blocks through one shuffle service took about 4 hours. (A shuffle service is a program on each computer that hands out the shuffle blocks stored there to the reduce tasks that ask.)\n\nMagnet merges the blocks before anyone fetches them. Each map task still writes its blocks locally, then pushes them to shuffle services on other computers. Each service appends every block for one reduce task into one file, like a depot that packs one big sack per van. A reduce task then reads a few large files from start to end, and the scheduler (the part of Spark that decides where each task runs) starts it near them. The same 150 GB moved in just over 5 minutes, and LinkedIn's real jobs ran almost 30% faster. Spark 3.2 shipped this as **push-based shuffle**. It's off by default (`spark.shuffle.push.enabled`), and it works only on one kind of cluster setup (Go deeper has the details).\n\nThe shuffle service matters for a second reason. Shuffle files live on the disk of the computer that ran the map task, inside an executor, the program on each worker computer that runs tasks. When an executor dies, or is removed because the cluster shrinks at a quiet hour, its shuffle files go with it, and its map tasks must run again. Spark's external shuffle service runs outside the executors, so it keeps serving those files after an executor is gone. It's the caretaker who keeps the shelves open when the clerk goes home.\n\nSpark on Kubernetes, a popular system for running programs across many computers, has no such service yet; its docs list it as future work. **Remote shuffle services** fill the gap. Apache Celeborn and Apache Uniffle are free programs that keep shuffle data on servers of their own, so it outlives every executor. Then it's safe to add and remove executors during a job. It's also safe to use spot machines, cheap cloud computers that the provider can take back at short notice.\n\nNone of this changes how Spark picks a row's block. Next, we'll look at that rule, and at two others Spark can use instead.",
-      "refs": [
-        {
-          "title": "Magnet: Push-based Shuffle Service for Large-scale Data Processing (Shen et al., VLDB 2020)",
-          "url": "https://www.vldb.org/pvldb/vol13/p3382-shen.pdf",
-          "kind": "read"
-        },
-        {
-          "title": "Spark configuration: push-based shuffle",
-          "url": "https://spark.apache.org/docs/latest/configuration.html",
-          "kind": "docs"
-        },
-        {
-          "title": "The ASF announces Apache Celeborn as a top-level project",
-          "url": "https://news.apache.org/foundation/entry/apache-software-foundation-announces-new-top-level-project-apache-celeborn",
-          "kind": "read"
-        }
-      ]
-    },
-    {
-      "h": "Hash, range or round robin: three ways to pick a row's partition",
-      "body": "Every shuffle needs a rule that turns a row into a partition number, called the partitioner. `explain()` prints the plan, the list of steps Spark will run, and there a shuffle is a line that starts with `Exchange` and names its partitioner. Spark has three, and the post office has a picture for each.\n\nHash partitioning, `hashpartitioning(merchant_id, 4)`, is the one we've used: the partition is the key's hash mod 4. It's like sorting letters by a code worked out from the postcode. Equal keys always meet, which is what `groupBy` (gathering each key's rows, say to add them up), joins and `repartition(4, col(\"merchant_id\"))` need. The sizes follow the keys: the demo's four partitions got 250,101, 265,871, 228,299 and 255,729 rows. A shop with a third of all payments would make one partition huge. One key with far more rows than the others is called skew, and the next lesson, The optimizer, AQE, skew and caching, deals with it.\n\nRange partitioning, `rangepartitioning(amount_cents ASC, 4)`, is what `orderBy`, sorting the whole table, uses. Each partition holds one stretch of keys, like letters for streets A to F, then G to M. Here, partition 0 holds amounts 100 to 67,180, partition 1 holds 67,181 to 123,255, and so on. Sort each partition, read them in order, and the whole table is sorted, with no single task sorting everything. But where should the cuts go? Spark doesn't know how the amounts are spread, so it first runs a separate job that samples the data (reads a small part of it) to choose the cut points. That's why the demo's `orderBy` ran 2 jobs.\n\nRound robin, `RoundRobinPartitioning(4)`, is what `repartition(4)` uses when you name no column. Rows are dealt out like cards, one to each partition in turn: exactly 250,000 each. Use it to even out lopsided partitions. It puts each key wherever the deal happens to send it, so it can't help a `groupBy`.\n\n`coalesce(n)` is not a shuffle at all. It merges neighbouring partitions where they are: 0 and 1 become one, 2 and 3 another. No row goes to a shuffle file, so it's cheap. It can only lower the number of partitions, and the result can be uneven.\n\nIt also has a trap. `coalesce` is narrow, meaning each new partition needs only old partitions next to it, so it runs inside the stage before it (The Spark execution model). So `heavy.coalesce(1).write()` doesn't run the heavy work in many tasks and then merge. It runs that whole stage as one task. The demo's `coalesce(2)` ran its stage with 2 tasks instead of 4. When the work before it is heavy, `repartition(1)` is faster, because the heavy stage keeps all its tasks and only the last step runs alone.\n\n| You want | Use | Shuffle |\n|---|---|---|\n| fewer output files after cheap work | `coalesce(n)` | none |\n| equal partitions | `repartition(n)` | round robin |\n| every row of a key in one partition | `repartition(n, col(k))` | hash |\n| sorted output | `orderBy(k)` | range, plus a sampling job |\n\nNext, we'll decide how many partitions to make.",
-      "try": {
-        "title": "Five ways to cut a million rows again",
-        "minutes": 4,
-        "steps": [
-          "From the `labs` folder, run `PartitioningDemo`. For five operations, it prints the plan line that does the cutting, the jobs and tasks that ran, and the number of rows in each new partition.",
-          "Before you read the output, predict which operation runs two jobs and which one has no `Exchange`.",
-          "Look at the `coalesce(2)` line. How many tasks did its stage run? Why would that matter if the work before it were a heavy join?"
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "PartitioningDemo.kt",
-          "src": "package sfz.batch.l07.demo\n\nimport org.apache.spark.sql.Dataset\nimport org.apache.spark.sql.Row\nimport org.apache.spark.sql.functions.col\nimport org.apache.spark.sql.functions.max\nimport org.apache.spark.sql.functions.min\nimport org.apache.spark.sql.functions.spark_partition_id\n\n/**\n * Five ways to change the partitions of 1,000,000 payments (4 input partitions). For each one it\n * prints the plan node that does it, how many jobs ran, and what ended up in each partition.\n */\nfun main() {\n    val spark = demoSpark()\n    val log = StageLog(spark)\n    val p = payments(spark)\n    val cases = listOf<Pair<String, Dataset<Row>>>(\n        \"groupBy(merchant_id).count()\" to p.groupBy(\"merchant_id\").count(),\n        \"orderBy(amount_cents)\" to p.orderBy(\"amount_cents\"),\n        \"repartition(4)\" to p.repartition(4),\n        \"repartition(4, merchant_id)\" to p.repartition(4, col(\"merchant_id\")),\n        \"coalesce(2)\" to p.coalesce(2),\n    )\n    for ((label, df) in cases) {\n        val node = planLines(df, \"Exchange\", \"Coalesce\").firstOrNull() ?: \"no Exchange\"\n        val (jobs, stages) = log.run { df.foreachPartition { rows: Iterator<Row> -> rows.forEach { _ -> } } }\n        val perPartition = df.withColumn(\"p\", spark_partition_id()).groupBy(\"p\").count().orderBy(\"p\").collectAsList()\n        println(label)\n        println(\"  plan:  $node\")\n        println(\"  ran:   ${jobs.size} job(s), tasks per stage ${stages.map { it.tasks }}\")\n        println(\"  rows per partition: ${perPartition.map { \"%,d\".format(it.getLong(1)) }}\")\n        if (label.startsWith(\"orderBy\")) {\n            val ranges = df.withColumn(\"p\", spark_partition_id()).groupBy(\"p\")\n                .agg(min(\"amount_cents\"), max(\"amount_cents\")).orderBy(\"p\").collectAsList()\n            println(\"  amounts per partition: ${ranges.map { \"${it.getLong(1)}..${it.getLong(2)}\" }}\")\n        }\n    }\n    spark.stop()\n}\n",
-          "run": "./gradlew :bigdata:demo -Pmain=sfz.batch.l07.demo.PartitioningDemoKt",
-          "file": "labs/bigdata/src/demo/kotlin/sfz/batch/l07/demo/PartitioningDemo.kt"
-        },
-        "expect": "```text\ngroupBy(merchant_id).count()\n  plan:  Exchange hashpartitioning(merchant_id, 4), ENSURE_REQUIREMENTS\n  ran:   1 job(s), tasks per stage [4, 4]\n  rows per partition: [125, 133, 114, 128]\norderBy(amount_cents)\n  plan:  Exchange rangepartitioning(amount_cents ASC NULLS FIRST, 4), ENSURE_REQUIREMENTS\n  ran:   2 job(s), tasks per stage [4, 4, 4]\n  rows per partition: [250,480, 251,741, 250,855, 246,924]\n  amounts per partition: [100..67180, 67181..123255, 123256..185571, 185572..250099]\nrepartition(4)\n  plan:  Exchange RoundRobinPartitioning(4), REPARTITION_BY_NUM\n  ran:   1 job(s), tasks per stage [4, 4]\n  rows per partition: [250,000, 250,000, 250,000, 250,000]\nrepartition(4, merchant_id)\n  plan:  Exchange hashpartitioning(merchant_id, 4), REPARTITION_BY_NUM\n  ran:   1 job(s), tasks per stage [4, 4]\n  rows per partition: [250,101, 265,871, 228,299, 255,729]\ncoalesce(2)\n  plan:  Coalesce 2\n  ran:   1 job(s), tasks per stage [2]\n  rows per partition: [500,000, 500,000]\n```\n\nThe groupBy's output partitions hold shops, not payments: 500 shops hashed into 4 groups of 114 to 133. `orderBy` ran two jobs, and the first was the sample. Its ranges came out balanced by row count, give or take a few thousand rows, because a sample only estimates where the cuts should go. Round robin gave exactly 250,000 rows each. `coalesce(2)` has no `Exchange` and a single stage, and that stage ran 2 tasks, so the work before it, making up the payments, also ran in 2 tasks instead of 4."
-      },
-      "refs": [
-        {
-          "title": "Coalesce and repartition hints (Spark SQL performance tuning)",
-          "url": "https://spark.apache.org/docs/latest/sql-performance-tuning.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Choosing how many partitions a shuffle makes",
-      "body": "Every shuffle needs a number of output partitions, and that number is also the number of reduce tasks. For joins and `groupBy`, Spark takes it from the setting `spark.sql.shuffle.partitions`. The default is 200, whatever the size of the data.\n\nToo many costs time on small data. The demo adds up a million payments per shop with three values of the setting. Each map task first adds up its own rows per shop: the partial sums of lesson 3's combiner. So every run moves the same 2,000 rows, 500 shops from each of 4 map tasks. With 4 shuffle partitions it took 53 ms. With 200, it took 221 ms. With 2,000, it took 854 ms.\n\nWhy would more tasks be slower for the same rows? Each reduce task has a fixed cost. The scheduler has to start it, and it has to fetch one block from every map task, even when the block holds a single row. 2,000 reduce tasks times 4 map tasks is 8,000 block fetches for 2,000 rows. Even the bytes grow, because each block is compressed on its own, with its own small header: the same rows took 20,633 bytes in 4 partitions and 116,064 in 2,000. (Spark isn't the first system to spend more on envelopes than on letters.)\n\nToo few costs memory on big data. A 500 GB shuffle into 200 partitions gives each reduce task 2.5 GB to sort or add up. That doesn't fit in the memory one task gets, so the task spills: it writes sorted pieces to disk and merges them later, which is slow. Or it fails with an out-of-memory error. The same 500 GB in partitions of 64 MB would need about 7,800 of them.\n\nSo the right number depends on the data, and the data changes every night. Adaptive query execution (AQE), a part of Spark that's on by default and that the next lesson opens up, solves most of this while the job runs. When the map tasks finish, AQE knows the real size of every shuffle partition, and it merges small neighbours up to a target of 64 MB (`spark.sql.adaptive.advisoryPartitionSizeInBytes`). The demo's first three runs had AQE turned off. With it on, 2,000 partitions became one reduce task, in 65 ms.\n\nSpark's tuning guide says to set a large starting number and let AQE pick the final one, because apart from skewed joins (next lesson), AQE only merges. **AQE can merge partitions but not split them. Start high.**\n\nOne more effect: when the reduce stage writes files, each task writes its own. A table written straight after a 200-partition shuffle gets up to 200 files per folder. That's the small-files problem from lesson 4, Hive: SQL on files, partitions and the metastore.\n\nSo far we've moved one table. A join needs two tables to meet, and that's where choosing well pays the most.",
-      "try": {
-        "title": "The same groupBy with 4, 200 and 2,000 partitions",
-        "minutes": 3,
-        "steps": [
-          "From the `labs` folder, run `ShufflePartitionsDemo`. It runs one `groupBy` over a million payments with three values of `spark.sql.shuffle.partitions` and AQE turned off, then once more with AQE on.",
-          "Predict which run is slowest, and how many reduce tasks AQE will keep out of 2,000."
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "ShufflePartitionsDemo.kt",
-          "src": "package sfz.batch.l07.demo\n\nimport org.apache.spark.sql.functions.sum\n\n/**\n * The same groupBy over 1,000,000 payments with spark.sql.shuffle.partitions set to 4, 200 and\n * 2,000 (AQE off), and then 2,000 with AQE on. Prints the tasks each run needed and its time.\n */\nfun main() {\n    val spark = demoSpark()\n    val log = StageLog(spark)\n    val p = payments(spark).cache()\n    p.count()                                                     // read once into memory, so runs compare the shuffle only\n    for ((partitions, aqe) in listOf(4 to false, 200 to false, 2000 to false, 2000 to true)) {\n        spark.conf().set(\"spark.sql.shuffle.partitions\", partitions.toString())\n        spark.conf().set(\"spark.sql.adaptive.enabled\", aqe.toString())\n        // a new DataFrame for every run: running the same one again would reuse its shuffle files\n        fun totals() = p.groupBy(\"merchant_id\").agg(sum(\"amount_cents\"))\n        totals().collectAsList()                                  // warm-up\n        val times = (1..3).map {\n            val df = totals()\n            val t0 = System.nanoTime()\n            df.collectAsList()\n            (System.nanoTime() - t0) / 1e6\n        }\n        val (_, stages) = log.run { totals().collectAsList() }\n        println(\"shuffle.partitions=%-5d AQE %-3s -> tasks per stage %-10s shuffled %,d rows (%,d bytes), best of 3: %4.0f ms\".format(\n            partitions, if (aqe) \"on\" else \"off\", stages.map { it.tasks }, stages.sumOf { it.recordsWritten },\n            stages.sumOf { it.bytesWritten }, times.min()))\n    }\n    spark.stop()\n}\n",
-          "run": "./gradlew :bigdata:demo -Pmain=sfz.batch.l07.demo.ShufflePartitionsDemoKt",
-          "file": "labs/bigdata/src/demo/kotlin/sfz/batch/l07/demo/ShufflePartitionsDemo.kt"
-        },
-        "expect": "```text\nshuffle.partitions=4     AQE off -> tasks per stage [4, 4]     shuffled 2,000 rows (20,633 bytes), best of 3:   53 ms\nshuffle.partitions=200   AQE off -> tasks per stage [4, 200]   shuffled 2,000 rows (62,436 bytes), best of 3:  221 ms\nshuffle.partitions=2000  AQE off -> tasks per stage [4, 2000]  shuffled 2,000 rows (116,064 bytes), best of 3:  854 ms\nshuffle.partitions=2000  AQE on  -> tasks per stage [4, 1]     shuffled 2,000 rows (116,064 bytes), best of 3:   65 ms\n```\n\nThe map stage always runs 4 tasks, one per input partition, and always writes 2,000 rows: 500 partial sums from each map task. Only the reduce side changes, and the time with it: 2,000 nearly empty tasks cost most of a second. AQE didn't change what the map side wrote; it changed how many tasks read it. Times depend on your computer and on what else it's doing, so compare the lines with each other. The demo caches the payments first (keeps them in memory), so the runs compare the shuffle and not the making of the data. It also builds a new DataFrame for each run, because running the same one again would reuse its shuffle files."
-      },
-      "refs": [
-        {
-          "title": "Shuffle partitions and coalescing post-shuffle partitions (Spark SQL performance tuning)",
-          "url": "https://spark.apache.org/docs/latest/sql-performance-tuning.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Joining two tables: move both, or copy the small one everywhere",
-      "body": "A join matches the rows of two tables that share a key. `payments.join(merchants, \"merchant_id\")` gives each payment the row of its shop, which is how the opening's report learns each shop's kind. It has the `groupBy` problem twice over. Shop 42's payments sit in every payments partition, and shop 42's own row sits in one partition of the shops table. Some task has to hold both.\n\nVersion 1: shuffle both sides. Hash-partition the payments by `merchant_id` into N partitions, and the shops the same way into the same N. Shop 42 lands in the same partition number on both sides, so reduce task k gets every payment and every shop row for its keys. It sorts both sides by key and walks through them together, like merging two sorted piles of letters. That's the **sort-merge join**, Spark's default when both sides are big. It works at any size, because sorting can spill to disk. Its cost is a shuffle of both sides: in the demo, all 1,000,500 rows of the two tables (about 9.4 MB) and 4 stages.\n\nA close cousin, the shuffled hash join, shuffles the same way but skips the sort. It builds a hash table from the smaller side of each partition: a lookup structure, like Kotlin's `HashMap`, that finds a key's row in one step. It's faster when that side fits in memory, and the hint `SHUFFLE_HASH` asks for it.\n\nVersion 2: leave the big side where it is. The driver (the program that plans the job and hands out tasks) collects the 500 shops and sends a copy to every executor. Each task builds a hash table from `merchant_id` to shop, streams its own payments through it and joins them in place. In the post office, that's photocopying the short list of districts for every clerk, so that no letter moves. This is the **broadcast hash join**: no payment is shuffled, nothing is sorted, and the join runs inside the first stage. The plan shows a `BroadcastExchange` under a `BroadcastHashJoin`. In the demo it took about half the time of the sort-merge join, and its only shuffle was the small one for the `groupBy` after the join. The stepper below shows both joins.\n\nSpark broadcasts on its own when its size estimate for one side is below `spark.sql.autoBroadcastJoinThreshold`, 10 MB by default. The estimate is the weak spot. After a filter, a join or a `groupBy`, Spark often can't tell how small a table has become. So it plans a sort-merge join for a table that would fit easily. That's what happened to the opening's report. Its shops were filtered to those still in business, Spark kept its estimate for the whole table (over 10 MB), and every payment went through a shuffle.\n\nWhen you know a side is small, say so: `payments.join(broadcast(merchants), \"merchant_id\")`, or `/*+ BROADCAST(m) */` in a SQL query (SQL is the language most databases use for questions about tables). A hint is a request, and Spark can refuse it. A left outer join, for example, must keep every left row, even one with no match. So only its right side can be broadcast, whatever you ask for.\n\nThe photocopies are where the post office picture breaks. Copying a short list costs almost nothing, but a broadcast table passes through the driver, and a full copy lands in every executor's memory. Broadcast a 2 GB table to 100 executors and you've moved 200 GB, if the driver survives collecting it. Keep broadcasts to tables of tens of megabytes. AQE can also switch a sort-merge join to a broadcast join while the job runs, once the shuffle shows that one side is small. Spark's docs note that this is still slower than planning the broadcast from the start, and the next lesson shows why.",
-      "stepper": {
-        "title": "Sort-merge join, then broadcast hash join",
-        "intro": "The same join two ways: move both tables by key, or copy the small one to every task. The pictures use the code's name for shops, merchants.",
-        "frames": [
-          {
-            "svg": "<svg viewBox=\"0 0 680 400\" role=\"img\" aria-label=\"Payments in four partitions and merchants in two; merchant 42's payments are in every partition\"><text class=\"t-s t-m\" x=\"340\" y=\"26\" text-anchor=\"middle\">payments JOIN merchants ON merchant_id</text><rect class=\"box\" x=\"20\" y=\"56\" width=\"170\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"105\" y=\"75.5\" text-anchor=\"middle\">payments part 0</text><text class=\"t-s t-m\" x=\"105\" y=\"91.5\" text-anchor=\"middle\">250,000 rows</text><rect class=\"box\" x=\"20\" y=\"116\" width=\"170\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"105\" y=\"135.5\" text-anchor=\"middle\">payments part 1</text><text class=\"t-s t-m\" x=\"105\" y=\"151.5\" text-anchor=\"middle\">250,000 rows</text><rect class=\"box\" x=\"20\" y=\"176\" width=\"170\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"105\" y=\"195.5\" text-anchor=\"middle\">payments part 2</text><text class=\"t-s t-m\" x=\"105\" y=\"211.5\" text-anchor=\"middle\">250,000 rows</text><rect class=\"box\" x=\"20\" y=\"236\" width=\"170\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"105\" y=\"255.5\" text-anchor=\"middle\">payments part 3</text><text class=\"t-s t-m\" x=\"105\" y=\"271.5\" text-anchor=\"middle\">250,000 rows</text><rect class=\"box\" x=\"20\" y=\"312\" width=\"170\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"105\" y=\"331.5\" text-anchor=\"middle\">merchants</text><text class=\"t-s t-m\" x=\"105\" y=\"347.5\" text-anchor=\"middle\">500 rows, 2 parts</text><text class=\"t-s t-m\" x=\"340\" y=\"388\" text-anchor=\"middle\">merchant 42's payments sit in all four payment partitions</text></svg>",
-            "say": "A million payments in four partitions, and 500 shops in two. Every partition holds payments for almost every shop, so shop 42's payments are spread over all four. To join a payment with its shop, some task must hold both rows."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 400\" role=\"img\" aria-label=\"Map side: each payments task hashes merchant_id and writes four blocks into one shuffle file\"><text class=\"t-s t-m\" x=\"340\" y=\"26\" text-anchor=\"middle\">sort-merge join: shuffle both sides</text><text class=\"t-s t-a\" x=\"105\" y=\"48\" text-anchor=\"middle\">map side</text><rect class=\"box\" x=\"20\" y=\"56\" width=\"170\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"105\" y=\"75.5\" text-anchor=\"middle\">payments part 0</text><text class=\"t-s t-m\" x=\"105\" y=\"91.5\" text-anchor=\"middle\">250,000 rows</text><rect class=\"box\" x=\"206\" y=\"65\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"224\" y=\"83.5\" text-anchor=\"middle\">0</text><rect class=\"box\" x=\"246\" y=\"65\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"264\" y=\"83.5\" text-anchor=\"middle\">1</text><rect class=\"box\" x=\"286\" y=\"65\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"304\" y=\"83.5\" text-anchor=\"middle\">2</text><rect class=\"box\" x=\"326\" y=\"65\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"344\" y=\"83.5\" text-anchor=\"middle\">3</text><rect class=\"box\" x=\"20\" y=\"116\" width=\"170\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"105\" y=\"135.5\" text-anchor=\"middle\">payments part 1</text><text class=\"t-s t-m\" x=\"105\" y=\"151.5\" text-anchor=\"middle\">250,000 rows</text><rect class=\"box\" x=\"206\" y=\"125\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"224\" y=\"143.5\" text-anchor=\"middle\">0</text><rect class=\"box\" x=\"246\" y=\"125\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"264\" y=\"143.5\" text-anchor=\"middle\">1</text><rect class=\"box\" x=\"286\" y=\"125\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"304\" y=\"143.5\" text-anchor=\"middle\">2</text><rect class=\"box\" x=\"326\" y=\"125\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"344\" y=\"143.5\" text-anchor=\"middle\">3</text><rect class=\"box\" x=\"20\" y=\"176\" width=\"170\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"105\" y=\"195.5\" text-anchor=\"middle\">payments part 2</text><text class=\"t-s t-m\" x=\"105\" y=\"211.5\" text-anchor=\"middle\">250,000 rows</text><rect class=\"box\" x=\"206\" y=\"185\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"224\" y=\"203.5\" text-anchor=\"middle\">0</text><rect class=\"box\" x=\"246\" y=\"185\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"264\" y=\"203.5\" text-anchor=\"middle\">1</text><rect class=\"box\" x=\"286\" y=\"185\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"304\" y=\"203.5\" text-anchor=\"middle\">2</text><rect class=\"box\" x=\"326\" y=\"185\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"344\" y=\"203.5\" text-anchor=\"middle\">3</text><rect class=\"box\" x=\"20\" y=\"236\" width=\"170\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"105\" y=\"255.5\" text-anchor=\"middle\">payments part 3</text><text class=\"t-s t-m\" x=\"105\" y=\"271.5\" text-anchor=\"middle\">250,000 rows</text><rect class=\"box\" x=\"206\" y=\"245\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"224\" y=\"263.5\" text-anchor=\"middle\">0</text><rect class=\"box\" x=\"246\" y=\"245\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"264\" y=\"263.5\" text-anchor=\"middle\">1</text><rect class=\"box\" x=\"286\" y=\"245\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"304\" y=\"263.5\" text-anchor=\"middle\">2</text><rect class=\"box\" x=\"326\" y=\"245\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"344\" y=\"263.5\" text-anchor=\"middle\">3</text><text class=\"t-s t-m\" x=\"284\" y=\"48\" text-anchor=\"middle\">shuffle file blocks</text><rect class=\"box\" x=\"20\" y=\"312\" width=\"170\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"105\" y=\"331.5\" text-anchor=\"middle\">merchants</text><text class=\"t-s t-m\" x=\"105\" y=\"347.5\" text-anchor=\"middle\">500 rows, 2 parts</text><text class=\"t-s t-m\" x=\"340\" y=\"388\" text-anchor=\"middle\">block = hash(merchant_id) mod 4; one .data and one .index file per map task</text></svg>",
-            "say": "**Map side.** Each map task works out `hash(merchant_id) mod 4` for every payment, groups its rows by that number, and writes them into one shuffle file on its local disk: four blocks back to back, plus an index file with the five offsets where the blocks start and end. Every payment gets written."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 400\" role=\"img\" aria-label=\"Reduce side: reduce task 3 fetches block 3 from every payments shuffle file\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"340\" y=\"26\" text-anchor=\"middle\">sort-merge join: shuffle both sides</text><text class=\"t-s t-a\" x=\"105\" y=\"48\" text-anchor=\"middle\">map side</text><rect class=\"box\" x=\"20\" y=\"56\" width=\"170\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"105\" y=\"75.5\" text-anchor=\"middle\">payments part 0</text><text class=\"t-s t-m\" x=\"105\" y=\"91.5\" text-anchor=\"middle\">250,000 rows</text><rect class=\"box\" x=\"206\" y=\"65\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"224\" y=\"83.5\" text-anchor=\"middle\">0</text><rect class=\"box\" x=\"246\" y=\"65\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"264\" y=\"83.5\" text-anchor=\"middle\">1</text><rect class=\"box\" x=\"286\" y=\"65\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"304\" y=\"83.5\" text-anchor=\"middle\">2</text><rect class=\"box-a\" x=\"326\" y=\"65\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"344\" y=\"83.5\" text-anchor=\"middle\">3</text><rect class=\"box\" x=\"20\" y=\"116\" width=\"170\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"105\" y=\"135.5\" text-anchor=\"middle\">payments part 1</text><text class=\"t-s t-m\" x=\"105\" y=\"151.5\" text-anchor=\"middle\">250,000 rows</text><rect class=\"box\" x=\"206\" y=\"125\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"224\" y=\"143.5\" text-anchor=\"middle\">0</text><rect class=\"box\" x=\"246\" y=\"125\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"264\" y=\"143.5\" text-anchor=\"middle\">1</text><rect class=\"box\" x=\"286\" y=\"125\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"304\" y=\"143.5\" text-anchor=\"middle\">2</text><rect class=\"box-a\" x=\"326\" y=\"125\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"344\" y=\"143.5\" text-anchor=\"middle\">3</text><rect class=\"box\" x=\"20\" y=\"176\" width=\"170\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"105\" y=\"195.5\" text-anchor=\"middle\">payments part 2</text><text class=\"t-s t-m\" x=\"105\" y=\"211.5\" text-anchor=\"middle\">250,000 rows</text><rect class=\"box\" x=\"206\" y=\"185\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"224\" y=\"203.5\" text-anchor=\"middle\">0</text><rect class=\"box\" x=\"246\" y=\"185\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"264\" y=\"203.5\" text-anchor=\"middle\">1</text><rect class=\"box\" x=\"286\" y=\"185\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"304\" y=\"203.5\" text-anchor=\"middle\">2</text><rect class=\"box-a\" x=\"326\" y=\"185\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"344\" y=\"203.5\" text-anchor=\"middle\">3</text><rect class=\"box\" x=\"20\" y=\"236\" width=\"170\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"105\" y=\"255.5\" text-anchor=\"middle\">payments part 3</text><text class=\"t-s t-m\" x=\"105\" y=\"271.5\" text-anchor=\"middle\">250,000 rows</text><rect class=\"box\" x=\"206\" y=\"245\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"224\" y=\"263.5\" text-anchor=\"middle\">0</text><rect class=\"box\" x=\"246\" y=\"245\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"264\" y=\"263.5\" text-anchor=\"middle\">1</text><rect class=\"box\" x=\"286\" y=\"245\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"304\" y=\"263.5\" text-anchor=\"middle\">2</text><rect class=\"box-a\" x=\"326\" y=\"245\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"344\" y=\"263.5\" text-anchor=\"middle\">3</text><text class=\"t-s t-m\" x=\"284\" y=\"48\" text-anchor=\"middle\">shuffle file blocks</text><rect class=\"box\" x=\"20\" y=\"312\" width=\"170\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"105\" y=\"331.5\" text-anchor=\"middle\">merchants</text><text class=\"t-s t-m\" x=\"105\" y=\"347.5\" text-anchor=\"middle\">500 rows, 2 parts</text><rect class=\"box\" x=\"480\" y=\"56\" width=\"180\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"570\" y=\"75.5\" text-anchor=\"middle\">reduce task 0</text><text class=\"t-s t-m\" x=\"570\" y=\"91.5\" text-anchor=\"middle\">fetches block 0</text><rect class=\"box\" x=\"480\" y=\"116\" width=\"180\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"570\" y=\"135.5\" text-anchor=\"middle\">reduce task 1</text><text class=\"t-s t-m\" x=\"570\" y=\"151.5\" text-anchor=\"middle\">fetches block 1</text><rect class=\"box\" x=\"480\" y=\"176\" width=\"180\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"570\" y=\"195.5\" text-anchor=\"middle\">reduce task 2</text><text class=\"t-s t-m\" x=\"570\" y=\"211.5\" text-anchor=\"middle\">fetches block 2</text><rect class=\"box-a\" x=\"480\" y=\"236\" width=\"180\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"570\" y=\"255.5\" text-anchor=\"middle\">reduce task 3</text><text class=\"t-s t-m\" x=\"570\" y=\"271.5\" text-anchor=\"middle\">fetches block 3</text><text class=\"t-s t-a\" x=\"570\" y=\"48\" text-anchor=\"middle\">reduce side</text><line class=\"ln-a\" x1=\"362\" y1=\"80\" x2=\"476\" y2=\"260\" marker-end=\"url(#arr)\"/><line class=\"ln-a\" x1=\"362\" y1=\"140\" x2=\"476\" y2=\"260\" marker-end=\"url(#arr)\"/><line class=\"ln-a\" x1=\"362\" y1=\"200\" x2=\"476\" y2=\"260\" marker-end=\"url(#arr)\"/><line class=\"ln-a\" x1=\"362\" y1=\"260\" x2=\"476\" y2=\"260\" marker-end=\"url(#arr)\"/><text class=\"t-s t-m\" x=\"340\" y=\"388\" text-anchor=\"middle\">each reduce task reads its own block from every map output</text></svg>",
-            "say": "**Reduce side.** Say shop 42 hashes to block 3. Reduce task 3 fetches block 3 from all four map outputs, over the network on a real cluster. It now holds every payment of every shop that hashes to 3. Tasks 0, 1 and 2 do the same with their own blocks."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 400\" role=\"img\" aria-label=\"The merchants are shuffled the same way, so merchant 42's row also lands in reduce task 3, which sorts both sides and merges\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"340\" y=\"26\" text-anchor=\"middle\">sort-merge join: shuffle both sides</text><text class=\"t-s t-a\" x=\"105\" y=\"48\" text-anchor=\"middle\">map side</text><rect class=\"box\" x=\"20\" y=\"56\" width=\"170\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"105\" y=\"75.5\" text-anchor=\"middle\">payments part 0</text><text class=\"t-s t-m\" x=\"105\" y=\"91.5\" text-anchor=\"middle\">250,000 rows</text><rect class=\"box\" x=\"206\" y=\"65\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"224\" y=\"83.5\" text-anchor=\"middle\">0</text><rect class=\"box\" x=\"246\" y=\"65\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"264\" y=\"83.5\" text-anchor=\"middle\">1</text><rect class=\"box\" x=\"286\" y=\"65\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"304\" y=\"83.5\" text-anchor=\"middle\">2</text><rect class=\"box-a\" x=\"326\" y=\"65\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"344\" y=\"83.5\" text-anchor=\"middle\">3</text><rect class=\"box\" x=\"20\" y=\"116\" width=\"170\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"105\" y=\"135.5\" text-anchor=\"middle\">payments part 1</text><text class=\"t-s t-m\" x=\"105\" y=\"151.5\" text-anchor=\"middle\">250,000 rows</text><rect class=\"box\" x=\"206\" y=\"125\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"224\" y=\"143.5\" text-anchor=\"middle\">0</text><rect class=\"box\" x=\"246\" y=\"125\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"264\" y=\"143.5\" text-anchor=\"middle\">1</text><rect class=\"box\" x=\"286\" y=\"125\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"304\" y=\"143.5\" text-anchor=\"middle\">2</text><rect class=\"box-a\" x=\"326\" y=\"125\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"344\" y=\"143.5\" text-anchor=\"middle\">3</text><rect class=\"box\" x=\"20\" y=\"176\" width=\"170\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"105\" y=\"195.5\" text-anchor=\"middle\">payments part 2</text><text class=\"t-s t-m\" x=\"105\" y=\"211.5\" text-anchor=\"middle\">250,000 rows</text><rect class=\"box\" x=\"206\" y=\"185\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"224\" y=\"203.5\" text-anchor=\"middle\">0</text><rect class=\"box\" x=\"246\" y=\"185\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"264\" y=\"203.5\" text-anchor=\"middle\">1</text><rect class=\"box\" x=\"286\" y=\"185\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"304\" y=\"203.5\" text-anchor=\"middle\">2</text><rect class=\"box-a\" x=\"326\" y=\"185\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"344\" y=\"203.5\" text-anchor=\"middle\">3</text><rect class=\"box\" x=\"20\" y=\"236\" width=\"170\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"105\" y=\"255.5\" text-anchor=\"middle\">payments part 3</text><text class=\"t-s t-m\" x=\"105\" y=\"271.5\" text-anchor=\"middle\">250,000 rows</text><rect class=\"box\" x=\"206\" y=\"245\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"224\" y=\"263.5\" text-anchor=\"middle\">0</text><rect class=\"box\" x=\"246\" y=\"245\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"264\" y=\"263.5\" text-anchor=\"middle\">1</text><rect class=\"box\" x=\"286\" y=\"245\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"304\" y=\"263.5\" text-anchor=\"middle\">2</text><rect class=\"box-a\" x=\"326\" y=\"245\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"344\" y=\"263.5\" text-anchor=\"middle\">3</text><text class=\"t-s t-m\" x=\"284\" y=\"48\" text-anchor=\"middle\">shuffle file blocks</text><rect class=\"box-a\" x=\"20\" y=\"312\" width=\"170\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"105\" y=\"331.5\" text-anchor=\"middle\">merchants</text><text class=\"t-s t-m\" x=\"105\" y=\"347.5\" text-anchor=\"middle\">500 rows, 2 parts</text><rect class=\"box\" x=\"206\" y=\"321\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"224\" y=\"339.5\" text-anchor=\"middle\">0</text><rect class=\"box\" x=\"246\" y=\"321\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"264\" y=\"339.5\" text-anchor=\"middle\">1</text><rect class=\"box\" x=\"286\" y=\"321\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"304\" y=\"339.5\" text-anchor=\"middle\">2</text><rect class=\"box-a\" x=\"326\" y=\"321\" width=\"36\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"344\" y=\"339.5\" text-anchor=\"middle\">3</text><rect class=\"box-ok\" x=\"480\" y=\"56\" width=\"180\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"570\" y=\"75.5\" text-anchor=\"middle\">reduce task 0</text><text class=\"t-s t-m\" x=\"570\" y=\"91.5\" text-anchor=\"middle\">sort, then merge</text><rect class=\"box-ok\" x=\"480\" y=\"116\" width=\"180\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"570\" y=\"135.5\" text-anchor=\"middle\">reduce task 1</text><text class=\"t-s t-m\" x=\"570\" y=\"151.5\" text-anchor=\"middle\">sort, then merge</text><rect class=\"box-ok\" x=\"480\" y=\"176\" width=\"180\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"570\" y=\"195.5\" text-anchor=\"middle\">reduce task 2</text><text class=\"t-s t-m\" x=\"570\" y=\"211.5\" text-anchor=\"middle\">sort, then merge</text><rect class=\"box-ok\" x=\"480\" y=\"236\" width=\"180\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"570\" y=\"255.5\" text-anchor=\"middle\">reduce task 3</text><text class=\"t-s t-m\" x=\"570\" y=\"271.5\" text-anchor=\"middle\">sort, then merge</text><text class=\"t-s t-a\" x=\"570\" y=\"48\" text-anchor=\"middle\">reduce side</text><line class=\"ln-a\" x1=\"362\" y1=\"80\" x2=\"476\" y2=\"260\" marker-end=\"url(#arr)\"/><line class=\"ln-a\" x1=\"362\" y1=\"140\" x2=\"476\" y2=\"260\" marker-end=\"url(#arr)\"/><line class=\"ln-a\" x1=\"362\" y1=\"200\" x2=\"476\" y2=\"260\" marker-end=\"url(#arr)\"/><line class=\"ln-a\" x1=\"362\" y1=\"260\" x2=\"476\" y2=\"260\" marker-end=\"url(#arr)\"/><line class=\"ln-a\" x1=\"362\" y1=\"336\" x2=\"476\" y2=\"266\" marker-end=\"url(#arr)\"/><text class=\"t-s t-m\" x=\"340\" y=\"388\" text-anchor=\"middle\">1,000,500 rows shuffled: every payment and every merchant</text></svg>",
-            "say": "The shops go through the same shuffle, with the same hash and the same 4 partitions, so shop 42's single row also lands in reduce task 3. Each reduce task sorts both sides by `merchant_id` and walks them together: a **sort-merge join**. It works for tables of any size, and here it moved all 1,000,500 rows of both tables."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 400\" role=\"img\" aria-label=\"Broadcast: the driver collects the 500 merchants and sends a copy to every executor\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"340\" y=\"26\" text-anchor=\"middle\">broadcast hash join: copy the small side</text><rect class=\"box-a\" x=\"20\" y=\"56\" width=\"170\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"105\" y=\"75.5\" text-anchor=\"middle\">payments part 0</text><text class=\"t-s t-m\" x=\"105\" y=\"91.5\" text-anchor=\"middle\">250,000 rows</text><rect class=\"box-b\" x=\"206\" y=\"62\" width=\"130\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"271\" y=\"83.5\" text-anchor=\"middle\">merchants map</text><rect class=\"box-a\" x=\"20\" y=\"116\" width=\"170\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"105\" y=\"135.5\" text-anchor=\"middle\">payments part 1</text><text class=\"t-s t-m\" x=\"105\" y=\"151.5\" text-anchor=\"middle\">250,000 rows</text><rect class=\"box-b\" x=\"206\" y=\"122\" width=\"130\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"271\" y=\"143.5\" text-anchor=\"middle\">merchants map</text><rect class=\"box-a\" x=\"20\" y=\"176\" width=\"170\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"105\" y=\"195.5\" text-anchor=\"middle\">payments part 2</text><text class=\"t-s t-m\" x=\"105\" y=\"211.5\" text-anchor=\"middle\">250,000 rows</text><rect class=\"box-b\" x=\"206\" y=\"182\" width=\"130\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"271\" y=\"203.5\" text-anchor=\"middle\">merchants map</text><rect class=\"box-a\" x=\"20\" y=\"236\" width=\"170\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"105\" y=\"255.5\" text-anchor=\"middle\">payments part 3</text><text class=\"t-s t-m\" x=\"105\" y=\"271.5\" text-anchor=\"middle\">250,000 rows</text><rect class=\"box-b\" x=\"206\" y=\"242\" width=\"130\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"271\" y=\"263.5\" text-anchor=\"middle\">merchants map</text><rect class=\"box-b\" x=\"20\" y=\"312\" width=\"170\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"105\" y=\"331.5\" text-anchor=\"middle\">merchants</text><text class=\"t-s t-m\" x=\"105\" y=\"347.5\" text-anchor=\"middle\">500 rows, 2 parts</text><rect class=\"box-b\" x=\"480\" y=\"312\" width=\"180\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"570\" y=\"331.5\" text-anchor=\"middle\">driver</text><text class=\"t-s t-m\" x=\"570\" y=\"347.5\" text-anchor=\"middle\">collects merchants</text><line class=\"ln\" x1=\"192\" y1=\"336\" x2=\"476\" y2=\"336\" marker-end=\"url(#arr)\"/><line class=\"ln-d\" x1=\"478\" y1=\"318\" x2=\"340\" y2=\"80\" marker-end=\"url(#arr)\"/><line class=\"ln-d\" x1=\"478\" y1=\"318\" x2=\"340\" y2=\"140\" marker-end=\"url(#arr)\"/><line class=\"ln-d\" x1=\"478\" y1=\"318\" x2=\"340\" y2=\"200\" marker-end=\"url(#arr)\"/><line class=\"ln-d\" x1=\"478\" y1=\"318\" x2=\"340\" y2=\"260\" marker-end=\"url(#arr)\"/><text class=\"t-s t-m\" x=\"340\" y=\"388\" text-anchor=\"middle\">500 rows travel; no payment moves</text></svg>",
-            "say": "Now the other way. The shops table is tiny, so move it instead of the payments. The driver collects all 500 rows and sends a copy to every executor, where each task builds a hash table from `merchant_id` to shop. That's a **broadcast**."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 400\" role=\"img\" aria-label=\"Each payments task looks up its rows in the local hash table; no shuffle, no sort\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"340\" y=\"26\" text-anchor=\"middle\">broadcast hash join: copy the small side</text><rect class=\"box-ok\" x=\"20\" y=\"56\" width=\"170\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"105\" y=\"75.5\" text-anchor=\"middle\">payments part 0</text><text class=\"t-s t-m\" x=\"105\" y=\"91.5\" text-anchor=\"middle\">250,000 rows</text><rect class=\"box-b\" x=\"206\" y=\"62\" width=\"130\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"271\" y=\"83.5\" text-anchor=\"middle\">merchants map</text><rect class=\"box-ok\" x=\"20\" y=\"116\" width=\"170\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"105\" y=\"135.5\" text-anchor=\"middle\">payments part 1</text><text class=\"t-s t-m\" x=\"105\" y=\"151.5\" text-anchor=\"middle\">250,000 rows</text><rect class=\"box-b\" x=\"206\" y=\"122\" width=\"130\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"271\" y=\"143.5\" text-anchor=\"middle\">merchants map</text><rect class=\"box-ok\" x=\"20\" y=\"176\" width=\"170\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"105\" y=\"195.5\" text-anchor=\"middle\">payments part 2</text><text class=\"t-s t-m\" x=\"105\" y=\"211.5\" text-anchor=\"middle\">250,000 rows</text><rect class=\"box-b\" x=\"206\" y=\"182\" width=\"130\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"271\" y=\"203.5\" text-anchor=\"middle\">merchants map</text><rect class=\"box-ok\" x=\"20\" y=\"236\" width=\"170\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"105\" y=\"255.5\" text-anchor=\"middle\">payments part 3</text><text class=\"t-s t-m\" x=\"105\" y=\"271.5\" text-anchor=\"middle\">250,000 rows</text><rect class=\"box-b\" x=\"206\" y=\"242\" width=\"130\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"271\" y=\"263.5\" text-anchor=\"middle\">merchants map</text><rect class=\"box-b\" x=\"20\" y=\"312\" width=\"170\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"105\" y=\"331.5\" text-anchor=\"middle\">merchants</text><text class=\"t-s t-m\" x=\"105\" y=\"347.5\" text-anchor=\"middle\">500 rows, 2 parts</text><rect class=\"box-b\" x=\"480\" y=\"312\" width=\"180\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"570\" y=\"331.5\" text-anchor=\"middle\">driver</text><text class=\"t-s t-m\" x=\"570\" y=\"347.5\" text-anchor=\"middle\">collects merchants</text><line class=\"ln\" x1=\"192\" y1=\"336\" x2=\"476\" y2=\"336\" marker-end=\"url(#arr)\"/><line class=\"ln-d\" x1=\"478\" y1=\"318\" x2=\"340\" y2=\"80\" marker-end=\"url(#arr)\"/><line class=\"ln-d\" x1=\"478\" y1=\"318\" x2=\"340\" y2=\"140\" marker-end=\"url(#arr)\"/><line class=\"ln-d\" x1=\"478\" y1=\"318\" x2=\"340\" y2=\"200\" marker-end=\"url(#arr)\"/><line class=\"ln-d\" x1=\"478\" y1=\"318\" x2=\"340\" y2=\"260\" marker-end=\"url(#arr)\"/><text class=\"t-s t-m\" x=\"340\" y=\"388\" text-anchor=\"middle\">no Exchange on the payments side: 0 payments shuffled</text></svg>",
-            "say": "Each payments task streams its 250,000 rows through its own copy of the hash table and joins them where they are. No shuffle files, no sort, no waiting for other tasks: the join runs inside the first stage. This is a **broadcast hash join**. In the demo it shuffled no payments, against 1,000,000 for the sort-merge join."
-          }
-        ]
-      },
-      "try": {
-        "title": "Join a million payments with their shops, four ways",
-        "minutes": 5,
-        "steps": [
-          "From the `labs` folder, run `JoinDemo`. It joins the payments with the shops and adds up the amounts per shop name four ways: with the default settings, with broadcasting turned off, with a `SHUFFLE_HASH` hint, and with a `broadcast()` hint while broadcasting is still turned off.",
-          "For each case, find the join line and count the `Exchange` lines before you read the shuffle numbers.",
-          "The sort-merge join wrote 1,001,000 records to shuffle files. Which parts of the job wrote them? (Count the payments, the shops, and the partial sums after the join.)"
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "JoinDemo.kt",
-          "src": "package sfz.batch.l07.demo\n\nimport org.apache.spark.sql.Dataset\nimport org.apache.spark.sql.Row\nimport org.apache.spark.sql.functions.broadcast\nimport org.apache.spark.sql.functions.sum\n\n/**\n * Joins 1,000,000 payments with 500 merchants three ways and prints, for each, the join node in\n * the plan, what the scheduler ran, the shuffle traffic and the time.\n */\nfun main() {\n    val spark = demoSpark()\n    val log = StageLog(spark)\n    val payments = payments(spark)\n    val merchants = merchants(spark)\n    fun query(join: Dataset<Row>) = join.groupBy(\"merchant_name\").agg(sum(\"amount_cents\").alias(\"total\"))\n    val cases = listOf(\n        \"broadcast (default, merchants < 10 MB)\" to { query(payments.join(merchants, \"merchant_id\")) },\n        \"sort-merge (broadcasting turned off)\" to {\n            spark.conf().set(\"spark.sql.autoBroadcastJoinThreshold\", \"-1\")\n            query(payments.join(merchants, \"merchant_id\"))\n        },\n        \"shuffled hash (SHUFFLE_HASH hint)\" to { query(payments.join(merchants.hint(\"shuffle_hash\"), \"merchant_id\")) },\n        \"broadcast hint, threshold still off\" to { query(payments.join(broadcast(merchants), \"merchant_id\")) },\n    )\n    for ((label, build) in cases) {\n        // a new DataFrame for every run: running the same one again would reuse its shuffle files\n        build().collectAsList()                                    // warm-up\n        val best = (1..3).minOf {\n            val df = build()\n            val t0 = System.nanoTime()\n            df.collectAsList()\n            (System.nanoTime() - t0) / 1e6\n        }\n        val df = build()\n        val (jobs, stages) = log.run { df.collectAsList() }\n        println(label)\n        planLines(df, \"Join\", \"Exchange\").forEach { println(\"  $it\") }\n        println(\"  ran: %d job(s), tasks per stage %s, shuffle wrote %,d records (%,d bytes), best of 3: %.0f ms\".format(\n            jobs.size, stages.map { it.tasks }, stages.sumOf { it.recordsWritten }, stages.sumOf { it.bytesWritten }, best))\n    }\n    spark.stop()\n}\n",
-          "run": "./gradlew :bigdata:demo -Pmain=sfz.batch.l07.demo.JoinDemoKt",
-          "file": "labs/bigdata/src/demo/kotlin/sfz/batch/l07/demo/JoinDemo.kt"
-        },
-        "expect": "```text\nbroadcast (default, merchants < 10 MB)\n  Exchange hashpartitioning(merchant_name, 4), ENSURE_REQUIREMENTS\n  *(2) BroadcastHashJoin [merchant_id], [merchant_id], Inner, BuildRight, false\n  BroadcastExchange HashedRelationBroadcastMode(List(cast(input[0, int, false] as bigint)),false)\n  ran: 2 job(s), tasks per stage [2, 4, 4], shuffle wrote 2,000 records (26,701 bytes), best of 3: 91 ms\nsort-merge (broadcasting turned off)\n  Exchange hashpartitioning(merchant_name, 4), ENSURE_REQUIREMENTS\n  *(5) SortMergeJoin [merchant_id], [merchant_id], Inner\n  Exchange hashpartitioning(merchant_id, 4), ENSURE_REQUIREMENTS\n  Exchange hashpartitioning(merchant_id, 4), ENSURE_REQUIREMENTS\n  ran: 1 job(s), tasks per stage [4, 2, 4, 4], shuffle wrote 1,001,000 records (9,420,702 bytes), best of 3: 165 ms\nshuffled hash (SHUFFLE_HASH hint)\n  Exchange hashpartitioning(merchant_name, 4), ENSURE_REQUIREMENTS\n  *(3) ShuffledHashJoin [merchant_id], [merchant_id], Inner, BuildRight\n  Exchange hashpartitioning(merchant_id, 4), ENSURE_REQUIREMENTS\n  Exchange hashpartitioning(merchant_id, 4), ENSURE_REQUIREMENTS\n  ran: 1 job(s), tasks per stage [4, 2, 4, 4], shuffle wrote 1,001,000 records (9,421,063 bytes), best of 3: 120 ms\nbroadcast hint, threshold still off\n  Exchange hashpartitioning(merchant_name, 4), ENSURE_REQUIREMENTS\n  *(2) BroadcastHashJoin [merchant_id], [merchant_id], Inner, BuildRight, false\n  BroadcastExchange HashedRelationBroadcastMode(List(cast(input[0, int, false] as bigint)),false)\n  ran: 2 job(s), tasks per stage [2, 4, 4], shuffle wrote 2,000 records (26,701 bytes), best of 3: 54 ms\n```\n\n`BuildRight` means the right side, the shops, became the hash table. The broadcast joins ran an extra job of 2 tasks: that's Spark collecting the shops in the driver. Their 2,000 shuffled records are the partial sums of the `groupBy(merchant_name)` after the join (500 names from each of 4 tasks), not the join itself. The sort-merge and shuffled hash joins wrote all 1,000,000 payments and all 500 shops to shuffle files, plus 500 partial sums after the join: each of their reduce tasks held different shops, so each name was added up in one place. The last case is the fix you'll use in the lab: broadcasting is turned off, and the `broadcast()` hint still gets it. Times move between runs, and so can the order of the stages in the list."
-      },
-      "refs": [
-        {
-          "title": "Join strategy hints and the broadcast threshold (Spark SQL performance tuning)",
-          "url": "https://spark.apache.org/docs/latest/sql-performance-tuning.html",
-          "kind": "docs"
-        }
-      ]
-    }
+  {
+   "id": "batch-03",
+   "idea": "A MapReduce combiner adds up the rows of each key inside a map task, so the shuffle moves partial sums and not each row."
+  }
+ ],
+ "warmup": {
+  "q": "A job joins 1,000,000 payments with a table of 500 merchants, and Spark plans a sort-merge join. How many records does the job write to shuffle files?",
+  "options": [
+   "500: only the merchants move",
+   "2,000: the partial sums after the join",
+   "1,001,000: both tables and the sums",
+   "0: a join needs no shuffle"
   ],
-  "compare": {
-    "title": "The join part of the plan: sort-merge or broadcast",
-    "a": {
-      "label": "SortMergeJoin: both tables move",
-      "lang": "text",
-      "src": "*(5) SortMergeJoin [merchant_id], [merchant_id], Inner\n:- *(2) Sort [merchant_id ASC NULLS FIRST], false, 0\n:  +- Exchange hashpartitioning(merchant_id, 4)    <- every payment\n:     +- *(1) Project [...]\n:        +- *(1) Range (0, 1000000, step=1, splits=4)\n+- *(4) Sort [merchant_id ASC NULLS FIRST], false, 0\n   +- Exchange hashpartitioning(merchant_id, 4)    <- every merchant\n      +- *(3) Project [...]\n         +- *(3) Range (0, 500, step=1, splits=2)"
-    },
-    "b": {
-      "label": "BroadcastHashJoin: the payments stay put",
-      "lang": "text",
-      "src": "*(2) BroadcastHashJoin [merchant_id], [merchant_id], Inner, BuildRight, false\n:- *(2) Project [...]\n:  +- *(2) Range (0, 1000000, step=1, splits=4)    <- no Exchange: read in place\n+- BroadcastExchange HashedRelationBroadcastMode(...)  <- 500 merchants, to every executor\n   +- *(1) Project [...]\n      +- *(1) Range (0, 500, step=1, splits=2)"
-    },
-    "note": "Both plans join the same rows. They're the `explain()` output of `JoinDemo`'s first two queries, cut down to the join. Read a plan from the bottom up, because the bottom lines run first; `Range` is the demo making up its rows. On the left, each table has its own `Exchange` and `Sort`, so the payments are written to shuffle files, fetched and sorted before the join can start, and the join sits in a later stage. On the right, the payments side has no `Exchange`: the `*(2)` in front of the join and the scan says Spark compiled them into one piece of code, in one stage. The only thing that moves is the shops table, as a `BroadcastExchange`. When you look at a slow join, look first at what sits under the big table."
-  },
-  "worked": {
-    "title": "Fix the slow hourly report",
+  "answer": 2,
+  "why": "On the test Mac, `JoinDemo` with broadcasting turned off wrote 1,001,000 records. They are each payment, each merchant, and 500 partial sums after the join. A sort-merge join shuffles both sides by the key, whatever the size of the small side. The broadcast join of the same query wrote only the 2,000 partial sums."
+ },
+ "sections": [
+  {
+   "h": "What a shuffle writes and fetches",
+   "body": "A shuffle writes first and fetches later. Each map task writes its rows to its own disk, cut into one block for each reduce task. Each reduce task then fetches its block from each map task.\n\n`ShuffleFilesDemo` cuts 1,000,000 payments in 4 partitions again by merchant: `repartition(4, col(\"merchant_id\"))`. Each partition holds payments of almost each merchant, so almost each row must move.\n\nWhy not send each row straight to its reduce task? The reduce tasks run in the next stage, and they do not exist yet. And if a reduce task dies, the rows that it held are gone, and each map task must send them again. So Spark writes first:\n\n1. Each map task computes `hash(merchant_id) mod 4` for each row: the number of its reduce task.\n2. It sorts its rows by that number and writes one data file with 4 blocks, end to end, in `spark.local.dir`.\n3. It writes a small index file with the offset where each block starts.\n4. When each map task is done, each reduce task fetches its block from each data file.\n\nOn the test Mac, the 4 map tasks left four `.data` files of about 3.4 MB. They also left four `.index` files of 40 bytes. 40 bytes are five numbers of 8 bytes: `[0, 856322, 1767340, 2547897, 3421874]`. So reduce task 1 reads bytes 856,322 to 1,767,340 of each data file: 911,018 bytes from map task 0. Stage 0 wrote 1,000,000 records and 13,680,787 bytes, and stage 1 read the same 13,680,787 bytes. The three runs printed the same numbers.\n\nThe cost for M map tasks and R reduce tasks: M data files and M times R blocks to fetch. Each row is turned into bytes, compressed, written, read back, sent and turned back into a row. The Spark guide says that a shuffle \"involves disk I/O, data serialization, and network I/O\".\n\nThe files stay on disk until Spark cleans up the dataset that made them. So a failed reduce task fetches again, and no map task runs again.\n\nNext action: run `ShuffleFilesDemo`, and work out the bytes that reduce task 2 fetched from map task 0.",
+   "figure": {
+    "title": "A reduce task fetches its block by its offsets",
+    "lead": "One map task and one reduce task of `ShuffleFilesDemo`, from the top to the bottom.",
+    "svg": "<svg viewBox=\"0 0 700 279\" role=\"img\" aria-label=\"Sequence: map task 0 writes its rows, cut by hash mod 4, to the local disk as one data file and one index file. The reduce task starts after the 4 map tasks are done. Reduce task 1 fetches bytes 856,322 to 1,767,340 of the data file, and the disk returns block 1, 911,018 bytes.\"><line class=\"axis\" x1=\"116.667\" y1=\"46\" x2=\"116.667\" y2=\"275\"/><line class=\"axis\" x1=\"350\" y1=\"46\" x2=\"350\" y2=\"92\"/><line class=\"axis\" x1=\"350\" y1=\"138\" x2=\"350\" y2=\"193\"/><line class=\"axis\" x1=\"350\" y1=\"228\" x2=\"350\" y2=\"275\"/><line class=\"axis\" x1=\"583.333\" y1=\"46\" x2=\"583.333\" y2=\"152\"/><line class=\"axis\" x1=\"583.333\" y1=\"182\" x2=\"583.333\" y2=\"193\"/><line class=\"axis\" x1=\"583.333\" y1=\"228\" x2=\"583.333\" y2=\"275\"/><rect class=\"card mint\" x=\"12\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"116.667\" y=\"31.5\" text-anchor=\"middle\">Map task 0</text><rect class=\"card lilac\" x=\"245.333\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"350\" y=\"31.5\" text-anchor=\"middle\">Local disk</text><rect class=\"card mint\" x=\"478.667\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"583.333\" y=\"31.5\" text-anchor=\"middle\">Reduce task 1</text><text class=\"cap\" x=\"233.333\" y=\"71\" text-anchor=\"middle\">write rows by hash mod 4</text><line class=\"ln\" x1=\"119.667\" y1=\"79\" x2=\"346\" y2=\"79\"/><path class=\"ah\" d=\"M346 79L338.0 75.4L338.0 82.6Z\"/><rect class=\"card lilac\" x=\"263.375\" y=\"92\" width=\"173.25\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"350\" y=\"113\" text-anchor=\"middle\">shuffle_0_0_0.data</text><text class=\"cap sm\" x=\"350\" y=\"129\" text-anchor=\"middle\">+ .index: 5 offsets</text><rect class=\"card stone\" x=\"470.833\" y=\"152\" width=\"225\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"583.333\" y=\"171.5\" text-anchor=\"middle\">starts after 4 map tasks</text><rect class=\"card acc\" x=\"319.667\" y=\"194\" width=\"294\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"466.667\" y=\"212.5\" text-anchor=\"middle\">fetch bytes 856,322 to 1,767,340</text><line class=\"ln\" x1=\"580.333\" y1=\"230\" x2=\"354\" y2=\"230\"/><path class=\"ah\" d=\"M354 230L362.0 233.6L362.0 226.4Z\"/><text class=\"cap\" x=\"466.667\" y=\"254\" text-anchor=\"middle\">block 1: 911,018 bytes</text><line class=\"ln-r\" x1=\"353\" y1=\"262\" x2=\"579.333\" y2=\"262\"/><path class=\"ah\" d=\"M579.333 262L571.3 258.4L571.3 265.6Z\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 279\" role=\"img\" aria-label=\"Sequence: map task 0 writes its rows, cut by hash mod 4, to the local disk as one data file and one index file. The reduce task starts after the 4 map tasks are done. Reduce task 1 fetches bytes 856,322 to 1,767,340 of the data file, and the disk returns block 1, 911,018 bytes.\"><line class=\"axis\" x1=\"56.6667\" y1=\"46\" x2=\"56.6667\" y2=\"275\"/><line class=\"axis\" x1=\"170\" y1=\"46\" x2=\"170\" y2=\"92\"/><line class=\"axis\" x1=\"170\" y1=\"138\" x2=\"170\" y2=\"193\"/><line class=\"axis\" x1=\"170\" y1=\"228\" x2=\"170\" y2=\"275\"/><line class=\"axis\" x1=\"283.333\" y1=\"46\" x2=\"283.333\" y2=\"152\"/><line class=\"axis\" x1=\"283.333\" y1=\"182\" x2=\"283.333\" y2=\"193\"/><line class=\"axis\" x1=\"283.333\" y1=\"228\" x2=\"283.333\" y2=\"275\"/><rect class=\"card mint\" x=\"3.5\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"56.6667\" y=\"31.5\" text-anchor=\"middle\">Map 0</text><rect class=\"card lilac\" x=\"116.833\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"170\" y=\"31.5\" text-anchor=\"middle\">Disk</text><rect class=\"card mint\" x=\"230.167\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"283.333\" y=\"31.5\" text-anchor=\"middle\">Reduce 1</text><text class=\"cap\" x=\"113.333\" y=\"71\" text-anchor=\"middle\">write by hash</text><line class=\"ln\" x1=\"59.6667\" y1=\"79\" x2=\"166\" y2=\"79\"/><path class=\"ah\" d=\"M166 79L158.0 75.4L158.0 82.6Z\"/><rect class=\"card lilac\" x=\"117.875\" y=\"92\" width=\"104.25\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"113\" text-anchor=\"middle\">0_0_0.data</text><text class=\"cap sm\" x=\"170\" y=\"129\" text-anchor=\"middle\">+ index</text><rect class=\"card stone\" x=\"214.5\" y=\"152\" width=\"121.5\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"275.25\" y=\"171.5\" text-anchor=\"middle\">after 4 maps</text><rect class=\"card acc\" x=\"161.604\" y=\"194\" width=\"130.125\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"226.667\" y=\"212.5\" text-anchor=\"middle\">fetch block 1</text><line class=\"ln\" x1=\"280.333\" y1=\"230\" x2=\"174\" y2=\"230\"/><path class=\"ah\" d=\"M174 230L182.0 233.6L182.0 226.4Z\"/><text class=\"cap\" x=\"226.667\" y=\"254\" text-anchor=\"middle\">911,018 bytes</text><line class=\"ln-r\" x1=\"173\" y1=\"262\" x2=\"279.333\" y2=\"262\"/><path class=\"ah\" d=\"M279.333 262L271.3 258.4L271.3 265.6Z\"/></svg>",
+    "caption": "From `ShuffleFilesDemo` on the test Mac. The other 3 map tasks wrote files of the same form, and each reduce task fetches from all 4."
+   },
+   "refs": [
+    {
+     "title": "Spark 4.1: RDD programming guide, shuffle operations",
+     "url": "https://spark.apache.org/docs/4.1.0/rdd-programming-guide.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Find the shuffle files on disk",
+    "minutes": 3,
     "steps": [
-      {
-        "say": "This is the report from the opening. Every hour it joins the last hour's payments (about 40 GB) with the shops still in business, then adds up the amounts per kind of shop. The kind is `mcc`, the merchant category code: a number that says whether a shop is a café, a bookshop or a grocer. The report takes 25 minutes. (The numbers in this example are made up for teaching.) Start with the plan, not the code.",
-        "code": "// 1. what kind of join, and what moves?\nval merchantsActive = merchants.where(col(\"status\").equalTo(\"ACTIVE\"))\nval hourly = payments.join(merchantsActive, \"merchant_id\").groupBy(\"mcc\").agg(sum(\"amount_cents\"))\nhourly.explain()\n// SortMergeJoin [merchant_id], [merchant_id], Inner\n// :- Sort ... +- Exchange hashpartitioning(merchant_id, 200)   <- 40 GB of payments shuffled\n// +- Sort ... +- Exchange hashpartitioning(merchant_id, 200)",
-        "lang": "kotlin"
-      },
-      {
-        "say": "Check how big the small side really is. Spark's estimate after the filter was over 10 MB, but counting the rows tells another story.",
-        "code": "// 2. measure the side you want to broadcast\nmerchantsActive.count()                              // 48,000 rows\n// about 60 bytes a row in memory: about 3 MB, well under any sensible broadcast size",
-        "lang": "kotlin"
-      },
-      {
-        "say": "Tell Spark what you know. The hint makes the filtered shops the side that gets copied to every task, whatever the estimate says.",
-        "code": "// 3. broadcast the small side\nval hourly = payments\n    .join(broadcast(merchantsActive), \"merchant_id\")    // BroadcastHashJoin, no Exchange on payments\n    .groupBy(\"mcc\").agg(sum(\"amount_cents\"))          // still one shuffle, of partial sums per mcc",
-        "lang": "kotlin"
-      },
-      {
-        "say": "Check with the plan and the numbers. The payments side should have no `Exchange`, and the shuffle write should drop from about 40 GB to the partial sums: a few hundred categories per map task. The Spark UI, the web page Spark shows while a job runs, lists each stage's shuffle write on its Stages tab.",
-        "code": "// 4. check\n// plan: BroadcastHashJoin ... BuildRight, and BroadcastExchange on the merchants side only\n// Spark UI, Stages tab: shuffle write for the scan stage drops from ~40 GB to a few MB\n// keep an eye on merchantsActive: if it ever grows past tens of MB, drop the hint",
-        "lang": "text"
-      }
-    ]
+     "From the `labs` folder, run `ShuffleFilesDemo`. It lists the files that the map tasks left on disk.",
+     "Before you read the output, write the number of `.data` files and the bytes of one `.index` file.",
+     "From the offsets, work out the bytes that reduce task 2 fetched from map task 0."
+    ],
+    "code": {
+     "lang": "kotlin",
+     "title": "ShuffleFilesDemo.kt",
+     "src": "package sfz.batch.l07.demo\n\nimport org.apache.spark.sql.Row\nimport org.apache.spark.sql.functions.col\nimport java.io.DataInputStream\nimport java.io.File\n\n/**\n * Shuffles 1,000,000 payments by merchant_id into 4 partitions, then lists the shuffle files the\n * 4 map tasks left in spark.local.dir and decodes one index file by hand.\n */\nfun main() {\n    val local = File(\"build/l06/local\").apply { deleteRecursively(); mkdirs() }\n    val spark = demoSpark(localDir = local)\n    val log = StageLog(spark)\n    val byMerchant = payments(spark).repartition(4, col(\"merchant_id\"))\n    // the action: every reduce task reads its whole partition and throws the rows away\n    val (_, stages) = log.run { byMerchant.foreachPartition { rows: Iterator<Row> -> rows.forEach { _ -> } } }\n    for (s in stages) {\n        println(\"stage %d: %d tasks, shuffle write %,d records / %,d bytes, shuffle read %,d bytes\".format(\n            s.id, s.tasks, s.recordsWritten, s.bytesWritten, s.bytesRead))\n    }\n    val files = local.walkTopDown().filter { it.isFile && it.name.startsWith(\"shuffle_\") }.sortedBy { it.name }.toList()\n    println(\"files in spark.local.dir (blockmgr-.../xx/):\")\n    files.filter { !it.name.contains(\"checksum\") }.forEach { println(\"  %-24s %,10d bytes\".format(it.name, it.length())) }\n    // an index file is N + 1 longs: where each reduce partition's block starts in the .data file\n    val index = files.first { it.name.endsWith(\".index\") }\n    val offsets = DataInputStream(index.inputStream()).use { d -> List((index.length() / 8).toInt()) { d.readLong() } }\n    println(\"${index.name}: offsets $offsets\")\n    println(\"  so reduce task r fetches bytes offsets[r] until offsets[r + 1] of ${index.name.replace(\".index\", \".data\")}\")\n    spark.stop()\n}\n",
+     "file": "labs/bigdata/src/demo/kotlin/sfz/batch/l07/demo/ShuffleFilesDemo.kt",
+     "run": "./gradlew :bigdata:demo -Pmain=sfz.batch.l07.demo.ShuffleFilesDemoKt"
+    },
+    "expect": "```text\nstage 0: 4 tasks, shuffle write 1,000,000 records / 13,680,787 bytes, shuffle read 0 bytes\nstage 1: 4 tasks, shuffle write 0 records / 0 bytes, shuffle read 13,680,787 bytes\nfiles in spark.local.dir (blockmgr-.../xx/):\n  shuffle_0_0_0.data        3,421,874 bytes\n  shuffle_0_0_0.index              40 bytes\n  shuffle_0_1_0.data        3,420,232 bytes\n  shuffle_0_1_0.index              40 bytes\n  shuffle_0_2_0.data        3,419,284 bytes\n  shuffle_0_2_0.index              40 bytes\n  shuffle_0_3_0.data        3,419,397 bytes\n  shuffle_0_3_0.index              40 bytes\nshuffle_0_0_0.index: offsets [0, 856322, 1767340, 2547897, 3421874]\n  so reduce task r fetches bytes offsets[r] until offsets[r + 1] of shuffle_0_0_0.data\n```\n\n`shuffle_0_2_0` is shuffle 0, map task 2. The last offset is the size of the data file. Reduce task 2 fetched bytes 1,767,340 to 2,547,897 of the file of map task 0: 780,557 bytes. The three runs on the test Mac printed the same numbers."
+   }
   },
-  "lab": {
-    "title": "Measure the shuffle, then fix a slow join",
-    "minutes": 15,
-    "needs": [
-      "JDK 21"
-    ],
-    "files": [
-      "labs/bigdata/src/main/kotlin/sfz/batch/l07/ShuffleMeter.kt",
-      "labs/bigdata/src/main/kotlin/sfz/batch/l07/Joins.kt",
-      "labs/bigdata/src/main/kotlin/sfz/batch/l07/Layout.kt"
-    ],
-    "run": "./gradlew :bigdata:test --tests 'sfz.batch.l07.*'",
+  {
+   "h": "Small blocks, and two fixes",
+   "body": "More reduce tasks make each block smaller, and small blocks are slow to fetch from a hard disk. Push-based shuffle and remote shuffle services are two answers.\n\nA block is the output of one map task divided by R. The Magnet paper of LinkedIn (VLDB 2020) gives the case: 150 GB of map output from 1,000 map tasks. With R = 150, a block is about 1,000 KB. With R = 1,500, 100 KB. With R = 15,000, 10 KB. Not measured on the test Mac: the numbers in this part come from the paper.\n\nThe paper says that the average block on the Spark clusters of LinkedIn was \"only around 10s of KBs\". About 15% of the computation resources went to the wait for shuffle data. A hard disk moves its arm for each small read. In the benchmark of the paper, one shuffle service took four hours to serve 150 GB of 10 KB blocks.\n\nMagnet merges the blocks before a reduce task reads them. Each map task pushes its blocks to shuffle services on other machines. Each service appends the blocks of one reduce task into one file. The reduce task then reads a few large files from start to end.\n\nThe same 150 GB took \"a little more than five minutes\", and the paper reports Spark jobs nearly 30% faster. Spark ships this as push-based shuffle since 3.2.0. It is off by default: `spark.shuffle.push.enabled` is false. The Spark 4.1 config docs say that it is \"only supported for Spark on YARN with external shuffle service\".\n\nA shuffle service also keeps the files when an executor goes away. The lesson on the Spark execution model showed that lost shuffle files send a stage back to work. On Kubernetes, the Spark 4.1 docs list the external shuffle service under \"Future Work\". A remote shuffle service, such as Apache Celeborn, keeps the shuffle data on servers of its own, outside each executor.\n\nNext action: do the box below on paper, and then read its answer.",
+   "figure": {
+    "title": "Push-based shuffle turns small reads into one",
+    "lead": "The blocks of one reduce task, in the plain shuffle and in push-based shuffle.",
+    "svg": "<svg viewBox=\"0 0 700 244\" role=\"img\" aria-label=\"Two versions of one shuffle. In the plain shuffle, the shuffle service holds 4 small blocks from 4 map tasks, and reduce task 1 makes 4 small reads. In push-based shuffle, the service appends the 4 blocks into 1 merged file, and reduce task 1 makes 1 large read.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Plain shuffle</text><rect class=\"card mint\" x=\"14\" y=\"36\" width=\"72\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"50\" y=\"57.5\" text-anchor=\"middle\">map 0</text><line class=\"ln\" x1=\"50\" y1=\"74\" x2=\"125\" y2=\"102\"/><path class=\"ah\" d=\"M125 102L118.8 95.8L116.2 102.6Z\"/><rect class=\"card mint\" x=\"94\" y=\"36\" width=\"72\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"130\" y=\"57.5\" text-anchor=\"middle\">map 1</text><line class=\"ln\" x1=\"130\" y1=\"74\" x2=\"155\" y2=\"102\"/><path class=\"ah\" d=\"M155 102L152.4 93.6L147.0 98.4Z\"/><rect class=\"card mint\" x=\"174\" y=\"36\" width=\"72\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"210\" y=\"57.5\" text-anchor=\"middle\">map 2</text><line class=\"ln\" x1=\"210\" y1=\"74\" x2=\"185\" y2=\"102\"/><path class=\"ah\" d=\"M185 102L193.0 98.4L187.6 93.6Z\"/><rect class=\"card mint\" x=\"254\" y=\"36\" width=\"72\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"290\" y=\"57.5\" text-anchor=\"middle\">map 3</text><line class=\"ln\" x1=\"290\" y1=\"74\" x2=\"215\" y2=\"102\"/><path class=\"ah\" d=\"M215 102L223.8 102.6L221.2 95.8Z\"/><rect class=\"card stone\" x=\"70\" y=\"106\" width=\"200\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"127\" text-anchor=\"middle\">shuffle service</text><text class=\"cap sm\" x=\"170\" y=\"143\" text-anchor=\"middle\">4 small blocks</text><line class=\"ln\" x1=\"170\" y1=\"156\" x2=\"170\" y2=\"182\"/><path class=\"ah\" d=\"M170 182L173.6 174.0L166.4 174.0Z\"/><rect class=\"card mint\" x=\"90\" y=\"186\" width=\"160\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"207\" text-anchor=\"middle\">reduce task 1</text><text class=\"cap sm\" x=\"170\" y=\"223\" text-anchor=\"middle\">4 small reads</text><text class=\"lbl\" x=\"530\" y=\"18\" text-anchor=\"middle\">Push-based shuffle</text><rect class=\"card mint\" x=\"374\" y=\"36\" width=\"72\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"410\" y=\"57.5\" text-anchor=\"middle\">map 0</text><line class=\"ln\" x1=\"410\" y1=\"74\" x2=\"485\" y2=\"102\"/><path class=\"ah\" d=\"M485 102L478.8 95.8L476.2 102.6Z\"/><rect class=\"card mint\" x=\"454\" y=\"36\" width=\"72\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"490\" y=\"57.5\" text-anchor=\"middle\">map 1</text><line class=\"ln\" x1=\"490\" y1=\"74\" x2=\"515\" y2=\"102\"/><path class=\"ah\" d=\"M515 102L512.4 93.6L507.0 98.4Z\"/><rect class=\"card mint\" x=\"534\" y=\"36\" width=\"72\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"570\" y=\"57.5\" text-anchor=\"middle\">map 2</text><line class=\"ln\" x1=\"570\" y1=\"74\" x2=\"545\" y2=\"102\"/><path class=\"ah\" d=\"M545 102L553.0 98.4L547.6 93.6Z\"/><rect class=\"card mint\" x=\"614\" y=\"36\" width=\"72\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"650\" y=\"57.5\" text-anchor=\"middle\">map 3</text><line class=\"ln\" x1=\"650\" y1=\"74\" x2=\"575\" y2=\"102\"/><path class=\"ah\" d=\"M575 102L583.8 102.6L581.2 95.8Z\"/><rect class=\"card acc\" x=\"430\" y=\"106\" width=\"200\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"530\" y=\"127\" text-anchor=\"middle\">shuffle service</text><text class=\"cap sm on-acc\" x=\"530\" y=\"143\" text-anchor=\"middle\">1 merged file</text><line class=\"ln\" x1=\"530\" y1=\"156\" x2=\"530\" y2=\"182\"/><path class=\"ah\" d=\"M530 182L533.6 174.0L526.4 174.0Z\"/><rect class=\"card mint\" x=\"450\" y=\"186\" width=\"160\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"530\" y=\"207\" text-anchor=\"middle\">reduce task 1</text><text class=\"cap sm\" x=\"530\" y=\"223\" text-anchor=\"middle\">1 large read</text><line class=\"axis\" x1=\"350\" y1=\"8\" x2=\"350\" y2=\"236\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 492\" role=\"img\" aria-label=\"Two versions of one shuffle. In the plain shuffle, the shuffle service holds 4 small blocks from 4 map tasks, and reduce task 1 makes 4 small reads. In push-based shuffle, the service appends the 4 blocks into 1 merged file, and reduce task 1 makes 1 large read.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Plain shuffle</text><rect class=\"card mint\" x=\"14\" y=\"36\" width=\"72\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"50\" y=\"57.5\" text-anchor=\"middle\">map 0</text><line class=\"ln\" x1=\"50\" y1=\"74\" x2=\"125\" y2=\"102\"/><path class=\"ah\" d=\"M125 102L118.8 95.8L116.2 102.6Z\"/><rect class=\"card mint\" x=\"94\" y=\"36\" width=\"72\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"130\" y=\"57.5\" text-anchor=\"middle\">map 1</text><line class=\"ln\" x1=\"130\" y1=\"74\" x2=\"155\" y2=\"102\"/><path class=\"ah\" d=\"M155 102L152.4 93.6L147.0 98.4Z\"/><rect class=\"card mint\" x=\"174\" y=\"36\" width=\"72\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"210\" y=\"57.5\" text-anchor=\"middle\">map 2</text><line class=\"ln\" x1=\"210\" y1=\"74\" x2=\"185\" y2=\"102\"/><path class=\"ah\" d=\"M185 102L193.0 98.4L187.6 93.6Z\"/><rect class=\"card mint\" x=\"254\" y=\"36\" width=\"72\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"290\" y=\"57.5\" text-anchor=\"middle\">map 3</text><line class=\"ln\" x1=\"290\" y1=\"74\" x2=\"215\" y2=\"102\"/><path class=\"ah\" d=\"M215 102L223.8 102.6L221.2 95.8Z\"/><rect class=\"card stone\" x=\"70\" y=\"106\" width=\"200\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"127\" text-anchor=\"middle\">shuffle service</text><text class=\"cap sm\" x=\"170\" y=\"143\" text-anchor=\"middle\">4 small blocks</text><line class=\"ln\" x1=\"170\" y1=\"156\" x2=\"170\" y2=\"182\"/><path class=\"ah\" d=\"M170 182L173.6 174.0L166.4 174.0Z\"/><rect class=\"card mint\" x=\"90\" y=\"186\" width=\"160\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"207\" text-anchor=\"middle\">reduce task 1</text><text class=\"cap sm\" x=\"170\" y=\"223\" text-anchor=\"middle\">4 small reads</text><text class=\"lbl\" x=\"170\" y=\"266\" text-anchor=\"middle\">Push-based shuffle</text><rect class=\"card mint\" x=\"14\" y=\"284\" width=\"72\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"50\" y=\"305.5\" text-anchor=\"middle\">map 0</text><line class=\"ln\" x1=\"50\" y1=\"322\" x2=\"125\" y2=\"350\"/><path class=\"ah\" d=\"M125 350L118.8 343.8L116.2 350.6Z\"/><rect class=\"card mint\" x=\"94\" y=\"284\" width=\"72\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"130\" y=\"305.5\" text-anchor=\"middle\">map 1</text><line class=\"ln\" x1=\"130\" y1=\"322\" x2=\"155\" y2=\"350\"/><path class=\"ah\" d=\"M155 350L152.4 341.6L147.0 346.4Z\"/><rect class=\"card mint\" x=\"174\" y=\"284\" width=\"72\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"210\" y=\"305.5\" text-anchor=\"middle\">map 2</text><line class=\"ln\" x1=\"210\" y1=\"322\" x2=\"185\" y2=\"350\"/><path class=\"ah\" d=\"M185 350L193.0 346.4L187.6 341.6Z\"/><rect class=\"card mint\" x=\"254\" y=\"284\" width=\"72\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"290\" y=\"305.5\" text-anchor=\"middle\">map 3</text><line class=\"ln\" x1=\"290\" y1=\"322\" x2=\"215\" y2=\"350\"/><path class=\"ah\" d=\"M215 350L223.8 350.6L221.2 343.8Z\"/><rect class=\"card acc\" x=\"70\" y=\"354\" width=\"200\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"375\" text-anchor=\"middle\">shuffle service</text><text class=\"cap sm on-acc\" x=\"170\" y=\"391\" text-anchor=\"middle\">1 merged file</text><line class=\"ln\" x1=\"170\" y1=\"404\" x2=\"170\" y2=\"430\"/><path class=\"ah\" d=\"M170 430L173.6 422.0L166.4 422.0Z\"/><rect class=\"card mint\" x=\"90\" y=\"434\" width=\"160\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"455\" text-anchor=\"middle\">reduce task 1</text><text class=\"cap sm\" x=\"170\" y=\"471\" text-anchor=\"middle\">1 large read</text><line class=\"axis\" x1=\"10\" y1=\"242\" x2=\"330\" y2=\"242\"/></svg>",
+    "caption": "After the Magnet paper (VLDB 2020) and the push-based shuffle section of the Spark 4.1 config docs. Not measured on the test Mac."
+   },
+   "refs": [
+    {
+     "title": "Shen et al.: Magnet, push-based shuffle service (VLDB 2020)",
+     "url": "https://www.vldb.org/pvldb/vol13/p3382-shen.pdf",
+     "kind": "read"
+    },
+    {
+     "title": "Spark 4.1: Configuration, push-based shuffle",
+     "url": "https://spark.apache.org/docs/4.1.0/configuration.html",
+     "kind": "docs"
+    },
+    {
+     "title": "Spark 4.1: Running on Kubernetes, future work",
+     "url": "https://spark.apache.org/docs/4.1.0/running-on-kubernetes.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Size the blocks of a shuffle",
+    "minutes": 3,
     "steps": [
-      "Run the tests. All eight fail. The test session turns AQE off and sets `spark.sql.autoBroadcastJoinThreshold` to -1, so Spark never broadcasts on its own. That's like a cluster whose size estimates are always too high.",
-      "Write `ShuffleMeter.onTaskEnd`. Spark calls it after every task with that task's numbers, its metrics: read the shuffle write and shuffle read numbers and add them to the four counters. The first three tests use the meter. A query with no shuffle must show zero, a `repartition` must count every row, and a `groupBy` must count one partial sum per shop per map task.",
-      "Look at `Joins.enrich`. It's the slow version, and the test shows that its plan is a `SortMergeJoin`. Fix it so that the plan is a `BroadcastHashJoin` with no `Exchange` at all. Your meter then proves that no payment moved.",
-      "Write `Layout.fewer`, `even` and `byKey`. One of them must not shuffle, one must give equal partitions, and one must let a later `groupBy(key)` run with no extra `Exchange`.",
-      "Run all eight tests until they pass."
+     "A shuffle has 150 GB of map output from 1,000 map tasks. Write the output of one map task.",
+     "Write the size of one block for R = 150, R = 1,500 and R = 15,000.",
+     "Write the number of blocks that the reduce side fetches for R = 15,000."
     ],
-    "hints": [
-      "`taskEnd.taskMetrics()` can be null (for a task that failed); return early then. The numbers you need are `shuffleWriteMetrics().bytesWritten()` and `recordsWritten()`, and `shuffleReadMetrics().totalBytesRead()` and `recordsRead()`.",
-      "`org.apache.spark.sql.functions.broadcast(merchants)` marks a DataFrame to be copied to every task, whatever the threshold says.",
-      "`coalesce(n)` merges partitions without an `Exchange`. `repartition(n)` deals rows out round robin. `repartition(n, col(key))` hashes by the key, and a `groupBy(key)` after it finds its rows already where it needs them."
-    ],
-    "done_when": "All eight tests in `ShuffleTest` pass."
+    "expect": "One map task writes 150 MB. A block is 150 MB divided by R: about 1,000 KB, 100 KB and 10 KB. With R = 15,000, the reduce side fetches 1,000 times 15,000 blocks: 15,000,000. The Magnet paper gives the same three block sizes for this case."
+   }
   },
-  "drill": {
-    "title": "Pick the join and the partitioning",
+  {
+   "h": "Hash, range or round robin",
+   "body": "Each shuffle has a partitioner: the rule that gives a row its partition. `explain()` names it in the `Exchange` line. Choose the operation for the rule that you need.\n\n`PartitioningDemo` runs five operations on the 1,000,000 payments. On the test Mac, three runs gave the same rows in each partition:\n\n| Operation | Plan line | Rows in each partition |\n|---|---|---|\n| `repartition(4, col(\"merchant_id\"))` | `hashpartitioning(merchant_id, 4)` | 250,101, 265,871, 228,299, 255,729 |\n| `orderBy(\"amount_cents\")` | `rangepartitioning(amount_cents ASC NULLS FIRST, 4)` | 250,480, 251,741, 250,855, 246,924 |\n| `repartition(4)` | `RoundRobinPartitioning(4)` | 250,000 each |\n| `coalesce(2)` | `Coalesce 2`, no `Exchange` | 500,000 each |\n\nHash partitioning puts equal keys in one partition, which `groupBy`, a join and `repartition(n, col)` need. The sizes follow the keys. One merchant with a third of the payments makes one huge partition: that is skew, the subject of the lesson on the optimizer and skew.\n\nRange partitioning gives each partition one stretch of keys: partition 0 held the amounts 100 to 67,180. Sort each partition, read them in order, and the full table is sorted. Spark does not know where to cut, so it first samples the data in a separate job. That is why `orderBy` ran 2 jobs.\n\nRound robin deals the rows out like cards: exactly 250,000 each. It evens out lopsided partitions, but it cannot help a `groupBy`, because a key lands anywhere.\n\n`coalesce(n)` moves no row to a shuffle file. It merges neighbouring partitions in place, so it can only lower their number. It is narrow, so it runs inside the stage before it: the stage of `coalesce(2)` ran 2 tasks in place of 4. So `heavy.coalesce(1).write()` runs the heavy work in one task. `repartition(1)` keeps the heavy stage wide and runs only the last step alone.\n\nNext action: run `PartitioningDemo`, and predict which operation runs two jobs.",
+   "no_figure": "The part compares four operations on the same four properties (plan line, rule, rows in each partition, shuffle). That is a table, and the body gives it.",
+   "refs": [
+    {
+     "title": "Spark 4.1: Performance tuning, repartition and coalesce hints",
+     "url": "https://spark.apache.org/docs/4.1.0/sql-performance-tuning.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Cut a million rows five ways",
     "minutes": 4,
-    "prompt": "From memory, write the Kotlin for three jobs: (1) join 2 billion payments with a 3,000-row table of currencies so that no payment is shuffled; (2) write one day's filtered payments as about 10 files, without a shuffle; (3) cut a lopsided DataFrame into 64 equal partitions. Then say what `explain()` shows for each.",
-    "answer": {
-      "lang": "kotlin",
-      "src": "// 1. broadcast the small side: BroadcastHashJoin + BroadcastExchange, no Exchange on payments\nval priced = payments.join(broadcast(currencies), \"currency\")\n\n// 2. merge partitions in place: \"Coalesce 10\", no Exchange (cheap only if the stage before it is cheap)\nday.where(col(\"status\").equalTo(\"CAPTURED\")).coalesce(10).write().parquet(out)\n\n// 3. deal rows out evenly: Exchange RoundRobinPartitioning(64)\nval even = lopsided.repartition(64)"
-    }
+    "steps": [
+     "From the `labs` folder, run `PartitioningDemo`. For five operations, it prints the plan line, the jobs and the rows.",
+     "Before you read the output, predict which operation runs two jobs, and which has no `Exchange`.",
+     "Read the line of `coalesce(2)`. Write how many tasks its stage ran, and why that matters before a heavy join."
+    ],
+    "code": {
+     "lang": "kotlin",
+     "title": "PartitioningDemo.kt",
+     "src": "package sfz.batch.l07.demo\n\nimport org.apache.spark.sql.Dataset\nimport org.apache.spark.sql.Row\nimport org.apache.spark.sql.functions.col\nimport org.apache.spark.sql.functions.max\nimport org.apache.spark.sql.functions.min\nimport org.apache.spark.sql.functions.spark_partition_id\n\n/**\n * Five ways to change the partitions of 1,000,000 payments (4 input partitions). For each one it\n * prints the plan node that does it, how many jobs ran, and what ended up in each partition.\n */\nfun main() {\n    val spark = demoSpark()\n    val log = StageLog(spark)\n    val p = payments(spark)\n    val cases = listOf<Pair<String, Dataset<Row>>>(\n        \"groupBy(merchant_id).count()\" to p.groupBy(\"merchant_id\").count(),\n        \"orderBy(amount_cents)\" to p.orderBy(\"amount_cents\"),\n        \"repartition(4)\" to p.repartition(4),\n        \"repartition(4, merchant_id)\" to p.repartition(4, col(\"merchant_id\")),\n        \"coalesce(2)\" to p.coalesce(2),\n    )\n    for ((label, df) in cases) {\n        val node = planLines(df, \"Exchange\", \"Coalesce\").firstOrNull() ?: \"no Exchange\"\n        val (jobs, stages) = log.run { df.foreachPartition { rows: Iterator<Row> -> rows.forEach { _ -> } } }\n        val perPartition = df.withColumn(\"p\", spark_partition_id()).groupBy(\"p\").count().orderBy(\"p\").collectAsList()\n        println(label)\n        println(\"  plan:  $node\")\n        println(\"  ran:   ${jobs.size} job(s), tasks per stage ${stages.map { it.tasks }}\")\n        println(\"  rows per partition: ${perPartition.map { \"%,d\".format(it.getLong(1)) }}\")\n        if (label.startsWith(\"orderBy\")) {\n            val ranges = df.withColumn(\"p\", spark_partition_id()).groupBy(\"p\")\n                .agg(min(\"amount_cents\"), max(\"amount_cents\")).orderBy(\"p\").collectAsList()\n            println(\"  amounts per partition: ${ranges.map { \"${it.getLong(1)}..${it.getLong(2)}\" }}\")\n        }\n    }\n    spark.stop()\n}\n",
+     "file": "labs/bigdata/src/demo/kotlin/sfz/batch/l07/demo/PartitioningDemo.kt",
+     "run": "./gradlew :bigdata:demo -Pmain=sfz.batch.l07.demo.PartitioningDemoKt"
+    },
+    "expect": "```text\ngroupBy(merchant_id).count()\n  plan:  Exchange hashpartitioning(merchant_id, 4), ENSURE_REQUIREMENTS\n  ran:   1 job(s), tasks per stage [4, 4]\n  rows per partition: [125, 133, 114, 128]\norderBy(amount_cents)\n  plan:  Exchange rangepartitioning(amount_cents ASC NULLS FIRST, 4), ENSURE_REQUIREMENTS\n  ran:   2 job(s), tasks per stage [4, 4, 4]\n  rows per partition: [250,480, 251,741, 250,855, 246,924]\n  amounts per partition: [100..67180, 67181..123255, 123256..185571, 185572..250099]\nrepartition(4)\n  plan:  Exchange RoundRobinPartitioning(4), REPARTITION_BY_NUM\n  ran:   1 job(s), tasks per stage [4, 4]\n  rows per partition: [250,000, 250,000, 250,000, 250,000]\nrepartition(4, merchant_id)\n  plan:  Exchange hashpartitioning(merchant_id, 4), REPARTITION_BY_NUM\n  ran:   1 job(s), tasks per stage [4, 4]\n  rows per partition: [250,101, 265,871, 228,299, 255,729]\ncoalesce(2)\n  plan:  Coalesce 2\n  ran:   1 job(s), tasks per stage [2]\n  rows per partition: [500,000, 500,000]\n```\n\nThe `groupBy` partitions hold merchants, not payments: 500 merchants in 4 groups of 114 to 133. The first job of `orderBy` is the sample. `coalesce(2)` ran one stage of 2 tasks, so the work before it, the making of the payments, ran in 2 tasks too."
+   }
   },
-  "recap": [
-    "A shuffle writes, then fetches: each map task writes one data file of R blocks plus an index to its own disk, and each reduce task fetches its block from every map task. That's M x R blocks in all, and small blocks are slow to fetch.",
-    "Hash partitioning puts equal keys together (`groupBy`, joins). Range partitioning gives sorted stretches and costs a sampling job (`orderBy`). Round robin gives equal sizes (`repartition(n)`). `coalesce(n)` merges partitions without a shuffle, but runs the stage before it in n tasks.",
-    "`spark.sql.shuffle.partitions` (200 by default) sets the number of reduce tasks: too many wastes time on small data, and too few spills to disk on big data. With AQE on, start high and let AQE merge.",
-    "A sort-merge join shuffles both tables by key. A broadcast hash join copies the small table to every executor and moves none of the big one. Spark broadcasts below 10 MB by its own estimate, and `broadcast()` asks for it when the estimate is wrong.",
-    "The limit: every choice here rests on knowing sizes, and Spark's estimates after a filter are often wrong. A broadcast that's safe at 5 MB fills memory at 3 GB. The next lesson is about how Spark guesses sizes, and how it corrects itself."
-  ],
-  "closing": "We started with an hourly report that went from 6 minutes to 25 after one join. The shops table was small, but after its filter Spark couldn't tell, so it planned a sort-merge join and sent every payment through a shuffle. A `broadcast()` hint copies the shops to every task instead, and the payments stay where they are.\n\nRun `JoinDemo` once more and read only the plans. Under each join, find what sits beneath the big table: an `Exchange` there means every one of its rows moves.\n\nNext, we'll meet the optimizer that makes these choices, and find out what Spark does when its guesses about sizes turn out wrong.",
-  "quiz": [
+  {
+   "h": "How many shuffle partitions",
+   "body": "Set `spark.sql.shuffle.partitions` for the size of the data, or start high and let adaptive query execution (AQE) merge the partitions. The default is 200 for any data.\n\nThe number of shuffle partitions is also the number of reduce tasks of a join or a `groupBy`. `ShufflePartitionsDemo` adds up the 1,000,000 payments for each merchant with three values, with AQE off. Each map task first adds up its own rows for each merchant: the partial sums of the combiner in MapReduce. So each run moves the same 2,000 rows: 500 merchants from each of 4 map tasks.\n\nThe best of three tries, in three runs on the test Mac:\n\n- 4 partitions: 53 to 67 ms.\n- 200 partitions: 207 to 246 ms.\n- 2,000 partitions: 673 to 839 ms.\n- 2,000 partitions with AQE on: 49 to 53 ms, with 1 reduce task.\n\nWhy is the same data slower with more tasks? Each reduce task costs a start. It fetches one block from each map task, also a block with one row. So 2,000 reduce tasks and 4 map tasks make 8,000 fetches for 2,000 rows. The bytes grow too, because each block is compressed alone: 20,633 bytes with 4 partitions, 116,064 with 2,000.\n\nToo few partitions cost memory on big data. A shuffle of 500 GB into 200 partitions gives each reduce task 2.5 GB to sort or add up. A task that does not fit in its memory spills sorted pieces to disk, or fails. The same 500 GB in partitions of 64 MiB needs about 7,800 of them.\n\nAQE reads the real size of each shuffle partition when the map tasks are done, and it merges small neighbours. Its target is `spark.sql.adaptive.advisoryPartitionSizeInBytes`, which printed 67108864b on the test Mac. The Spark docs say: set \"a large enough initial number of shuffle partitions\", and AQE picks the final number. AQE merges partitions here. It splits a partition only for a skewed join.\n\nNext action: run `ShufflePartitionsDemo`, and predict the slowest line.",
+   "figure": {
+    "title": "2,000 reduce tasks take 16 times as long as 4",
+    "lead": "The best of three tries of one `groupBy` over 1,000,000 payments, in milliseconds. Each run shuffles the same 2,000 rows.",
+    "svg": "<svg viewBox=\"0 0 700 156\" role=\"img\" aria-label=\"Bars: 4 partitions 53 ms, 200 partitions 234 ms, 2,000 partitions 839 ms, 2,000 partitions with AQE 49 ms.\"><line class=\"axis\" x1=\"154\" y1=\"12\" x2=\"154\" y2=\"148\"/><text class=\"lbl\" x=\"10\" y=\"33\">4 partitions</text><rect class=\"bar mint\" x=\"154\" y=\"17\" width=\"29.8322\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"33\" text-anchor=\"end\">53 ms</text><text class=\"lbl\" x=\"10\" y=\"67\">200 partitions</text><rect class=\"bar mint\" x=\"154\" y=\"51\" width=\"131.712\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"67\" text-anchor=\"end\">234 ms</text><text class=\"lbl\" x=\"10\" y=\"101\">2,000 partitions</text><rect class=\"bar acc\" x=\"154\" y=\"85\" width=\"472.25\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"101\" text-anchor=\"end\">839 ms</text><text class=\"lbl\" x=\"10\" y=\"135\">2,000 + AQE</text><rect class=\"bar sky\" x=\"154\" y=\"119\" width=\"27.5808\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"135\" text-anchor=\"end\">49 ms</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 194\" role=\"img\" aria-label=\"Bars: 4 partitions 53 ms, 200 partitions 234 ms, 2,000 partitions 839 ms, with AQE 49 ms.\"><text class=\"lbl\" x=\"10\" y=\"21\">4 partitions</text><rect class=\"bar mint\" x=\"10\" y=\"26\" width=\"16.1874\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"40\" text-anchor=\"end\">53 ms</text><text class=\"lbl\" x=\"10\" y=\"67\">200 partitions</text><rect class=\"bar mint\" x=\"10\" y=\"72\" width=\"71.469\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"86\" text-anchor=\"end\">234 ms</text><text class=\"lbl\" x=\"10\" y=\"113\">2,000 partitions</text><rect class=\"bar acc\" x=\"10\" y=\"118\" width=\"256.25\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"132\" text-anchor=\"end\">839 ms</text><text class=\"lbl\" x=\"10\" y=\"159\">2,000 + AQE</text><rect class=\"bar sky\" x=\"10\" y=\"164\" width=\"14.9657\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"178\" text-anchor=\"end\">49 ms</text></svg>",
+    "caption": "Third of three runs on the test Mac. The range in three runs for 2,000 partitions was 673 to 839 ms. The times change with the load of the computer."
+   },
+   "refs": [
     {
-      "q": "A job runs a slow function of your own over 2 TB of payments and ends with `.coalesce(1).write().parquet(out)`, to get one output file. It takes hours, and Spark shows a single busy task. Why?",
-      "options": [
-        "`coalesce` is narrow, so the whole last stage, slow function included, ran as one task",
-        "Writing one big file to cloud storage is slow",
-        "`coalesce(1)` shuffles all 2 TB to one executor",
-        "The driver writes the output file itself"
-      ],
-      "answer": 0,
-      "why": "`coalesce` doesn't start a new stage; it runs inside the stage before it, so that stage runs as 1 task and the slow function runs on one core. `repartition(1)` would add a shuffle instead: the stage with the function would keep its many tasks, and only the final write would run alone. `coalesce` never shuffles, and executors write the files, not the driver."
-    },
-    {
-      "q": "`groupBy(merchant_id).agg(sum(amount_cents))` reads 8 input partitions, and each partition holds payments from all 1,000 shops. How many rows do the map tasks write to shuffle files?",
-      "options": [
-        "1,000",
-        "8",
-        "8,000",
-        "every payment"
-      ],
-      "answer": 2,
-      "why": "Spark adds up inside each map task first (the partial sums, lesson 3's combiner), so each of the 8 map tasks writes one row per shop it saw: 8 x 1,000 = 8,000. Without the partial sums it would be every payment. 1,000 is what the reduce side ends up with once it combines the partial sums."
-    },
-    {
-      "q": "Two tables share the key `payment_id`: one of 2 TB, one of 3 TB. You join them. Which join should Spark use?",
-      "options": [
-        "Broadcast hash join, copying the 3 TB table",
-        "Broadcast hash join, with a hint on the 2 TB table",
-        "Sort-merge join, shuffling both tables by `payment_id`",
-        "Pair every row with every row, then keep the matches"
-      ],
-      "answer": 2,
-      "why": "Neither side is small enough to copy to every executor: broadcasting terabytes would overflow the driver and every executor's memory. Both sides must be partitioned by `payment_id` so that matching rows meet, which is the sort-merge join's shuffle. Pairing every row with every row (a cross join) would make billions times billions of pairs."
-    },
-    {
-      "q": "`spark.sql.shuffle.partitions` is 200 and AQE is off. A `groupBy` produces 50 KB of totals. How many reduce tasks run?",
-      "options": [
-        "1",
-        "4",
-        "200",
-        "as many as there were input partitions"
-      ],
-      "answer": 2,
-      "why": "With AQE off, Spark uses the setting as it is: 200 reduce tasks, most of them handling a few hundred bytes. With AQE on (the default), Spark would measure the 50 KB once the map tasks finish and merge the partitions into one. The number of input partitions only decides the map side."
-    },
-    {
-      "q": "From The Spark execution model: a plan has a `SortMergeJoin` with an `Exchange` under each table, and a `groupBy` after the join adds a third `Exchange`. AQE is off. How many stages does the job run?",
-      "options": [
-        "2",
-        "3",
-        "4",
-        "6"
-      ],
-      "answer": 2,
-      "why": "Each `Exchange` cuts the plan once, and three cuts make four pieces: a stage that reads the payments, a stage that reads the shops, a stage that joins and adds up partial sums, and the final sum. `JoinDemo` showed exactly that: tasks per stage `[4, 2, 4, 4]`. The rule from The Spark execution model, stages = Exchanges + 1, holds when a plan has two inputs too.",
-      "from": "batch-06"
+     "title": "Spark 4.1: Performance tuning, coalescing post-shuffle partitions",
+     "url": "https://spark.apache.org/docs/4.1.0/sql-performance-tuning.html",
+     "kind": "docs"
     }
-  ],
-  "flashcards": [
-    {
-      "front": "What does one map task leave on disk after a shuffle?",
-      "back": "One `.data` file with a block per reduce task, written back to back, and an `.index` file with the offsets where those blocks start and end, in the folder named by `spark.local.dir`."
+   ],
+   "try": {
+    "title": "One groupBy with 4, 200 and 2,000",
+    "minutes": 3,
+    "steps": [
+     "From the `labs` folder, run `ShufflePartitionsDemo`. It runs one `groupBy` with three settings, then with AQE on.",
+     "Before you read the output, predict the slowest line, and how many reduce tasks AQE keeps of 2,000."
+    ],
+    "code": {
+     "lang": "kotlin",
+     "title": "ShufflePartitionsDemo.kt",
+     "src": "package sfz.batch.l07.demo\n\nimport org.apache.spark.sql.functions.sum\n\n/**\n * The same groupBy over 1,000,000 payments with spark.sql.shuffle.partitions set to 4, 200 and\n * 2,000 (AQE off), and then 2,000 with AQE on. Prints the tasks each run needed and its time.\n */\nfun main() {\n    val spark = demoSpark()\n    val log = StageLog(spark)\n    val p = payments(spark).cache()\n    p.count()                                                     // read once into memory, so runs compare the shuffle only\n    for ((partitions, aqe) in listOf(4 to false, 200 to false, 2000 to false, 2000 to true)) {\n        spark.conf().set(\"spark.sql.shuffle.partitions\", partitions.toString())\n        spark.conf().set(\"spark.sql.adaptive.enabled\", aqe.toString())\n        // a new DataFrame for every run: running the same one again would reuse its shuffle files\n        fun totals() = p.groupBy(\"merchant_id\").agg(sum(\"amount_cents\"))\n        totals().collectAsList()                                  // warm-up\n        val times = (1..3).map {\n            val df = totals()\n            val t0 = System.nanoTime()\n            df.collectAsList()\n            (System.nanoTime() - t0) / 1e6\n        }\n        val (_, stages) = log.run { totals().collectAsList() }\n        println(\"shuffle.partitions=%-5d AQE %-3s -> tasks per stage %-10s shuffled %,d rows (%,d bytes), best of 3: %4.0f ms\".format(\n            partitions, if (aqe) \"on\" else \"off\", stages.map { it.tasks }, stages.sumOf { it.recordsWritten },\n            stages.sumOf { it.bytesWritten }, times.min()))\n    }\n    spark.stop()\n}\n",
+     "file": "labs/bigdata/src/demo/kotlin/sfz/batch/l07/demo/ShufflePartitionsDemo.kt",
+     "run": "./gradlew :bigdata:demo -Pmain=sfz.batch.l07.demo.ShufflePartitionsDemoKt"
     },
-    {
-      "front": "Which partitioner does `orderBy` use, and what extra cost does it bring?",
-      "back": "Range partitioning. Spark first runs a sampling job to choose where each range starts and ends, so an `orderBy` runs an extra job."
-    },
-    {
-      "front": "`repartition(n)` or `coalesce(n)`: what's the difference?",
-      "back": "`repartition(n)` shuffles every row round robin into n equal partitions. `coalesce(n)` merges neighbouring partitions without a shuffle, can only lower the number, and runs the stage before it in n tasks."
-    },
-    {
-      "front": "What is the default of `spark.sql.shuffle.partitions`, and what does AQE do with it?",
-      "back": "200. With AQE on, Spark measures the shuffle output and merges small partitions toward 64 MB each, so a high starting number is safe."
-    },
-    {
-      "front": "When does Spark broadcast a join side on its own?",
-      "back": "When its size estimate for that side is below `spark.sql.autoBroadcastJoinThreshold`, 10 MB by default. `broadcast(df)` or `/*+ BROADCAST(t) */` asks for it."
-    },
-    {
-      "front": "What does a broadcast hash join save, and what does it cost?",
-      "back": "It saves shuffling and sorting the big table. It costs collecting the small table in the driver and keeping a copy in every executor's memory."
-    },
-    {
-      "front": "Why does a shuffle with many reduce tasks get slow, even on small data?",
-      "back": "Each map task writes one block per reduce task, so a block's size is the map output divided by R. Many tiny blocks mean many small reads; LinkedIn measured 15% of its cluster's compute time lost waiting for them."
-    }
-  ],
-  "terms": [
-    {
-      "term": "Shuffle",
-      "plain": "Moving every row to the task that handles its key: map tasks write rows to files on their own disk, and reduce tasks fetch them."
-    },
-    {
-      "term": "Shuffle file",
-      "plain": "A file a map task writes to its local disk, holding one block of rows per reduce task, with an index file that says where each block starts."
-    },
-    {
-      "term": "Hash partitioning",
-      "plain": "Choosing a row's partition as hash(key) mod N, so rows with equal keys always land in the same partition."
-    },
-    {
-      "term": "Range partitioning",
-      "plain": "Giving each partition one stretch of key values, chosen from a sample, so that the sorted partitions read in order give a sorted table."
-    },
-    {
-      "term": "coalesce",
-      "plain": "Merging neighbouring partitions without a shuffle; it can only lower their number."
-    },
-    {
-      "term": "Sort-merge join",
-      "plain": "A join that shuffles both tables by key, sorts each partition and walks the two sorted lists together."
-    },
-    {
-      "term": "Broadcast hash join",
-      "plain": "A join that copies the small table to every executor as a hash table and joins the big table where it lies."
-    },
-    {
-      "term": "spark.sql.shuffle.partitions",
-      "plain": "The number of partitions, and so of reduce tasks, for joins and groupBy; 200 by default."
-    }
-  ],
-  "explain_back": {
-    "prompt": "A teammate asks why adding `broadcast(merchants)` to one line cut the hourly report from 25 minutes to 6. Explain what Spark did before and after, in terms of shuffles.",
-    "answer": "Before, Spark planned a sort-merge join. To bring each payment together with its shop, it hash-partitioned both tables by `merchant_id`. Every map task wrote all of its payments into shuffle files on its own disk, one block per reduce task. Then every reduce task fetched its block from every map task over the network, sorted what it got and merged it with the shops. So the whole payments table was turned into bytes, written, sent and sorted on every run. Spark chose that plan because its size estimate for the filtered shops table was above the 10 MB broadcast limit: after a filter, it can't tell how many rows are left. After the hint, Spark collected the shops in the driver and sent a copy to every executor, where each task built a hash table and joined its own payments in place. The payments never moved and nothing was sorted, so the join's shuffle disappeared; the only shuffle left is the small one for the totals after it. It stays safe as long as the shops table stays small enough to copy to every executor."
+    "expect": "```text\nshuffle.partitions=4     AQE off -> tasks per stage [4, 4]     shuffled 2,000 rows (20,633 bytes), best of 3:   53 ms\nshuffle.partitions=200   AQE off -> tasks per stage [4, 200]   shuffled 2,000 rows (62,436 bytes), best of 3:  234 ms\nshuffle.partitions=2000  AQE off -> tasks per stage [4, 2000]  shuffled 2,000 rows (116,064 bytes), best of 3:  839 ms\nshuffle.partitions=2000  AQE on  -> tasks per stage [4, 1]     shuffled 2,000 rows (116,064 bytes), best of 3:   49 ms\n```\n\nThe map stage always runs 4 tasks and writes 2,000 rows. Only the reduce side changes. AQE did not change what the map side wrote: it changed how many tasks read it. The times change with the load of the computer, so compare the lines with each other."
+   }
   },
-  "deeper": {
-    "minutes": 10,
-    "body": "The shuffle in this lesson is a barrier: no reduce task starts before every map task has finished writing. That keeps recovery simple, because a failed reduce task fetches again and nothing else runs twice, and it gives batch Spark its clean stage boundaries. It also means the reduce side can't start until the slowest map task is done.\n\nOther designs drop the barrier. BigQuery, Google's cloud service for running SQL over very large tables, moved its shuffle in 2014 to a separate tier of computers that hold the data in memory, spilling to disk only for large volumes. Because the shuffle data lives in that tier and not with the task that made it, a reduce side can read rows as soon as they are produced. BigQuery also picks the number of partitions while the query runs, since a bad choice can make a query orders of magnitude slower or make it fail.\n\nSpark 4.3's Real-time Mode, which the Stream processing track's Spark lesson met, added pipelined shuffles for streams: both sides of the shuffle run at the same time, and rows flow between them as they're made. Batch Spark still writes every shuffle to disk between stages, which is why the first Try it found shuffle files at all.\n\nPush-based shuffle has conditions. Spark's docs say it works only on YARN, the part of Hadoop (lesson 3's big-data system) that shares a cluster's computers among jobs, and only with the external shuffle service turned on.\n\nRemote shuffle services are in real use. Apache Celeborn became a top-level project of the Apache Software Foundation, the non-profit that also looks after Spark, in April 2024, and its release 0.7.0 came out in August 2026. Large online companies such as Alibaba, Shopee and Bilibili run it on their clusters.\n\nOne more way to skip a shuffle: if two tables are already stored split by the same key, in pieces that match, a join can match piece with piece and never move a row. Spark calls this a storage-partitioned join, and it works with table formats such as Iceberg (lesson 11)."
-  },
-  "sources": [
+  {
+   "h": "Move both sides, or copy the small one",
+   "body": "If one side of a join is small, copy it to each executor, and the big side does not move. If both sides are big, shuffle both sides by the key.\n\nA join matches the rows of two tables that share a key. `payments.join(merchants, \"merchant_id\")` gives each payment the row of its merchant. Merchant 42 has payments in each partition, and its own row in one partition of the merchants table. One task must hold both.\n\nThe sort-merge join shuffles both sides by `merchant_id` into the same N partitions. So merchant 42 lands in the same partition number on both sides. Each reduce task sorts the two sides by the key and walks them together. It works at any size, because a sort can spill to disk. In `JoinDemo` on the test Mac, it shuffled 1,001,000 records, 9,420,702 bytes. They are the payments, the merchants and 500 partial sums after the join.\n\nThe broadcast hash join leaves the payments where they are. The driver collects the 500 merchants and sends a copy to each executor. Each task builds a hash table from the copy and streams its own payments through it. The plan shows a `BroadcastExchange` under a `BroadcastHashJoin`. It shuffled only 2,000 records: the partial sums of the `groupBy` after the join.\n\nThe best of three tries, in three runs: sort-merge 167 to 233 ms, broadcast with a hint 59 to 62 ms. A shuffled hash join, with the hint `SHUFFLE_HASH`, shuffles like the sort-merge join but skips the sort: 120 to 137 ms.\n\nSpark broadcasts on its own when its size estimate of one side is below `spark.sql.autoBroadcastJoinThreshold`, which printed 10485760b on the test Mac. After a filter, Spark frequently keeps the estimate of the full table. Then it plans a sort-merge join for a side that fits easily. If you know that a side is small, say so: `payments.join(broadcast(merchants), \"merchant_id\")`.\n\nThe limit: a full copy of the broadcast table passes through the driver and lands in the memory of each executor. A table of 2 GB to 100 executors is 200 GB of copies. Keep a broadcast to tens of megabytes.\n\nNext action: run `JoinDemo`, and count the `Exchange` lines of each case before you read the shuffle numbers.",
+   "figure": {
+    "title": "A broadcast moves 500 rows, and no payment",
+    "lead": "What moves in one join of `JoinDemo`, from the top to the bottom.",
+    "svg": "<svg viewBox=\"0 0 700 244\" role=\"img\" aria-label=\"Two versions of one join. In the sort-merge join, an Exchange moves the 1,000,000 payments and another moves the 500 merchants to the join tasks, which sort both sides and merge. In the broadcast hash join, the payments go straight to the join task, and only the merchants move, as a copy to each executor.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Sort-merge join</text><rect class=\"card peach\" x=\"20\" y=\"36\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"57\" text-anchor=\"middle\">payments</text><text class=\"cap sm\" x=\"90\" y=\"73\" text-anchor=\"middle\">1,000,000 rows</text><rect class=\"card lilac\" x=\"180\" y=\"36\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"250\" y=\"57\" text-anchor=\"middle\">merchants</text><text class=\"cap sm\" x=\"250\" y=\"73\" text-anchor=\"middle\">500 rows</text><rect class=\"card stone\" x=\"20\" y=\"110\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"131\" text-anchor=\"middle\">Exchange</text><text class=\"cap sm\" x=\"90\" y=\"147\" text-anchor=\"middle\">1,000,000 moved</text><rect class=\"card stone\" x=\"180\" y=\"110\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"250\" y=\"131\" text-anchor=\"middle\">Exchange</text><text class=\"cap sm\" x=\"250\" y=\"147\" text-anchor=\"middle\">500 moved</text><line class=\"ln\" x1=\"90\" y1=\"86\" x2=\"90\" y2=\"106\"/><path class=\"ah\" d=\"M90 106L93.6 98.0L86.4 98.0Z\"/><line class=\"ln\" x1=\"90\" y1=\"160\" x2=\"90\" y2=\"182\"/><path class=\"ah\" d=\"M90 182L93.6 174.0L86.4 174.0Z\"/><line class=\"ln\" x1=\"250\" y1=\"86\" x2=\"250\" y2=\"106\"/><path class=\"ah\" d=\"M250 106L253.6 98.0L246.4 98.0Z\"/><line class=\"ln\" x1=\"250\" y1=\"160\" x2=\"250\" y2=\"182\"/><path class=\"ah\" d=\"M250 182L253.6 174.0L246.4 174.0Z\"/><rect class=\"card mint\" x=\"20\" y=\"186\" width=\"300\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"207\" text-anchor=\"middle\">join task</text><text class=\"cap sm\" x=\"170\" y=\"223\" text-anchor=\"middle\">sort both, then merge</text><text class=\"lbl\" x=\"530\" y=\"18\" text-anchor=\"middle\">Broadcast hash join</text><rect class=\"card peach\" x=\"380\" y=\"36\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"450\" y=\"57\" text-anchor=\"middle\">payments</text><text class=\"cap sm\" x=\"450\" y=\"73\" text-anchor=\"middle\">1,000,000 rows</text><rect class=\"card lilac\" x=\"540\" y=\"36\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"610\" y=\"57\" text-anchor=\"middle\">merchants</text><text class=\"cap sm\" x=\"610\" y=\"73\" text-anchor=\"middle\">500 rows</text><line class=\"ln\" x1=\"450\" y1=\"86\" x2=\"450\" y2=\"182\"/><path class=\"ah\" d=\"M450 182L453.6 174.0L446.4 174.0Z\"/><rect class=\"card acc\" x=\"540\" y=\"110\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"610\" y=\"131\" text-anchor=\"middle\">Broadcast</text><text class=\"cap sm on-acc\" x=\"610\" y=\"147\" text-anchor=\"middle\">a copy to each</text><line class=\"ln\" x1=\"610\" y1=\"86\" x2=\"610\" y2=\"106\"/><path class=\"ah\" d=\"M610 106L613.6 98.0L606.4 98.0Z\"/><line class=\"ln\" x1=\"610\" y1=\"160\" x2=\"610\" y2=\"182\"/><path class=\"ah\" d=\"M610 182L613.6 174.0L606.4 174.0Z\"/><rect class=\"card mint\" x=\"380\" y=\"186\" width=\"300\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"530\" y=\"207\" text-anchor=\"middle\">join task</text><text class=\"cap sm\" x=\"530\" y=\"223\" text-anchor=\"middle\">hash table of merchants</text><line class=\"axis\" x1=\"350\" y1=\"8\" x2=\"350\" y2=\"236\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 492\" role=\"img\" aria-label=\"Two versions of one join. In the sort-merge join, an Exchange moves the 1,000,000 payments and another moves the 500 merchants to the join tasks, which sort both sides and merge. In the broadcast hash join, the payments go straight to the join task, and only the merchants move, as a copy to each executor.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Sort-merge join</text><rect class=\"card peach\" x=\"20\" y=\"36\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"57\" text-anchor=\"middle\">payments</text><text class=\"cap sm\" x=\"90\" y=\"73\" text-anchor=\"middle\">1,000,000 rows</text><rect class=\"card lilac\" x=\"180\" y=\"36\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"250\" y=\"57\" text-anchor=\"middle\">merchants</text><text class=\"cap sm\" x=\"250\" y=\"73\" text-anchor=\"middle\">500 rows</text><rect class=\"card stone\" x=\"20\" y=\"110\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"131\" text-anchor=\"middle\">Exchange</text><text class=\"cap sm\" x=\"90\" y=\"147\" text-anchor=\"middle\">1,000,000 moved</text><rect class=\"card stone\" x=\"180\" y=\"110\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"250\" y=\"131\" text-anchor=\"middle\">Exchange</text><text class=\"cap sm\" x=\"250\" y=\"147\" text-anchor=\"middle\">500 moved</text><line class=\"ln\" x1=\"90\" y1=\"86\" x2=\"90\" y2=\"106\"/><path class=\"ah\" d=\"M90 106L93.6 98.0L86.4 98.0Z\"/><line class=\"ln\" x1=\"90\" y1=\"160\" x2=\"90\" y2=\"182\"/><path class=\"ah\" d=\"M90 182L93.6 174.0L86.4 174.0Z\"/><line class=\"ln\" x1=\"250\" y1=\"86\" x2=\"250\" y2=\"106\"/><path class=\"ah\" d=\"M250 106L253.6 98.0L246.4 98.0Z\"/><line class=\"ln\" x1=\"250\" y1=\"160\" x2=\"250\" y2=\"182\"/><path class=\"ah\" d=\"M250 182L253.6 174.0L246.4 174.0Z\"/><rect class=\"card mint\" x=\"20\" y=\"186\" width=\"300\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"207\" text-anchor=\"middle\">join task</text><text class=\"cap sm\" x=\"170\" y=\"223\" text-anchor=\"middle\">sort both, then merge</text><text class=\"lbl\" x=\"170\" y=\"266\" text-anchor=\"middle\">Broadcast hash join</text><rect class=\"card peach\" x=\"20\" y=\"284\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"305\" text-anchor=\"middle\">payments</text><text class=\"cap sm\" x=\"90\" y=\"321\" text-anchor=\"middle\">1,000,000 rows</text><rect class=\"card lilac\" x=\"180\" y=\"284\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"250\" y=\"305\" text-anchor=\"middle\">merchants</text><text class=\"cap sm\" x=\"250\" y=\"321\" text-anchor=\"middle\">500 rows</text><line class=\"ln\" x1=\"90\" y1=\"334\" x2=\"90\" y2=\"430\"/><path class=\"ah\" d=\"M90 430L93.6 422.0L86.4 422.0Z\"/><rect class=\"card acc\" x=\"180\" y=\"358\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"250\" y=\"379\" text-anchor=\"middle\">Broadcast</text><text class=\"cap sm on-acc\" x=\"250\" y=\"395\" text-anchor=\"middle\">a copy to each</text><line class=\"ln\" x1=\"250\" y1=\"334\" x2=\"250\" y2=\"354\"/><path class=\"ah\" d=\"M250 354L253.6 346.0L246.4 346.0Z\"/><line class=\"ln\" x1=\"250\" y1=\"408\" x2=\"250\" y2=\"430\"/><path class=\"ah\" d=\"M250 430L253.6 422.0L246.4 422.0Z\"/><rect class=\"card mint\" x=\"20\" y=\"434\" width=\"300\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"455\" text-anchor=\"middle\">join task</text><text class=\"cap sm\" x=\"170\" y=\"471\" text-anchor=\"middle\">hash table of merchants</text><line class=\"axis\" x1=\"10\" y1=\"242\" x2=\"330\" y2=\"242\"/></svg>",
+    "caption": "From the plans of `JoinDemo` on the test Mac: sort-merge shuffled 1,001,000 records, broadcast 2,000 (the sums after the join)."
+   },
+   "refs": [
     {
-      "title": "RDD programming guide: shuffle operations (Spark docs)",
-      "url": "https://spark.apache.org/docs/latest/rdd-programming-guide.html"
-    },
-    {
-      "title": "Spark SQL performance tuning: join hints, broadcast threshold, AQE",
-      "url": "https://spark.apache.org/docs/latest/sql-performance-tuning.html"
-    },
-    {
-      "title": "Spark configuration",
-      "url": "https://spark.apache.org/docs/latest/configuration.html"
-    },
-    {
-      "title": "Spark 4.3.0 release notes (Real-time Mode, pipelined shuffles)",
-      "url": "https://spark.apache.org/releases/spark-release-4-3-0.html"
-    },
-    {
-      "title": "Shen et al., Magnet: Push-based Shuffle Service for Large-scale Data Processing (VLDB 2020)",
-      "url": "https://www.vldb.org/pvldb/vol13/p3382-shen.pdf"
+     "title": "Spark 4.1: Performance tuning, join strategy hints and broadcast threshold",
+     "url": "https://spark.apache.org/docs/4.1.0/sql-performance-tuning.html",
+     "kind": "docs"
     }
+   ],
+   "try": {
+    "title": "Join the payments four ways",
+    "minutes": 5,
+    "steps": [
+     "From the `labs` folder, run `JoinDemo`. It runs one join with the default, no broadcast, `SHUFFLE_HASH`, and `broadcast()`.",
+     "For each case, find the join line and count the `Exchange` lines before you read the shuffle numbers.",
+     "The sort-merge join wrote 1,001,000 records. Write which parts of the job wrote them."
+    ],
+    "code": {
+     "lang": "kotlin",
+     "title": "JoinDemo.kt",
+     "src": "package sfz.batch.l07.demo\n\nimport org.apache.spark.sql.Dataset\nimport org.apache.spark.sql.Row\nimport org.apache.spark.sql.functions.broadcast\nimport org.apache.spark.sql.functions.sum\n\n/**\n * Joins 1,000,000 payments with 500 merchants three ways and prints, for each, the join node in\n * the plan, what the scheduler ran, the shuffle traffic and the time.\n */\nfun main() {\n    val spark = demoSpark()\n    val log = StageLog(spark)\n    val payments = payments(spark)\n    val merchants = merchants(spark)\n    fun query(join: Dataset<Row>) = join.groupBy(\"merchant_name\").agg(sum(\"amount_cents\").alias(\"total\"))\n    val cases = listOf(\n        \"broadcast (default, merchants < 10 MB)\" to { query(payments.join(merchants, \"merchant_id\")) },\n        \"sort-merge (broadcasting turned off)\" to {\n            spark.conf().set(\"spark.sql.autoBroadcastJoinThreshold\", \"-1\")\n            query(payments.join(merchants, \"merchant_id\"))\n        },\n        \"shuffled hash (SHUFFLE_HASH hint)\" to { query(payments.join(merchants.hint(\"shuffle_hash\"), \"merchant_id\")) },\n        \"broadcast hint, threshold still off\" to { query(payments.join(broadcast(merchants), \"merchant_id\")) },\n    )\n    for ((label, build) in cases) {\n        // a new DataFrame for every run: running the same one again would reuse its shuffle files\n        build().collectAsList()                                    // warm-up\n        val best = (1..3).minOf {\n            val df = build()\n            val t0 = System.nanoTime()\n            df.collectAsList()\n            (System.nanoTime() - t0) / 1e6\n        }\n        val df = build()\n        val (jobs, stages) = log.run { df.collectAsList() }\n        println(label)\n        planLines(df, \"Join\", \"Exchange\").forEach { println(\"  $it\") }\n        println(\"  ran: %d job(s), tasks per stage %s, shuffle wrote %,d records (%,d bytes), best of 3: %.0f ms\".format(\n            jobs.size, stages.map { it.tasks }, stages.sumOf { it.recordsWritten }, stages.sumOf { it.bytesWritten }, best))\n    }\n    spark.stop()\n}\n",
+     "file": "labs/bigdata/src/demo/kotlin/sfz/batch/l07/demo/JoinDemo.kt",
+     "run": "./gradlew :bigdata:demo -Pmain=sfz.batch.l07.demo.JoinDemoKt"
+    },
+    "expect": "```text\nbroadcast (default, merchants < 10 MB)\n  Exchange hashpartitioning(merchant_name, 4), ENSURE_REQUIREMENTS\n  *(2) BroadcastHashJoin [merchant_id], [merchant_id], Inner, BuildRight, false\n  BroadcastExchange HashedRelationBroadcastMode(List(cast(input[0, int, false] as bigint)),false)\n  ran: 2 job(s), tasks per stage [2, 4, 4], shuffle wrote 2,000 records (26,701 bytes), best of 3: 112 ms\nsort-merge (broadcasting turned off)\n  Exchange hashpartitioning(merchant_name, 4), ENSURE_REQUIREMENTS\n  *(5) SortMergeJoin [merchant_id], [merchant_id], Inner\n  Exchange hashpartitioning(merchant_id, 4), ENSURE_REQUIREMENTS\n  Exchange hashpartitioning(merchant_id, 4), ENSURE_REQUIREMENTS\n  ran: 1 job(s), tasks per stage [2, 4, 4, 4], shuffle wrote 1,001,000 records (9,420,702 bytes), best of 3: 167 ms\nshuffled hash (SHUFFLE_HASH hint)\n  Exchange hashpartitioning(merchant_name, 4), ENSURE_REQUIREMENTS\n  *(3) ShuffledHashJoin [merchant_id], [merchant_id], Inner, BuildRight\n  Exchange hashpartitioning(merchant_id, 4), ENSURE_REQUIREMENTS\n  Exchange hashpartitioning(merchant_id, 4), ENSURE_REQUIREMENTS\n  ran: 1 job(s), tasks per stage [2, 4, 4, 4], shuffle wrote 1,001,000 records (9,421,063 bytes), best of 3: 137 ms\nbroadcast hint, threshold still off\n  Exchange hashpartitioning(merchant_name, 4), ENSURE_REQUIREMENTS\n  *(2) BroadcastHashJoin [merchant_id], [merchant_id], Inner, BuildRight, false\n  BroadcastExchange HashedRelationBroadcastMode(List(cast(input[0, int, false] as bigint)),false)\n  ran: 2 job(s), tasks per stage [2, 4, 4], shuffle wrote 2,000 records (26,701 bytes), best of 3: 62 ms\n```\n\n`BuildRight` means that the merchants became the hash table. The extra job of 2 tasks in each broadcast case collects the merchants in the driver. The sort-merge join wrote the 1,000,000 payments, the 500 merchants and 500 partial sums after the join. The first case runs first and also pays for the warm-up of the JVM, so do not compare it with the last case."
+   }
+  }
+ ],
+ "analogy": "Picture the receipts of the day in a shop with four tills. For the totals of each product group, each cashier sorts the receipts of the till into labelled trays, one tray for each accountant. When each till is done, each accountant collects one tray from each till: that is the shuffle, with a tray as a block. Trays by product group are hash partitions. Trays by amount, such as 0 to 50 and 50 to 100, are range partitions.\n\nNow each receipt needs the category of its product from the price list. You can sort the price list into the trays too: a sort-merge join. Or you give each cashier a photocopy of the one-page list: a broadcast join, and no receipt moves. The picture breaks with a big list: a photocopy of a phone book for each cashier costs more than the trays.",
+ "in_your_world": "You meet the shuffle in each slow Spark job. In the SQL tab of the Spark UI, find the join operators: a `SortMergeJoin` with an `Exchange` under the big table moves all of it. A nightly job that writes 200 small files per folder has the default of 200 shuffle partitions in front of its write. A job on Kubernetes that loses executors runs its map stages again, because no shuffle service keeps the files.",
+ "mistake": "The usual mistake is a sort-merge join for a small side that Spark misjudged after a filter. The plan shows an `Exchange` under the big table, and the job shuffles each row of it on each run. No error shows it. Read the plan of each slow join. If one side is small, count its rows, and add `broadcast()` to it.",
+ "compare": {
+  "title": "The join part of the plan: sort-merge or broadcast",
+  "a": {
+   "label": "SortMergeJoin: both tables move",
+   "lang": "text",
+   "src": "*(5) SortMergeJoin [merchant_id], [merchant_id], Inner\n:- Sort [merchant_id ASC NULLS FIRST]\n:  +- Exchange hashpartitioning(merchant_id, 4)    <- each payment\n+- Sort [merchant_id ASC NULLS FIRST]\n   +- Exchange hashpartitioning(merchant_id, 4)    <- each merchant"
+  },
+  "b": {
+   "label": "BroadcastHashJoin: the payments stay",
+   "lang": "text",
+   "src": "*(2) BroadcastHashJoin [merchant_id], [merchant_id], Inner, BuildRight, false\n:- payments                                        <- no Exchange: read in place\n+- BroadcastExchange HashedRelationBroadcastMode(...)  <- 500 merchants, to each executor"
+  },
+  "note": "Both plans join the same rows. They are the join lines of the first two cases of `JoinDemo`, cut down. Read a plan from the bottom up. On the left, each table has its own `Exchange` and `Sort`. On the right, the payments side has no `Exchange`, and only the merchants move. When a join is slow, look first at what is under the big table."
+ },
+ "worked": {
+  "title": "Fix a slow hourly report",
+  "steps": [
+   {
+    "say": "An hourly report joins the payments of the hour with the active merchants and adds up the amounts of each merchant category. The numbers of this example are made up. Start with the plan.",
+    "lang": "kotlin",
+    "code": "val active = merchants.where(col(\"status\").equalTo(\"ACTIVE\"))\nval hourly = payments.join(active, \"merchant_id\").groupBy(\"mcc\").agg(sum(\"amount_cents\"))\nhourly.explain()\n// SortMergeJoin [merchant_id], [merchant_id], Inner\n// :- Sort ... +- Exchange hashpartitioning(merchant_id, 200)   <- each payment moves"
+   },
+   {
+    "say": "Count the small side. After the filter, the estimate of Spark kept the size of the full table.",
+    "lang": "kotlin",
+    "code": "active.count()   // 48,000 rows: a few MB, well under 10 MB"
+   },
+   {
+    "say": "Tell Spark what you know. The hint makes the active merchants the side that each executor gets as a copy.",
+    "lang": "kotlin",
+    "code": "val hourly = payments\n    .join(broadcast(active), \"merchant_id\")       // BroadcastHashJoin, no Exchange on payments\n    .groupBy(\"mcc\").agg(sum(\"amount_cents\"))     // one shuffle of partial sums"
+   },
+   {
+    "say": "Check the plan again: no `Exchange` under the payments, one `BroadcastExchange` under the merchants. Then set a test that fails if the plan goes back to a sort-merge join.",
+    "lang": "kotlin",
+    "code": "assert(\"BroadcastHashJoin\" in hourly.queryExecution().executedPlan().toString())"
+   }
   ]
+ },
+ "lab": {
+  "title": "Measure the shuffle, then fix a slow join",
+  "minutes": 15,
+  "needs": [
+   "JDK 21"
+  ],
+  "files": [
+   "labs/bigdata/src/main/kotlin/sfz/batch/l07/ShuffleMeter.kt",
+   "labs/bigdata/src/main/kotlin/sfz/batch/l07/Joins.kt",
+   "labs/bigdata/src/main/kotlin/sfz/batch/l07/Layout.kt"
+  ],
+  "run": "./gradlew :bigdata:test --tests 'sfz.batch.l07.*'",
+  "steps": [
+   "Run the tests from the `labs` folder. On the test Mac, all 8 tests failed. The tests turn AQE and automatic broadcasts off.",
+   "Write `ShuffleMeter.onTaskEnd`: add the shuffle write and read metrics of each task to the four counters.",
+   "Fix `Joins.enrich`, so that its plan is a `BroadcastHashJoin` with no `Exchange`.",
+   "Write `Layout.fewer`, `even` and `byKey`: one with no shuffle, one with equal partitions, one by key.",
+   "Run the tests again until all 8 pass."
+  ],
+  "hints": [
+   "`taskEnd.taskMetrics()` can be null for a failed task: return early then.",
+   "`org.apache.spark.sql.functions.broadcast(merchants)` marks a DataFrame for a copy to each executor.",
+   "`coalesce(n)`, `repartition(n)` and `repartition(n, col(key))`."
+  ],
+  "done_when": "All 8 tests in `ShuffleTest` pass."
+ },
+ "drill": {
+  "title": "Pick the join and the partitioning",
+  "minutes": 4,
+  "prompt": "Close the lab. Write the Kotlin for three jobs. Join 2 billion payments with 3,000 currencies, with no payment shuffled. Write one filtered day as about 10 files, with no shuffle. Cut a lopsided DataFrame into 64 equal partitions.",
+  "answer": {
+   "lang": "kotlin",
+   "src": "// 1. broadcast the small side: BroadcastHashJoin + BroadcastExchange, no Exchange on payments\nval priced = payments.join(broadcast(currencies), \"currency\")\n\n// 2. merge partitions in place: \"Coalesce 10\", no Exchange (cheap only if the stage before it is cheap)\nday.where(col(\"status\").equalTo(\"CAPTURED\")).coalesce(10).write().parquet(out)\n\n// 3. deal the rows out evenly: Exchange RoundRobinPartitioning(64)\nval even = lopsided.repartition(64)\n"
+  }
+ },
+ "recap": [
+  "Each map task writes a data file of R blocks and an index, and each reduce task fetches its block from each file.",
+  "More reduce tasks make smaller blocks, and push-based shuffle or a remote shuffle service merges or keeps them.",
+  "Hash partitioning puts equal keys together, range partitioning sorts with a sample job, round robin evens out, and `coalesce` merges with no shuffle.",
+  "The shuffle partitions set the reduce tasks: too many cost time, too few cost memory, and AQE merges from a high start.",
+  "A sort-merge join shuffles both sides, and a broadcast hash join copies the small side and moves no row of the big one."
+ ],
+ "quiz": [
+  {
+   "q": "A job runs a slow function of your own over 2 TB and ends with `.coalesce(1).write().parquet(out)`, for one output file. It takes hours, and Spark shows one busy task. Why?",
+   "options": [
+    "`coalesce(1)` shuffles all 2 TB to one executor",
+    "Writing one big file to cloud storage is slow",
+    "`coalesce` is narrow, so the full last stage ran as one task",
+    "The driver writes the output file itself"
+   ],
+   "answer": 2,
+   "why": "`coalesce` starts no stage. It runs inside the stage before it, so that stage, with the slow function, runs as one task. `repartition(1)` adds a shuffle: the stage with the function keeps its tasks, and only the write runs alone.",
+   "from": "batch-06"
+  },
+  {
+   "q": "`groupBy(merchant_id).agg(sum(amount_cents))` reads 8 input partitions, and each holds payments of all 1,000 merchants. How many rows go to shuffle files?",
+   "options": [
+    "1,000",
+    "8,000",
+    "8",
+    "Each payment"
+   ],
+   "answer": 1,
+   "why": "Each map task adds up its own rows first, the partial sums of the combiner. So each of the 8 map tasks writes one row for each merchant: 8,000. In `ShufflePartitionsDemo`, 4 map tasks and 500 merchants gave 2,000 rows."
+  },
+  {
+   "q": "Two tables of 2 TB and 3 TB share the key `payment_id`. You join them. Which join fits?",
+   "options": [
+    "A sort-merge join that shuffles both tables",
+    "A broadcast hash join that copies the 3 TB table",
+    "A broadcast hash join with a hint on the 2 TB table",
+    "A cross join, then a filter on the key"
+   ],
+   "answer": 0,
+   "why": "Neither side is small enough to copy to each executor. A sort-merge join shuffles both sides by the key and can spill its sort to disk, so it works at any size."
+  },
+  {
+   "q": "A `groupBy` over a small table runs with the default 200 shuffle partitions and AQE off. Most reduce tasks get one row. What do you change?",
+   "options": [
+    "Set `spark.sql.shuffle.partitions` to 2,000",
+    "Switch AQE on, so that it merges the small partitions",
+    "Add `coalesce(1)` before the `groupBy`",
+    "Add a broadcast hint to the table"
+   ],
+   "answer": 1,
+   "why": "With AQE on, Spark reads the real size of each shuffle partition and merges small neighbours. In `ShufflePartitionsDemo`, 2,000 partitions became 1 reduce task, and the run took 49 to 53 ms in place of 673 to 839 ms."
+  },
+  {
+   "q": "On Kubernetes, an executor goes away after the map stage of a big shuffle. The reduce stage has not started. What happens?",
+   "options": [
+    "The reduce tasks read the files from the external shuffle service",
+    "Nothing: the files have copies on two machines",
+    "The map tasks of that executor run again, because its files are gone",
+    "The job fails, because Kubernetes cannot retry"
+   ],
+   "answer": 2,
+   "why": "The Spark 4.1 docs list the external shuffle service for Kubernetes under future work. So the files are only on the disk of the executor, in one copy. The scheduler reruns the map tasks that wrote them. A remote shuffle service, such as Celeborn, keeps the files outside the executors."
+  }
+ ],
+ "terms": [
+  {
+   "term": "Shuffle",
+   "plain": "Moving each row to the task of its key: map tasks write files on their own disk, and reduce tasks fetch them."
+  },
+  {
+   "term": "Shuffle file",
+   "plain": "A data file of one map task with one block for each reduce task, and an index file with the offsets."
+  },
+  {
+   "term": "Hash partitioning",
+   "plain": "The partition of a row is hash(key) mod N, so equal keys land in one partition."
+  },
+  {
+   "term": "Range partitioning",
+   "plain": "Each partition holds one stretch of key values, chosen from a sample, so the partitions in order are sorted."
+  },
+  {
+   "term": "coalesce",
+   "plain": "Merging neighbouring partitions with no shuffle. It can only lower their number."
+  },
+  {
+   "term": "Push-based shuffle",
+   "plain": "Map tasks push their blocks to shuffle services, which merge the blocks of each reduce task into one file."
+  },
+  {
+   "term": "Sort-merge join",
+   "plain": "A join that shuffles both tables by the key, sorts each partition and walks the two sides together."
+  },
+  {
+   "term": "Broadcast hash join",
+   "plain": "A join that copies the small table to each executor as a hash table and joins the big table in place."
+  }
+ ],
+ "explain_back": {
+  "prompt": "A teammate asks why `broadcast(merchants)` on one line made the hourly report much faster. Explain what Spark did before and after, in terms of shuffles.",
+  "answer": "Before, Spark planned a sort-merge join, because its size estimate of the filtered merchants was over 10 MB. So it shuffled both tables by `merchant_id`: each map task wrote all its payments to shuffle files, and each reduce task fetched, sorted and merged them. After the hint, the driver collected the merchants and sent a copy to each executor. Each task built a hash table and joined its own payments in place, so no payment moved. This stays safe while the merchants stay small enough to copy to each executor."
+ },
+ "deeper": {
+  "minutes": 10,
+  "body": "The shuffle of batch Spark is a barrier: no reduce task starts before each map task has written its files. That keeps recovery simple, because a failed reduce task fetches again. It also means that the reduce side waits for the slowest map task.\n\nThe Magnet paper (VLDB 2020) gives the full design of push-based shuffle. The map tasks push their blocks on a best-effort basis, and the services merge them for each reduce partition. The reduce tasks read the merged files, and each original block that did not get merged. The Spark 4.1 config docs say that push-based shuffle helps long jobs with much shuffle data. It does not suit short jobs with little shuffle data.\n\nA storage-partitioned join skips the shuffle when both tables are already partitioned on the join key in storage. The Spark 4.1 performance tuning page names it Storage Partition Join, and the lesson on Iceberg tables shows how a table gets such a layout."
+ },
+ "sources": [
+  {
+   "title": "Spark 4.1: RDD programming guide, shuffle operations",
+   "url": "https://spark.apache.org/docs/4.1.0/rdd-programming-guide.html"
+  },
+  {
+   "title": "Spark 4.1: Performance tuning",
+   "url": "https://spark.apache.org/docs/4.1.0/sql-performance-tuning.html"
+  },
+  {
+   "title": "Spark 4.1: Configuration",
+   "url": "https://spark.apache.org/docs/4.1.0/configuration.html"
+  },
+  {
+   "title": "Shen et al.: Magnet, push-based shuffle service for large-scale data processing (VLDB 2020)",
+   "url": "https://www.vldb.org/pvldb/vol13/p3382-shen.pdf"
+  },
+  {
+   "title": "Spark 4.1: Running on Kubernetes",
+   "url": "https://spark.apache.org/docs/4.1.0/running-on-kubernetes.html"
+  }
+ ]
 }

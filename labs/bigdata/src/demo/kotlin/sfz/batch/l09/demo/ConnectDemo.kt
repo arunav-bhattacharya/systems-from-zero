@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * classpath. Everything stays on 127.0.0.1.
  */
 fun main() {
-    val port = 15002                                               // Spark Connect's default port
+    val port = 56460                                               // not the default 15002, so it does not meet a server you already run
     val spark = demoSpark {
         config("spark.plugins", "org.apache.spark.sql.connect.SparkConnectPlugin")
         config("spark.connect.grpc.binding.address", "127.0.0.1")
