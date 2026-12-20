@@ -13,6 +13,7 @@ import java.time.Duration
  * A payout queue in one Cassandra partition: enqueue 2,000 payouts for M-0042, let a worker
  * delete the ones it has paid, then read the next 10. Run against env/cassandra.yml.
  * Optional argument: how many payouts the worker has processed (default 1990; try 101000).
+ * The environment variable CASSANDRA_PORT changes the port (default 9042).
  */
 fun main(args: Array<String>) {
     val processed = args.getOrNull(0)?.toInt() ?: 1_990
@@ -22,7 +23,7 @@ fun main(args: Array<String>) {
         .withDuration(DefaultDriverOption.REQUEST_TIMEOUT, Duration.ofSeconds(10))
         .build()
     CqlSession.builder()
-        .addContactPoint(InetSocketAddress("localhost", 9042))
+        .addContactPoint(InetSocketAddress("localhost", System.getenv("CASSANDRA_PORT")?.toInt() ?: 9042))
         .withLocalDatacenter("datacenter1")
         .withConfigLoader(config)
         .build().use { session ->

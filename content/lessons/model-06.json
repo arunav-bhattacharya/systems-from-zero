@@ -1,436 +1,438 @@
 {
-  "id": "model-06",
-  "title": "Document stores with MongoDB",
-  "minutes": 40,
-  "goal": "By the end, you can shape a payment as one MongoDB document and change it safely with one write, read what an index did from MongoDB's own report, add up a shop's day with a pipeline, say what the same document gains and loses in PostgreSQL, and say which writes survive when the main server fails.",
-  "opening": "At a bakery, a customer paid 68.37 for a party order, then brought most of it back. Two staff members, at two tills, each press \"refund 60.00\" in the same second. The rule is that refunds never add up to more than the payment, so only one should go through.\n\nIt's easy to think that a rule like that needs a lock around everything: lock the payment, check every refund, write, unlock. It does, if the refunds live in separate records. The way out is to make it a rule about one record.\n\nWide-column stores with Cassandra kept a payment's history as rows of flat columns. MongoDB, a free database program, stores each record as a document, a tree of fields. In this lesson, we'll put a payment and its refunds in one document and refund it safely with one write. We'll look inside its indexes, add up a shop's day, store the same document in PostgreSQL, and make a server fail on purpose to see which writes survive. Before we start, make a guess, and keep it in mind.",
-  "warmup": {
-    "q": "A payment and its refunds obey one rule: the refunds never add up to more than the payment. Where can a single write check that rule and add a refund, with nothing wrapped around it?",
-    "options": [
-      "Only in a SQL database, inside a transaction (a group of writes that happen together or not at all)",
-      "In one MongoDB document that holds the refunds, or in one PostgreSQL row whose JSON column holds them: one guarded update of one record",
-      "Only in MongoDB, because PostgreSQL can't change part of a JSON value",
-      "Nowhere: a rule over several refunds always needs a transaction across several records"
-    ],
-    "answer": 1,
-    "why": "Both databases make a write to one record atomic: it happens completely or not at all, and no other write slips in halfway. Put the refunds inside the record, and the rule is about one record. A single update can then check it in its filter and make the change in the same step. PostgreSQL changes part of a JSON value with `jsonb_set`, as the fourth section shows. Keep the refunds in records of their own, and the rule spans several records. Then it does need a transaction."
+ "id": "model-06",
+ "format": 2,
+ "title": "Document stores with MongoDB",
+ "minutes": 70,
+ "goal": "By the end, you can shape a payment as one MongoDB document and change it safely with one write. You can read explain(), write a pipeline, compare the document with jsonb in PostgreSQL, and say which writes survive a failover.",
+ "before": [
+  {
+   "id": "model-02",
+   "idea": "MongoDB embeds what the app reads together and keeps small, and an index follows the access pattern: exact matches, then the sort, then ranges."
   },
-  "sections": [
-    {
-      "h": "A document holds one payment and everything read with it",
-      "body": "In a SQL database such as PostgreSQL, a payment with two refunds is three rows in two tables. The payment screen joins them back together, combining the rows that share a payment id. MongoDB stores a document instead. A document is one record shaped like JSON, the text format that writes data as names and values inside curly braces, with lists in square brackets. Here's the payment from the Try-it below, after its first refund:\n\n```javascript\n{ _id: \"pay-81002\", status: \"SETTLED\", amountMinor: 6837,      // other fields left out\n  refundedMinor: 6000,\n  refunds: [ { refundId: \"ref-1\", amountMinor: 6000 } ] }\n```\n\nMongoDB calls a set of documents a collection, the way SQL has tables. Every document has an `_id`, its primary key, unique in its collection. On disk and over the network, a document travels as BSON, binary JSON. BSON adds the types JSON lacks: 32- and 64-bit whole numbers, `Decimal128` for exact decimals, a date, `ObjectId` (a generated id) and raw bytes. A document can be at most 16 MB.\n\nLet's build the payment one version at a time. Version 1 copies the tables: a `payments` collection and a `refunds` collection, each refund holding its payment's id. That's called referencing. The screen now makes two reads. Worse, the rule \"refunds never add up to more than the payment\" spans two documents. Checking and writing it safely then needs a multi-document transaction: a group of writes to several documents that happen together or not at all.\n\nVersion 2 puts the refunds inside the payment, in an array, next to a running total, `refundedMinor`. That's called embedding. One read returns everything the screen shows. And in MongoDB, a write to one document is atomic: it happens completely or not at all, and no other write can slip in halfway. So one `updateOne`, the command that changes one document, can check the rule and change it. Its filter says \"only if `refundedMinor` plus this refund is at most `amountMinor`\". Its update adds the refund to the array and the amount to the total. Two refunds that race for the last 60.00 can't both win, because the second one's filter no longer matches. That's the bakery from the opening, solved with one write.\n\nSo what should live inside? Model the access patterns first gave MongoDB's own rule. Embed what's read together, changed together and stays small: a payment has a handful of refunds at most. Reference what grows without limit, like an account's payments over the years.\n\nTypes matter more than they look. `mongosh`, MongoDB's shell (the program where you type commands), stores a small whole number as a 32-bit `int`. A Kotlin `Long` sent through the Java driver, the library a Kotlin or Java program uses to talk to MongoDB, becomes a 64-bit `long`. Say an old import job, a program that once copied payments in from another system, sent an amount as the text \"42.50\". It's stored as text, and every sum skips it.\n\nThat's where \"NoSQL means no schema\" goes wrong. A schema is the set of rules for what a record must hold. A collection has no fixed columns, but you can attach a validator, a `$jsonSchema` rule that every write must pass. A write that breaks it is refused with error 121, \"Document failed validation\", and told which rule failed. The default level, `strict`, checks every insert and update, but not the documents already there. MongoDB 9.0 added a stricter level, `constraint`. To switch it on, MongoDB scans the whole collection and refuses if any document breaks the rules; from then on, every document passes. MongoDB 9.0 also checks every incoming BSON document by default, so a damaged one is refused at the door. The Try-it trips over the old text amount.\n\n**In MongoDB, the document is the unit of everything. Keep what must change together inside one document.** The rest of this lesson follows the document into an index, through a pipeline, into PostgreSQL and across three servers. First, the index.",
-      "try": {
-        "title": "Refund atomically, then meet the 9.0 validator",
-        "minutes": 6,
-        "steps": [
-          "From the `labs` folder, start MongoDB 9.0 in Docker, a program that runs other programs in sealed boxes called containers: `docker compose -f env/mongo.yml up -d --wait`. Then open mongosh: `docker compose -f env/mongo.yml exec mongo mongosh sfz`.",
-          "Paste the first block. It reloads the 1,000 payments from Model the access patterns first, gives pay-81002 an empty refunds array, and tries two refunds of 60.00 (6000 in cents). Predict both `modifiedCount`s first: pay-81002 is for 68.37.",
-          "Paste the second block, one statement at a time. Predict which statements fail before you run them. Keep the prompt open for the next two Try-its."
-        ],
-        "code": {
-          "lang": "javascript",
-          "title": "in mongosh",
-          "src": "load(\"/sfz/nosql-02-payments.js\")\n\n// one payment, with room for its refunds inside it\ndb.payments.updateOne({ _id: \"pay-81002\" }, { $set: { refundedMinor: 0, refunds: [] } })\n\n// a refund is ONE update: MongoDB checks the filter and applies it to one document atomically\nconst refund = (id, amount) => db.payments.updateOne(\n  { _id: \"pay-81002\", status: \"SETTLED\", $expr: { $lte: [{ $add: [\"$refundedMinor\", amount] }, \"$amountMinor\"] } },\n  { $push: { refunds: { refundId: id, amountMinor: amount, at: new Date() } }, $inc: { refundedMinor: amount } })\nrefund(\"ref-1\", 6000).modifiedCount\nrefund(\"ref-2\", 6000).modifiedCount\ndb.payments.findOne({ _id: \"pay-81002\" }, { amountMinor: 1, refundedMinor: 1, \"refunds.refundId\": 1 })\n\n// the types BSON stored for the amounts, counted\ndb.payments.aggregate([{ $group: { _id: { $type: \"$amountMinor\" }, n: { $sum: 1 } } }]).toArray()\n\n// an old import job once stored an amount as text\ndb.payments.insertOne({ _id: \"pay-79999\", accountId: \"A-1001\", merchantId: \"M-0042\", status: \"SETTLED\", amountMinor: \"42.50\", currency: \"EUR\", createdAt: new Date(\"2026-11-06T12:00:00Z\") })\n\n// the rule from now on: whole-number amounts of at least 1, one of three statuses, a real date\nconst rule = { $jsonSchema: { bsonType: \"object\", required: [\"accountId\", \"merchantId\", \"status\", \"amountMinor\", \"createdAt\"],\n  properties: { status: { enum: [\"AUTHORIZED\", \"SETTLED\", \"FAILED\"] },\n                amountMinor: { bsonType: [\"int\", \"long\"], minimum: 1 },\n                createdAt: { bsonType: \"date\" } } } }\ndb.runCommand({ collMod: \"payments\", validator: rule, validationLevel: \"strict\" }).ok\n\n// strict checks every new write...\ndb.payments.insertOne({ _id: \"pay-90001\", accountId: \"A-1001\", merchantId: \"M-0042\", status: \"PENDING\", amountMinor: 4250, createdAt: new Date() })\n\n// ...but not the documents already there. constraint (new in 9.0) checks those too\ndb.runCommand({ collMod: \"payments\", prepareConstraintValidationLevel: true }).ok\ndb.runCommand({ collMod: \"payments\", validationLevel: \"constraint\", validationAction: \"error\" })\ndb.payments.updateOne({ _id: \"pay-79999\" }, { $set: { amountMinor: 4250 } }).modifiedCount\ndb.runCommand({ collMod: \"payments\", validationLevel: \"constraint\", validationAction: \"error\" }).ok\n"
-        },
-        "expect": "Output trimmed to the results:\n\n```text\npayments: 1000, accounts: 1\n1\n0\n{\n  _id: 'pay-81002',\n  amountMinor: 6837,\n  refundedMinor: 6000,\n  refunds: [ { refundId: 'ref-1' } ]\n}\n[ { _id: 'int', n: 1000 } ]\n\n{ acknowledged: true, insertedId: 'pay-79999' }\n1\nMongoServerError: Document failed validation\nAdditional information: {\n  failingDocumentId: 'pay-90001',\n  details: { ... propertyName: 'status', ... reason: 'value was not found in enum', consideredValue: 'PENDING' ... }\n}\n1\nMongoServerError[Location12370902]: Cannot upgrade validationLevel to 'constraint': the collection contains documents\nthat do not satisfy the validator. First offending document _id: \"pay-79999\" Run db.payments.find({\"$nor\": [...]}) to find non-compliant documents.\n1\n1\n```\n\nThe first refund of 60.00 fits in 68.37 and is applied. The second doesn't fit, so its filter matches nothing and `modifiedCount` is 0. There's no error, and no lock you had to take: the check and the change happen together, on one document. All 1,000 seeded amounts are BSON `int`. The `strict` validator refuses the PENDING payment and names the failing field. Switching to `constraint` makes MongoDB scan what's already there, and it finds the text amount the old import job left behind. After the fix, the switch succeeds."
-      },
-      "refs": [
-        {
-          "title": "MongoDB: specify a validation level (strict, moderate, and constraint in 9.0)",
-          "url": "https://www.mongodb.com/docs/manual/core/schema-validation/specify-validation-level/",
-          "kind": "docs"
-        }
-      ],
-      "aside": {
-        "title": "Doesn't MongoDB have transactions?",
-        "body": "It does. Since version 4.0, MongoDB can group writes to several documents into one transaction, all or nothing, the way DynamoDB single-table design and transactions did. MongoDB's own docs say such a transaction usually costs more than a write to one document, and that embedding stays the better design in most cases. So keep transactions for data that really can't share a document, such as a transfer between two accounts. The Transactions track's lesson on transactions in NoSQL reads their fine print."
-      }
-    },
-    {
-      "h": "An index is a sorted list of keys, and explain() shows what it did",
-      "body": "The shop dashboard asks for shop M-0042's newest FAILED payments. Model the access patterns first called that question AP3, the third of the six questions this app asks, and built an index for it: `{ merchantId: 1, status: 1, createdAt: -1 }`. Its `cost()` helper summed up MongoDB's `explain()` report in four numbers. Let's see where each number comes from, because reading these reports is how you check any query.\n\nAn index works like the catalogue in a library: a sorted list of keys, each pointing at one document, so nobody has to walk every shelf. This one is sorted by shop, then status, then time, newest first (that's the `-1`). `explain()` describes the plan MongoDB ran as a chain of stages. `IXSCAN` walks a range of the index, and `keysExamined` counts the keys it touched. `FETCH` loads the document behind each key, and `docsExamined` counts those. `COLLSCAN` reads every document in the collection. `SORT` sorts in memory, because no index gives the order the query wants.\n\nIn a healthy query, keys examined, documents examined and documents returned are close together, like that lesson's 5, 5 and 5. When thousands of keys or documents are read to return five, the index doesn't match the query.\n\nA query can skip the documents altogether. If it asks only for fields the index holds, and leaves out `_id`, MongoDB answers from the index alone. That's a covered query: the plan says `PROJECTION_COVERED`, and `docsExamined` is 0. A screen that lists only times and amounts can be served that way.\n\nArrays get one index entry per element. An index on `refunds.refundId` is a multikey index: a payment with three refunds has three entries, each pointing at the same payment. \"Which payment does refund ref-1 belong to?\" becomes a lookup of one key. Every write pays for every entry, though, so a payment with 20 refunds updates 20 entries in that index.\n\nAP4 needs a unique index, one that refuses a second document with the same key. It's for the idempotency key, a value the app makes once per payment and sends again on every retry, so a retry can't create a second payment. The index hides a trap. A document without the field is indexed as if the field were null, an empty value, and a unique index allows only one null. On a collection where most payments have no key, the index can't even be built. Make it partial, indexing only the documents where the field is text. Then a second use of a key fails with error E11000, \"duplicate key\".\n\nEach index is one more sorted list that every insert and update must keep up to date. So add one for a question you've written down, and check with `explain()` that the query uses it. Indexes find documents. To add them up, MongoDB has a different tool, next.",
-      "try": {
-        "title": "A covered query, a multikey index and a unique key",
-        "minutes": 4,
-        "steps": [
-          "In the same `mongosh` session, run the block below one statement at a time. The `cost()` helper from the seed file of Model the access patterns first is still defined.",
-          "Before each `cost(...)`, predict `docsExamined`. Before the last update, predict what happens."
-        ],
-        "code": {
-          "lang": "javascript",
-          "title": "in mongosh",
-          "src": "// AP3's index from lesson 2, then a query that asks only for fields the index holds\ndb.payments.createIndex({ merchantId: 1, status: 1, createdAt: -1 })\ncost(db.payments.find({ merchantId: \"M-0042\", status: \"FAILED\" }, { _id: 0, createdAt: 1 }).sort({ createdAt: -1 }).limit(5))\n\n// refunds sit in an array: the index gets one entry per refund, each pointing at its payment\ndb.payments.createIndex({ \"refunds.refundId\": 1 })\ncost(db.payments.find({ \"refunds.refundId\": \"ref-1\" }))\ndb.payments.find({ \"refunds.refundId\": \"ref-1\" }).explain().queryPlanner.winningPlan.inputStage.isMultiKey\n\n// AP4: an idempotency key may be used once. Index only the payments that have one.\ndb.payments.createIndex({ idempotencyKey: 1 }, { unique: true, partialFilterExpression: { idempotencyKey: { $type: \"string\" } } })\ndb.payments.updateOne({ _id: \"pay-81004\" }, { $set: { idempotencyKey: \"idem-7f3a\" } }).modifiedCount\ndb.payments.updateOne({ _id: \"pay-81005\" }, { $set: { idempotencyKey: \"idem-7f3a\" } })\n"
-        },
-        "expect": "Output trimmed to the results:\n\n```text\nmerchantId_1_status_1_createdAt_-1\n{ plan: 'LIMIT > PROJECTION_COVERED > IXSCAN', returned: 5, keysExamined: 5, docsExamined: 0 }\nrefunds.refundId_1\n{ plan: 'FETCH > IXSCAN', returned: 1, keysExamined: 1, docsExamined: 1 }\ntrue\nidempotencyKey_1\n1\nMongoServerError: Plan executor error during update :: caused by :: E11000 duplicate key error collection: sfz.payments\nindex: idempotencyKey_1 dup key: { idempotencyKey: \"idem-7f3a\" }\n```\n\nThe covered query read 5 index keys and no documents at all. The refund lookup walked one key of the multikey index (`isMultiKey: true`) to the one payment that owns ref-1, the refund from the first Try-it. The partial unique index accepted the key once and refused it on a second payment. Without `partialFilterExpression`, `createIndex` itself fails with a duplicate key error on `{ idempotencyKey: null }`."
-      },
-      "refs": [
-        {
-          "title": "MongoDB: explain results (IXSCAN, FETCH, COLLSCAN, executionStats)",
-          "url": "https://www.mongodb.com/docs/manual/reference/explain-results/",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Adding up a shop's day: the aggregation pipeline",
-      "body": "The finance team wants shop M-0042's day: how many payments per status, the total amount and the largest one. In SQL that's a `GROUP BY`, which sorts rows into groups by a value and works out a count or a sum for each group. MongoDB's answer is the aggregation pipeline. It's a list of stages, and each stage takes documents in and passes documents on, in order. Picture a line of people at a counter, each doing one job before handing the tray along.\n\nThe stages map onto SQL closely enough to translate by hand. `$match` keeps only the documents that match, like `WHERE`. `$group` is `GROUP BY`: its `_id` is the grouping key, and accumulators such as `$sum`, `$avg` and `$max` work out the totals. `$sort` is `ORDER BY`, `$project` picks the fields to keep, and `$limit` stops after a number of documents. `$unwind` turns one document with an array into one document per element, which is how you'd total refunds across payments. `$lookup` joins in documents from another collection.\n\nOrder matters, because each stage sees only what the stage before it passed on. Put `$match` first, and the query planner, the part of MongoDB that decides how to run a query, can use an index for it. Then only the matching documents enter the pipeline. The Try-it's plan shows it: `GROUP > FETCH > IXSCAN`, 202 keys and 200 documents for M-0042's 200 payments. The AP3 index serves the match on `merchantId`, then has to step over the `status` part of each key, which it doesn't care about here. That costs the two extra keys. In MongoDB 9.0, the newer engine that runs queries does the `$group` inside that same plan.\n\n`$group` and `$sort` are blocking: they must see every document coming in before they can pass anything on, so they hold it all in memory. Each stage may use 100 MB of memory before it has to spill the rest to disk. MongoDB 9.0 adds a limit for a whole operation: 1 GB or 20% of the server's memory, whichever is bigger. So a report over a year of payments should `$match` the smallest slice it can, as early as it can.\n\nWhat about `$lookup`? It's fine for a report that runs now and then. If the app joins on every read of a busy screen, the document has the wrong shape. Embed the data, or copy the few fields the read needs, the way Model the access patterns first copied a summary of recent payments into the account.\n\nNone of this needs MongoDB, though. A SQL database can store a document too, and the next section puts the same payment in PostgreSQL.",
-      "try": {
-        "title": "Group a merchant's day and read the plan",
-        "minutes": 4,
-        "steps": [
-          "In the same session, run the block below. Before the `explain`, predict how many documents the pipeline reads to produce two result documents.",
-          "Close `mongosh` and stop MongoDB: `docker compose -f env/mongo.yml down -v`."
-        ],
-        "code": {
-          "lang": "javascript",
-          "title": "in mongosh",
-          "src": "// M-0042's day, by status: WHERE, then GROUP BY, then ORDER BY\nconst daily = [\n  { $match: { merchantId: \"M-0042\", createdAt: { $gte: ISODate(\"2026-11-07T00:00:00Z\"), $lt: ISODate(\"2026-11-08T00:00:00Z\") } } },\n  { $group: { _id: \"$status\", payments: { $sum: 1 }, amountMinor: { $sum: \"$amountMinor\" }, largest: { $max: \"$amountMinor\" } } },\n  { $sort: { _id: 1 } }\n]\ndb.payments.aggregate(daily)\n\n// what did it read? the first stage hands the $match to the query planner\nconst c = db.payments.explain(\"executionStats\").aggregate(daily).stages[0].$cursor\nconst chain = (s) => s ? [s.stage, ...chain(s.inputStage)] : []\n({ plan: chain(c.queryPlanner.winningPlan.queryPlan).join(\" > \"), keysExamined: c.executionStats.totalKeysExamined, docsExamined: c.executionStats.totalDocsExamined })\n"
-        },
-        "expect": "Output trimmed to the results:\n\n```text\n[\n  { _id: 'FAILED', payments: 29, amountMinor: 155317, largest: 9913 },\n  { _id: 'SETTLED', payments: 171, amountMinor: 892617, largest: 9868 }\n]\n{ plan: 'GROUP > FETCH > IXSCAN', keysExamined: 202, docsExamined: 200 }\n```\n\n29 + 171 = 200, all of M-0042's payments in the seed (every fifth payment is M-0042's), and every seventh payment overall failed. The plan walked the AP3 index for `merchantId = M-0042` with the date range, fetched the 200 documents and grouped them. The old import's payment, pay-79999, is from the day before, so the `$match` left it out. Swap the stages round, `$group` first and a `$match` on the grouped result after it, and the index can't help any more."
-      },
-      "refs": [
-        {
-          "title": "MongoDB: aggregation pipeline",
-          "url": "https://www.mongodb.com/docs/manual/core/aggregation-pipeline/",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "The same document in PostgreSQL: a jsonb column",
-      "body": "Let's store the bakery's payment in PostgreSQL instead. The SQL track's lesson on JSONB showed the tool: a `jsonb` column holds a JSON value in a binary form that PostgreSQL can search inside. That's the document model inside a relational database, a database of tables. Putting it next to MongoDB shows what the model buys and what the product adds.\n\nStore the payment as one row of `payment_doc(id text PRIMARY KEY, doc jsonb NOT NULL)`, with the refunds inside `doc`. The refund is still one statement on one record:\n\n```sql\nUPDATE payment_doc\n   SET doc = jsonb_set(\n               jsonb_set(doc, '{refundedMinor}', to_jsonb((doc->>'refundedMinor')::bigint + 6000)),\n               '{refunds}', doc->'refunds' || '{\"refundId\": \"ref-1\", \"amountMinor\": 6000}')\n WHERE id = 'pay-81002'\n   AND doc->>'status' = 'SETTLED'\n   AND (doc->>'refundedMinor')::bigint + 6000 <= (doc->>'amountMinor')::bigint;\n```\n\n`jsonb_set` replaces one value inside the document, and `||` adds the new refund to the end of the array. One `UPDATE` is atomic for its row. When two refunds race, the second waits for the first one's row lock, a hold that a statement keeps on a row while it changes it. Then PostgreSQL checks the second one's `WHERE` again, against the new version of the row. So two refunds of the last 60.00 can't both pass: the same promise as MongoDB's guarded `updateOne`.\n\nValidation maps too. A `CHECK` constraint is a rule every row must pass, and it works for the parts of the document you name: `CHECK (jsonb_typeof(doc->'amountMinor') = 'number')`. `ALTER TABLE ... ADD CONSTRAINT` scans the table and refuses if any row breaks the rule, which is what MongoDB 9.0's `constraint` level does. Add `NOT VALID`, and it checks only new writes, like `strict`, until `VALIDATE CONSTRAINT` checks the old rows later.\n\nThe differences are in what surrounds the document. PostgreSQL has real joins, a planner that weighs the cost of each way to run a query, and transactions over any rows. So the document can sit next to the ledger and the table of shops. Its GIN index answers containment, \"which documents hold this key with this value\" (`@>`), for any key, but not ranges or order. So the fields you sort by usually stay in ordinary columns next to `doc`. MongoDB indexes paths inside the document in sorted order and caps a document at 16 MB. It also shards a collection on its own: it splits the documents across many machines, which one PostgreSQL server doesn't do. Both rewrite the whole stored document when you change one field, so both want small documents.\n\nI'd decide it this way. If the documents live beside relational data, a `jsonb` column in the database you already run is usually the better choice. Choose MongoDB when the documents are the system: the main records, read and written whole, at a size or a write rate that will need sharding.\n\nEither way, the document is safe on one machine. The last section asks what happens when that machine stops.",
-      "refs": [
-        {
-          "title": "PostgreSQL 18: JSON types (jsonb, containment, GIN indexing)",
-          "url": "https://www.postgresql.org/docs/18/datatype-json.html",
-          "kind": "docs"
-        },
-        {
-          "title": "PostgreSQL 18: ALTER TABLE (ADD CONSTRAINT ... NOT VALID, VALIDATE CONSTRAINT)",
-          "url": "https://www.postgresql.org/docs/18/sql-altertable.html",
-          "kind": "docs"
-        }
-      ],
-      "try": {
-        "title": "Refund a jsonb document, then validate it like constraint",
-        "minutes": 5,
-        "steps": [
-          "From the `labs` folder, start PostgreSQL 18: `docker compose -f env/postgres.yml up -d --wait`. Then open psql, the program where you type SQL and read the answers: `docker compose -f env/postgres.yml exec db psql -U sfz -d course`.",
-          "Paste the block below. It works in a temporary table, which disappears when you quit psql. Before you run it, predict the two `UPDATE` counts (the payment is for 68.37) and which of the three constraint statements fail.",
-          "Quit psql with `\\q` and stop PostgreSQL: `docker compose -f env/postgres.yml down -v`."
-        ],
-        "code": {
-          "lang": "postgresql",
-          "title": "psql, database course",
-          "src": "-- one payment per row, refunds inside the document\nCREATE TEMP TABLE payment_doc (id text PRIMARY KEY, doc jsonb NOT NULL);\nINSERT INTO payment_doc VALUES\n  ('pay-81002', '{\"status\": \"SETTLED\", \"amountMinor\": 6837, \"refundedMinor\": 0, \"refunds\": []}');\n\n-- the guarded refund: checked and applied to one row in one statement\nPREPARE refund(text, bigint) AS\nUPDATE payment_doc\n   SET doc = jsonb_set(\n               jsonb_set(doc, '{refundedMinor}', to_jsonb((doc->>'refundedMinor')::bigint + $2)),\n               '{refunds}', doc->'refunds' || jsonb_build_object('refundId', $1, 'amountMinor', $2))\n WHERE id = 'pay-81002'\n   AND doc->>'status' = 'SETTLED'\n   AND (doc->>'refundedMinor')::bigint + $2 <= (doc->>'amountMinor')::bigint;\nEXECUTE refund('ref-1', 6000);\nEXECUTE refund('ref-2', 6000);\nSELECT doc->'refundedMinor' AS refunded, jsonb_array_length(doc->'refunds') AS refunds FROM payment_doc;\n\n-- an old import left a text amount behind\nINSERT INTO payment_doc VALUES ('pay-79999', '{\"status\": \"SETTLED\", \"amountMinor\": \"42.50\", \"refundedMinor\": 0, \"refunds\": []}');\n\n-- schema-on-write for the parts you name: every row, like MongoDB 9.0's constraint level\nALTER TABLE payment_doc ADD CONSTRAINT amount_is_number CHECK (jsonb_typeof(doc->'amountMinor') = 'number');\n-- new writes only, like strict\nALTER TABLE payment_doc ADD CONSTRAINT amount_is_number CHECK (jsonb_typeof(doc->'amountMinor') = 'number') NOT VALID;\nINSERT INTO payment_doc VALUES ('pay-90001', '{\"status\": \"SETTLED\", \"amountMinor\": \"99.00\", \"refundedMinor\": 0, \"refunds\": []}');\n-- fix the old row, then check every row\nUPDATE payment_doc SET doc = jsonb_set(doc, '{amountMinor}', '4250') WHERE id = 'pay-79999';\nALTER TABLE payment_doc VALIDATE CONSTRAINT amount_is_number;"
-        },
-        "expect": "```postgresql\nCREATE TABLE\nINSERT 0 1\nPREPARE\nUPDATE 1\nUPDATE 0\n refunded | refunds\n----------+---------\n 6000     |       1\n(1 row)\n\nINSERT 0 1\nERROR:  check constraint \"amount_is_number\" of relation \"payment_doc\" is violated by some row\nALTER TABLE\nERROR:  new row for relation \"payment_doc\" violates check constraint \"amount_is_number\"\nDETAIL:  Failing row contains (pay-90001, {\"status\": \"SETTLED\", \"refunds\": [], \"amountMinor\": \"99.00\", \"re...).\nUPDATE 1\nALTER TABLE\n```\n\nThe first refund fits and updates one row; the second matches no row, like MongoDB's `modifiedCount: 0`. Adding the constraint scans the table and refuses, because of the old text amount, the way switching MongoDB 9.0 to `constraint` refused. With `NOT VALID`, the constraint goes on at once and refuses the next bad write, as `strict` does, while the old row stays. Fix the row, and `VALIDATE CONSTRAINT` checks everything. Notice that the failing row's keys came back in a different order than they were written: `jsonb` stores keys in its own order, as the SQL track's JSONB lesson showed."
-      }
-    },
-    {
-      "h": "When the main server fails: replica sets and which writes survive",
-      "body": "So far, MongoDB ran as one `mongod`, the MongoDB server program, on one machine. When that machine dies, payments stop. So in real use MongoDB runs as a replica set: usually three servers, called members, each holding a copy of the data. One member, the primary, takes every write. It applies the write and records it in its oplog (`local.oplog.rs`), a list of changes in the order the primary made them. The other members, the secondaries, copy the oplog and replay it. This is leader-based replication: one copy decides the order, and the others follow. Cassandra, in the last lesson, does the opposite: every replica takes writes, and timestamps decide.\n\nPicture a bank branch with a head teller and two assistants. Every change goes to the head teller, who writes it in the day book, in order. The assistants copy the day book, line by line. The head teller is the primary, the day book is the oplog, and the assistants are the secondaries.\n\nIf the secondaries hear nothing from the primary for `electionTimeoutMillis`, 10 seconds by default, one of them calls an election. To become primary, it needs the votes of a majority of members, 2 of 3. The two sides of a broken network can't both hold a majority, so there's never a second primary taking writes for long.\n\nWhen may the app, the database's client, hear \"OK\" for a write? That's the write concern. `w: 1` answers once the primary has the write. `w: \"majority\"`, the default since MongoDB 5.0, waits until a majority of members have it. The difference shows only in a failover, when a new primary takes over, and the stepper walks through one. A member votes only for a candidate whose oplog is at least as recent as its own. So a write that a majority holds is sure to be on the new primary. A write that only the old primary had is rolled back when that member rejoins. It's undone and saved to files under `<dbpath>/rollback/`, in the server's data folder, and the client that got its OK is never told.\n\nThat's why lowering the write concern to `w: 1` \"for speed\" is a trap. In a healthy set nothing looks wrong, and the gain is real but small, a few milliseconds. Then a primary is cut off for a few seconds, takes writes no one else sees, and rolls them back later. In the bank, the lines that only the head teller wrote get torn out of the day book and filed in an envelope. The picture breaks on the envelope: in MongoDB, nobody reads it unless someone goes looking.\n\n**A write that a majority has survives a failover. Leave payments at `w: \"majority\"`.** And when a write fails with a `wtimeout` error, treat it as \"unknown\", not \"failed\", because the write isn't undone.\n\nThe Replication track builds leader-based replication from scratch in its first lesson. The Partitioning track's lesson on running MongoDB covers setting up a replica set, sharding, and the balancer that moves data between shards.",
-      "stepper": {
-        "title": "A primary fails over: what w:1 and w:\"majority\" survive",
-        "intro": "Three members, one oplog each. This is the run from the Try-it below, one frame per step.",
-        "frames": [
-          {
-            "svg": "<svg viewBox=\"0 0 680 330\" role=\"img\" aria-label=\"Three members; mongo1 is primary; pay-81701 is in every oplog\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-a\" x=\"20\" y=\"40\" width=\"190\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"115\" y=\"60\" text-anchor=\"middle\">mongo1</text><text class=\"t-s t-a\" x=\"115\" y=\"80\" text-anchor=\"middle\">PRIMARY</text><text class=\"t-s t-m\" x=\"20\" y=\"112\" text-anchor=\"start\">oplog</text><rect class=\"box-a\" x=\"20\" y=\"122\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"34\" y=\"141\" text-anchor=\"start\">pay-81701  majority</text><rect class=\"box\" x=\"245\" y=\"40\" width=\"190\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"60\" text-anchor=\"middle\">mongo2</text><text class=\"t-s\" x=\"340\" y=\"80\" text-anchor=\"middle\">SECONDARY</text><text class=\"t-s t-m\" x=\"245\" y=\"112\" text-anchor=\"start\">oplog</text><rect class=\"box-a\" x=\"245\" y=\"122\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"259\" y=\"141\" text-anchor=\"start\">pay-81701  majority</text><rect class=\"box\" x=\"470\" y=\"40\" width=\"190\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"565\" y=\"60\" text-anchor=\"middle\">mongo3</text><text class=\"t-s\" x=\"565\" y=\"80\" text-anchor=\"middle\">SECONDARY</text><text class=\"t-s t-m\" x=\"470\" y=\"112\" text-anchor=\"start\">oplog</text><rect class=\"box-a\" x=\"470\" y=\"122\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"484\" y=\"141\" text-anchor=\"start\">pay-81701  majority</text><rect class=\"box\" x=\"20\" y=\"262\" width=\"640\" height=\"56\" rx=\"8\"/><text class=\"t-s\" x=\"34\" y=\"284\" text-anchor=\"start\">pay-81701 written with w:\"majority\": the client got OK once 2 of the 3 had it in</text><text class=\"t-s\" x=\"34\" y=\"304\" text-anchor=\"start\">their oplogs. A moment later all three have it.</text></svg>",
-            "say": "One primary takes every write and records it in its oplog. The two secondaries copy the oplog and replay it. pay-81701 was written with `w: \"majority\"`, so the client heard OK only after two of the three members had it."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 330\" role=\"img\" aria-label=\"The network cuts mongo1 off; a w:1 write of pay-81723 is acknowledged by mongo1 alone\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-a\" x=\"20\" y=\"40\" width=\"190\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"115\" y=\"60\" text-anchor=\"middle\">mongo1</text><text class=\"t-s t-a\" x=\"115\" y=\"80\" text-anchor=\"middle\">PRIMARY (cut off)</text><text class=\"t-s t-m\" x=\"20\" y=\"112\" text-anchor=\"start\">oplog</text><rect class=\"box\" x=\"20\" y=\"122\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code\" x=\"34\" y=\"141\" text-anchor=\"start\">pay-81701  majority</text><rect class=\"box-a\" x=\"20\" y=\"156\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"34\" y=\"175\" text-anchor=\"start\">pay-81723  w:1</text><rect class=\"box\" x=\"245\" y=\"40\" width=\"190\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"60\" text-anchor=\"middle\">mongo2</text><text class=\"t-s\" x=\"340\" y=\"80\" text-anchor=\"middle\">SECONDARY</text><text class=\"t-s t-m\" x=\"245\" y=\"112\" text-anchor=\"start\">oplog</text><rect class=\"box\" x=\"245\" y=\"122\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code\" x=\"259\" y=\"141\" text-anchor=\"start\">pay-81701  majority</text><rect class=\"box\" x=\"470\" y=\"40\" width=\"190\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"565\" y=\"60\" text-anchor=\"middle\">mongo3</text><text class=\"t-s\" x=\"565\" y=\"80\" text-anchor=\"middle\">SECONDARY</text><text class=\"t-s t-m\" x=\"470\" y=\"112\" text-anchor=\"start\">oplog</text><rect class=\"box\" x=\"470\" y=\"122\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code\" x=\"484\" y=\"141\" text-anchor=\"start\">pay-81701  majority</text><line class=\"ln-bad\" x1=\"232\" y1=\"30\" x2=\"232\" y2=\"250\"/><text class=\"t-s t-bad\" x=\"232\" y=\"20\" text-anchor=\"middle\">network cut</text><rect class=\"box\" x=\"20\" y=\"262\" width=\"640\" height=\"56\" rx=\"8\"/><text class=\"t-s\" x=\"34\" y=\"284\" text-anchor=\"start\">mongo1 is cut off but doesn't know it yet. pay-81723 arrives with w:1: mongo1</text><text class=\"t-s\" x=\"34\" y=\"304\" text-anchor=\"start\">applies it and says OK at once. No other member has it.</text></svg>",
-            "say": "The network cuts mongo1 off from the other two. For a few seconds, it still believes it's the primary. A client on its side writes pay-81723 with `w: 1`, and mongo1 answers OK as soon as the write is in its own oplog. Nobody else has it."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 330\" role=\"img\" aria-label=\"A w:majority write of pay-81724 is applied on mongo1 but times out waiting for a second member\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-a\" x=\"20\" y=\"40\" width=\"190\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"115\" y=\"60\" text-anchor=\"middle\">mongo1</text><text class=\"t-s t-a\" x=\"115\" y=\"80\" text-anchor=\"middle\">PRIMARY (cut off)</text><text class=\"t-s t-m\" x=\"20\" y=\"112\" text-anchor=\"start\">oplog</text><rect class=\"box\" x=\"20\" y=\"122\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code\" x=\"34\" y=\"141\" text-anchor=\"start\">pay-81701  majority</text><rect class=\"box\" x=\"20\" y=\"156\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code\" x=\"34\" y=\"175\" text-anchor=\"start\">pay-81723  w:1</text><rect class=\"box-bad\" x=\"20\" y=\"190\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code t-bad\" x=\"34\" y=\"209\" text-anchor=\"start\">pay-81724  majority</text><rect class=\"box\" x=\"245\" y=\"40\" width=\"190\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"60\" text-anchor=\"middle\">mongo2</text><text class=\"t-s\" x=\"340\" y=\"80\" text-anchor=\"middle\">SECONDARY</text><text class=\"t-s t-m\" x=\"245\" y=\"112\" text-anchor=\"start\">oplog</text><rect class=\"box\" x=\"245\" y=\"122\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code\" x=\"259\" y=\"141\" text-anchor=\"start\">pay-81701  majority</text><rect class=\"box\" x=\"470\" y=\"40\" width=\"190\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"565\" y=\"60\" text-anchor=\"middle\">mongo3</text><text class=\"t-s\" x=\"565\" y=\"80\" text-anchor=\"middle\">SECONDARY</text><text class=\"t-s t-m\" x=\"470\" y=\"112\" text-anchor=\"start\">oplog</text><rect class=\"box\" x=\"470\" y=\"122\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code\" x=\"484\" y=\"141\" text-anchor=\"start\">pay-81701  majority</text><line class=\"ln-bad\" x1=\"232\" y1=\"30\" x2=\"232\" y2=\"250\"/><text class=\"t-s t-bad\" x=\"232\" y=\"20\" text-anchor=\"middle\">network cut</text><rect class=\"box\" x=\"20\" y=\"262\" width=\"640\" height=\"56\" rx=\"8\"/><text class=\"t-s\" x=\"34\" y=\"284\" text-anchor=\"start\">pay-81724 asks for w:\"majority\". mongo1 applies it, then waits for one more member</text><text class=\"t-s\" x=\"34\" y=\"304\" text-anchor=\"start\">that will never answer. After wtimeout (5 s) the client gets an error, not an OK.</text></svg>",
-            "say": "The next write asks for `w: \"majority\"`. mongo1 applies it too, then waits for a second member to confirm. None can. After `wtimeout`, 5 seconds, the client gets `waiting for replication timed out`. The write isn't undone, so the client must treat it as unknown."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 330\" role=\"img\" aria-label=\"mongo2 wins an election with mongo3&#x27;s vote; mongo1 sees only a minority and steps down\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-bad\" x=\"20\" y=\"40\" width=\"190\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"115\" y=\"60\" text-anchor=\"middle\">mongo1</text><text class=\"t-s t-bad\" x=\"115\" y=\"80\" text-anchor=\"middle\">SECONDARY (alone)</text><text class=\"t-s t-m\" x=\"20\" y=\"112\" text-anchor=\"start\">oplog</text><rect class=\"box\" x=\"20\" y=\"122\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code\" x=\"34\" y=\"141\" text-anchor=\"start\">pay-81701  majority</text><rect class=\"box\" x=\"20\" y=\"156\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code\" x=\"34\" y=\"175\" text-anchor=\"start\">pay-81723  w:1</text><rect class=\"box\" x=\"20\" y=\"190\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code\" x=\"34\" y=\"209\" text-anchor=\"start\">pay-81724  majority</text><rect class=\"box-a\" x=\"245\" y=\"40\" width=\"190\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"60\" text-anchor=\"middle\">mongo2</text><text class=\"t-s t-a\" x=\"340\" y=\"80\" text-anchor=\"middle\">PRIMARY, term 2</text><text class=\"t-s t-m\" x=\"245\" y=\"112\" text-anchor=\"start\">oplog</text><rect class=\"box\" x=\"245\" y=\"122\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code\" x=\"259\" y=\"141\" text-anchor=\"start\">pay-81701  majority</text><rect class=\"box-a\" x=\"245\" y=\"156\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"259\" y=\"175\" text-anchor=\"start\">term 2 begins</text><rect class=\"box\" x=\"470\" y=\"40\" width=\"190\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"565\" y=\"60\" text-anchor=\"middle\">mongo3</text><text class=\"t-s\" x=\"565\" y=\"80\" text-anchor=\"middle\">SECONDARY</text><text class=\"t-s t-m\" x=\"470\" y=\"112\" text-anchor=\"start\">oplog</text><rect class=\"box\" x=\"470\" y=\"122\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code\" x=\"484\" y=\"141\" text-anchor=\"start\">pay-81701  majority</text><rect class=\"box-a\" x=\"470\" y=\"156\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"484\" y=\"175\" text-anchor=\"start\">term 2 begins</text><line class=\"ln-bad\" x1=\"232\" y1=\"30\" x2=\"232\" y2=\"250\"/><text class=\"t-s t-bad\" x=\"232\" y=\"20\" text-anchor=\"middle\">network cut</text><rect class=\"box\" x=\"20\" y=\"262\" width=\"640\" height=\"56\" rx=\"8\"/><text class=\"t-s\" x=\"34\" y=\"284\" text-anchor=\"start\">mongo2 and mongo3 heard nothing from mongo1 for 10 s. mongo2 calls an election and wins</text><text class=\"t-s\" x=\"34\" y=\"304\" text-anchor=\"start\">with mongo3's vote: 2 of 3. mongo1 sees only itself, a minority, and steps down.</text></svg>",
-            "say": "mongo2 and mongo3 stop hearing mongo1's heartbeats, the small \"I'm here\" messages members send each other. After `electionTimeoutMillis`, 10 seconds by default, mongo2 calls an election and wins with mongo3's vote: two of three is a majority. Each election starts a new numbered term, so this is term 2. On the other side, mongo1 can see only itself, a minority, so it steps down. Two sides of a cut can't both hold a majority, so they can't both elect a primary."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 330\" role=\"img\" aria-label=\"The new primary mongo2 takes pay-81730 with w:majority, confirmed by mongo3\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-bad\" x=\"20\" y=\"40\" width=\"190\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"115\" y=\"60\" text-anchor=\"middle\">mongo1</text><text class=\"t-s t-bad\" x=\"115\" y=\"80\" text-anchor=\"middle\">SECONDARY (alone)</text><text class=\"t-s t-m\" x=\"20\" y=\"112\" text-anchor=\"start\">oplog</text><rect class=\"box\" x=\"20\" y=\"122\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code\" x=\"34\" y=\"141\" text-anchor=\"start\">pay-81701  majority</text><rect class=\"box\" x=\"20\" y=\"156\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code\" x=\"34\" y=\"175\" text-anchor=\"start\">pay-81723  w:1</text><rect class=\"box\" x=\"20\" y=\"190\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code\" x=\"34\" y=\"209\" text-anchor=\"start\">pay-81724  majority</text><rect class=\"box-a\" x=\"245\" y=\"40\" width=\"190\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"60\" text-anchor=\"middle\">mongo2</text><text class=\"t-s t-a\" x=\"340\" y=\"80\" text-anchor=\"middle\">PRIMARY, term 2</text><text class=\"t-s t-m\" x=\"245\" y=\"112\" text-anchor=\"start\">oplog</text><rect class=\"box\" x=\"245\" y=\"122\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code\" x=\"259\" y=\"141\" text-anchor=\"start\">pay-81701  majority</text><rect class=\"box\" x=\"245\" y=\"156\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code\" x=\"259\" y=\"175\" text-anchor=\"start\">term 2 begins</text><rect class=\"box-a\" x=\"245\" y=\"190\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"259\" y=\"209\" text-anchor=\"start\">pay-81730  majority</text><rect class=\"box\" x=\"470\" y=\"40\" width=\"190\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"565\" y=\"60\" text-anchor=\"middle\">mongo3</text><text class=\"t-s\" x=\"565\" y=\"80\" text-anchor=\"middle\">SECONDARY</text><text class=\"t-s t-m\" x=\"470\" y=\"112\" text-anchor=\"start\">oplog</text><rect class=\"box\" x=\"470\" y=\"122\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code\" x=\"484\" y=\"141\" text-anchor=\"start\">pay-81701  majority</text><rect class=\"box\" x=\"470\" y=\"156\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code\" x=\"484\" y=\"175\" text-anchor=\"start\">term 2 begins</text><rect class=\"box-a\" x=\"470\" y=\"190\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"484\" y=\"209\" text-anchor=\"start\">pay-81730  majority</text><line class=\"ln-bad\" x1=\"232\" y1=\"30\" x2=\"232\" y2=\"250\"/><text class=\"t-s t-bad\" x=\"232\" y=\"20\" text-anchor=\"middle\">network cut</text><rect class=\"box\" x=\"20\" y=\"262\" width=\"640\" height=\"56\" rx=\"8\"/><text class=\"t-s\" x=\"34\" y=\"284\" text-anchor=\"start\">Clients find the new primary. pay-81730 with w:\"majority\": mongo2 and mongo3 both</text><text class=\"t-s\" x=\"34\" y=\"304\" text-anchor=\"start\">have it, so the client gets OK. The two sides' oplogs now disagree after pay-81701.</text></svg>",
-            "say": "The driver, the library inside the app, finds the new primary, and pay-81730 is written with `w: \"majority\"`. mongo2 and mongo3 both record it, and the client gets OK. The two sides' histories now differ after pay-81701, and only one of them can become the history of the set."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 330\" role=\"img\" aria-label=\"The cut heals; mongo1 finds the common point and rolls back pay-81723 and pay-81724\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-bad\" x=\"20\" y=\"40\" width=\"190\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"115\" y=\"60\" text-anchor=\"middle\">mongo1</text><text class=\"t-s t-bad\" x=\"115\" y=\"80\" text-anchor=\"middle\">ROLLBACK</text><text class=\"t-s t-m\" x=\"20\" y=\"112\" text-anchor=\"start\">oplog</text><rect class=\"box\" x=\"20\" y=\"122\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code\" x=\"34\" y=\"141\" text-anchor=\"start\">pay-81701  majority</text><rect class=\"box-bad\" x=\"20\" y=\"156\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code t-bad\" x=\"34\" y=\"175\" text-anchor=\"start\">pay-81723  w:1</text><rect class=\"box-bad\" x=\"20\" y=\"190\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code t-bad\" x=\"34\" y=\"209\" text-anchor=\"start\">pay-81724  majority</text><rect class=\"box-a\" x=\"245\" y=\"40\" width=\"190\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"60\" text-anchor=\"middle\">mongo2</text><text class=\"t-s t-a\" x=\"340\" y=\"80\" text-anchor=\"middle\">PRIMARY, term 2</text><text class=\"t-s t-m\" x=\"245\" y=\"112\" text-anchor=\"start\">oplog</text><rect class=\"box\" x=\"245\" y=\"122\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code\" x=\"259\" y=\"141\" text-anchor=\"start\">pay-81701  majority</text><rect class=\"box\" x=\"245\" y=\"156\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code\" x=\"259\" y=\"175\" text-anchor=\"start\">term 2 begins</text><rect class=\"box\" x=\"245\" y=\"190\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code\" x=\"259\" y=\"209\" text-anchor=\"start\">pay-81730  majority</text><rect class=\"box\" x=\"470\" y=\"40\" width=\"190\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"565\" y=\"60\" text-anchor=\"middle\">mongo3</text><text class=\"t-s\" x=\"565\" y=\"80\" text-anchor=\"middle\">SECONDARY</text><text class=\"t-s t-m\" x=\"470\" y=\"112\" text-anchor=\"start\">oplog</text><rect class=\"box\" x=\"470\" y=\"122\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code\" x=\"484\" y=\"141\" text-anchor=\"start\">pay-81701  majority</text><rect class=\"box\" x=\"470\" y=\"156\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code\" x=\"484\" y=\"175\" text-anchor=\"start\">term 2 begins</text><rect class=\"box\" x=\"470\" y=\"190\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code\" x=\"484\" y=\"209\" text-anchor=\"start\">pay-81730  majority</text><rect class=\"box\" x=\"20\" y=\"262\" width=\"640\" height=\"56\" rx=\"8\"/><text class=\"t-s\" x=\"34\" y=\"284\" text-anchor=\"start\">The cut heals. mongo1's oplog matches mongo2's up to pay-81701 and then differs. mongo1</text><text class=\"t-s\" x=\"34\" y=\"304\" text-anchor=\"start\">undoes pay-81723 and pay-81724 and saves them in /data/db/rollback/&lt;collection uuid&gt;/.</text></svg>",
-            "say": "The cut heals and mongo1 rejoins. Its oplog agrees with the primary's up to pay-81701, then differs. The majority's history wins. mongo1 rolls back its two extra writes, saves the removed documents as BSON files under `/data/db/rollback/`, then copies term 2 from mongo2."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 330\" role=\"img\" aria-label=\"All three members hold pay-81701 and pay-81730; the acknowledged w:1 write survives only in a rollback file\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box\" x=\"20\" y=\"40\" width=\"190\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"115\" y=\"60\" text-anchor=\"middle\">mongo1</text><text class=\"t-s\" x=\"115\" y=\"80\" text-anchor=\"middle\">SECONDARY</text><text class=\"t-s t-m\" x=\"20\" y=\"112\" text-anchor=\"start\">oplog</text><rect class=\"box-ok\" x=\"20\" y=\"122\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code t-ok\" x=\"34\" y=\"141\" text-anchor=\"start\">pay-81701  majority</text><rect class=\"box\" x=\"20\" y=\"156\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code\" x=\"34\" y=\"175\" text-anchor=\"start\">term 2 begins</text><rect class=\"box-ok\" x=\"20\" y=\"190\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code t-ok\" x=\"34\" y=\"209\" text-anchor=\"start\">pay-81730  majority</text><rect class=\"box-a\" x=\"245\" y=\"40\" width=\"190\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"60\" text-anchor=\"middle\">mongo2</text><text class=\"t-s t-a\" x=\"340\" y=\"80\" text-anchor=\"middle\">PRIMARY, term 2</text><text class=\"t-s t-m\" x=\"245\" y=\"112\" text-anchor=\"start\">oplog</text><rect class=\"box-ok\" x=\"245\" y=\"122\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code t-ok\" x=\"259\" y=\"141\" text-anchor=\"start\">pay-81701  majority</text><rect class=\"box\" x=\"245\" y=\"156\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code\" x=\"259\" y=\"175\" text-anchor=\"start\">term 2 begins</text><rect class=\"box-ok\" x=\"245\" y=\"190\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code t-ok\" x=\"259\" y=\"209\" text-anchor=\"start\">pay-81730  majority</text><rect class=\"box\" x=\"470\" y=\"40\" width=\"190\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"565\" y=\"60\" text-anchor=\"middle\">mongo3</text><text class=\"t-s\" x=\"565\" y=\"80\" text-anchor=\"middle\">SECONDARY</text><text class=\"t-s t-m\" x=\"470\" y=\"112\" text-anchor=\"start\">oplog</text><rect class=\"box-ok\" x=\"470\" y=\"122\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code t-ok\" x=\"484\" y=\"141\" text-anchor=\"start\">pay-81701  majority</text><rect class=\"box\" x=\"470\" y=\"156\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code\" x=\"484\" y=\"175\" text-anchor=\"start\">term 2 begins</text><rect class=\"box-ok\" x=\"470\" y=\"190\" width=\"190\" height=\"28\" rx=\"8\"/><text class=\"t-s t-code t-ok\" x=\"484\" y=\"209\" text-anchor=\"start\">pay-81730  majority</text><rect class=\"box\" x=\"20\" y=\"262\" width=\"640\" height=\"56\" rx=\"8\"/><text class=\"t-s\" x=\"34\" y=\"284\" text-anchor=\"start\">Every write a majority acknowledged survived. pay-81723 got OK from the old primary</text><text class=\"t-s\" x=\"34\" y=\"304\" text-anchor=\"start\">and now exists only in a rollback file. No client was told.</text></svg>",
-            "say": "Every write a majority acknowledged is still there. pay-81723, which a client was told was written, exists only in a rollback file on mongo1, and no client was told. A new primary needs a majority's votes, and a member won't vote for a candidate whose oplog is behind its own. So only writes a majority acknowledged are sure to be on the new primary."
-          }
-        ]
-      },
-      "try": {
-        "title": "Lose an acknowledged write in a failover",
-        "minutes": 7,
-        "steps": [
-          "Make sure `env/mongo.yml` is down. From the `labs` folder, start a three-member replica set (about 30 seconds, and about 1.5 GB of Docker's memory). `env/mongo-rs.yml` starts the members, sets up the replica set `rs0` and reports healthy once mongo1 is primary.",
-          "Run the commands below in order. `docker network disconnect` cuts mongo1 off from the others, and step 2 has to run within about 10 seconds of it, before mongo1 notices it's alone. Predict which of the four payments are left at the end.",
-          "The last command stops the set and deletes its data."
-        ],
-        "code": {
-          "lang": "bash",
-          "title": "from the labs folder",
-          "src": "docker compose -f env/mongo-rs.yml up -d --wait\n\n# 1. a payment that every member gets: w:\"majority\"\ndocker compose -f env/mongo-rs.yml exec mongo1 mongosh sfz --quiet --eval 'db.payments.insertOne({_id: \"pay-81701\", amountMinor: 18000}, {writeConcern: {w: \"majority\"}})'\n\n# 2. cut mongo1 off, then at once write to it: one w:1 write, one w:\"majority\" write\ndocker network disconnect sfz-mongo-rs_default sfz-mongo-rs-mongo1-1\ndocker compose -f env/mongo-rs.yml exec mongo1 mongosh sfz --quiet --eval 'db.payments.insertOne({_id: \"pay-81723\", amountMinor: 2500}, {writeConcern: {w: 1}})'\ndocker compose -f env/mongo-rs.yml exec mongo1 mongosh sfz --quiet --eval 'db.payments.insertOne({_id: \"pay-81724\", amountMinor: 1200}, {writeConcern: {w: \"majority\", wtimeout: 5000}})'\n\n# 3. wait for the election, look from both sides, write to the new primary\nsleep 15\ndocker compose -f env/mongo-rs.yml exec mongo2 mongosh --quiet --eval 'rs.status().members.map(m => m.name + \" \" + m.stateStr).join(\"\\n\")'\ndocker compose -f env/mongo-rs.yml exec mongo1 mongosh --quiet --eval 'const h = db.hello(); ({isWritablePrimary: h.isWritablePrimary, primary: h.primary})'\ndocker compose -f env/mongo-rs.yml exec mongo2 mongosh \"mongodb://mongo2:27017,mongo3:27017/sfz?replicaSet=rs0\" --quiet --eval 'db.payments.insertOne({_id: \"pay-81730\", amountMinor: 4250}, {writeConcern: {w: \"majority\"}})'\n\n# 4. heal the cut, give mongo1 time to rejoin, then see what is left\ndocker network connect --alias mongo1 sfz-mongo-rs_default sfz-mongo-rs-mongo1-1\nsleep 25\ndocker compose -f env/mongo-rs.yml exec mongo1 mongosh --quiet --eval 'rs.status().members.map(m => m.name + \" \" + m.stateStr).join(\"\\n\")'\ndocker compose -f env/mongo-rs.yml exec mongo1 mongosh \"mongodb://mongo1:27017,mongo2:27017,mongo3:27017/sfz?replicaSet=rs0\" --quiet --eval 'db.payments.find().toArray()'\ndocker compose -f env/mongo-rs.yml exec mongo1 bash -c 'ls -R /data/db/rollback; bsondump --quiet /data/db/rollback/*-*/removed.*.bson'\n\ndocker compose -f env/mongo-rs.yml down -v\n"
-        },
-        "expect": "```text\n{ acknowledged: true, insertedId: 'pay-81701' }\n{ acknowledged: true, insertedId: 'pay-81723' }\nMongoWriteConcernError: waiting for replication timed out\n\nmongo1:27017 (not reachable/healthy)\nmongo2:27017 PRIMARY\nmongo3:27017 SECONDARY\n{ isWritablePrimary: false, primary: undefined }\n{ acknowledged: true, insertedId: 'pay-81730' }\n\nmongo1:27017 PRIMARY\nmongo2:27017 SECONDARY\nmongo3:27017 SECONDARY\n[\n  { _id: 'pay-81701', amountMinor: 18000 },\n  { _id: 'pay-81730', amountMinor: 4250 }\n]\n/data/db/rollback:\ne84f1349-266b-44bc-832b-3b4562479e20\nlocal.oplog.rs\n\n/data/db/rollback/e84f1349-266b-44bc-832b-3b4562479e20:\nremoved.2026-11-07T20-08-51.1.bson\n...\n{\"_id\":\"pay-81723\",\"amountMinor\":{\"$numberInt\":\"2500\"}}\n{\"_id\":\"pay-81724\",\"amountMinor\":{\"$numberInt\":\"1200\"}}\n```\n\nmongo1 answered OK for pay-81723 at once, though it was already cut off. The majority write waited 5 seconds and failed. Within about 15 seconds, mongo2 was primary and mongo1 had stepped down: `isWritablePrimary: false`. After the cut healed, pay-81723, which a client was told was written, is gone from the collection. It survives only in mongo1's rollback file, together with the \"failed\" pay-81724; `bsondump` prints those BSON files as readable JSON. The folder name is the collection's UUID, its id, and it will differ on your machine. The `local.oplog.rs` folder holds the undone oplog entries. mongo1 is primary again at the end because `env/mongo-rs.yml` gives it priority 2: once it had caught up, it called an election and took the role back. The two majority writes survived everything."
-      },
-      "refs": [
-        {
-          "title": "MongoDB: rollbacks during replica set failover",
-          "url": "https://www.mongodb.com/docs/manual/core/replica-set-rollbacks/",
-          "kind": "docs"
-        },
-        {
-          "title": "MongoDB: write concern (w, wtimeout, the majority default)",
-          "url": "https://www.mongodb.com/docs/manual/reference/write-concern/",
-          "kind": "docs"
-        }
-      ]
-    }
+  {
+   "id": "model-05",
+   "idea": "A plain Cassandra write is an upsert with no read first, so a rule over two values needs a lightweight transaction."
+  }
+ ],
+ "warmup": {
+  "q": "Payment pay-81002 is for 68.37 and holds its refunds in an array. Two guarded `updateOne` calls each try to refund 60.00. What do the two `modifiedCount` values show?",
+  "options": [
+   "1 and 1, because MongoDB has no transaction here",
+   "1, then an error about a write conflict",
+   "1 and 0, with no error",
+   "0 and 0, because the two writes block each other"
   ],
-  "compare": {
-    "title": "A merchant's daily totals: SQL and the aggregation pipeline",
-    "a": {
-      "label": "SQL (PostgreSQL)",
-      "lang": "sql",
-      "src": "SELECT status,\n       COUNT(*)          AS payments,\n       SUM(amount_minor) AS amount_minor,\n       MAX(amount_minor) AS largest\nFROM payment\nWHERE merchant_id = 'M-0042'\n  AND created_at >= TIMESTAMP '2026-11-07 00:00:00'\n  AND created_at <  TIMESTAMP '2026-11-08 00:00:00'\nGROUP BY status\nORDER BY status;"
-    },
-    "b": {
-      "label": "MongoDB aggregation",
-      "lang": "javascript",
-      "src": "db.payments.aggregate([\n  { $match: { merchantId: \"M-0042\",                       // WHERE\n              createdAt: { $gte: ISODate(\"2026-11-07T00:00:00Z\"),\n                           $lt:  ISODate(\"2026-11-08T00:00:00Z\") } } },\n  { $group: { _id: \"$status\",                              // GROUP BY\n              payments:    { $sum: 1 },                     // COUNT(*)\n              amountMinor: { $sum: \"$amountMinor\" },        // SUM\n              largest:     { $max: \"$amountMinor\" } } },    // MAX\n  { $sort: { _id: 1 } }                                    // ORDER BY\n])"
-    },
-    "note": "The two say the same thing, and both use an index for the `WHERE` part. The difference is who decides the order. SQL is declarative: you say what you want, and the planner decides when to filter, group and sort. A pipeline runs its stages in the order you write them, with a few rewrites by the server, so `$match` belongs first or the index can't help. And a pipeline passes documents, not rows: `$group` can build arrays (`$push`) and nested results that SQL would need a second query or JSON functions for."
-  },
-  "worked": {
-    "title": "Shape the payment document and its indexes from the access patterns",
+  "answer": 2,
+  "why": "On the test Mac, the first refund returned `modifiedCount` 1 and the second returned 0. One update checks its filter and changes one document in one atomic step, so the second filter no longer matched."
+ },
+ "sections": [
+  {
+   "h": "A document holds one payment and everything read with it",
+   "body": "Put the refunds inside the payment document, and one `updateOne` checks the refund rule and writes the refund in one atomic step.\n\nA bakery customer paid 68.37 and brings most of it back. Anna and Ben, at two tills, each press \"refund 60.00\" in the same second. The rule: the refunds never add up to more than the payment. Only one refund may pass.\n\nMongoDB stores a payment as a document: one record shaped like JSON, in a collection. Each document has an `_id`, unique in its collection. Here is pay-81002 after the box below:\n\n```javascript\n{ _id: \"pay-81002\", status: \"SETTLED\", amountMinor: 6837,   // other fields left out\n  refundedMinor: 6000,\n  refunds: [ { refundId: \"ref-1\", amountMinor: 6000 } ] }\n```\n\nThere are two shapes:\n\n1. Reference: a `refunds` collection, where each refund holds the id of its payment. The rule now covers two documents. Each till reads the refunds, sees none, and writes. Both pass, and the bakery refunds 120.00. A safe version needs a multi-document transaction.\n2. Embed: the refunds are an array inside the payment, next to a running total `refundedMinor`. A write to one document is atomic in MongoDB. So the filter of one `updateOne` can hold the rule, and its update can push the refund and raise the total.\n\nOn the test Mac, the first refund of 6000 returned `modifiedCount` 1. The second returned 0, with no error: its filter no longer matched, because 6000 + 6000 is more than 6837. That is the paper receipt of Anna and Ben, with one pen. The till that holds the receipt writes, and the other till then reads the new total.\n\nWhat goes inside? Embed what the app reads together, changes together, and what stays small: a payment has a few refunds. Reference what grows with no limit, such as the payments of an account over the years. The server of the test Mac reported `maxBsonObjectSize` 16777216, so one document is at most 16 MB.\n\nNext action: guess the two `modifiedCount` values, then run the box.",
+   "figure": {
+    "title": "Embedded, the refund and the total are in one document, so one write covers the rule",
+    "lead": "Payment pay-81002 and its first refund in two shapes. A dotted arrow is a reference.",
+    "svg": "<svg viewBox=\"0 0 700 226\" role=\"img\" aria-label=\"Two versions of one payment with one refund. Reference: the payment and the refund are two documents, and the refund points to its payment, so the rule covers two documents. Embed: the refund is inside the payment document next to the total refundedMinor, so one write changes both.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Reference</text><rect class=\"card lilac\" x=\"20\" y=\"32\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"53\" text-anchor=\"middle\">payment</text><text class=\"cap sm\" x=\"90\" y=\"69\" text-anchor=\"middle\">pay-81002</text><rect class=\"card lilac\" x=\"180\" y=\"136\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"250\" y=\"157\" text-anchor=\"middle\">refund ref-1</text><text class=\"cap sm\" x=\"250\" y=\"173\" text-anchor=\"middle\">holds payment id</text><line class=\"ln-b\" x1=\"230\" y1=\"132\" x2=\"120\" y2=\"82\"/><path class=\"ah\" d=\"M120 82L125.8 88.6L128.8 82.0Z\"/><text class=\"cap mute\" x=\"170\" y=\"206\" text-anchor=\"middle\">2 documents: rule needs a transaction</text><text class=\"lbl\" x=\"530\" y=\"18\" text-anchor=\"middle\">Embed</text><rect class=\"card lilac\" x=\"380\" y=\"32\" width=\"300\" height=\"150\" rx=\"6\"/><text class=\"lbl\" x=\"530\" y=\"54\" text-anchor=\"middle\">payment pay-81002</text><text class=\"cap\" x=\"530\" y=\"76\" text-anchor=\"middle\">refundedMinor: 6000</text><rect class=\"card acc\" x=\"410\" y=\"92\" width=\"240\" height=\"34\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"530\" y=\"113.5\" text-anchor=\"middle\">refund ref-1</text><rect class=\"card stone\" x=\"410\" y=\"134\" width=\"240\" height=\"34\" rx=\"6\"/><text class=\"cap\" x=\"530\" y=\"155.5\" text-anchor=\"middle\">room for more</text><text class=\"cap mute\" x=\"530\" y=\"206\" text-anchor=\"middle\">1 document: 1 atomic write</text><line class=\"axis\" x1=\"350\" y1=\"8\" x2=\"350\" y2=\"218\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 456\" role=\"img\" aria-label=\"Two versions of one payment with one refund. Reference: the payment and the refund are two documents, and the refund points to its payment, so the rule covers two documents. Embed: the refund is inside the payment document next to the total refundedMinor, so one write changes both.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Reference</text><rect class=\"card lilac\" x=\"20\" y=\"32\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"53\" text-anchor=\"middle\">payment</text><text class=\"cap sm\" x=\"90\" y=\"69\" text-anchor=\"middle\">pay-81002</text><rect class=\"card lilac\" x=\"180\" y=\"136\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"250\" y=\"157\" text-anchor=\"middle\">refund ref-1</text><text class=\"cap sm\" x=\"250\" y=\"173\" text-anchor=\"middle\">holds payment id</text><line class=\"ln-b\" x1=\"230\" y1=\"132\" x2=\"120\" y2=\"82\"/><path class=\"ah\" d=\"M120 82L125.8 88.6L128.8 82.0Z\"/><text class=\"cap mute\" x=\"170\" y=\"206\" text-anchor=\"middle\">2 documents: rule needs a transaction</text><text class=\"lbl\" x=\"170\" y=\"248\" text-anchor=\"middle\">Embed</text><rect class=\"card lilac\" x=\"20\" y=\"262\" width=\"300\" height=\"150\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"284\" text-anchor=\"middle\">payment pay-81002</text><text class=\"cap\" x=\"170\" y=\"306\" text-anchor=\"middle\">refundedMinor: 6000</text><rect class=\"card acc\" x=\"50\" y=\"322\" width=\"240\" height=\"34\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"343.5\" text-anchor=\"middle\">refund ref-1</text><rect class=\"card stone\" x=\"50\" y=\"364\" width=\"240\" height=\"34\" rx=\"6\"/><text class=\"cap\" x=\"170\" y=\"385.5\" text-anchor=\"middle\">room for more</text><text class=\"cap mute\" x=\"170\" y=\"436\" text-anchor=\"middle\">1 document: 1 atomic write</text><line class=\"axis\" x1=\"10\" y1=\"224\" x2=\"330\" y2=\"224\"/></svg>",
+    "caption": "Values from the box below on the test Mac, MongoDB 9.0.9."
+   },
+   "refs": [
+    {
+     "title": "MongoDB: data modeling, embedded and referenced data",
+     "url": "https://www.mongodb.com/docs/manual/data-modeling/",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Refund one payment from two tills",
+    "minutes": 4,
     "steps": [
-      {
-        "say": "Start from the access patterns of Model the access patterns first, and mark which document answers each one. AP1, the account screen, stays on the account document, with its summary of recent payments kept short by `$push` and `$slice`.",
-        "code": "AP1  account's recent payments    accounts doc, recentPayments ($push + $slice)\nAP2  payment by id                payments._id\nAP3  merchant + status, newest     index { merchantId: 1, status: 1, createdAt: -1 }\nAP4  idempotency key used once     unique partial index on idempotencyKey\nAP6  refunds of a payment          embedded in the payment (bounded)",
-        "lang": "text"
-      },
-      {
-        "say": "Write one payment the way it will be stored. Amounts are 64-bit whole numbers in minor units (`NumberLong`), times are dates, and the refunds are inside, with the running total next to them.",
-        "code": "{\n  _id: \"pay-81723\", accountId: \"A-1001\", merchantId: \"M-0042\",\n  status: \"SETTLED\", amountMinor: NumberLong(4250), currency: \"EUR\",\n  createdAt: ISODate(\"2026-11-07T09:00:00Z\"), idempotencyKey: \"idem-7f3a\",\n  refundedMinor: NumberLong(1250),\n  refunds: [ { refundId: \"ref-1\", amountMinor: NumberLong(1250), at: ISODate(\"2026-11-07T10:02:00Z\") } ]\n}",
-        "lang": "javascript"
-      },
-      {
-        "say": "Make the shape a rule. The validator fixes the types and caps the array at 20 refunds, which is what made embedding safe. On 9.0, switch an existing collection to `constraint` once it's clean.",
-        "code": "db.createCollection(\"payments\", { validator: { $jsonSchema: {\n  bsonType: \"object\",\n  required: [\"accountId\", \"merchantId\", \"status\", \"amountMinor\", \"createdAt\", \"refundedMinor\", \"refunds\"],\n  properties: {\n    status:        { enum: [\"AUTHORIZED\", \"SETTLED\", \"FAILED\"] },\n    amountMinor:   { bsonType: \"long\", minimum: 1 },\n    refundedMinor: { bsonType: \"long\", minimum: 0 },\n    refunds:       { bsonType: \"array\", maxItems: 20 } } } } })",
-        "lang": "javascript"
-      },
-      {
-        "say": "Create one index for each question that `_id` doesn't answer, and nothing else. Each one is a sorted list that every write has to keep up to date.",
-        "code": "db.payments.createIndex({ merchantId: 1, status: 1, createdAt: -1 })   // AP3\ndb.payments.createIndex({ idempotencyKey: 1 },                           // AP4\n  { unique: true, partialFilterExpression: { idempotencyKey: { $type: \"string\" } } })\ndb.payments.createIndex({ \"refunds.refundId\": 1 })                     // support: refund -> payment",
-        "lang": "javascript"
-      },
-      {
-        "say": "Check each question with `explain()` before you ship. You want an `IXSCAN`, no `SORT`, and keys examined close to documents returned.",
-        "code": "cost(db.payments.find({ merchantId: \"M-0042\", status: \"FAILED\" }).sort({ createdAt: -1 }).limit(5))\n// { plan: 'LIMIT > FETCH > IXSCAN', returned: 5, keysExamined: 5, docsExamined: 5 }",
-        "lang": "javascript"
-      }
-    ]
+     "From the `labs` folder, start MongoDB 9.0: `docker compose -f env/mongo.yml up -d --wait`. On the test Mac it took 6 seconds.",
+     "Open mongosh: `docker compose -f env/mongo.yml exec mongo mongosh sfz`.",
+     "Paste the box. Keep the prompt open for the next three boxes."
+    ],
+    "code": {
+     "lang": "javascript",
+     "title": "in mongosh",
+     "src": "load(\"/sfz/nosql-02-payments.js\")\n\n// one payment, with room for its refunds inside it\ndb.payments.updateOne({ _id: \"pay-81002\" }, { $set: { refundedMinor: 0, refunds: [] } })\n\n// a refund is ONE update: the filter is the guard, and one document changes atomically\nconst refund = (id, amount) => db.payments.updateOne(\n  { _id: \"pay-81002\", status: \"SETTLED\", $expr: { $lte: [{ $add: [\"$refundedMinor\", amount] }, \"$amountMinor\"] } },\n  { $push: { refunds: { refundId: id, amountMinor: amount, at: new Date() } }, $inc: { refundedMinor: amount } })\nrefund(\"ref-1\", 6000).modifiedCount\nrefund(\"ref-2\", 6000).modifiedCount\ndb.payments.findOne({ _id: \"pay-81002\" }, { amountMinor: 1, refundedMinor: 1, \"refunds.refundId\": 1 })\n"
+    },
+    "expect": "Output trimmed to the results:\n\n```text\npayments: 1000, accounts: 1\n1\n0\n{\n  _id: 'pay-81002',\n  amountMinor: 6837,\n  refundedMinor: 6000,\n  refunds: [ { refundId: 'ref-1' } ]\n}\n```\n\nThe second refund changed nothing, and nothing failed. The check and the change are one step on one document."
+   }
   },
-  "lab": {
-    "title": "Store payments as documents: embed, guard, index, aggregate",
-    "minutes": 15,
-    "needs": [
-      "Docker"
-    ],
-    "files": [
-      "labs/nosql/src/main/kotlin/sfz/model/l06/PaymentDocs.kt"
-    ],
-    "run": "./gradlew :nosql:test --tests 'sfz.model.l06.*'",
+  {
+   "h": "Types and the validator: the schema that you give MongoDB",
+   "body": "A collection has no fixed columns, so each document keeps the type that its writer sent. Add a `$jsonSchema` validator, and MongoDB refuses a write that breaks the rule.\n\nOn disk and on the network, a document is BSON, binary JSON. BSON has the types that JSON lacks: a 32-bit `int`, a 64-bit `long`, `Decimal128`, a date, an `ObjectId`. The type comes from the writer. On the test Mac, all 1,000 seeded amounts were `int`, because mongosh stores a small whole number as an `int`. A Kotlin `Long` sent through the Java driver becomes a `long`.\n\nAn old import job once stored an amount as the text `\"42.50\"`. MongoDB took it with no error. A `$sum` over that one payment returned 0, because `$sum` skips a value that is not a number. Each report total is now wrong by 42.50, and nothing says so.\n\nA validator is the fix. It is a `$jsonSchema` rule on the collection:\n\n1. `validationLevel: \"strict\"` checks each insert and each update. On the test Mac, an insert with `status: \"PENDING\"` failed with `Document failed validation`, and the error named the field and the rule: `value was not found in enum`.\n2. `strict` does not check the documents that are already there. The text amount stayed.\n3. MongoDB 9.0 adds the level `constraint`. To switch it on, MongoDB scans the collection. On the test Mac, the switch failed with `Cannot upgrade validationLevel to 'constraint'` and named `pay-79999`. After a fix of that amount, the switch passed.\n\nSo \"NoSQL means no schema\" is half true. MongoDB checks no schema until you give it one. Then it checks each write, and with `constraint` each stored document too.\n\nNext action: guess which statements of the box fail, then run it.",
+   "figure": {
+    "title": "The stored type decides if a sum counts the amount",
+    "lead": "The fields of pay-79999 and the BSON type that each one holds.",
+    "svg": "<svg viewBox=\"0 0 700 214\" role=\"img\" aria-label=\"Anatomy of the document pay-79999 with the BSON type of each field: _id string, merchantId string, status string, amountMinor string 42.50 where the rule wants int or long, createdAt date.\"><text class=\"lbl\" x=\"350\" y=\"20\" text-anchor=\"middle\">document pay-79999</text><rect class=\"card lilac\" x=\"123\" y=\"34\" width=\"150\" height=\"34\" rx=\"6\"/><text class=\"lbl code\" x=\"198\" y=\"55.5\" text-anchor=\"middle\">_id</text><rect class=\"card stone\" x=\"289\" y=\"34\" width=\"150\" height=\"34\" rx=\"6\"/><text class=\"lbl code\" x=\"364\" y=\"55.5\" text-anchor=\"middle\">&quot;pay-79999&quot;</text><line class=\"ln-b\" x1=\"443\" y1=\"51\" x2=\"483\" y2=\"51\"/><path class=\"ah\" d=\"M483 51L475.0 47.4L475.0 54.6Z\"/><text class=\"cap mute\" x=\"493\" y=\"56\">string</text><rect class=\"card lilac\" x=\"123\" y=\"78\" width=\"150\" height=\"34\" rx=\"6\"/><text class=\"lbl code\" x=\"198\" y=\"99.5\" text-anchor=\"middle\">status</text><rect class=\"card stone\" x=\"289\" y=\"78\" width=\"150\" height=\"34\" rx=\"6\"/><text class=\"lbl code\" x=\"364\" y=\"99.5\" text-anchor=\"middle\">&quot;SETTLED&quot;</text><line class=\"ln-b\" x1=\"443\" y1=\"95\" x2=\"483\" y2=\"95\"/><path class=\"ah\" d=\"M483 95L475.0 91.4L475.0 98.6Z\"/><text class=\"cap mute\" x=\"493\" y=\"100\">string</text><rect class=\"card lilac\" x=\"123\" y=\"122\" width=\"150\" height=\"34\" rx=\"6\"/><text class=\"lbl code\" x=\"198\" y=\"143.5\" text-anchor=\"middle\">amountMinor</text><rect class=\"card acc\" x=\"289\" y=\"122\" width=\"150\" height=\"34\" rx=\"6\"/><text class=\"lbl code on-acc\" x=\"364\" y=\"143.5\" text-anchor=\"middle\">&quot;42.50&quot;</text><line class=\"ln-b\" x1=\"443\" y1=\"139\" x2=\"483\" y2=\"139\"/><path class=\"ah\" d=\"M483 139L475.0 135.4L475.0 142.6Z\"/><text class=\"cap\" x=\"493\" y=\"144\">string, not int</text><rect class=\"card lilac\" x=\"123\" y=\"166\" width=\"150\" height=\"34\" rx=\"6\"/><text class=\"lbl code\" x=\"198\" y=\"187.5\" text-anchor=\"middle\">createdAt</text><rect class=\"card stone\" x=\"289\" y=\"166\" width=\"150\" height=\"34\" rx=\"6\"/><text class=\"lbl code\" x=\"364\" y=\"187.5\" text-anchor=\"middle\">2026-11-06</text><line class=\"ln-b\" x1=\"443\" y1=\"183\" x2=\"483\" y2=\"183\"/><path class=\"ah\" d=\"M483 183L475.0 179.4L475.0 186.6Z\"/><text class=\"cap mute\" x=\"493\" y=\"188\">date</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 230\" role=\"img\" aria-label=\"Anatomy of the document pay-79999 with the BSON type of each field: _id string, merchantId string, status string, amountMinor string 42.50 where the rule wants int or long, createdAt date.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">document pay-79999</text><rect class=\"card lilac\" x=\"10\" y=\"30\" width=\"130\" height=\"40\" rx=\"6\"/><text class=\"lbl sm code\" x=\"75\" y=\"54.5\" text-anchor=\"middle\">_id</text><rect class=\"card stone\" x=\"150\" y=\"30\" width=\"180\" height=\"40\" rx=\"6\"/><text class=\"lbl sm code\" x=\"240\" y=\"48\" text-anchor=\"middle\">&quot;pay-79999&quot;</text><text class=\"cap sm\" x=\"240\" y=\"64\" text-anchor=\"middle\">string</text><rect class=\"card lilac\" x=\"10\" y=\"80\" width=\"130\" height=\"40\" rx=\"6\"/><text class=\"lbl sm code\" x=\"75\" y=\"104.5\" text-anchor=\"middle\">status</text><rect class=\"card stone\" x=\"150\" y=\"80\" width=\"180\" height=\"40\" rx=\"6\"/><text class=\"lbl sm code\" x=\"240\" y=\"98\" text-anchor=\"middle\">&quot;SETTLED&quot;</text><text class=\"cap sm\" x=\"240\" y=\"114\" text-anchor=\"middle\">string</text><rect class=\"card lilac\" x=\"10\" y=\"130\" width=\"130\" height=\"40\" rx=\"6\"/><text class=\"lbl sm code\" x=\"75\" y=\"154.5\" text-anchor=\"middle\">amountMinor</text><rect class=\"card acc\" x=\"150\" y=\"130\" width=\"180\" height=\"40\" rx=\"6\"/><text class=\"lbl sm code on-acc\" x=\"240\" y=\"148\" text-anchor=\"middle\">&quot;42.50&quot;</text><text class=\"cap sm on-acc\" x=\"240\" y=\"164\" text-anchor=\"middle\">string, not int</text><rect class=\"card lilac\" x=\"10\" y=\"180\" width=\"130\" height=\"40\" rx=\"6\"/><text class=\"lbl sm code\" x=\"75\" y=\"204.5\" text-anchor=\"middle\">createdAt</text><rect class=\"card stone\" x=\"150\" y=\"180\" width=\"180\" height=\"40\" rx=\"6\"/><text class=\"lbl sm code\" x=\"240\" y=\"198\" text-anchor=\"middle\">2026-11-06</text><text class=\"cap sm\" x=\"240\" y=\"214\" text-anchor=\"middle\">date</text></svg>",
+    "caption": "On the test Mac, `$sum` of this amount returned 0, and the `constraint` switch named `pay-79999`."
+   },
+   "refs": [
+    {
+     "title": "MongoDB: specify a validation level (strict, moderate, constraint)",
+     "url": "https://www.mongodb.com/docs/manual/core/schema-validation/specify-validation-level/",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Trip the validator on an old text amount",
+    "minutes": 4,
     "steps": [
-      "Make sure Docker is running, then run the tests from the `labs` folder with the command above. The first run starts one `mongo:9.0` container through Testcontainers, a library that starts a database in Docker for a test run. That takes a few seconds, plus the download if you've never run `env/mongo.yml`. All nine tests fail.",
-      "Read `PaymentDocs.kt`. The schema and `createCollection` are given. Every test writes into a collection with that validator, in a database of its own.",
-      "Write `toDocument` first, because every other test uses it to load its data. The first two tests check the stored BSON types, and that the validator accepts your documents and refuses bad ones.",
-      "Write `addRefund` as one `updateOne` with a guarded filter. The race test fires twenty refunds at once at a payment of 10,000 and expects exactly ten to win.",
-      "Write `createIndexes`, `recentByMerchantStatus` and `dailyTotalsPipeline`. The tests run `explain()` on your query and your pipeline, and check for an `IXSCAN`, no `SORT`, and 5 keys and 5 documents for 5 results. Swap `status` and `createdAt` in your index and watch the AP3 test fail."
+     "In the same mongosh session, paste the box one statement at a time.",
+     "Before each statement, say if it fails.",
+     "Read the error of the `constraint` switch: it names the bad document."
     ],
-    "hints": [
-      "`Document(\"_id\", p.paymentId).append(...)`. A Kotlin `Long` becomes BSON `long`, and `Date.from(instant)` becomes a BSON date. The refunds are `p.refunds.map(::refundDocument)`.",
-      "The guard compares two fields of the same document, so it needs `Filters.expr`: `Document(\"\\$lte\", listOf(Document(\"\\$add\", listOf(\"\\$refundedMinor\", refund.amountMinor)), \"\\$amountMinor\"))`. Return `modifiedCount == 1L`.",
-      "`Updates.combine(Updates.push(\"refunds\", refundDocument(refund)), Updates.inc(\"refundedMinor\", refund.amountMinor))`.",
-      "`Indexes.compoundIndex(Indexes.ascending(\"merchantId\", \"status\"), Indexes.descending(\"createdAt\"))`, with `IndexOptions().name(AP3_INDEX)`.",
-      "The pipeline is `listOf(Aggregates.match(...), Aggregates.group(\"\\$status\", Accumulators.sum(\"count\", 1), ...), Aggregates.sort(Sorts.ascending(\"_id\")))`. The day runs from `day.atStartOfDay(ZoneOffset.UTC)` to the next day's start, with the end left out."
+    "code": {
+     "lang": "javascript",
+     "title": "in mongosh, same session",
+     "src": "// the BSON types of the amounts, counted\ndb.payments.aggregate([{ $group: { _id: { $type: \"$amountMinor\" }, n: { $sum: 1 } } }]).toArray()\n\n// an old import job once stored an amount as text, and a sum skips it\ndb.payments.insertOne({ _id: \"pay-79999\", accountId: \"A-1001\", merchantId: \"M-0042\", status: \"SETTLED\", amountMinor: \"42.50\", currency: \"EUR\", createdAt: new Date(\"2026-11-06T12:00:00Z\") })\ndb.payments.aggregate([{ $match: { _id: \"pay-79999\" } }, { $group: { _id: null, total: { $sum: \"$amountMinor\" } } }]).toArray()\n\n// the rule from now on: whole-number amounts of at least 1, one of three statuses, a real date\nconst rule = { $jsonSchema: { bsonType: \"object\", required: [\"accountId\", \"merchantId\", \"status\", \"amountMinor\", \"createdAt\"],\n  properties: { status: { enum: [\"AUTHORIZED\", \"SETTLED\", \"FAILED\"] },\n                amountMinor: { bsonType: [\"int\", \"long\"], minimum: 1 },\n                createdAt: { bsonType: \"date\" } } } }\ndb.runCommand({ collMod: \"payments\", validator: rule, validationLevel: \"strict\" }).ok\n\n// strict checks each new write...\ndb.payments.insertOne({ _id: \"pay-90001\", accountId: \"A-1001\", merchantId: \"M-0042\", status: \"PENDING\", amountMinor: 4250, createdAt: new Date() })\n\n// ...but not the documents that are there. constraint (new in 9.0) checks those too\ndb.runCommand({ collMod: \"payments\", prepareConstraintValidationLevel: true }).ok\ndb.runCommand({ collMod: \"payments\", validationLevel: \"constraint\", validationAction: \"error\" })\ndb.payments.updateOne({ _id: \"pay-79999\" }, { $set: { amountMinor: 4250 } }).modifiedCount\ndb.runCommand({ collMod: \"payments\", validationLevel: \"constraint\", validationAction: \"error\" }).ok\n"
+    },
+    "expect": "Output trimmed to the results:\n\n```text\n[ { _id: 'int', n: 1000 } ]\n{ acknowledged: true, insertedId: 'pay-79999' }\n[ { _id: null, total: 0 } ]\n1\nMongoServerError: Document failed validation\nAdditional information: {\n  failingDocumentId: 'pay-90001',\n  details: { ... propertyName: 'status', ... reason: 'value was not found in enum', consideredValue: 'PENDING' ... }\n}\n1\nMongoServerError[Location12370902]: Cannot upgrade validationLevel to 'constraint': the collection contains documents\nthat do not satisfy the validator. First offending document _id: \"pay-79999\" ...\n1\n1\n```\n\nThe text amount went in with no error and counted as 0. `strict` refused the PENDING payment. The switch to `constraint` found the old text amount, and after the fix it passed."
+   }
+  },
+  {
+   "h": "An index is a sorted list of keys, and explain() shows what it did",
+   "body": "Read `explain(\"executionStats\")` after each new query: the keys examined, the documents examined and the documents returned must be close.\n\nThe shop dashboard asks for the newest FAILED payments of shop M-0042. The lesson \"Model the access patterns first\" built an index for it: `{ merchantId: 1, status: 1, createdAt: -1 }`. An index is a sorted list of keys, and each key points to one document. The seed file defines a helper, `cost()`, that keeps four numbers of the report.\n\nThe plan is a chain of stages:\n\n- `IXSCAN` walks a range of the index. `keysExamined` counts the keys.\n- `FETCH` loads the document behind each key. `docsExamined` counts the documents.\n- `COLLSCAN` reads each document of the collection. `SORT` sorts in memory.\n\nOn the test Mac, the query that asks only for `createdAt` gave `LIMIT > PROJECTION_COVERED > IXSCAN`: 5 keys, 0 documents, 5 results. It read no document, because the index holds each field that it returns. That is a covered query. Without the index, the same query gave `PROJECTION_SIMPLE > SORT > COLLSCAN`: 0 keys, 1,001 documents, 5 results.\n\nAn array gets one index entry for each element. The index on `refunds.refundId` is multikey, and the lookup of `ref-1` read 1 key and 1 document. Each write pays for each entry: a payment with 20 refunds changes 20 entries of that index.\n\nA unique index has a trap. A document without the field is indexed as null, and a unique index allows one null. On the test Mac, `createIndex({ idempotencyKey: 1 }, { unique: true })` failed with `E11000 duplicate key error ... dup key: { idempotencyKey: null }`. With `partialFilterExpression`, it indexes only the documents that have a key. A second use of `idem-7f3a` then failed with E11000.\n\nNext action: guess `docsExamined` before each `cost(...)` of the box.",
+   "figure": {
+    "title": "With the index, 5 results cost 5 keys and no document",
+    "lead": "What one query read to return 5 payments, as `cost()` reports it.",
+    "svg": "<svg viewBox=\"0 0 700 122\" role=\"img\" aria-label=\"Bars: the query for the 5 newest FAILED payments of M-0042 read 1,001 documents with no index. With the index it read 5 keys and 0 documents.\"><line class=\"axis\" x1=\"179.875\" y1=\"12\" x2=\"179.875\" y2=\"114\"/><text class=\"lbl\" x=\"10\" y=\"33\">No index: documents</text><rect class=\"bar acc\" x=\"179.875\" y=\"17\" width=\"455\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"33\" text-anchor=\"end\">1,001</text><text class=\"lbl\" x=\"10\" y=\"67\">Index: keys</text><rect class=\"bar sky\" x=\"179.875\" y=\"51\" width=\"2.27273\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"67\" text-anchor=\"end\">5</text><text class=\"lbl\" x=\"10\" y=\"101\">Index: documents</text><rect class=\"bar sky\" x=\"179.875\" y=\"85\" width=\"2\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"101\" text-anchor=\"end\">0</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 148\" role=\"img\" aria-label=\"Bars: the query for the 5 newest FAILED payments of M-0042 read 1,001 documents with no index. With the index it read 5 keys and 0 documents.\"><text class=\"lbl\" x=\"10\" y=\"21\">No index: documents</text><rect class=\"bar acc\" x=\"10\" y=\"26\" width=\"264.875\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"40\" text-anchor=\"end\">1,001</text><text class=\"lbl\" x=\"10\" y=\"67\">Index: keys</text><rect class=\"bar sky\" x=\"10\" y=\"72\" width=\"2\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"86\" text-anchor=\"end\">5</text><text class=\"lbl\" x=\"10\" y=\"113\">Index: documents</text><rect class=\"bar sky\" x=\"10\" y=\"118\" width=\"2\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"132\" text-anchor=\"end\">0</text></svg>",
+    "caption": "From the box below on the test Mac, 1,001 payments in the collection."
+   },
+   "refs": [
+    {
+     "title": "MongoDB: explain results",
+     "url": "https://www.mongodb.com/docs/manual/reference/explain-results/",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "A covered query, a multikey index and a unique key",
+    "minutes": 4,
+    "steps": [
+     "In the same session, run the box one statement at a time.",
+     "Before each `cost(...)`, guess `docsExamined`.",
+     "Before the last update, guess what occurs."
     ],
-    "done_when": "All nine tests in `PaymentDocsTest` pass."
+    "code": {
+     "lang": "javascript",
+     "title": "in mongosh, same session",
+     "src": "// the index of the shop dashboard, then a query that asks only for fields of the index\ndb.payments.createIndex({ merchantId: 1, status: 1, createdAt: -1 })\ncost(db.payments.find({ merchantId: \"M-0042\", status: \"FAILED\" }, { _id: 0, createdAt: 1 }).sort({ createdAt: -1 }).limit(5))\n\n// the same query without the index: drop it, run again, put it back\ndb.payments.dropIndex(\"merchantId_1_status_1_createdAt_-1\")\ncost(db.payments.find({ merchantId: \"M-0042\", status: \"FAILED\" }, { _id: 0, createdAt: 1 }).sort({ createdAt: -1 }).limit(5))\ndb.payments.createIndex({ merchantId: 1, status: 1, createdAt: -1 })\n\n// refunds sit in an array: one index entry for each refund\ndb.payments.createIndex({ \"refunds.refundId\": 1 })\ncost(db.payments.find({ \"refunds.refundId\": \"ref-1\" }))\n\n// an idempotency key may be used one time: index only the payments that have one\ndb.payments.createIndex({ idempotencyKey: 1 }, { unique: true })\ndb.payments.createIndex({ idempotencyKey: 1 }, { unique: true, partialFilterExpression: { idempotencyKey: { $type: \"string\" } } })\ndb.payments.updateOne({ _id: \"pay-81004\" }, { $set: { idempotencyKey: \"idem-7f3a\" } }).modifiedCount\ndb.payments.updateOne({ _id: \"pay-81005\" }, { $set: { idempotencyKey: \"idem-7f3a\" } })\n"
+    },
+    "expect": "Output trimmed to the results:\n\n```text\nmerchantId_1_status_1_createdAt_-1\n{ plan: 'LIMIT > PROJECTION_COVERED > IXSCAN', returned: 5, keysExamined: 5, docsExamined: 0 }\n{ plan: 'PROJECTION_SIMPLE > SORT > COLLSCAN', returned: 5, keysExamined: 0, docsExamined: 1001 }\nmerchantId_1_status_1_createdAt_-1\nrefunds.refundId_1\n{ plan: 'FETCH > IXSCAN', returned: 1, keysExamined: 1, docsExamined: 1 }\nMongoServerError[DuplicateKey]: Index build failed: ... E11000 duplicate key error collection: sfz.payments index: idempotencyKey_1 dup key: { idempotencyKey: null }\nidempotencyKey_1\n1\nMongoServerError: Plan executor error during update :: caused by :: E11000 duplicate key error collection: sfz.payments index: idempotencyKey_1 dup key: { idempotencyKey: \"idem-7f3a\" }\n```\n\nThe collection holds 1,001 payments: the seed and pay-79999."
+   }
   },
-  "drill": {
-    "title": "The guarded refund and the write concerns, from memory",
-    "minutes": 5,
-    "prompt": "Without looking, write the mongosh `updateOne` that adds a refund `ref-2` of 1,250 to payment pay-81723, only if the payment is SETTLED and the refunds stay within the amount. Then write one line each: what `w: 1` and `w: \"majority\"` promise when the app hears OK, and what happens to each if the primary is cut off right after.",
-    "answer": {
-      "lang": "javascript",
-      "src": "db.payments.updateOne(\n  { _id: \"pay-81723\", status: \"SETTLED\",\n    $expr: { $lte: [{ $add: [\"$refundedMinor\", 1250] }, \"$amountMinor\"] } },   // the guard\n  { $push: { refunds: { refundId: \"ref-2\", amountMinor: NumberLong(1250), at: new Date() } },\n    $inc:  { refundedMinor: NumberLong(1250) } })                                // one document: atomic\n// modifiedCount 1: applied. 0: not settled, or it would refund too much.\n\n// w: 1          the primary has it. Cut off now: rolled back when it rejoins, client never told.\n// w: \"majority\" 2 of 3 members have it. Cut off now: any new primary has it too. It survives.\n// wtimeout hit  error to the client, but the write isn't undone: treat it as unknown."
+  {
+   "h": "Adding up a shop's day: the aggregation pipeline",
+   "body": "Total a day of one shop with an aggregation pipeline. It is a list of stages, and each stage takes documents in and passes documents on, in the written order.\n\nThe finance team wants the day of shop M-0042: the payments for each status, the total and the largest amount. In SQL that is a `GROUP BY`. The stages map to SQL:\n\n- `$match` keeps the matching documents, as `WHERE` does.\n- `$group` is `GROUP BY`. Its `_id` is the key, and `$sum` and `$max` give the totals.\n- `$sort` is `ORDER BY`, `$project` picks fields, and `$limit` stops early.\n- `$unwind` makes one document for each element of an array. `$lookup` joins another collection.\n\nOrder matters, because each stage sees only what the stage before it passed on. Put `$match` first, and the query planner can use an index for it. On the test Mac, the plan was `GROUP > FETCH > IXSCAN`: 202 keys and 200 documents for the 200 payments of M-0042, and 2 result documents. The index of the dashboard served the match on `merchantId`, and stepped over the `status` part of its keys: two more keys.\n\nThe result was 29 FAILED payments for 155,317 and 171 SETTLED payments for 892,617, in cents. The pay-79999 of the box before is from the day before, so the `$match` left it out.\n\n`$group` and `$sort` block: they must see each document before they pass one on, so they hold them in memory. The MongoDB docs give each stage 100 MB, and then it writes temporary files to disk. So a report over a year must `$match` the smallest slice that it can, as early as it can.\n\nUse `$lookup` for a report that runs now and then. If a busy screen joins on each read, the document has the wrong shape. Embed the data, or copy the few fields that the screen needs.\n\nNext action: guess how many documents the pipeline reads, then run the box.",
+   "figure": {
+    "title": "The $match at the front keeps 200 of 1,001 payments, through the index",
+    "lead": "The documents that each stage of the daily pipeline passes on, from left to right.",
+    "svg": "<svg viewBox=\"0 0 700 72\" role=\"img\" aria-label=\"Flow in four stages: 1,001 payments in the collection; $match through the index keeps the 200 payments of M-0042 on 7 November; $group by status gives 2 documents; $sort gives the 2 documents in order.\"><rect class=\"card lilac\" x=\"10\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"82.25\" y=\"34\" text-anchor=\"middle\">collection</text><text class=\"cap sm\" x=\"82.25\" y=\"50\" text-anchor=\"middle\">1,001 payments</text><rect class=\"card acc\" x=\"188.5\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"260.75\" y=\"34\" text-anchor=\"middle\">$match, index</text><text class=\"cap sm on-acc\" x=\"260.75\" y=\"50\" text-anchor=\"middle\">200 documents</text><line class=\"ln\" x1=\"158.5\" y1=\"36\" x2=\"182.5\" y2=\"36\"/><path class=\"ah\" d=\"M182.5 36L174.5 32.4L174.5 39.6Z\"/><rect class=\"card mint\" x=\"367\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"439.25\" y=\"34\" text-anchor=\"middle\">$group status</text><text class=\"cap sm\" x=\"439.25\" y=\"50\" text-anchor=\"middle\">2 documents</text><line class=\"ln\" x1=\"337\" y1=\"36\" x2=\"361\" y2=\"36\"/><path class=\"ah\" d=\"M361 36L353.0 32.4L353.0 39.6Z\"/><rect class=\"card mint\" x=\"545.5\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"617.75\" y=\"34\" text-anchor=\"middle\">$sort</text><text class=\"cap sm\" x=\"617.75\" y=\"50\" text-anchor=\"middle\">2 documents</text><line class=\"ln\" x1=\"515.5\" y1=\"36\" x2=\"539.5\" y2=\"36\"/><path class=\"ah\" d=\"M539.5 36L531.5 32.4L531.5 39.6Z\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 298\" role=\"img\" aria-label=\"Flow in four stages: 1,001 payments in the collection; $match through the index keeps the 200 payments of M-0042 on 7 November; $group by status gives 2 documents; $sort gives the 2 documents in order.\"><rect class=\"card lilac\" x=\"10\" y=\"4\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"28\" text-anchor=\"middle\">collection</text><text class=\"cap sm\" x=\"170\" y=\"44\" text-anchor=\"middle\">1,001 payments</text><rect class=\"card acc\" x=\"10\" y=\"82\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"106\" text-anchor=\"middle\">$match through the index</text><text class=\"cap sm on-acc\" x=\"170\" y=\"122\" text-anchor=\"middle\">200 documents of M-0042</text><line class=\"ln\" x1=\"170\" y1=\"60\" x2=\"170\" y2=\"77\"/><path class=\"ah\" d=\"M170 77L173.6 69.0L166.4 69.0Z\"/><rect class=\"card mint\" x=\"10\" y=\"160\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"184\" text-anchor=\"middle\">$group by status</text><text class=\"cap sm\" x=\"170\" y=\"200\" text-anchor=\"middle\">FAILED and SETTLED</text><line class=\"ln\" x1=\"170\" y1=\"138\" x2=\"170\" y2=\"155\"/><path class=\"ah\" d=\"M170 155L173.6 147.0L166.4 147.0Z\"/><rect class=\"card mint\" x=\"10\" y=\"238\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"262\" text-anchor=\"middle\">$sort by _id</text><text class=\"cap sm\" x=\"170\" y=\"278\" text-anchor=\"middle\">2 documents in order</text><line class=\"ln\" x1=\"170\" y1=\"216\" x2=\"170\" y2=\"233\"/><path class=\"ah\" d=\"M170 233L173.6 225.0L166.4 225.0Z\"/></svg>",
+    "caption": "Counts from `explain(\"executionStats\")` in the box below on the test Mac: 202 keys, 200 documents."
+   },
+   "refs": [
+    {
+     "title": "MongoDB: aggregation pipeline (limits, $match first)",
+     "url": "https://www.mongodb.com/docs/manual/core/aggregation-pipeline/",
+     "kind": "docs"
     }
+   ],
+   "try": {
+    "title": "Group the day of a shop and read the plan",
+    "minutes": 3,
+    "steps": [
+     "In the same session, run the box.",
+     "Before the `explain`, guess how many documents the pipeline reads for 2 results.",
+     "Stop MongoDB: `docker compose -f env/mongo.yml down -v`."
+    ],
+    "code": {
+     "lang": "javascript",
+     "title": "in mongosh, same session",
+     "src": "// the day of M-0042, by status: WHERE, then GROUP BY, then ORDER BY\nconst daily = [\n  { $match: { merchantId: \"M-0042\", createdAt: { $gte: ISODate(\"2026-11-07T00:00:00Z\"), $lt: ISODate(\"2026-11-08T00:00:00Z\") } } },\n  { $group: { _id: \"$status\", payments: { $sum: 1 }, amountMinor: { $sum: \"$amountMinor\" }, largest: { $max: \"$amountMinor\" } } },\n  { $sort: { _id: 1 } }\n]\ndb.payments.aggregate(daily)\n\n// what did it read? the first stage gives the $match to the query planner\nconst c = db.payments.explain(\"executionStats\").aggregate(daily).stages[0].$cursor\nconst chain = (s) => s ? [s.stage, ...chain(s.inputStage)] : []\n({ plan: chain(c.queryPlanner.winningPlan.queryPlan).join(\" > \"), keysExamined: c.executionStats.totalKeysExamined, docsExamined: c.executionStats.totalDocsExamined })\n"
+    },
+    "expect": "```text\n[\n  { _id: 'FAILED', payments: 29, amountMinor: 155317, largest: 9913 },\n  { _id: 'SETTLED', payments: 171, amountMinor: 892617, largest: 9868 }\n]\n{ plan: 'GROUP > FETCH > IXSCAN', keysExamined: 202, docsExamined: 200 }\n```\n\n29 + 171 = 200: each fifth payment of the seed is a payment of M-0042. Stop MongoDB when you are done: `docker compose -f env/mongo.yml down -v`."
+   }
   },
-  "recap": [
-    "A MongoDB document is a tree of typed fields stored as BSON, with an `_id` and a 16 MB limit. A write to one document is atomic, so embed what's read and changed together and stays small, like a payment's refunds, and guard the change in the update's filter.",
-    "Validators give a collection a schema. `strict` checks every write, and 9.0's `constraint` level also checks every document already there before it switches on.",
-    "`explain()` shows what a query read: `IXSCAN` keys, `FETCH`ed documents, a `COLLSCAN` of everything, an in-memory `SORT`. Covered queries read no documents, array fields make multikey indexes, and a unique index on an optional field must be partial.",
-    "An aggregation pipeline passes documents through stages such as `$match`, `$group` and `$sort`. Put `$match` first, so an index can serve it.",
-    "A PostgreSQL `jsonb` column is the same model inside a table: one guarded `UPDATE` is atomic, a `CHECK` constraint plays the validator, and joins and transactions over many rows come with it. MongoDB adds sorted indexes on paths inside the document, and sharding.",
-    "The limit: a document is safe on one machine, but in a replica set only a write that a majority has survives a failover. A `w: 1` write can be rolled back into a file, with no error to the app."
-  ],
-  "closing": "We started with two refunds of 60.00 racing for one payment of 68.37 at a bakery. With the refunds inside the payment's document, one guarded update checks the rule and writes in the same step, and the second refund finds nothing to change.\n\nNext time an app tells you \"saved\", ask two questions: saved where, and on how many machines? A save that only one server has heard of can still disappear.\n\nNext, we'll leave nested documents for data that points at itself, like customers who invite other customers, and ask how SQL can follow a chain of any length.",
-  "quiz": [
+  {
+   "h": "The same document in PostgreSQL: a jsonb column",
+   "body": "PostgreSQL stores the same document in a `jsonb` column, and one guarded `UPDATE` keeps the refund rule. Choose the product by what sits around the document.\n\nThe lesson \"JSONB, upserts and MERGE\" showed the column type. Store each payment as one row of `payment_doc(id text PRIMARY KEY, doc jsonb NOT NULL)`, with the refunds inside `doc`. `jsonb_set` replaces one value inside the document, and `||` adds the new refund to the array. The `WHERE` clause holds the rule.\n\nOn the test Mac, the first refund of 6000 gave `UPDATE 1`, and the second gave `UPDATE 0`: the same result as `modifiedCount`. In a race, the second `UPDATE` waits for the row lock of the first. In a run with two sessions, it waited 2.0 seconds, until the first session committed. Then PostgreSQL checked its `WHERE` again on the new row, and it gave `UPDATE 0`.\n\nThe validator maps to a `CHECK` constraint on the part of the document that you name:\n\n1. `ADD CONSTRAINT ... CHECK (jsonb_typeof(doc->'amountMinor') = 'number')` scans the table. With the text amount in a row, it failed with `violated by some row`, as `constraint` does in MongoDB.\n2. With `NOT VALID`, it checks only new writes, as `strict` does. The next text amount failed.\n3. After a fix of the old row, `VALIDATE CONSTRAINT` passed.\n\nThe difference is the product around the document. PostgreSQL has joins, a cost-based planner and transactions over any rows. So the document can sit next to the ledger. Its GIN index answers containment (`@>`), not ranges or order, so the fields that you sort by stay in plain columns. MongoDB indexes paths inside the document in sorted order, caps a document at 16 MB, and splits a collection across machines by itself.\n\nIf the documents live next to relational data, a `jsonb` column in the database that you run is usually the better choice. Choose MongoDB when the documents are the system, at a size or a write rate that needs sharding.\n\nNext action: guess the two `UPDATE` counts and the failing statements, then run the box.",
+   "no_figure": "The part compares properties of two products: a list. The guarded update is code, in the box, and the compare of the page shows the SQL and the pipeline side by side.",
+   "refs": [
     {
-      "q": "Two staff members refund the last 10.00 of a payment at the same moment, each with the guarded `updateOne` from this lesson. What happens?",
-      "options": [
-        "Both refunds apply, because MongoDB has no transactions here",
-        "MongoDB reports a write conflict, and both fail",
-        "The second update waits for a lock, then applies, refunding 20.00",
-        "One applies; the other's filter no longer matches, so it changes nothing"
-      ],
-      "answer": 3,
-      "why": "MongoDB checks the filter and applies the update to one document as one atomic step. After the first refund, `refundedMinor + 1000 <= amountMinor` is false (amounts are in cents), so the second update matches nothing and returns `modifiedCount: 0`. Two separate statements, a read and then a write, would race; one guarded update can't. The lab's race test fires twenty at once."
+     "title": "PostgreSQL 18: JSON types (jsonb, containment, GIN)",
+     "url": "https://www.postgresql.org/docs/18/datatype-json.html",
+     "kind": "docs"
     },
     {
-      "q": "`explain(\"executionStats\")` on a query that returns 5 payments shows `keysExamined: 4800, docsExamined: 4800`. What does that tell you?",
-      "options": [
-        "The query is fine: it used an index, so it's fast",
-        "An index was used, but it doesn't match the query: MongoDB walked 4,800 keys and loaded 4,800 documents to keep 5",
-        "The collection is in pieces on disk and needs compacting",
-        "MongoDB counted the documents twice because of the projection"
-      ],
-      "answer": 1,
-      "why": "Keys examined, documents examined and documents returned should be close. Here an index served part of the filter, maybe only `merchantId`, and everything else was checked document by document. Reorder or extend the index, following the rule from Model the access patterns first (exact matches first, then the sort, then ranges), until the numbers meet."
-    },
-    {
-      "q": "`db.payments.createIndex({ idempotencyKey: 1 }, { unique: true })` fails with E11000 on `{ idempotencyKey: null }`. Only 3 payments have a key. Why?",
-      "options": [
-        "Every payment without the field is indexed as null, and a unique index allows one null",
-        "Unique indexes can't be built on a collection that already has documents",
-        "Two of the three keys are duplicates",
-        "The field name is reserved"
-      ],
-      "answer": 0,
-      "why": "A missing field is indexed as null, so 997 payments all have the same key, null. A `partialFilterExpression` such as `{ idempotencyKey: { $type: \"string\" } }` indexes only the payments that have a key, and uniqueness then applies only to them. Nothing in the error says the three real keys collide."
-    },
-    {
-      "q": "A replica set's primary is cut off for 20 seconds. Before it notices, it answers OK to one `w: 1` insert, and one `w: \"majority\", wtimeout: 5000` insert fails with a write concern timeout. After it rejoins, what's left of the two?",
-      "options": [
-        "Both survive: the old primary sends them to the new primary when it rejoins",
-        "The `w: 1` insert survives; the failed one is gone",
-        "Neither is in the collection; both are in the old primary's rollback files",
-        "Only the failed one survives, because it asked for a majority"
-      ],
-      "answer": 2,
-      "why": "Neither write reached a second member, so neither is on the new primary, and the rejoining member rolls back everything after the last point it shares with it. The Try-it found pay-81723 and pay-81724 side by side in the rollback file. The `w: 1` client was told OK, and the other was told \"error\"; both were wrong about what would happen."
-    },
-    {
-      "q": "From Wide-column stores with Cassandra: two parts of the app set the status of the same payment a moment apart, once in a Cassandra table and once in a MongoDB replica set. What decides the final value in each?",
-      "options": [
-        "In both, the write that reached the database last in real time",
-        "Cassandra keeps the cell with the highest write timestamp, set by the sending computer's clock; MongoDB applies the two updates one after the other, in the primary's order",
-        "Both keep the two values for the app to merge",
-        "Cassandra refuses the second write with a conflict error; MongoDB keeps the first"
-      ],
-      "answer": 1,
-      "why": "Cassandra is leaderless: every replica takes writes, and the higher timestamp wins, column by column, so a computer with a slow clock can lose an argument it should win. A MongoDB replica set has one primary that puts every write into its oplog in one order, so the later update in that order wins everywhere. Neither hands you two versions to merge; that's Dynamo, from Why other data models exist.",
-      "from": "model-05"
+     "title": "PostgreSQL 18: ALTER TABLE (NOT VALID, VALIDATE CONSTRAINT)",
+     "url": "https://www.postgresql.org/docs/18/sql-altertable.html",
+     "kind": "docs"
     }
-  ],
-  "flashcards": [
-    {
-      "front": "What is a MongoDB write atomic over?",
-      "back": "One document. A single update can check a condition in its filter and change several fields and arrays of that document, with no other write in between."
+   ],
+   "try": {
+    "title": "Refund a jsonb document, then validate it",
+    "minutes": 4,
+    "steps": [
+     "From the `labs` folder, start PostgreSQL 18: `docker compose -f env/postgres.yml up -d --wait`.",
+     "Open psql: `docker compose -f env/postgres.yml exec db psql -U sfz -d course`.",
+     "Paste the box. It uses a temporary table, which goes away when you quit.",
+     "Quit with `\\q`, and stop PostgreSQL: `docker compose -f env/postgres.yml down -v`."
+    ],
+    "code": {
+     "lang": "postgresql",
+     "title": "psql, database course",
+     "src": "-- one payment per row, refunds inside the document\nCREATE TEMP TABLE payment_doc (id text PRIMARY KEY, doc jsonb NOT NULL);\nINSERT INTO payment_doc VALUES\n  ('pay-81002', '{\"status\": \"SETTLED\", \"amountMinor\": 6837, \"refundedMinor\": 0, \"refunds\": []}');\n\n-- the guarded refund: checked and applied to one row in one statement\nPREPARE refund(text, bigint) AS\nUPDATE payment_doc\n   SET doc = jsonb_set(\n               jsonb_set(doc, '{refundedMinor}', to_jsonb((doc->>'refundedMinor')::bigint + $2)),\n               '{refunds}', doc->'refunds' || jsonb_build_object('refundId', $1, 'amountMinor', $2))\n WHERE id = 'pay-81002'\n   AND doc->>'status' = 'SETTLED'\n   AND (doc->>'refundedMinor')::bigint + $2 <= (doc->>'amountMinor')::bigint;\nEXECUTE refund('ref-1', 6000);\nEXECUTE refund('ref-2', 6000);\nSELECT doc->'refundedMinor' AS refunded, jsonb_array_length(doc->'refunds') AS refunds FROM payment_doc;\n\n-- an old import left a text amount behind\nINSERT INTO payment_doc VALUES ('pay-79999', '{\"status\": \"SETTLED\", \"amountMinor\": \"42.50\", \"refundedMinor\": 0, \"refunds\": []}');\n\n-- check each row, like the constraint level of MongoDB 9.0\nALTER TABLE payment_doc ADD CONSTRAINT amount_is_number CHECK (jsonb_typeof(doc->'amountMinor') = 'number');\n-- new writes only, like strict\nALTER TABLE payment_doc ADD CONSTRAINT amount_is_number CHECK (jsonb_typeof(doc->'amountMinor') = 'number') NOT VALID;\nINSERT INTO payment_doc VALUES ('pay-90001', '{\"status\": \"SETTLED\", \"amountMinor\": \"99.00\", \"refundedMinor\": 0, \"refunds\": []}');\n-- fix the old row, then check each row\nUPDATE payment_doc SET doc = jsonb_set(doc, '{amountMinor}', '4250') WHERE id = 'pay-79999';\nALTER TABLE payment_doc VALIDATE CONSTRAINT amount_is_number;\n"
     },
-    {
-      "front": "What does the `constraint` validation level (MongoDB 9.0) add over `strict`?",
-      "back": "It scans every existing document when you switch it on, refuses if any break the rules, and from then on every document in the collection passes."
-    },
-    {
-      "front": "In `explain()`, what do `IXSCAN`, `FETCH`, `COLLSCAN` and `SORT` mean?",
-      "back": "Walk index keys; load the documents they point at; read every document; sort in memory, because no index gives the order."
-    },
-    {
-      "front": "Why must a unique index on an optional field be partial?",
-      "back": "Documents without the field are indexed as null, and a unique index allows only one null."
-    },
-    {
-      "front": "How do you get MongoDB 9.0's `constraint` behaviour for a jsonb column in PostgreSQL?",
-      "back": "With a CHECK constraint. `ADD CONSTRAINT` scans existing rows and refuses if any fail; `NOT VALID` checks only new writes, and `VALIDATE CONSTRAINT` checks the old rows later."
-    },
-    {
-      "front": "`w: 1` or `w: \"majority\"`: what does each promise?",
-      "back": "`w: 1`: the primary has the write, and a failover can roll it back. `w: \"majority\"` (the default since 5.0): a majority has it, and it survives a failover."
-    },
-    {
-      "front": "Where does a rolled-back write go?",
-      "back": "Into BSON files under `<dbpath>/rollback/<collection uuid>/removed.<time>.bson` on the old primary. `bsondump` prints them. Clients aren't told."
-    }
-  ],
-  "terms": [
-    {
-      "term": "Document",
-      "plain": "One MongoDB record: a tree of named fields, with nested objects and arrays, and a unique `_id`."
-    },
-    {
-      "term": "BSON",
-      "plain": "Binary JSON: how MongoDB stores and sends documents, with types JSON lacks, such as 64-bit whole numbers, dates and ObjectId."
-    },
-    {
-      "term": "Embedding",
-      "plain": "Storing related data inside the parent document, such as a payment's refunds in an array, so one read and one atomic write cover both."
-    },
-    {
-      "term": "Schema validation",
-      "plain": "A `$jsonSchema` rule on a collection that every write must pass. Its levels are strict, moderate and, since 9.0, constraint."
-    },
-    {
-      "term": "Aggregation pipeline",
-      "plain": "A list of stages ($match, $group, $sort and more) that documents pass through in order; MongoDB's answer to GROUP BY."
-    },
-    {
-      "term": "Replica set",
-      "plain": "A group of MongoDB servers holding copies of the data: one primary takes the writes and records them in its oplog, and the secondaries copy it."
-    },
-    {
-      "term": "Write concern",
-      "plain": "How many members of a replica set must have a write before the app hears OK: `w: 1` or `w: \"majority\"`."
-    },
-    {
-      "term": "Rollback",
-      "plain": "A former primary undoing, when it rejoins, the writes the new primary never got, and saving them to files."
-    }
-  ],
-  "explain_back": {
-    "prompt": "A teammate wants to set `w: 1` on the payments collection: \"we measured writes 3 ms faster, and an OK is an OK\". Explain what `w: 1` and `w: \"majority\"` each promise, and what happens to a `w: 1` payment in a failover.",
-    "answer": "With `w: 1`, the app hears OK as soon as the primary has the write in its oplog. With `w: \"majority\"`, it waits until two of our three members have it, which in a healthy set costs a few milliseconds. The difference shows only in a failover. If the primary is cut off, the other two elect a new primary after about 10 seconds. A member votes only for a candidate whose oplog is at least as recent as its own, so every write a majority acknowledged is on the new primary. A `w: 1` write that hadn't reached a secondary isn't. When the old primary rejoins, it finds the last oplog entry it shares with the new primary and rolls back everything after it into a BSON file in its rollback folder. The payment we confirmed is gone from the collection, and no one gets an error. Three milliseconds isn't worth that for payments. Keep the default `w: \"majority\"`, and treat a write concern timeout as unknown, because that write isn't undone either."
+    "expect": "```text\nCREATE TABLE\nINSERT 0 1\nPREPARE\nUPDATE 1\nUPDATE 0\n refunded | refunds\n----------+---------\n 6000     |       1\n(1 row)\n\nINSERT 0 1\nERROR:  check constraint \"amount_is_number\" of relation \"payment_doc\" is violated by some row\nALTER TABLE\nERROR:  new row for relation \"payment_doc\" violates check constraint \"amount_is_number\"\nDETAIL:  Failing row contains (pay-90001, {\"status\": \"SETTLED\", \"refunds\": [], \"amountMinor\": \"99.00\", \"re...).\nUPDATE 1\nALTER TABLE\n```\n\nThe keys of the failing row come back in another order than you wrote them: `jsonb` stores keys in its own order."
+   }
   },
-  "deeper": {
-    "minutes": 10,
-    "body": "Reads have a dial too, the read concern. `local`, the default, can return writes that are later rolled back. `majority` returns only what a majority holds, and `linearizable` reads from the primary and sees every majority write that finished before the read began. MongoDB's causally consistent sessions promise that you read your own writes and never see time go backwards across members. The page on defaults is precise about when: only if the session's reads use `majority` read concern and its writes use `majority` write concern. The Replication track's lesson on follower lag names these promises and shows where each one breaks.\n\nJepsen, a project that tests databases by breaking their networks, published its analysis of MongoDB 4.2.6 in 2020. Transactions ignored the database's and the collection's settings and fell back to `local` reads and `w: 1` writes, unless the transaction set its own. Under network cuts, Jepsen lost acknowledged writes. Other anomalies showed up even at the strongest settings, which MongoDB traced to a retry bug, with a fix planned for 4.2.8. The advice still stands for every version: set read and write concern on each transaction yourself, `snapshot` and `majority`.\n\nIn 2012, Daniel Abadi's PACELC paper classed MongoDB as PA/EC (the letters say what a system gives up during a network cut, and in normal running), partly because its copies didn't wait for each other and because of its rollback folder. The default became `w: \"majority\"` in 5.0, so the class describes a setting of its time, not the product. The first lesson of the Consistency and consensus track uses PACELC properly.\n\nThe oplog is a capped collection: when it's full, the oldest entries go. A secondary that falls further behind than the oldest entry can't catch up by replaying, and needs a full copy from scratch. Size the oplog for your longest expected outage, maintenance included.\n\nAn arbiter is a member that votes but holds no data. With two data members and one arbiter, a majority of data members is impossible while one is down, so MongoDB's default write concern drops to `w: 1` for such sets. That's one more reason to run three members that hold data.\n\nThe MongoDB docs say an election should usually finish within 12 seconds, and that a primary that can see only a minority of members steps down by itself."
-  },
-  "sources": [
+  {
+   "h": "When the main server fails: replica sets and which writes survive",
+   "body": "Keep payments at the write concern `w: \"majority\"`. A write that only the old primary had is rolled back after a failover, and the client that got \"OK\" is never told.\n\nIn real use, MongoDB runs as a replica set: three servers, the members, each with a copy. One member, the primary, takes each write and records it in its oplog, the notebook of the set. The secondaries copy the oplog and replay it. Cassandra, in the lesson \"Wide-column stores with Cassandra\", lets each replica take writes. Here, one copy decides the order.\n\nOn the test Mac, `rs.conf()` gave `electionTimeoutMillis` 10000. When the secondaries hear nothing from the primary for 10 seconds, one calls an election. It needs the votes of a majority, 2 of 3.\n\nThe write concern says when the client hears \"OK\". `w: 1` answers when the primary has the write. `w: \"majority\"` waits for a majority of members. `getDefaultRWConcern` on the test Mac gave `w: 'majority'`.\n\nThe box cuts mongo1, the primary, off the network and writes to it at once:\n\n1. `pay-81723` with `w: 1` returned `acknowledged: true`.\n2. `pay-81724` with `w: \"majority\", wtimeout: 5000` failed with `waiting for replication timed out`.\n3. Within 15 seconds, mongo3 was primary, and mongo1 said `isWritablePrimary: false`.\n4. After the cut healed, the collection held only `pay-81701` and `pay-81730`. Both acknowledged writes of mongo1 were in a rollback file under `/data/db/rollback`.\n\nSo the client of pay-81723 heard \"OK\", and the payment is gone. The \"failed\" pay-81724 is gone too, but a `wtimeout` error does not undo a write. A write that reached a majority before the failover can survive. Treat a `wtimeout` as \"unknown\", and check before a retry.\n\nNext action: say which of the four payments are left at the end, then run the box.",
+   "figure": {
+    "title": "The primary that was cut off said OK, and then it rolled the write back",
+    "lead": "The writes of the failover box, from the top to the bottom.",
+    "svg": "<svg viewBox=\"0 0 700 296\" role=\"img\" aria-label=\"Sequence with three parties: the client writes pay-81723 with w 1 to mongo1, which is cut off, and mongo1 replies acknowledged. mongo2 and mongo3 elect mongo3, and the client writes pay-81730 to them. When mongo1 rejoins, it rolls back pay-81723 to a file.\"><line class=\"axis\" x1=\"116.667\" y1=\"46\" x2=\"116.667\" y2=\"292\"/><line class=\"axis\" x1=\"350\" y1=\"46\" x2=\"350\" y2=\"165\"/><line class=\"axis\" x1=\"350\" y1=\"185\" x2=\"350\" y2=\"197\"/><line class=\"axis\" x1=\"350\" y1=\"217\" x2=\"350\" y2=\"232\"/><line class=\"axis\" x1=\"350\" y1=\"278\" x2=\"350\" y2=\"292\"/><line class=\"axis\" x1=\"583.333\" y1=\"46\" x2=\"583.333\" y2=\"124\"/><line class=\"axis\" x1=\"583.333\" y1=\"154\" x2=\"583.333\" y2=\"292\"/><rect class=\"card sky\" x=\"12\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"116.667\" y=\"31.5\" text-anchor=\"middle\">Client</text><rect class=\"card lilac\" x=\"245.333\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"350\" y=\"31.5\" text-anchor=\"middle\">mongo1, cut off</text><rect class=\"card lilac\" x=\"478.667\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"583.333\" y=\"31.5\" text-anchor=\"middle\">mongo2, mongo3</text><text class=\"cap\" x=\"233.333\" y=\"71\" text-anchor=\"middle\">pay-81723, w: 1</text><line class=\"ln\" x1=\"119.667\" y1=\"79\" x2=\"346\" y2=\"79\"/><path class=\"ah\" d=\"M346 79L338.0 75.4L338.0 82.6Z\"/><text class=\"cap\" x=\"233.333\" y=\"103\" text-anchor=\"middle\">acknowledged: true</text><line class=\"ln-r\" x1=\"347\" y1=\"111\" x2=\"120.667\" y2=\"111\"/><path class=\"ah\" d=\"M120.667 111L128.7 114.6L128.7 107.4Z\"/><rect class=\"card stone\" x=\"470.833\" y=\"124\" width=\"225\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"583.333\" y=\"143.5\" text-anchor=\"middle\">election: mongo3 primary</text><text class=\"cap\" x=\"350\" y=\"179\" text-anchor=\"middle\">pay-81730, majority</text><line class=\"ln\" x1=\"119.667\" y1=\"187\" x2=\"579.333\" y2=\"187\"/><path class=\"ah\" d=\"M579.333 187L571.3 183.4L571.3 190.6Z\"/><text class=\"cap\" x=\"350\" y=\"211\" text-anchor=\"middle\">acknowledged: true</text><line class=\"ln-r\" x1=\"580.333\" y1=\"219\" x2=\"120.667\" y2=\"219\"/><path class=\"ah\" d=\"M120.667 219L128.7 222.6L128.7 215.4Z\"/><rect class=\"card acc\" x=\"250.438\" y=\"232\" width=\"199.125\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"350\" y=\"253\" text-anchor=\"middle\">pay-81723 rolled back</text><text class=\"cap sm on-acc\" x=\"350\" y=\"269\" text-anchor=\"middle\">to /data/db/rollback</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 296\" role=\"img\" aria-label=\"Sequence with three parties: the client writes pay-81723 with w 1 to mongo1, which is cut off, and mongo1 replies acknowledged. mongo2 and mongo3 elect mongo3, and the client writes pay-81730 to them. When mongo1 rejoins, it rolls back pay-81723 to a file.\"><line class=\"axis\" x1=\"56.6667\" y1=\"46\" x2=\"56.6667\" y2=\"292\"/><line class=\"axis\" x1=\"170\" y1=\"46\" x2=\"170\" y2=\"165\"/><line class=\"axis\" x1=\"170\" y1=\"185\" x2=\"170\" y2=\"197\"/><line class=\"axis\" x1=\"170\" y1=\"217\" x2=\"170\" y2=\"232\"/><line class=\"axis\" x1=\"170\" y1=\"278\" x2=\"170\" y2=\"292\"/><line class=\"axis\" x1=\"283.333\" y1=\"46\" x2=\"283.333\" y2=\"124\"/><line class=\"axis\" x1=\"283.333\" y1=\"154\" x2=\"283.333\" y2=\"292\"/><rect class=\"card sky\" x=\"3.5\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"56.6667\" y=\"31.5\" text-anchor=\"middle\">Client</text><rect class=\"card lilac\" x=\"116.833\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"170\" y=\"31.5\" text-anchor=\"middle\">mongo1</text><rect class=\"card lilac\" x=\"230.167\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"283.333\" y=\"31.5\" text-anchor=\"middle\">mongo2, 3</text><text class=\"cap\" x=\"113.333\" y=\"71\" text-anchor=\"middle\">w: 1</text><line class=\"ln\" x1=\"59.6667\" y1=\"79\" x2=\"166\" y2=\"79\"/><path class=\"ah\" d=\"M166 79L158.0 75.4L158.0 82.6Z\"/><text class=\"cap\" x=\"113.333\" y=\"103\" text-anchor=\"middle\">OK</text><line class=\"ln-r\" x1=\"167\" y1=\"111\" x2=\"60.6667\" y2=\"111\"/><path class=\"ah\" d=\"M60.6667 111L68.7 114.6L68.7 107.4Z\"/><rect class=\"card stone\" x=\"197.25\" y=\"124\" width=\"138.75\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"266.625\" y=\"143.5\" text-anchor=\"middle\">mongo3 primary</text><text class=\"cap\" x=\"170\" y=\"179\" text-anchor=\"middle\">pay-81730</text><line class=\"ln\" x1=\"59.6667\" y1=\"187\" x2=\"279.333\" y2=\"187\"/><path class=\"ah\" d=\"M279.333 187L271.3 183.4L271.3 190.6Z\"/><text class=\"cap\" x=\"170\" y=\"211\" text-anchor=\"middle\">OK</text><line class=\"ln-r\" x1=\"280.333\" y1=\"219\" x2=\"60.6667\" y2=\"219\"/><path class=\"ah\" d=\"M60.6667 219L68.7 222.6L68.7 215.4Z\"/><rect class=\"card acc\" x=\"113.562\" y=\"232\" width=\"112.875\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"253\" text-anchor=\"middle\">rolled back</text><text class=\"cap sm on-acc\" x=\"170\" y=\"269\" text-anchor=\"middle\">to a file</text></svg>",
+    "caption": "From the box below on the test Mac, MongoDB 9.0.9. In the run of the old lesson, mongo2 won the election."
+   },
+   "refs": [
     {
-      "title": "MongoDB 9.0 release notes (constraint validation, BSON validation, per-operation memory limit)",
-      "url": "https://www.mongodb.com/docs/manual/release-notes/9.0/"
+     "title": "MongoDB: rollbacks during replica set failover",
+     "url": "https://www.mongodb.com/docs/manual/core/replica-set-rollbacks/",
+     "kind": "docs"
     },
     {
-      "title": "MongoDB: default read and write concerns",
-      "url": "https://www.mongodb.com/docs/manual/reference/mongodb-defaults/"
-    },
-    {
-      "title": "MongoDB: rollbacks during replica set failover",
-      "url": "https://www.mongodb.com/docs/manual/core/replica-set-rollbacks/"
-    },
-    {
-      "title": "Jepsen: MongoDB 4.2.6 (2020)",
-      "url": "https://jepsen.io/analyses/mongodb-4.2.6"
-    },
-    {
-      "title": "PostgreSQL 18 documentation: JSON types",
-      "url": "https://www.postgresql.org/docs/18/datatype-json.html"
+     "title": "MongoDB: write concern",
+     "url": "https://www.mongodb.com/docs/manual/reference/write-concern/",
+     "kind": "docs"
     }
+   ],
+   "try": {
+    "title": "Lose an acknowledged write in a failover",
+    "minutes": 6,
+    "steps": [
+     "Make sure that `env/mongo.yml` is down. The set needs about 1.5 GB of Docker memory.",
+     "Run the commands of the box in order. Step 2 must run within 10 seconds of the disconnect.",
+     "Read the rollback file: it holds the payments that the collection lost."
+    ],
+    "code": {
+     "lang": "bash",
+     "title": "from the labs folder",
+     "src": "docker compose -f env/mongo-rs.yml up -d --wait\n\n# 1. a payment that each member gets: w:\"majority\"\ndocker compose -f env/mongo-rs.yml exec mongo1 mongosh sfz --quiet --eval 'db.payments.insertOne({_id: \"pay-81701\", amountMinor: 18000}, {writeConcern: {w: \"majority\"}})'\n\n# 2. cut mongo1 off, then at once write to it: one w:1 write, one w:\"majority\" write\ndocker network disconnect sfz-mongo-rs_default sfz-mongo-rs-mongo1-1\ndocker compose -f env/mongo-rs.yml exec mongo1 mongosh sfz --quiet --eval 'db.payments.insertOne({_id: \"pay-81723\", amountMinor: 2500}, {writeConcern: {w: 1}})'\ndocker compose -f env/mongo-rs.yml exec mongo1 mongosh sfz --quiet --eval 'db.payments.insertOne({_id: \"pay-81724\", amountMinor: 1200}, {writeConcern: {w: \"majority\", wtimeout: 5000}})'\n\n# 3. wait for the election, look from both sides, write to the new primary\nsleep 15\ndocker compose -f env/mongo-rs.yml exec mongo2 mongosh --quiet --eval 'rs.status().members.map(m => m.name + \" \" + m.stateStr).join(\"\\n\")'\ndocker compose -f env/mongo-rs.yml exec mongo1 mongosh --quiet --eval 'const h = db.hello(); ({isWritablePrimary: h.isWritablePrimary, primary: h.primary})'\ndocker compose -f env/mongo-rs.yml exec mongo2 mongosh \"mongodb://mongo2:27017,mongo3:27017/sfz?replicaSet=rs0\" --quiet --eval 'db.payments.insertOne({_id: \"pay-81730\", amountMinor: 4250}, {writeConcern: {w: \"majority\"}})'\n\n# 4. heal the cut, give mongo1 time to rejoin, then see what is left\ndocker network connect --alias mongo1 sfz-mongo-rs_default sfz-mongo-rs-mongo1-1\nsleep 25\ndocker compose -f env/mongo-rs.yml exec mongo1 mongosh --quiet --eval 'rs.status().members.map(m => m.name + \" \" + m.stateStr).join(\"\\n\")'\ndocker compose -f env/mongo-rs.yml exec mongo1 mongosh \"mongodb://mongo1:27017,mongo2:27017,mongo3:27017/sfz?replicaSet=rs0\" --quiet --eval 'db.payments.find().toArray()'\ndocker compose -f env/mongo-rs.yml exec mongo1 bash -c 'ls -R /data/db/rollback; bsondump --quiet /data/db/rollback/*-*/removed.*.bson'\n\ndocker compose -f env/mongo-rs.yml down -v\n"
+    },
+    "expect": "```text\n{ acknowledged: true, insertedId: 'pay-81701' }\n{ acknowledged: true, insertedId: 'pay-81723' }\nMongoWriteConcernError: waiting for replication timed out\n\nmongo1:27017 (not reachable/healthy)\nmongo2:27017 SECONDARY\nmongo3:27017 PRIMARY\n{ isWritablePrimary: false, primary: undefined }\n{ acknowledged: true, insertedId: 'pay-81730' }\n\nmongo1:27017 PRIMARY\nmongo2:27017 SECONDARY\nmongo3:27017 SECONDARY\n[\n  { _id: 'pay-81701', amountMinor: 18000 },\n  { _id: 'pay-81730', amountMinor: 4250 }\n]\n/data/db/rollback:\na941d19e-45ce-4466-8fa7-354d47d6fa9e\nlocal.oplog.rs\n...\n{\"_id\":\"pay-81723\",\"amountMinor\":{\"$numberInt\":\"2500\"}}\n{\"_id\":\"pay-81724\",\"amountMinor\":{\"$numberInt\":\"1200\"}}\n```\n\nmongo2 or mongo3 can win the election. The folder name is the id of the collection, and it is different on your machine. mongo1 is primary again at the end, because `env/mongo-rs.yml` gives it priority 2. The full run took 83 seconds on the test Mac."
+   }
+  }
+ ],
+ "analogy": "Anna and Ben refund at two tills, and the refunds are written on the paper receipt itself, with a total at the bottom. To write, a cashier must hold the receipt, so the second cashier sees the new total and stops. Loose refund slips in a separate box are the referenced shape: each cashier checks the box, and both drop a slip in. The picture breaks on copies. A receipt is one paper, and a replica set keeps three copies, where a copy that missed a write can win the next election.",
+ "in_your_world": "You meet the document shape in each service that stores an order, a cart or a payment with its lines. Check the write concern in the connection string of your services: `w=1` is a reason to ask why. Run `explain(\"executionStats\")` on the five most frequent queries, and compare keys, documents and results. Before you add a validator to an old collection, try the `constraint` switch: its error names the first bad document.",
+ "mistake": "The usual mistake is a read, a check in the app, and then a write: two refunds read the same total, and both pass. Put the check into the filter of one `updateOne` on one document, and read `modifiedCount`. A 0 means that the rule refused the change.",
+ "compare": {
+  "title": "The day of one shop: SQL and the aggregation pipeline",
+  "a": {
+   "label": "SQL (PostgreSQL)",
+   "lang": "sql",
+   "src": "SELECT status,\n       COUNT(*)          AS payments,\n       SUM(amount_minor) AS amount_minor,\n       MAX(amount_minor) AS largest\nFROM payment\nWHERE merchant_id = 'M-0042'\n  AND created_at >= TIMESTAMP '2026-11-07 00:00:00'\n  AND created_at <  TIMESTAMP '2026-11-08 00:00:00'\nGROUP BY status\nORDER BY status;"
+  },
+  "b": {
+   "label": "MongoDB aggregation",
+   "lang": "javascript",
+   "src": "db.payments.aggregate([\n  { $match: { merchantId: \"M-0042\",                       // WHERE\n              createdAt: { $gte: ISODate(\"2026-11-07T00:00:00Z\"),\n                           $lt:  ISODate(\"2026-11-08T00:00:00Z\") } } },\n  { $group: { _id: \"$status\",                              // GROUP BY\n              payments:    { $sum: 1 },                     // COUNT(*)\n              amountMinor: { $sum: \"$amountMinor\" },        // SUM\n              largest:     { $max: \"$amountMinor\" } } },    // MAX\n  { $sort: { _id: 1 } }                                    // ORDER BY\n])"
+  },
+  "note": "The two say the same thing, and both use an index for the `WHERE` part. SQL lets the planner choose when to filter, group and sort. A pipeline runs its stages in the order that you write them, so `$match` goes first. A pipeline also passes documents, so `$group` can build arrays with `$push`."
+ },
+ "worked": {
+  "title": "Shape the payment document and its indexes from the access patterns",
+  "steps": [
+   {
+    "say": "Start from the access patterns of the lesson \"Model the access patterns first\", and mark which document or index answers each one.",
+    "lang": "text",
+    "code": "AP2  payment by id                payments._id\nAP3  shop + status, newest        index { merchantId: 1, status: 1, createdAt: -1 }\nAP4  idempotency key used once    unique partial index on idempotencyKey\nAP6  refunds of a payment         embedded in the payment (a few)"
+   },
+   {
+    "say": "Write one payment the way it is stored. Amounts are 64-bit whole numbers in cents, times are dates, and the refunds are inside, next to their total.",
+    "lang": "javascript",
+    "code": "{\n  _id: \"pay-81723\", accountId: \"A-1001\", merchantId: \"M-0042\",\n  status: \"SETTLED\", amountMinor: NumberLong(4250), currency: \"EUR\",\n  createdAt: ISODate(\"2026-11-07T09:00:00Z\"), idempotencyKey: \"idem-7f3a\",\n  refundedMinor: NumberLong(1250),\n  refunds: [ { refundId: \"ref-1\", amountMinor: NumberLong(1250), at: ISODate(\"2026-11-07T10:02:00Z\") } ]\n}"
+   },
+   {
+    "say": "Make the shape a rule. The validator fixes the types and caps the array at 20 refunds, which keeps the embedded array small.",
+    "lang": "javascript",
+    "code": "db.createCollection(\"payments\", { validator: { $jsonSchema: {\n  bsonType: \"object\",\n  required: [\"accountId\", \"merchantId\", \"status\", \"amountMinor\", \"createdAt\", \"refundedMinor\", \"refunds\"],\n  properties: {\n    status:        { enum: [\"AUTHORIZED\", \"SETTLED\", \"FAILED\"] },\n    amountMinor:   { bsonType: \"long\", minimum: 1 },\n    refundedMinor: { bsonType: \"long\", minimum: 0 },\n    refunds:       { bsonType: \"array\", maxItems: 20 } } } } })"
+   },
+   {
+    "say": "Create one index for each question that `_id` does not answer, and no other. Each index is one more sorted list that each write changes.",
+    "lang": "javascript",
+    "code": "db.payments.createIndex({ merchantId: 1, status: 1, createdAt: -1 })   // AP3\ndb.payments.createIndex({ idempotencyKey: 1 },                           // AP4\n  { unique: true, partialFilterExpression: { idempotencyKey: { $type: \"string\" } } })\ndb.payments.createIndex({ \"refunds.refundId\": 1 })                       // a refund id finds its payment"
+   }
   ]
+ },
+ "lab": {
+  "title": "Store payments as documents: embed, guard, index, aggregate",
+  "minutes": 15,
+  "needs": [
+   "Docker"
+  ],
+  "files": [
+   "labs/nosql/src/main/kotlin/sfz/model/l06/PaymentDocs.kt"
+  ],
+  "run": "./gradlew :nosql:test --tests 'sfz.model.l06.*'",
+  "steps": [
+   "Start Docker, and run the tests from the `labs` folder. Testcontainers starts one `mongo:9.0` container. On the test Mac, the test class stopped in its setup with `NotImplementedError` from `toDocument`.",
+   "Read `PaymentDocs.kt`. The schema and `createCollection` are given. Each test writes into a collection with that validator.",
+   "Write `toDocument` first, because each test loads its data with it. Run the tests: the first two check the BSON types and the validator.",
+   "Write `addRefund` as one `updateOne` with a guarded filter. The race test sends twenty refunds at one payment of 10,000 and expects ten to win.",
+   "Write `createIndexes`, `recentByMerchantStatus` and `dailyTotalsPipeline`. The tests run `explain()` and want an `IXSCAN`, no `SORT`, and 5 keys and 5 documents for 5 results."
+  ],
+  "hints": [
+   "A Kotlin `Long` becomes a BSON `long`, and `Date.from(instant)` becomes a BSON date. The refunds are `p.refunds.map(::refundDocument)`.",
+   "The guard compares two fields of one document, so it needs `Filters.expr` with `$lte` and `$add`. Return `modifiedCount == 1L`.",
+   "`Indexes.compoundIndex(Indexes.ascending(\"merchantId\", \"status\"), Indexes.descending(\"createdAt\"))`, with `IndexOptions().name(AP3_INDEX)`."
+  ],
+  "done_when": "All 9 tests in `PaymentDocsTest` pass."
+ },
+ "drill": {
+  "title": "The guarded refund and the write concerns",
+  "minutes": 5,
+  "prompt": "Close the lesson. Write the mongosh `updateOne` that adds a refund `ref-2` of 1,250 to pay-81723. It applies only to a SETTLED payment, within its amount. Then write what `w: 1` and `w: \"majority\"` promise, and what occurs to each in a failover.",
+  "answer": {
+   "lang": "javascript",
+   "src": "db.payments.updateOne(\n  { _id: \"pay-81723\", status: \"SETTLED\",\n    $expr: { $lte: [{ $add: [\"$refundedMinor\", 1250] }, \"$amountMinor\"] } },   // the guard\n  { $push: { refunds: { refundId: \"ref-2\", amountMinor: NumberLong(1250), at: new Date() } },\n    $inc:  { refundedMinor: NumberLong(1250) } })                                // one document: atomic\n// modifiedCount 1: applied. 0: not settled, or too much.\n\n// w: 1          the primary has it. Primary cut off: rolled back when it rejoins, client not told.\n// w: \"majority\" 2 of 3 members have it. A new primary has it too: it survives.\n// wtimeout      an error, but the write is not undone: treat it as unknown."
+  }
+ },
+ "recap": [
+  "Embed what changes together, and one guarded `updateOne` checks the rule and writes the change in one atomic step.",
+  "Each document keeps the BSON type of its writer, and a `$jsonSchema` validator refuses new bad writes or, with `constraint`, each bad document.",
+  "An index is a sorted list of keys, and `explain()` must show keys, documents and results close together.",
+  "A pipeline runs its stages in order, so a `$match` at the front can use an index and keep the rest of the work small.",
+  "A `jsonb` row with a guarded `UPDATE` keeps the same rule in PostgreSQL, next to joins and transactions.",
+  "In a replica set, a `w: 1` write on a primary that is cut off can be rolled back, so payments use `w: \"majority\"`."
+ ],
+ "quiz": [
+  {
+   "q": "Two staff members refund the last 10.00 of a payment at the same moment, each with the guarded `updateOne` of this lesson. What occurs?",
+   "options": [
+    "Both refunds apply, because there is no transaction",
+    "MongoDB reports a write conflict, and both fail",
+    "One applies, and the filter of the other no longer matches",
+    "The second waits for a lock, then applies too"
+   ],
+   "answer": 2,
+   "why": "MongoDB checks the filter and applies the update to one document as one step. After the first refund, the guard is false, so the second returns `modifiedCount` 0. The lab race test sends twenty at once and expects ten wins."
+  },
+  {
+   "q": "`explain(\"executionStats\")` on a query that returns 5 payments shows `keysExamined: 4800, docsExamined: 4800`. What does it tell you?",
+   "options": [
+    "The query is fine, because it used an index",
+    "An index served part of the filter, and MongoDB checked 4,800 documents to keep 5",
+    "The collection needs a compaction",
+    "MongoDB counted each document two times"
+   ],
+   "answer": 1,
+   "why": "Keys, documents and results must be close. Here an index matched only a part of the filter, for example `merchantId`. Extend or reorder the index: exact matches first, then the sort, then ranges."
+  },
+  {
+   "q": "`createIndex({ idempotencyKey: 1 }, { unique: true })` fails with E11000 on `{ idempotencyKey: null }`. No payment has a key yet. Why?",
+   "options": [
+    "Each payment without the field is indexed as null, and a unique index allows one null",
+    "A unique index cannot be built on a collection with documents",
+    "Two keys are the same",
+    "The field name is reserved"
+   ],
+   "answer": 0,
+   "why": "On the test Mac, the build failed on `{ idempotencyKey: null }`: a missing field is indexed as null, so 1,001 payments share the key null. A `partialFilterExpression` with `$type: \"string\"` indexes only the payments that have a key."
+  },
+  {
+   "q": "A primary is cut off. Before it steps down, it answers OK to one `w: 1` insert. The other two elect a new primary, and the old one rejoins. Where is the insert?",
+   "options": [
+    "In the collection, because the client got OK",
+    "In the oplog of the new primary",
+    "Nowhere, because MongoDB refuses a write on a member that is cut off",
+    "In a rollback file on the old primary, and not in the collection"
+   ],
+   "answer": 3,
+   "why": "On the test Mac, pay-81723 got `acknowledged: true` and then was only in `/data/db/rollback` after the cut healed. No member of the majority had it, so the new primary never had it."
+  },
+  {
+   "q": "A Cassandra table and a MongoDB collection each get two plain writes of one key, with no condition. Which earlier fact explains the result in Cassandra?",
+   "options": [
+    "Cassandra keeps both values for the app",
+    "Each write is an upsert with a timestamp, and the later timestamp wins",
+    "Cassandra refuses the second write with a duplicate-key error",
+    "Cassandra applies the first write and drops the second"
+   ],
+   "answer": 1,
+   "why": "The lesson \"Wide-column stores with Cassandra\" showed it: two plain inserts of `idem-c400` both returned with no error, and a read gave the second value. MongoDB with a unique index refuses the second insert with E11000.",
+   "from": "model-05"
+  }
+ ],
+ "terms": [
+  {
+   "term": "Document",
+   "plain": "One record shaped like JSON, stored as BSON, with a unique `_id` in its collection. At most 16 MB."
+  },
+  {
+   "term": "Embedding",
+   "plain": "Keeping related data, such as refunds, inside the document that the app reads with it."
+  },
+  {
+   "term": "Validator",
+   "plain": "A `$jsonSchema` rule on a collection that MongoDB checks on writes, and with `constraint` on each stored document."
+  },
+  {
+   "term": "Covered query",
+   "plain": "A query that the index answers alone: `PROJECTION_COVERED`, and 0 documents examined."
+  },
+  {
+   "term": "Multikey index",
+   "plain": "An index on an array field, with one entry for each element."
+  },
+  {
+   "term": "Aggregation pipeline",
+   "plain": "A list of stages that each take documents and pass documents on, in the written order."
+  },
+  {
+   "term": "Replica set",
+   "plain": "Three or more members with a copy each. One primary takes the writes; the secondaries copy its oplog."
+  },
+  {
+   "term": "Write concern",
+   "plain": "When the client hears OK: `w: 1` after the primary, `w: \"majority\"` after a majority of members."
+  }
+ ],
+ "explain_back": {
+  "prompt": "A teammate wants to read the refunds, check the total in Kotlin, and insert the new refund in a `refunds` collection. The writes use `w: 1` \"for speed\". Explain the two risks and what you suggest.",
+  "answer": "The read and the write are two steps on two documents, so two refunds can both read the old total and both pass. I suggest to embed the refunds in the payment and to write one `updateOne` whose filter holds the rule and whose update pushes the refund and raises the total. One write to one document is atomic, so the second refund gets `modifiedCount` 0. With `w: 1`, a primary that is cut off still says OK, and when it rejoins it rolls the write back to a file. The client is not told. On the test Mac, that took a payment out of the collection. I suggest to keep the default `w: \"majority\"`, and to treat a `wtimeout` as unknown and check before a retry."
+ },
+ "deeper": {
+  "minutes": 10,
+  "body": "Multi-document transactions exist in MongoDB, for the case where two documents must change together, such as a transfer between two accounts. The lesson \"Transactions in NoSQL\" runs one.\n\nA change stream gives each change of a collection to a program, in order, from the oplog. It needs a replica set, which is why `env/mongo.yml` runs one member as the set `rs0`.\n\nThe lesson \"Running MongoDB: replica sets, sharding and the balancer\" sets up a sharded cluster and shows how the balancer moves data between shards."
+ },
+ "sources": [
+  {
+   "title": "MongoDB manual: specify a validation level",
+   "url": "https://www.mongodb.com/docs/manual/core/schema-validation/specify-validation-level/"
+  },
+  {
+   "title": "MongoDB manual: explain results",
+   "url": "https://www.mongodb.com/docs/manual/reference/explain-results/"
+  },
+  {
+   "title": "MongoDB manual: aggregation pipeline",
+   "url": "https://www.mongodb.com/docs/manual/core/aggregation-pipeline/"
+  },
+  {
+   "title": "MongoDB manual: rollbacks during replica set failover",
+   "url": "https://www.mongodb.com/docs/manual/core/replica-set-rollbacks/"
+  },
+  {
+   "title": "MongoDB manual: write concern",
+   "url": "https://www.mongodb.com/docs/manual/reference/write-concern/"
+  }
+ ]
 }

@@ -1,405 +1,439 @@
 {
-  "id": "model-05",
-  "title": "Wide-column stores with Cassandra",
-  "minutes": 40,
-  "goal": "By the end, you can read a Cassandra table as sorted groups of rows on disk, say what an insert, an update and a delete each leave behind, explain why a table of deleted rows can make reads fail, and pick the right tool for a question the table wasn't built for.",
-  "opening": "At the end of each day, the payments app pays every shop what it took. A small program, the payout worker, keeps the waiting payouts in a small table, one row each. It reads the next ten, pays them and deletes their rows.\n\nOn the first morning, that read is instant. By evening it has slowed down, and the database's log is full of warnings. On the fourth day, the read fails.\n\nIt's easy to think that a delete makes a table smaller, the way deleting a row shortens a spreadsheet. Every delete here comes back at once, so nothing looks wrong.\n\nDynamoDB single-table design and transactions kept an account's items together under one key, sorted. Cassandra, a free database program that spreads its data over many computers, builds its whole model on that shape. In this lesson, we'll read a Cassandra table as sorted groups of rows, watch what a write leaves on disk, and fill a group with deletes until reads fail. Before we start, make a guess, and keep it in mind.",
-  "warmup": {
-    "q": "The payout worker keeps one shop's waiting payouts as rows in Cassandra, and deletes each row once the payout is paid. Today 50,000 payouts came and went for shop M-0042, and 10 are waiting. What does reading the next 10 cost?",
-    "options": [
-      "About 10 rows: deleted rows are gone, so only 10 are left",
-      "About 50,010 entries: every delete left a marker that the read has to step over",
-      "Nothing extra after a few minutes, because Cassandra clears out deleted rows right away",
-      "It depends only on the limit, because Cassandra stops after 10 rows"
-    ],
-    "answer": 1,
-    "why": "In Cassandra, a delete writes a marker called a tombstone. The marker stays for 10 days by default, so that the other copies of the data can't bring the row back. A read from the start of the shop's rows steps over every marker before it finds 10 live rows. Past 100,000 markers in one read, Cassandra gives up on the read. The limit counts the rows you get back, not what Cassandra had to read to find them. The third section builds all of this up."
+ "id": "model-05",
+ "format": 2,
+ "title": "Wide-column stores with Cassandra",
+ "minutes": 65,
+ "goal": "By the end, you can read a Cassandra table as sorted partitions and say what an update and a delete leave on disk. You can find a tombstone storm in a trace, and pick the tool for a question that the key cannot answer.",
+ "before": [
+  {
+   "id": "model-02",
+   "idea": "In Cassandra you write one table for each question of the app, and CQL refuses a query that the key cannot answer."
   },
-  "sections": [
-    {
-      "h": "A table is a map of partitions, each a sorted list of rows",
-      "body": "Let's start with the question the payment history answers: account A-1001's 20 newest payments, out of 50 million. Cassandra runs on a cluster, a group of computers that work as one database, and each computer in it is called a node. You talk to it in CQL, the Cassandra Query Language, which looks like SQL. Model the access patterns first wrote down the six questions this app asks, called access patterns and numbered AP1 to AP6. It gave this one, AP1, its own table:\n\n```sql\nCREATE TABLE payments_by_account (\n    account_id   text,\n    created_at   timestamp,\n    payment_id   text,\n    merchant_id  text,\n    status       text,\n    amount_minor bigint,\n    currency     text,\n    PRIMARY KEY ((account_id), created_at, payment_id)\n) WITH CLUSTERING ORDER BY (created_at DESC, payment_id ASC);\n```\n\nRead the `PRIMARY KEY` line from the inside out. The inner parentheses hold the partition key, `account_id`. Every row with the same partition key belongs to one partition, so all of A-1001's payments form one group. The columns after it, `created_at` and `payment_id`, are clustering columns. They set the order of the rows inside the partition.\n\nHow does Cassandra find A-1001's partition among 50 million payments? The node that takes your request, called the coordinator, hashes the partition key. It runs a function that turns `'A-1001'` into a large whole number called a token, and always the same number for the same key. A-1001's is -4994511478997274402. Picture every possible token laid out around a circle, the ring from Why other data models exist, with each node in charge of some stretches of it. The token's place on the ring picks the nodes that keep copies of the partition, its replicas, usually three. Each replica holds the whole partition, so a query that names the partition key talks only to those nodes. The Partitioning track builds the ring properly.\n\nInside the partition, the rows are kept sorted by the clustering columns: newest `created_at` first, with `payment_id` breaking ties between payments in the same millisecond. That order is how they sit in memory and on disk. So \"the 20 newest\" means \"the first 20 rows of one partition\". A time window is one unbroken slice: the node jumps to the first row inside the window and reads until it leaves it. Oldest first is the same slice, read from the other end.\n\nPicture a drawer of payment slips for each account, filed by date, newest at the front. The drawer is the partition, and the date order is the clustering columns. To find this morning's slips, you open one drawer and lift out one run of slips. The other 50 million payments stay where they are.\n\nThis shape gives the family its name, wide-column, and the name misleads. A partition can hold a great many rows, so it's a \"wide\" row of entries. It has nothing to do with a column store, which keeps each column's values together for reports.\n\nA partition never splits across nodes, so its size is your decision. The Cassandra docs advise under 100,000 rows and under 100 MB. Do the sums before you pick the key: the rows in a partition are the write rate times how long the partition key stays the same. Keyed by shop alone, the table for the shop dashboard (AP3) grows forever. Add the day, `((merchant_id, day), ...)`, and a shop taking 40,000 payments a day fills a partition with 40,000 rows, about 6 MB at 150 bytes a row. On the busiest shopping day of the year, the biggest shop takes 5 payments a second, 432,000 a day, far past the row guideline. For that table, an hour bucket (18,000 rows) is the safer choice. The bucket costs reads: a week of history is 7 day partitions, or 168 hour partitions read in parallel and merged. Size it for your busiest key, not your average one.\n\nThe rules for queries follow from the picture. The partition key needs `=` on every one of its columns, or there's no token and no node to ask. Clustering columns can be limited only from the left, because that's the only order the rows are in, with at most one range at the end. A range of `created_at` is fine; a `payment_id` without a `created_at` is not. Anything else means reading rows and throwing most of them away. CQL refuses that unless you add `ALLOW FILTERING`, which the last section measures. So you build one table per question, and the app writes each payment to every table that needs it.\n\n**Cassandra never edits a partition in place. Every write adds a new dated entry, and every read merges them.** The stepper shows the sorted list. The next two sections add the dated entries, starting with what one write leaves behind.",
-      "stepper": {
-        "title": "A write lands in its sorted place, and a range read takes one slice",
-        "intro": "One partition of `payments_by_account` on one node. Click through an insert, two reads of a time window and a query with no partition key.",
-        "frames": [
-          {
-            "svg": "<svg viewBox=\"0 0 680 320\" role=\"img\" aria-label=\"Partition A-1001 holds four payment rows sorted newest first by created_at\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box\" x=\"20\" y=\"40\" width=\"250\" height=\"76\" rx=\"8\"/><text class=\"t-s t-code\" x=\"34\" y=\"62\" text-anchor=\"start\">PRIMARY KEY ((account_id),</text><text class=\"t-s t-code\" x=\"34\" y=\"81\" text-anchor=\"start\">  created_at, payment_id)</text><text class=\"t-s t-code\" x=\"34\" y=\"100\" text-anchor=\"start\">  ORDER BY created_at DESC</text><rect class=\"box\" x=\"20\" y=\"132\" width=\"250\" height=\"56\" rx=\"8\"/><text class=\"t-s\" x=\"145\" y=\"154\" text-anchor=\"middle\">token(account_id)</text><text class=\"t-s t-code\" x=\"145\" y=\"175\" text-anchor=\"middle\">-4994511478997274402</text><text class=\"t-s t-m\" x=\"300\" y=\"28\" text-anchor=\"start\">partition A-1001, newest first</text><rect class=\"box\" x=\"300\" y=\"40\" width=\"360\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"314\" y=\"60\" text-anchor=\"start\">2026-11-07 10:30:12  pay-81730  SETTLED</text><rect class=\"box\" x=\"300\" y=\"76\" width=\"360\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"314\" y=\"96\" text-anchor=\"start\">2026-11-07 09:40:27  pay-81720  FAILED</text><rect class=\"box\" x=\"300\" y=\"112\" width=\"360\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"314\" y=\"132\" text-anchor=\"start\">2026-11-07 08:15:03  pay-81701  SETTLED</text><rect class=\"box\" x=\"300\" y=\"148\" width=\"360\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"314\" y=\"168\" text-anchor=\"start\">2026-11-06 23:59:58  pay-81655  SETTLED</text><rect class=\"box\" x=\"300\" y=\"236\" width=\"360\" height=\"70\" rx=\"8\"/><text class=\"t-s\" x=\"314\" y=\"262\" text-anchor=\"start\">the newest payment is the first row:</text><text class=\"t-s\" x=\"314\" y=\"284\" text-anchor=\"start\">LIMIT 20 reads the first 20 rows</text><rect class=\"box\" x=\"20\" y=\"204\" width=\"250\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"32\" y=\"224\" text-anchor=\"start\">partition key</text><text class=\"t-s\" x=\"258\" y=\"224\" text-anchor=\"end\">account_id</text><rect class=\"box\" x=\"20\" y=\"240\" width=\"250\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"32\" y=\"260\" text-anchor=\"start\">clustering</text><text class=\"t-s\" x=\"258\" y=\"260\" text-anchor=\"end\">created_at, payment_id</text><rect class=\"box\" x=\"20\" y=\"276\" width=\"250\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"32\" y=\"296\" text-anchor=\"start\">rows in A-1001</text><text class=\"t-s\" x=\"258\" y=\"296\" text-anchor=\"end\">4</text></svg>",
-            "say": "All of A-1001's payments form one partition, and the node stores its rows sorted by the clustering columns: `created_at` newest first, then `payment_id`. That order is how the rows sit in memory and on disk. Nothing sorts them when you read."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 320\" role=\"img\" aria-label=\"An insert for A-1001 arrives; hashing the partition key gives the token that picks the partition\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box\" x=\"20\" y=\"40\" width=\"250\" height=\"76\" rx=\"8\"/><text class=\"t-s t-code\" x=\"34\" y=\"62\" text-anchor=\"start\">INSERT ... VALUES ('A-1001',</text><text class=\"t-s t-code\" x=\"34\" y=\"81\" text-anchor=\"start\">  '2026-11-07 09:00:00',</text><text class=\"t-s t-code\" x=\"34\" y=\"100\" text-anchor=\"start\">  'pay-81723', 'AUTHORIZED')</text><rect class=\"box-a\" x=\"20\" y=\"132\" width=\"250\" height=\"56\" rx=\"8\"/><text class=\"t-s\" x=\"145\" y=\"154\" text-anchor=\"middle\">token(account_id)</text><text class=\"t-s t-code t-a\" x=\"145\" y=\"175\" text-anchor=\"middle\">-4994511478997274402</text><text class=\"t-s t-a\" x=\"300\" y=\"28\" text-anchor=\"start\">partition A-1001, newest first</text><rect class=\"box\" x=\"300\" y=\"40\" width=\"360\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"314\" y=\"60\" text-anchor=\"start\">2026-11-07 10:30:12  pay-81730  SETTLED</text><rect class=\"box\" x=\"300\" y=\"76\" width=\"360\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"314\" y=\"96\" text-anchor=\"start\">2026-11-07 09:40:27  pay-81720  FAILED</text><rect class=\"box\" x=\"300\" y=\"112\" width=\"360\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"314\" y=\"132\" text-anchor=\"start\">2026-11-07 08:15:03  pay-81701  SETTLED</text><rect class=\"box\" x=\"300\" y=\"148\" width=\"360\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"314\" y=\"168\" text-anchor=\"start\">2026-11-06 23:59:58  pay-81655  SETTLED</text><rect class=\"box-a\" x=\"20\" y=\"204\" width=\"250\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"32\" y=\"224\" text-anchor=\"start\">hash of</text><text class=\"t-s t-a\" x=\"258\" y=\"224\" text-anchor=\"end\">'A-1001'</text><rect class=\"box\" x=\"20\" y=\"240\" width=\"250\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"32\" y=\"260\" text-anchor=\"start\">token picks</text><text class=\"t-s\" x=\"258\" y=\"260\" text-anchor=\"end\">the replicas</text><rect class=\"box\" x=\"20\" y=\"276\" width=\"250\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"32\" y=\"296\" text-anchor=\"start\">other columns</text><text class=\"t-s\" x=\"258\" y=\"296\" text-anchor=\"end\">not hashed</text></svg>",
-            "say": "A new payment for A-1001 arrives. The coordinator hashes only the partition key, `'A-1001'`, to the token -4994511478997274402. The token's place on the ring picks the replicas, and on each one it picks this partition. The clustering columns aren't hashed. They only say where inside the partition the row goes."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 320\" role=\"img\" aria-label=\"The new 09:00 row is placed between the 09:40 and 08:15 rows\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box\" x=\"20\" y=\"40\" width=\"250\" height=\"76\" rx=\"8\"/><text class=\"t-s t-code\" x=\"34\" y=\"62\" text-anchor=\"start\">INSERT ... VALUES ('A-1001',</text><text class=\"t-s t-code\" x=\"34\" y=\"81\" text-anchor=\"start\">  '2026-11-07 09:00:00',</text><text class=\"t-s t-code\" x=\"34\" y=\"100\" text-anchor=\"start\">  'pay-81723', 'AUTHORIZED')</text><rect class=\"box\" x=\"20\" y=\"132\" width=\"250\" height=\"56\" rx=\"8\"/><text class=\"t-s\" x=\"145\" y=\"154\" text-anchor=\"middle\">token(account_id)</text><text class=\"t-s t-code\" x=\"145\" y=\"175\" text-anchor=\"middle\">-4994511478997274402</text><text class=\"t-s t-m\" x=\"300\" y=\"28\" text-anchor=\"start\">partition A-1001, newest first</text><rect class=\"box\" x=\"300\" y=\"40\" width=\"360\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"314\" y=\"60\" text-anchor=\"start\">2026-11-07 10:30:12  pay-81730  SETTLED</text><rect class=\"box\" x=\"300\" y=\"76\" width=\"360\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"314\" y=\"96\" text-anchor=\"start\">2026-11-07 09:40:27  pay-81720  FAILED</text><rect class=\"box-a\" x=\"300\" y=\"112\" width=\"360\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"314\" y=\"132\" text-anchor=\"start\">2026-11-07 09:00:00  pay-81723  AUTHORIZED</text><rect class=\"box\" x=\"300\" y=\"148\" width=\"360\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"314\" y=\"168\" text-anchor=\"start\">2026-11-07 08:15:03  pay-81701  SETTLED</text><rect class=\"box\" x=\"300\" y=\"184\" width=\"360\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"314\" y=\"204\" text-anchor=\"start\">2026-11-06 23:59:58  pay-81655  SETTLED</text><rect class=\"box-a\" x=\"20\" y=\"204\" width=\"250\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"32\" y=\"224\" text-anchor=\"start\">lands between</text><text class=\"t-s t-a\" x=\"258\" y=\"224\" text-anchor=\"end\">09:40 and 08:15</text><rect class=\"box\" x=\"20\" y=\"240\" width=\"250\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"32\" y=\"260\" text-anchor=\"start\">rows in A-1001</text><text class=\"t-s\" x=\"258\" y=\"260\" text-anchor=\"end\">5</text><rect class=\"box\" x=\"20\" y=\"276\" width=\"250\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"32\" y=\"296\" text-anchor=\"start\">rows rewritten</text><text class=\"t-s\" x=\"258\" y=\"296\" text-anchor=\"end\">none</text></svg>",
-            "say": "The row goes straight to its sorted place, between 09:40:27 and 08:15:03, even though it arrived last. In memory, the node puts it into a sorted structure. The next section shows how it reaches disk without rewriting the other rows."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 320\" role=\"img\" aria-label=\"A range read from 08:00 to 10:00 reads three neighbouring rows and stops\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box\" x=\"20\" y=\"40\" width=\"250\" height=\"76\" rx=\"8\"/><text class=\"t-s t-code\" x=\"34\" y=\"62\" text-anchor=\"start\">SELECT ... WHERE</text><text class=\"t-s t-code\" x=\"34\" y=\"81\" text-anchor=\"start\"> account_id = 'A-1001' AND</text><text class=\"t-s t-code\" x=\"34\" y=\"100\" text-anchor=\"start\"> 08:00 &lt;= created_at &lt; 10:00</text><rect class=\"box-a\" x=\"20\" y=\"132\" width=\"250\" height=\"56\" rx=\"8\"/><text class=\"t-s\" x=\"145\" y=\"154\" text-anchor=\"middle\">token(account_id)</text><text class=\"t-s t-code t-a\" x=\"145\" y=\"175\" text-anchor=\"middle\">-4994511478997274402</text><text class=\"t-s t-m\" x=\"300\" y=\"28\" text-anchor=\"start\">partition A-1001, newest first</text><rect class=\"box-dim\" x=\"300\" y=\"40\" width=\"360\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code t-m\" x=\"314\" y=\"60\" text-anchor=\"start\">2026-11-07 10:30:12  pay-81730  SETTLED</text><rect class=\"box-a\" x=\"300\" y=\"76\" width=\"360\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"314\" y=\"96\" text-anchor=\"start\">2026-11-07 09:40:27  pay-81720  FAILED</text><rect class=\"box-a\" x=\"300\" y=\"112\" width=\"360\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"314\" y=\"132\" text-anchor=\"start\">2026-11-07 09:00:00  pay-81723  AUTHORIZED</text><rect class=\"box-a\" x=\"300\" y=\"148\" width=\"360\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"314\" y=\"168\" text-anchor=\"start\">2026-11-07 08:15:03  pay-81701  SETTLED</text><rect class=\"box-dim\" x=\"300\" y=\"184\" width=\"360\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code t-m\" x=\"314\" y=\"204\" text-anchor=\"start\">2026-11-06 23:59:58  pay-81655  SETTLED</text><rect class=\"box-a\" x=\"20\" y=\"204\" width=\"250\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"32\" y=\"224\" text-anchor=\"start\">seek to</text><text class=\"t-s t-a\" x=\"258\" y=\"224\" text-anchor=\"end\">first row &lt; 10:00</text><rect class=\"box\" x=\"20\" y=\"240\" width=\"250\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"32\" y=\"260\" text-anchor=\"start\">walk until</text><text class=\"t-s\" x=\"258\" y=\"260\" text-anchor=\"end\">a row &lt; 08:00</text><rect class=\"box-a\" x=\"20\" y=\"276\" width=\"250\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"32\" y=\"296\" text-anchor=\"start\">rows read</text><text class=\"t-s t-a\" x=\"258\" y=\"296\" text-anchor=\"end\">3</text></svg>",
-            "say": "A time window is one unbroken slice. The node jumps to the first row before 10:00, reads on while the rows are inside the window, and stops at the first row before 08:00. It reads three rows to return three. The 10:30 row and yesterday's row are never touched."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 320\" role=\"img\" aria-label=\"The same slice read oldest first is the same three rows read from the other end\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box\" x=\"20\" y=\"40\" width=\"250\" height=\"76\" rx=\"8\"/><text class=\"t-s t-code\" x=\"34\" y=\"62\" text-anchor=\"start\">... created_at &gt;= 08:00</text><text class=\"t-s t-code\" x=\"34\" y=\"81\" text-anchor=\"start\">    AND created_at &lt; 10:00</text><text class=\"t-s t-code\" x=\"34\" y=\"100\" text-anchor=\"start\">ORDER BY created_at ASC</text><rect class=\"box-a\" x=\"20\" y=\"132\" width=\"250\" height=\"56\" rx=\"8\"/><text class=\"t-s\" x=\"145\" y=\"154\" text-anchor=\"middle\">token(account_id)</text><text class=\"t-s t-code t-a\" x=\"145\" y=\"175\" text-anchor=\"middle\">-4994511478997274402</text><text class=\"t-s t-m\" x=\"300\" y=\"28\" text-anchor=\"start\">partition A-1001, newest first</text><rect class=\"box-dim\" x=\"300\" y=\"40\" width=\"360\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code t-m\" x=\"314\" y=\"60\" text-anchor=\"start\">2026-11-07 10:30:12  pay-81730  SETTLED</text><rect class=\"box-a\" x=\"300\" y=\"76\" width=\"360\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"314\" y=\"96\" text-anchor=\"start\">2026-11-07 09:40:27  pay-81720  FAILED</text><rect class=\"box-a\" x=\"300\" y=\"112\" width=\"360\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"314\" y=\"132\" text-anchor=\"start\">2026-11-07 09:00:00  pay-81723  AUTHORIZED</text><rect class=\"box-a\" x=\"300\" y=\"148\" width=\"360\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"314\" y=\"168\" text-anchor=\"start\">2026-11-07 08:15:03  pay-81701  SETTLED</text><rect class=\"box-dim\" x=\"300\" y=\"184\" width=\"360\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code t-m\" x=\"314\" y=\"204\" text-anchor=\"start\">2026-11-06 23:59:58  pay-81655  SETTLED</text><line class=\"ln-a\" x1=\"672\" y1=\"180\" x2=\"672\" y2=\"116\" marker-end=\"url(#arr)\"/><rect class=\"box-a\" x=\"20\" y=\"204\" width=\"250\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"32\" y=\"224\" text-anchor=\"start\">same slice</text><text class=\"t-s t-a\" x=\"258\" y=\"224\" text-anchor=\"end\">3 rows</text><rect class=\"box\" x=\"20\" y=\"240\" width=\"250\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"32\" y=\"260\" text-anchor=\"start\">read</text><text class=\"t-s\" x=\"258\" y=\"260\" text-anchor=\"end\">from the other end</text><rect class=\"box\" x=\"20\" y=\"276\" width=\"250\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"32\" y=\"296\" text-anchor=\"start\">sort step</text><text class=\"t-s\" x=\"258\" y=\"296\" text-anchor=\"end\">none</text></svg>",
-            "say": "`ORDER BY created_at ASC` asks for the reverse of the stored order, oldest first. The node reads the same slice from the other end, as the arrow shows: 08:15, 09:00, 09:40. Ordering by a column that isn't a clustering column is refused."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 320\" role=\"img\" aria-label=\"A query on status with no account has no token, so it would read every row of every partition\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box\" x=\"20\" y=\"40\" width=\"250\" height=\"76\" rx=\"8\"/><text class=\"t-s t-code\" x=\"34\" y=\"62\" text-anchor=\"start\">SELECT payment_id FROM</text><text class=\"t-s t-code\" x=\"34\" y=\"81\" text-anchor=\"start\">  payments_by_account</text><text class=\"t-s t-code\" x=\"34\" y=\"100\" text-anchor=\"start\">  WHERE status = 'FAILED'</text><rect class=\"box-bad\" x=\"20\" y=\"132\" width=\"250\" height=\"56\" rx=\"8\"/><text class=\"t-s\" x=\"145\" y=\"154\" text-anchor=\"middle\">token(account_id)</text><text class=\"t-s t-code\" x=\"145\" y=\"175\" text-anchor=\"middle\">no account: no token</text><text class=\"t-s t-m\" x=\"300\" y=\"28\" text-anchor=\"start\">partition A-1001, newest first</text><rect class=\"box-bad\" x=\"300\" y=\"40\" width=\"360\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"314\" y=\"60\" text-anchor=\"start\">2026-11-07 10:30:12  pay-81730  SETTLED</text><rect class=\"box-bad\" x=\"300\" y=\"76\" width=\"360\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"314\" y=\"96\" text-anchor=\"start\">2026-11-07 09:40:27  pay-81720  FAILED</text><rect class=\"box-bad\" x=\"300\" y=\"112\" width=\"360\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"314\" y=\"132\" text-anchor=\"start\">2026-11-07 09:00:00  pay-81723  AUTHORIZED</text><rect class=\"box-bad\" x=\"300\" y=\"148\" width=\"360\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"314\" y=\"168\" text-anchor=\"start\">2026-11-07 08:15:03  pay-81701  SETTLED</text><rect class=\"box-bad\" x=\"300\" y=\"184\" width=\"360\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"314\" y=\"204\" text-anchor=\"start\">2026-11-06 23:59:58  pay-81655  SETTLED</text><rect class=\"box-bad\" x=\"300\" y=\"236\" width=\"360\" height=\"70\" rx=\"8\"/><text class=\"t-s\" x=\"314\" y=\"262\" text-anchor=\"start\">and every row of every other partition,</text><text class=\"t-s\" x=\"314\" y=\"284\" text-anchor=\"start\">on every node, to find two FAILED rows</text><rect class=\"box-bad\" x=\"20\" y=\"204\" width=\"250\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"32\" y=\"224\" text-anchor=\"start\">token</text><text class=\"t-s\" x=\"258\" y=\"224\" text-anchor=\"end\">none</text><rect class=\"box-bad\" x=\"20\" y=\"240\" width=\"250\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"32\" y=\"260\" text-anchor=\"start\">partitions to read</text><text class=\"t-s\" x=\"258\" y=\"260\" text-anchor=\"end\">all of them</text><rect class=\"box-bad\" x=\"20\" y=\"276\" width=\"250\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"32\" y=\"296\" text-anchor=\"start\">CQL says</text><text class=\"t-s\" x=\"258\" y=\"296\" text-anchor=\"end\">use ALLOW FILTERING</text></svg>",
-            "say": "Now ask for FAILED payments without naming an account. With no partition key, there's no token and no slice. The only plan is to read every row of every partition on every node and keep the FAILED ones. CQL refuses unless you add `ALLOW FILTERING`; the last section measures what that costs."
-          }
-        ]
-      },
-      "try": {
-        "title": "Watch a write land in its sorted place",
-        "minutes": 4,
-        "steps": [
-          "From the `labs` folder, start Cassandra 5.0 in Docker, a program that runs other programs in sealed boxes called containers: `docker compose -f env/cassandra.yml up -d --wait`. It takes one to two minutes. Then load the tables from Model the access patterns first: `docker compose -f env/cassandra.yml exec cassandra cqlsh -f /sfz/nosql-02-payments.cql`.",
-          "Open cqlsh, the small program where you type CQL and read the answers: `docker compose -f env/cassandra.yml exec cassandra cqlsh`. Run the four statements below. Before the third, predict which rows come back, and in which order.",
-          "Leave Cassandra running: the next three Try-its use it."
-        ],
-        "code": {
-          "lang": "sql",
-          "title": "in cqlsh",
-          "src": "-- 1. A-1001's partition: one token, rows stored newest first\nSELECT token(account_id), account_id, created_at, payment_id\nFROM payments.payments_by_account WHERE account_id = 'A-1001';\n\n-- 2. a new payment from 09:00, written last\nINSERT INTO payments.payments_by_account\n    (account_id, created_at, payment_id, merchant_id, status, amount_minor, currency)\nVALUES ('A-1001', '2026-11-07 09:00:00+0000', 'pay-81723', 'M-0042', 'AUTHORIZED', 2500, 'EUR');\n\n-- 3. a time window: one slice of one partition\nSELECT created_at, payment_id, status FROM payments.payments_by_account\nWHERE account_id = 'A-1001'\n  AND created_at >= '2026-11-07 08:00:00+0000' AND created_at < '2026-11-07 10:00:00+0000';\n\n-- 4. the same slice, oldest first\nSELECT created_at, payment_id, status FROM payments.payments_by_account\nWHERE account_id = 'A-1001'\n  AND created_at >= '2026-11-07 08:00:00+0000' AND created_at < '2026-11-07 10:00:00+0000'\nORDER BY created_at ASC;\n"
-        },
-        "expect": "```text\n system.token(account_id) | account_id | created_at                      | payment_id\n--------------------------+------------+---------------------------------+------------\n     -4994511478997274402 |     A-1001 | 2026-11-07 10:30:12.000000+0000 |  pay-81730\n     -4994511478997274402 |     A-1001 | 2026-11-07 09:40:27.000000+0000 |  pay-81720\n     -4994511478997274402 |     A-1001 | 2026-11-07 08:15:03.000000+0000 |  pay-81701\n     -4994511478997274402 |     A-1001 | 2026-11-06 23:59:58.000000+0000 |  pay-81655\n\n created_at                      | payment_id | status\n---------------------------------+------------+------------\n 2026-11-07 09:40:27.000000+0000 |  pay-81720 |     FAILED\n 2026-11-07 09:00:00.000000+0000 |  pay-81723 | AUTHORIZED\n 2026-11-07 08:15:03.000000+0000 |  pay-81701 |    SETTLED\n\n created_at                      | payment_id | status\n---------------------------------+------------+------------\n 2026-11-07 08:15:03.000000+0000 |  pay-81701 |    SETTLED\n 2026-11-07 09:00:00.000000+0000 |  pay-81723 | AUTHORIZED\n 2026-11-07 09:40:27.000000+0000 |  pay-81720 |     FAILED\n```\n\n(Row counts trimmed.) Every row has the same token, because only `account_id` is hashed. You get this exact number on any machine, because Cassandra's hash function, Murmur3, gives the same number for the same key every time. The 09:00 payment was written last, and it comes back in its sorted place, between 09:40 and 08:15. Query 3 returns the slice in stored order with no `ORDER BY`, and query 4 reads the same three rows from the other end."
-      },
-      "refs": [
-        {
-          "title": "Apache Cassandra: data modeling introduction (partitions, clustering, size guidance)",
-          "url": "https://cassandra.apache.org/doc/latest/cassandra/developing/data-modeling/intro.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Every write adds and nothing is edited: commit log, memtable, SSTable",
-      "body": "A payment changes state several times. It's AUTHORIZED when the customer's bank sets the money aside, CAPTURED when the money really moves, and SETTLED when the shop has been paid. Say the app records each change as an `UPDATE` of the `status` column. What does that leave on disk?\n\nIn PostgreSQL, the database of the SQL track, an `UPDATE` first finds the row. The part of the file that holds it must be in memory, which often means a read from disk before the write can happen. Cassandra, which Facebook first built to search its users' inbox messages, takes the other road. A write never reads anything first, and a file is never changed once it's written.\n\nHere's the path every write takes on a node. The node adds the write to the end of its commit log, a file on disk that's only ever appended to, so the write survives a crash. It also puts the write into the memtable, a sorted table in memory. Then it answers \"done\". When the memtable fills up, the node flushes it: it writes the whole memtable to disk as an SSTable, a sorted file that never changes afterwards. Nothing is looked up first. This is the LSM design (log-structured merge) that Why other data models exist sketched. Three things follow from it, and each one surprises people who learned SQL first.\n\nFirst, `INSERT` and `UPDATE` are the same operation, an upsert. An `UPDATE` of a row that doesn't exist creates it. An `INSERT` of a key that already exists overwrites the columns it names, with no error about a duplicate key. \"Insert only if it's absent\" needs a lightweight transaction, in the last section.\n\nSecond, every value in a row, called a cell, carries its own write timestamp, in microseconds. The Java driver 4.19, the library a Kotlin or Java program uses to talk to Cassandra, stamps each statement with the clock of the computer the app runs on. (Its default, `AtomicTimestampGenerator`, does this unless the statement says `USING TIMESTAMP`.) When a read finds two versions of a cell, the higher timestamp wins, column by column. That rule is called last write wins, and the Replication track's lesson on concurrent writes shows which writes it silently drops. An `UPDATE` of `status` writes only the status cell. So after two flushes, the row exists as two pieces in two SSTables, and every read stitches them together. The Try-it dumps both pieces.\n\nIn the drawer picture, nobody ever rubs out a slip. To change a payment, you file a newer slip for it with the time stamped on it, and a reader keeps the slip with the latest stamp. The picture breaks on the stamps. A clerk would notice two slips stamped a second apart by two different offices. Cassandra trusts whichever clock reads later, even a wrong one, so a computer whose clock runs 2 seconds fast wins arguments it shouldn't.\n\nThird, a read may have to look in the memtable and in several SSTables. Two things keep that cheap. Each SSTable has a Bloom filter, a small summary that can answer \"this partition is definitely not in this file\", so the read skips files. And compaction keeps the number of files down. In the background, it merges several SSTables into one new file, keeps the newest version of each cell and drops the rest. Which files it merges, and when, is the compaction strategy. The default in the settings file of Cassandra 5.0.9 is size-tiered, which merges files of similar size. Time-window groups data by when it was written, which suits rows that all expire after the same time. Cassandra 5.0 added the Unified Compaction Strategy (UCS), which can be tuned to behave like the older ones. Its docs recommend it \"for most workloads\", so for a new table on 5.0, start with UCS.\n\nUpdates leave old pieces behind until compaction tidies them. Deletes leave something stranger. Next, we'll see what.",
-      "try": {
-        "title": "See the pieces a write leaves on disk",
-        "minutes": 5,
-        "steps": [
-          "Run the commands below from the `labs` folder, one block at a time. `nodetool` is Cassandra's command-line tool for one node, and `sstabledump` prints what an SSTable holds. Before the dumps, predict: how many SSTables hold part of pay-81723, and which status does each one say?",
-          "Compare the two `WRITETIME` values: they belong to two cells of the same row."
-        ],
-        "code": {
-          "lang": "bash",
-          "title": "from the labs folder",
-          "src": "# flush the memtable: A-1001's partition becomes part of an SSTable\ndocker compose -f env/cassandra.yml exec cassandra nodetool flush payments payments_by_account\ndocker compose -f env/cassandra.yml exec cassandra nodetool tablestats payments.payments_by_account | grep 'SSTable count'\n\n# capture pay-81723: an UPDATE of one column, then read both cells' write timestamps\ndocker compose -f env/cassandra.yml exec cassandra cqlsh -e \"\n  UPDATE payments.payments_by_account SET status = 'CAPTURED'\n  WHERE account_id = 'A-1001' AND created_at = '2026-11-07 09:00:00+0000' AND payment_id = 'pay-81723';\n  SELECT payment_id, status, WRITETIME(status), WRITETIME(amount_minor) FROM payments.payments_by_account\n  WHERE account_id = 'A-1001' AND created_at = '2026-11-07 09:00:00+0000';\"\n\n# flush again and dump A-1001 from each SSTable, one CQL row per line\ndocker compose -f env/cassandra.yml exec cassandra nodetool flush payments payments_by_account\ndocker compose -f env/cassandra.yml exec cassandra bash -c 'cd /var/lib/cassandra/data/payments/payments_by_account-*/ &&\n  for f in *-Data.db; do echo \"== $f\"; /opt/cassandra/tools/bin/sstabledump $f -k A-1001 -d 2>/dev/null; done'\n\n# merge them: compact, count, and dump the merged row\ndocker compose -f env/cassandra.yml exec cassandra nodetool compact payments payments_by_account\ndocker compose -f env/cassandra.yml exec cassandra bash -c 'cd /var/lib/cassandra/data/payments/payments_by_account-*/ &&\n  ls *-Data.db && /opt/cassandra/tools/bin/sstabledump *-Data.db -k A-1001 -d 2>/dev/null | grep 81723'\n"
-        },
-        "expect": "Output trimmed to the lines that matter (the timestamps will differ on your machine):\n\n```text\n\t\tSSTable count: 1\n\n payment_id | status   | writetime(status) | writetime(amount_minor)\n------------+----------+-------------------+-------------------------\n  pay-81723 | CAPTURED |  1794081383953194 |        1794081362991451\n\n== nb-1-big-Data.db\n[A-1001]@20 Row[info=[ts=1794081361774060] ]: '2026-11-07T10:30:12.000Z', 'pay-81730' | [amount_minor=4250 ts=1794081361774060], ...\n[A-1001]@129 Row[info=[ts=1794081362991451] ]: '2026-11-07T09:00:00.000Z', 'pay-81723' | [amount_minor=2500 ts=1794081362991451], [currency=EUR ts=1794081362991451], [merchant_id=M-0042 ts=1794081362991451], [status=AUTHORIZED ts=1794081362991451]\n(three more rows)\n== nb-2-big-Data.db\n[A-1001]@20 Row[info=[ts=-9223372036854775808] ]: '2026-11-07T09:00:00.000Z', 'pay-81723' | [status=CAPTURED ts=1794081383953194]\n\nnb-3-big-Data.db\n[A-1001]@129 Row[info=[ts=1794081362991451] ]: '2026-11-07T09:00:00.000Z', 'pay-81723' | [amount_minor=2500 ts=1794081362991451], [currency=EUR ts=1794081362991451], [merchant_id=M-0042 ts=1794081362991451], [status=CAPTURED ts=1794081383953194]\n```\n\nThe two cells of one row have different timestamps: the status is about 21 seconds newer than the amount. The first SSTable still says AUTHORIZED, because nothing ever changes it. The second holds only the new status cell, with no row marker (`ts=-9223372036854775808` means \"none\": an `UPDATE` doesn't write one). The `SELECT` merged the two pieces and kept the newer status. After `nodetool compact` there's one file, `nb-3`, and one merged row. In the file names, `nb` is the SSTable format's version and `big` the classic format, because the settings file of 5.0.9 keeps `storage_compatibility_mode: CASSANDRA_4`."
-      },
-      "refs": [
-        {
-          "title": "Apache Cassandra: Unified Compaction Strategy",
-          "url": "https://cassandra.apache.org/doc/latest/cassandra/managing/operating/compaction/ucs.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Why a delete is a write too: tombstones, TTL and the tombstone storm",
-      "body": "Let's delete a test payment, pay-81655, from A-1001's history. Its three replicas are on nodes A, B and C, and C is down for an hour. The first version of a delete removes the row from A and B. Then C comes back, and repair runs. Repair is how Cassandra brings the copies back into agreement. Replicas compare their data, during reads (read repair) and in a background job (anti-entropy repair), and copy over whatever one of them lacks. The Replication track's lesson on leaderless replication builds both. Here, repair finds a row on C that A and B don't have. Nothing tells it whether A and B lost the row or deleted it, so it copies the row back. The deleted payment returns.\n\nSo Cassandra makes a delete a write. It writes a tombstone, a marker with a timestamp that says \"this row was deleted at this time\". In the drawer picture, it's a red \"void\" slip, filed like any other. The tombstone takes the same path to every replica and beats older versions by the same timestamp rule. Now repair has something to spread, and C gets the tombstone too.\n\nHow long must a tombstone stay? Until every replica has it. Cassandra can't know when that is, so it keeps each tombstone for `gc_grace_seconds`, 864,000 seconds or 10 days by default, and only then lets compaction drop it. That gives the people who run the cluster a deadline: repair every node more often than every 10 days. Say a node stays down for longer, then rejoins and is repaired. It still has the old row, and the tombstone that should hide it is gone everywhere else. Repair copies the row back, and the delete is undone. People call those rows zombies.\n\nA TTL, short for time to live, works the same way. `INSERT ... USING TTL 86400` gives the cells an expiry time 24 hours ahead. That suits idempotency keys, the one-time values that stop a request from running twice. After the TTL, the cells are dead. Reads skip them and count them as tombstones, and compaction drops them once `gc_grace_seconds` have passed.\n\nNow the opening's failure. The payout worker uses a table as a queue, a list of jobs waiting to be done: one partition per shop, one row per payout, sorted by payout id. It deletes each row once the payout is paid. Every delete leaves a tombstone at the front of the partition, and the tombstones stay for 10 days. When the worker asks for the next 10 payouts, the read starts at the front and steps over every tombstone before it finds 10 live rows. After 1,990 paid payouts, it handles 2,000 entries to return 10. With more than 1,000 tombstones in one read, Cassandra logs a warning (`tombstone_warn_threshold`). With more than 100,000, it gives up on the read (`tombstone_failure_threshold`). That's a tombstone storm, and the Try-it starts one.\n\n**A delete leaves a marker that reads step over for 10 days. Don't use a partition as a queue.**\n\nThere are two fixes. One: start the read after the tombstones. The worker keeps the last payout id it paid and asks for `payout_id > ?`, so the node jumps past the dead rows, as the figure shows. On the same partition with 1,200 tombstones, that read reports \"Read 3 live rows and 0 tombstone cells\". Two: don't delete at all. Put a time bucket in the partition key and let old buckets expire with a TTL, on the time-window compaction strategy, which drops whole expired files. A real work queue belongs in Kafka, a program that keeps a log of messages and lets other programs read it, where reading a message doesn't delete anything.\n\nEvery rule so far assumed you know the partition key. Next, we'll ask questions that don't.",
-      "figure": {
-        "svg": "<svg viewBox=\"0 0 680 250\" role=\"img\" aria-label=\"A queue partition: 1,990 tombstones at the front and 10 live payouts at the end; a read from the front steps over all the tombstones, a read that starts after the last paid payout seeks past them\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"20\" y=\"26\" text-anchor=\"start\">partition M-0042 of payout_queue, sorted by payout_id</text><rect class=\"box-dim\" x=\"20\" y=\"40\" width=\"52\" height=\"40\" rx=\"8\"/><text class=\"t-s t-code t-m\" x=\"46.0\" y=\"65\" text-anchor=\"middle\">0</text><rect class=\"box-dim\" x=\"78\" y=\"40\" width=\"52\" height=\"40\" rx=\"8\"/><text class=\"t-s t-code t-m\" x=\"104.0\" y=\"65\" text-anchor=\"middle\">1</text><rect class=\"box-dim\" x=\"136\" y=\"40\" width=\"52\" height=\"40\" rx=\"8\"/><text class=\"t-s t-code t-m\" x=\"162.0\" y=\"65\" text-anchor=\"middle\">2</text><rect class=\"box-dim\" x=\"194\" y=\"40\" width=\"52\" height=\"40\" rx=\"8\"/><text class=\"t-s t-code t-m\" x=\"220.0\" y=\"65\" text-anchor=\"middle\">3</text><rect class=\"box-dim\" x=\"252\" y=\"40\" width=\"40\" height=\"40\" rx=\"8\"/><text class=\"t-s t-code t-m\" x=\"272.0\" y=\"65\" text-anchor=\"middle\">...</text><rect class=\"box-dim\" x=\"298\" y=\"40\" width=\"52\" height=\"40\" rx=\"8\"/><text class=\"t-s t-code t-m\" x=\"324.0\" y=\"65\" text-anchor=\"middle\">1988</text><rect class=\"box-dim\" x=\"356\" y=\"40\" width=\"52\" height=\"40\" rx=\"8\"/><text class=\"t-s t-code t-m\" x=\"382.0\" y=\"65\" text-anchor=\"middle\">1989</text><text class=\"t-s t-bad\" x=\"20\" y=\"100\" text-anchor=\"start\">1,990 tombstones: paid and deleted, kept for 10 days</text><rect class=\"box-ok\" x=\"422\" y=\"40\" width=\"52\" height=\"40\" rx=\"8\"/><text class=\"t-s t-code t-ok\" x=\"448.0\" y=\"65\" text-anchor=\"middle\">1990</text><rect class=\"box-ok\" x=\"480\" y=\"40\" width=\"40\" height=\"40\" rx=\"8\"/><text class=\"t-s t-code t-ok\" x=\"500.0\" y=\"65\" text-anchor=\"middle\">...</text><rect class=\"box-ok\" x=\"526\" y=\"40\" width=\"52\" height=\"40\" rx=\"8\"/><text class=\"t-s t-code t-ok\" x=\"552.0\" y=\"65\" text-anchor=\"middle\">1999</text><text class=\"t-s t-ok\" x=\"422\" y=\"100\" text-anchor=\"start\">10 live</text><line class=\"ln-bad\" x1=\"20\" y1=\"132\" x2=\"640\" y2=\"132\" marker-end=\"url(#arr)\"/><text class=\"t-s\" x=\"20\" y=\"154\" text-anchor=\"start\">LIMIT 10 from the front: step over 1,990 tombstones, then return 10 rows</text><line class=\"ln-a\" x1=\"422\" y1=\"192\" x2=\"640\" y2=\"192\" marker-end=\"url(#arr)\"/><text class=\"t-s\" x=\"20\" y=\"214\" text-anchor=\"start\">payout_id &gt; 1989 LIMIT 10: seek straight to 1990, read 10 rows</text><text class=\"t-s t-m\" x=\"20\" y=\"238\" text-anchor=\"start\">more than 1,000 tombstones in one read: a warning; more than 100,000: the read fails</text></svg>",
-        "caption": "A queue in one partition: every paid payout leaves a tombstone at the front, and a read that starts at the front pays for all of them."
-      },
-      "try": {
-        "title": "Fill a partition with tombstones",
-        "minutes": 6,
-        "steps": [
-          "Read `TombstoneDemo.kt`. It creates `payments.payout_queue` (partition `merchant_id`, clustering column `payout_id`) and adds 2,000 payouts for shop M-0042. Then it deletes the first 1,990 the way a worker would, and reads the next 10 with tracing on, so the node reports each step it took.",
-          "Predict how many tombstones that read steps over. Run the demo from the `labs` folder.",
-          "Optional, about a minute: run it again with `-Pargs=101000`, then look for the reason in the log: `docker compose -f env/cassandra.yml logs cassandra | grep -i tombstones | tail -1`.",
-          "Now a TTL. In cqlsh, run `CREATE TABLE IF NOT EXISTS payments.idempotency_keys (idem_key text PRIMARY KEY, payment_id text);` and `INSERT INTO payments.idempotency_keys (idem_key, payment_id) VALUES ('idem-9b21', 'pay-81724') USING TTL 10;` then `SELECT idem_key, payment_id, TTL(payment_id) FROM payments.idempotency_keys WHERE idem_key = 'idem-9b21';`. Wait 11 seconds, turn `TRACING ON` and run the `SELECT` again."
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "TombstoneDemo.kt",
-          "src": "package sfz.model.l05.demo\n\nimport com.datastax.oss.driver.api.core.CqlSession\nimport com.datastax.oss.driver.api.core.config.DefaultDriverOption\nimport com.datastax.oss.driver.api.core.config.DriverConfigLoader\nimport com.datastax.oss.driver.api.core.cql.PreparedStatement\nimport com.datastax.oss.driver.api.core.cql.SimpleStatement\nimport com.datastax.oss.driver.api.core.servererrors.ReadFailureException\nimport java.net.InetSocketAddress\nimport java.time.Duration\n\n/**\n * A payout queue in one Cassandra partition: enqueue 2,000 payouts for M-0042, let a worker\n * delete the ones it has paid, then read the next 10. Run against env/cassandra.yml.\n * Optional argument: how many payouts the worker has processed (default 1990; try 101000).\n */\nfun main(args: Array<String>) {\n    val processed = args.getOrNull(0)?.toInt() ?: 1_990\n    val total = maxOf(2_000, processed + 10) // always leave 10 payouts waiting\n    val config = DriverConfigLoader.programmaticBuilder()\n        .withBoolean(DefaultDriverOption.REQUEST_LOG_WARNINGS, false) // we print the server's warnings ourselves\n        .withDuration(DefaultDriverOption.REQUEST_TIMEOUT, Duration.ofSeconds(10))\n        .build()\n    CqlSession.builder()\n        .addContactPoint(InetSocketAddress(\"localhost\", 9042))\n        .withLocalDatacenter(\"datacenter1\")\n        .withConfigLoader(config)\n        .build().use { session ->\n            session.execute(\"CREATE KEYSPACE IF NOT EXISTS payments WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}\")\n            session.execute(\n                \"CREATE TABLE IF NOT EXISTS payments.payout_queue (merchant_id text, payout_id int, amount_minor bigint, \" +\n                    \"PRIMARY KEY ((merchant_id), payout_id))\"\n            )\n            session.execute(\"TRUNCATE payments.payout_queue\")\n\n            // a queue: the producer appends payouts, the worker deletes each one once it's paid\n            val enqueue = session.prepare(\"INSERT INTO payments.payout_queue (merchant_id, payout_id, amount_minor) VALUES ('M-0042', ?, 500)\")\n            val done = session.prepare(\"DELETE FROM payments.payout_queue WHERE merchant_id = 'M-0042' AND payout_id = ?\")\n            runAll(session, enqueue, 0 until total)\n            runAll(session, done, 0 until processed)\n            println(\"enqueued $total payouts, processed and deleted $processed\")\n\n            // the worker asks for the next batch: the 10 oldest payouts still waiting\n            val next = SimpleStatement.newInstance(\"SELECT payout_id FROM payments.payout_queue WHERE merchant_id = 'M-0042' LIMIT 10\")\n                .setTracing(true)\n            val rs = try {\n                session.execute(next)\n            } catch (e: ReadFailureException) {\n                println(\"read failed: ${e.message}\")\n                return\n            }\n            val ids = rs.all().map { it.getInt(\"payout_id\") }\n            println(\"next batch: ${ids.size} payouts, ${ids.firstOrNull()} to ${ids.lastOrNull()}\")\n            val trace = rs.executionInfo.queryTrace\n            trace.events.map { it.activity ?: \"\" }\n                .filter { \"tombstone\" in it }\n                .forEach { println(\"trace:   $it\") }\n            println(\"trace:   took ${trace.durationMicros} microseconds on the server\")\n            rs.executionInfo.warnings.forEach { println(\"warning: $it\") }\n        }\n}\n\n/** Runs [statement] once per id, at most 256 requests in flight. */\nprivate fun runAll(session: CqlSession, statement: PreparedStatement, ids: IntRange) {\n    ids.chunked(256).forEach { chunk ->\n        chunk.map { session.executeAsync(statement.bind(it)).toCompletableFuture() }.forEach { it.join() }\n    }\n}\n",
-          "run": "./gradlew :nosql:demo -Pmain=sfz.model.l05.demo.TombstoneDemoKt",
-          "file": "labs/nosql/src/demo/kotlin/sfz/model/l05/demo/TombstoneDemo.kt"
-        },
-        "expect": "```text\nenqueued 2000 payouts, processed and deleted 1990\nnext batch: 10 payouts, 1990 to 1999\ntrace:   Skipped 0/0 non-slice-intersecting sstables, included 0 due to tombstones\ntrace:   Read 10 live rows and 1990 tombstone cells (see tombstone_warn_threshold)\ntrace:   took 18449 microseconds on the server\nwarning: Read 10 live rows and 1990 tombstone cells for query SELECT * FROM payments.payout_queue WHERE merchant_id = 'M-0042' LIMIT 10 ALLOW FILTERING; token 5210081981202411406 (see tombstone_warn_threshold)\n```\n\nBefore these lines, the JDK prints a few warnings about `sun.misc.Unsafe` and native access from the driver's libraries; ignore them. The read returned 10 rows and stepped over 1,990 tombstones, and the server sent a warning back with the result. (The `ALLOW FILTERING` in that line is how the server prints its own read command; the query didn't filter.) The time moves with your machine, from about 20 to 90 milliseconds here, for a partition that holds 10 live rows. With `-Pargs=101000`, the demo prints `read failed: Cassandra failure during read query at consistency LOCAL_ONE (1 responses were required but only 0 replica responded, 1 failed)`, and the log says why:\n\n```text\nERROR [ReadStage-7] 2026-11-07T20:05:00,194 StorageProxy.java:2248 - Scanned over 100001 tombstones during query 'SELECT * FROM payments.payout_queue WHERE merchant_id = 'M-0042' LIMIT 10 ALLOW FILTERING' (last scanned row token was 5210081981202411406 and partion key was ((M-0042), 100000)); query aborted\n```\n\nThe TTL steps print `ttl(payment_id)` = `10`, then, 11 seconds later, `(0 rows)` and the trace line `Read 0 live rows and 1 tombstone cells`: the expired cell is a tombstone now."
-      },
-      "refs": [
-        {
-          "title": "Apache Cassandra: tombstones (gc_grace_seconds, zombies, TTL)",
-          "url": "https://cassandra.apache.org/doc/latest/cassandra/managing/operating/compaction/tombstones.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Questions the key can't answer: ALLOW FILTERING, SAI indexes and lightweight transactions",
-      "body": "Sooner or later someone asks a question the tables weren't built for. Support wants every FAILED payment from today, from any account. The CQL error from Model the access patterns first offers `ALLOW FILTERING`, and it's tempting, because on a laptop it works. The Try-it's trace, a step-by-step report of what the node did, shows the cost. It says \"Submitting range requests on 17 ranges\", then \"Executing seq scan across 1 sstables\", then \"Read 7 live rows\". The node walked every slice of the ring and read every row of every partition to return two. With 50 million payments on 12 nodes, each such request reads 50 million rows on 12 nodes. `ALLOW FILTERING` is fine in one case: when the query also names the partition key, so the cost is one partition, which you've already kept small.\n\nThe second choice is a new table, `failed_payments_by_day`, written next to the others. For anything the app runs often, that's still the answer.\n\nThe third, new in Cassandra 5.0, is a storage-attached index, or SAI: `CREATE INDEX ... USING 'sai'`. Each node indexes only its own data, and the index files are built and merged along with the memtable and SSTables they describe. A query on `status` alone now reads only the matching rows. But it still asks every node, because any node may hold a FAILED payment: the trace still says 17 ranges. So SAI is right for a query that runs a few times a minute, or to filter inside one partition (`account_id = ? AND status = ?`). It's wrong for a request that customers wait on thousands of times a second, and every write pays to keep the index up to date.\n\nThe last tool fixes something the write path made impossible. AP4 says an idempotency key may be used once. Two retries of the same payment reach two coordinators at the same moment. Both `INSERT` the key, and both succeed, because an insert is an upsert. The later timestamp wins, and both requests believe they created the payment. `INSERT ... IF NOT EXISTS` turns the insert into a lightweight transaction, or LWT. First the replicas agree that the row is absent, using a round of Paxos, a method for several computers to agree on one value even when some of them fail. Only then do they write. The reply has an `[applied]` column, and when it says `False`, it carries the row that won.\n\nThe CQL docs warn that LWTs \"incur a non-negligible performance cost\", because a Paxos round adds several round trips between replicas. Use them for the few writes that must not race, like claiming a key. The Transactions track's lesson on transactions in NoSQL shows how Paxos makes this safe. It also shows what Accord, planned for Cassandra 6, adds for transactions across partitions.\n\nThis lesson treated the cluster as one box that stores partitions. The Partitioning track opens the box in two lessons. The first covers the inside of a Cassandra cluster: the token ring, how nodes learn about each other, and how a coordinator runs a read or a write. The second sets a cluster up and keeps it healthy with `nodetool`.",
-      "try": {
-        "title": "Filter, index, then claim a key once",
-        "minutes": 5,
-        "steps": [
-          "In cqlsh, run the three blocks below in order. `TRACING ON` makes the node report each step it takes. Before each traced `SELECT`, predict how many rows the node reads to return two.",
-          "Predict what the second `IF NOT EXISTS` returns before you run it.",
-          "Stop Cassandra when you're done: `docker compose -f env/cassandra.yml down -v`."
-        ],
-        "code": {
-          "lang": "sql",
-          "title": "in cqlsh",
-          "src": "-- 1. FAILED payments, any account: allowed only with ALLOW FILTERING. Watch the trace.\nTRACING ON;\nSELECT payment_id, account_id FROM payments.payments_by_account WHERE status = 'FAILED' ALLOW FILTERING;\nTRACING OFF;\n\n-- 2. a storage-attached index on status (it builds in the background: wait a few seconds)\nCREATE INDEX IF NOT EXISTS payments_by_account_status ON payments.payments_by_account (status) USING 'sai';\nTRACING ON;\nSELECT payment_id, account_id FROM payments.payments_by_account WHERE status = 'FAILED';\nTRACING OFF;\n\n-- 3. AP4: claim an idempotency key exactly once\nCREATE TABLE IF NOT EXISTS payments.idempotency_keys (idem_key text PRIMARY KEY, payment_id text);\nINSERT INTO payments.idempotency_keys (idem_key, payment_id) VALUES ('idem-7f3a', 'pay-81723') IF NOT EXISTS;\nINSERT INTO payments.idempotency_keys (idem_key, payment_id) VALUES ('idem-7f3a', 'pay-81799') IF NOT EXISTS;\n"
-        },
-        "expect": "Both `SELECT`s return pay-81720 (A-1001) and pay-81724 (A-2002). The traces, trimmed to their activity column:\n\n```text\n-- with ALLOW FILTERING\n Submitting range requests on 17 ranges with a concurrency of 2 (50.4 rows per range expected)\n Executing seq scan across 1 sstables for (min(-9223372036854775808), min(-9223372036854775808)]\n Read 7 live rows and 0 tombstone cells\n-- with the SAI index\n Index mean cardinalities are payments_by_account_status:9223372036854775807. Scanning with payments_by_account_status.\n Submitting range requests on 17 ranges with a concurrency of 17\n Executing read on payments.payments_by_account using index payments_by_account_status\n Read 2 live rows and 0 tombstone cells\n Index query accessed memtable indexes, 1 SSTable index, and 1 segment, post-filtered 2 rows in 2 partitions, and took 355698 microseconds.\n```\n\n```text\n [applied]\n-----------\n      True\n\n [applied] | idem_key  | payment_id\n-----------+-----------+------------\n     False | idem-7f3a |  pay-81723\n```\n\nThe filtering query walked every slice of the ring (17 of them on this one-node ring), scanned from `min` all the way round to `min`, and read all 7 rows of the table. The index query still visited all 17 slices, but each read went through the index and touched only the 2 matching rows. If you run the indexed `SELECT` in the same second as `CREATE INDEX`, you may get `ReadFailure ... INDEX_NOT_AVAILABLE`, because the index builds in the background; wait a few seconds and run it again. The second claim of `idem-7f3a` wasn't applied, and the reply shows who holds the key. Stop Cassandra when you're done: `docker compose -f env/cassandra.yml down -v`."
-      },
-      "refs": [
-        {
-          "title": "Apache Cassandra: CQL data manipulation (ALLOW FILTERING, IF NOT EXISTS, USING TTL)",
-          "url": "https://cassandra.apache.org/doc/latest/cassandra/developing/cql/dml.html",
-          "kind": "docs"
-        },
-        {
-          "title": "Apache Cassandra 5.0 features: Storage Attached Indexes (project blog)",
-          "url": "https://cassandra.apache.org/_/blog/Apache-Cassandra-5.0-Features-Storage-Attached-Indexes.html",
-          "kind": "read"
-        }
-      ]
-    }
+  {
+   "id": "model-01",
+   "idea": "Bigtable keeps writes in memory, writes them to sorted files that never change, and merges the files later."
+  }
+ ],
+ "warmup": {
+  "q": "A worker keeps the waiting payouts of shop M-0042 as rows of one Cassandra partition, and deletes each row when the payout is paid. After 1,990 deletes, 10 payouts wait. What does the read of the next 10 report?",
+  "options": [
+   "10 live rows, because a deleted row is gone",
+   "10 live rows and 1,990 tombstones",
+   "An error, because the partition holds deleted rows",
+   "10 live rows after the next flush, 2,000 before it"
   ],
-  "compare": {
-    "title": "One status change: PostgreSQL finds the row, Cassandra adds a piece",
-    "a": {
-      "label": "PostgreSQL: find the row, then write",
-      "lang": "sql",
-      "title": "psql",
-      "src": "BEGIN;\nUPDATE payment SET status = 'CAPTURED' WHERE payment_id = 'pay-81723';\n-- the database finds the page of the file that holds the row and reads it into memory,\n-- writes the new version of the row and marks the old one dead.\n-- One current version, found before the write.\nCOMMIT;"
-    },
-    "b": {
-      "label": "Cassandra: append and merge",
-      "lang": "text",
-      "title": "sstabledump of two SSTables",
-      "src": "UPDATE payments.payments_by_account SET status = 'CAPTURED' WHERE ...;\n\n== nb-1-big-Data.db  (the original insert, unchanged)\n'2026-11-07T09:00:00.000Z', 'pay-81723' | [amount_minor=2500 ts=1794081362991451], ...,\n                                          [status=AUTHORIZED ts=1794081362991451]\n== nb-2-big-Data.db  (the update: one cell)\n'2026-11-07T09:00:00.000Z', 'pay-81723' | [status=CAPTURED ts=1794081383953194]\n\n-- a read merges both pieces; compaction later writes one merged row"
-    },
-    "note": "PostgreSQL keeps one current version of each row, and an update has to find the row before it writes. (Old versions stay only until no reader needs them.) Cassandra never finds anything before a write. It adds the new cell with its timestamp, and the old one stays on disk until compaction merges the files. That's why Cassandra writes are cheap and steady under load, and why its reads may touch several files. It's also why a plain write never says \"row not found\" or \"duplicate key\", and why a delete has to be a marker instead of an erase."
-  },
-  "worked": {
-    "title": "Redesign the payout queue so reads never wade through tombstones",
+  "answer": 1,
+  "why": "On the test Mac, the trace of `TombstoneDemo.kt` said `Read 10 live rows and 1990 tombstone cells`. Each delete wrote a tombstone, the tombstones stay for 10 days, and a read from the start of the partition steps over each one. Past 100,000 the read fails."
+ },
+ "sections": [
+  {
+   "h": "A table is a map of partitions, each a sorted list of rows",
+   "body": "Name the account in the query, and Cassandra reads one sorted group of rows on one set of machines. The other 50 million payments stay where they are.\n\nThe table of this lesson answers one question: the newest payments of one account. The lesson \"Model the access patterns first\" built it:\n\n```sql\nCREATE TABLE payments_by_account (\n    account_id text, created_at timestamp, payment_id text,\n    merchant_id text, status text, amount_minor bigint, currency text,\n    PRIMARY KEY ((account_id), created_at, payment_id)\n) WITH CLUSTERING ORDER BY (created_at DESC, payment_id ASC);\n```\n\nRead the `PRIMARY KEY` line from the inside out:\n\n1. The inner parentheses hold the partition key, `account_id`. All rows with the same partition key are one partition.\n2. Cassandra hashes the partition key to a number, the token. The token of `A-1001` is -4994511478997274402 on any machine, because the hash (Murmur3) has no state.\n3. The token picks the replicas, the nodes that keep a copy of the partition. The lesson \"Inside a Cassandra cluster\" opens that ring.\n4. The columns after the partition key, `created_at` and `payment_id`, are the clustering columns. They give the order of the rows inside the partition, in memory and on disk.\n\nSo \"the newest payments of A-1001\" is \"the first rows of one partition\". A time window is one slice: the node jumps to the first row of the window and reads until the window ends.\n\nThe query rules come from this shape. The partition key needs `=` on each of its columns, or there is no token. The clustering columns can be limited only from the left, with one range at the end. On the test Mac, a query on `payment_id` without `created_at` failed with `PRIMARY KEY column \"payment_id\" cannot be restricted as preceding column \"created_at\" is not restricted`.\n\nA partition never splits across nodes, so its size is your decision. The Cassandra docs give a guideline: fewer than 100,000 values and less than 100 MB in one partition. The rows of a partition are the write rate times the time that the key stays the same. A busy shop keyed by shop alone grows forever. Add the day or the hour to the partition key.\n\nNext action: run the box, and say the order of the time window before you read it.",
+   "figure": {
+    "title": "The partition key finds the rows, and the clustering columns sort them",
+    "lead": "The primary key of `payments_by_account`, from its text to what each part does.",
+    "svg": "<svg viewBox=\"0 0 700 232\" role=\"img\" aria-label=\"Anatomy of the primary key PRIMARY KEY ((account_id), created_at, payment_id). The partition key account_id is hashed to one token that picks the replicas. The clustering columns created_at and payment_id sort the rows inside the partition, newest first.\"><rect class=\"card stone\" x=\"10\" y=\"10\" width=\"150\" height=\"40\" rx=\"6\"/><text class=\"lbl code\" x=\"85\" y=\"34.5\" text-anchor=\"middle\">PRIMARY KEY</text><rect class=\"card acc\" x=\"176\" y=\"10\" width=\"170\" height=\"40\" rx=\"6\"/><text class=\"lbl code on-acc\" x=\"261\" y=\"34.5\" text-anchor=\"middle\">(account_id)</text><rect class=\"card lilac\" x=\"362\" y=\"10\" width=\"328\" height=\"40\" rx=\"6\"/><text class=\"lbl code\" x=\"526\" y=\"34.5\" text-anchor=\"middle\">created_at, payment_id</text><line class=\"ln-b\" x1=\"261\" y1=\"54\" x2=\"261\" y2=\"92\"/><path class=\"ah\" d=\"M261 92L264.6 84.0L257.4 84.0Z\"/><line class=\"ln-b\" x1=\"526\" y1=\"54\" x2=\"526\" y2=\"92\"/><path class=\"ah\" d=\"M526 92L529.6 84.0L522.4 84.0Z\"/><rect class=\"card stone\" x=\"150\" y=\"96\" width=\"222\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"261\" y=\"120\" text-anchor=\"middle\">partition key</text><text class=\"cap sm\" x=\"261\" y=\"136\" text-anchor=\"middle\">hashed to one token</text><rect class=\"card stone\" x=\"415\" y=\"96\" width=\"222\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"526\" y=\"120\" text-anchor=\"middle\">clustering columns</text><text class=\"cap sm\" x=\"526\" y=\"136\" text-anchor=\"middle\">sort rows in the partition</text><line class=\"ln\" x1=\"261\" y1=\"152\" x2=\"261\" y2=\"184\"/><path class=\"ah\" d=\"M261 184L264.6 176.0L257.4 176.0Z\"/><line class=\"ln\" x1=\"526\" y1=\"152\" x2=\"526\" y2=\"184\"/><path class=\"ah\" d=\"M526 184L529.6 176.0L522.4 176.0Z\"/><text class=\"cap\" x=\"261\" y=\"202\" text-anchor=\"middle\">-4994511478997274402</text><text class=\"cap mute\" x=\"261\" y=\"220\" text-anchor=\"middle\">picks the replicas</text><text class=\"cap\" x=\"526\" y=\"202\" text-anchor=\"middle\">10:30, 09:40, 09:00, 08:15</text><text class=\"cap mute\" x=\"526\" y=\"220\" text-anchor=\"middle\">newest first, one slice</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 236\" role=\"img\" aria-label=\"Anatomy of the primary key PRIMARY KEY ((account_id), created_at, payment_id). The partition key account_id is hashed to one token that picks the replicas. The clustering columns created_at and payment_id sort the rows inside the partition, newest first.\"><rect class=\"card stone\" x=\"10\" y=\"8\" width=\"320\" height=\"34\" rx=\"6\"/><text class=\"lbl code\" x=\"170\" y=\"29.5\" text-anchor=\"middle\">PRIMARY KEY</text><rect class=\"card acc\" x=\"10\" y=\"54\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl code on-acc\" x=\"170\" y=\"78\" text-anchor=\"middle\">(account_id)</text><text class=\"cap sm on-acc\" x=\"170\" y=\"94\" text-anchor=\"middle\">partition key: hashed to one token</text><rect class=\"card lilac\" x=\"10\" y=\"118\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl code\" x=\"170\" y=\"142\" text-anchor=\"middle\">created_at, payment_id</text><text class=\"cap sm\" x=\"170\" y=\"158\" text-anchor=\"middle\">clustering columns: sort the rows</text><text class=\"cap sm\" x=\"170\" y=\"196\" text-anchor=\"middle\">token of A-1001: -4994511478997274402</text><text class=\"cap sm mute\" x=\"170\" y=\"216\" text-anchor=\"middle\">rows: 10:30, 09:40, 09:00, 08:15</text></svg>",
+    "caption": "Token and row order from the box below on the test Mac, Cassandra 5.0.9."
+   },
+   "refs": [
+    {
+     "title": "Apache Cassandra 5.0: data modeling introduction (partition size guideline)",
+     "url": "https://cassandra.apache.org/doc/latest/cassandra/developing/data-modeling/intro.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Watch a write land in its sorted place",
+    "minutes": 4,
     "steps": [
-      {
-        "say": "Write the access patterns first. The worker asks for one shop's oldest waiting payouts; support looks a payout up by its id. A busy shop has about 30,000 payouts a day.",
-        "code": "P1  next waiting payouts of a merchant, oldest first   ~every second\nP2  one payout by id                                    ~a few per minute\nvolume: 30,000 payouts a day for M-0042",
-        "lang": "text"
-      },
-      {
-        "say": "The first draft is a queue: one partition per shop, and a delete for each row once it's paid. Count what a read meets after one day. Tombstones live 10 days, so they pile up.",
-        "code": "PRIMARY KEY ((merchant_id), payout_id)       -- delete when paid\n\nafter 1 day:   ~30,000 tombstones at the front of M-0042's partition\nafter 4 days:  ~120,000 -> past tombstone_failure_threshold: P1 fails",
-        "lang": "text"
-      },
-      {
-        "say": "Stop deleting. Bucket by hour, so a partition only ever holds one hour of payouts, and record the state as a column. Let whole buckets expire after a week (604,800 seconds) with a TTL, on the time-window compaction strategy, which drops expired files whole.",
-        "code": "CREATE TABLE payouts_by_merchant_hour (\n    merchant_id  text,\n    hour         timestamp,\n    payout_id    timeuuid,\n    status       text,\n    amount_minor bigint,\n    PRIMARY KEY ((merchant_id, hour), payout_id)\n) WITH default_time_to_live = 604800\n  AND compaction = {'class': 'TimeWindowCompactionStrategy',\n                    'compaction_window_unit': 'DAYS', 'compaction_window_size': 1};",
-        "lang": "sql"
-      },
-      {
-        "say": "The worker keeps its place: the hour bucket and the last payout it handled. Each read starts after that point, so it never reads old rows at all. Marking a payout paid is an update of one cell, not a delete. (A `timeuuid` is an id that also records when it was made, so payout ids sort in time order.)",
-        "code": "SELECT payout_id, amount_minor FROM payouts_by_merchant_hour\nWHERE merchant_id = 'M-0042' AND hour = '2026-11-07 09:00:00+0000'\n  AND payout_id > ?            -- the last payout already handled\nLIMIT 10;\n\nUPDATE payouts_by_merchant_hour SET status = 'PAID'\nWHERE merchant_id = 'M-0042' AND hour = '2026-11-07 09:00:00+0000' AND payout_id = ?;",
-        "lang": "sql"
-      },
-      {
-        "say": "P2, the lookup by id, gets its own small table, written with the payout. It expires with the same TTL, so nothing is ever deleted by hand.",
-        "code": "CREATE TABLE payout_by_id (\n    payout_id    timeuuid PRIMARY KEY,\n    merchant_id  text,\n    hour         timestamp,\n    amount_minor bigint\n) WITH default_time_to_live = 604800;",
-        "lang": "sql"
-      }
-    ]
+     "From the `labs` folder, start Cassandra 5.0.9: `docker compose -f env/cassandra.yml up -d --wait`. On the test Mac it took 59 seconds.",
+     "Load the tables: `docker compose -f env/cassandra.yml exec cassandra cqlsh -f /sfz/nosql-02-payments.cql`.",
+     "Open cqlsh: `docker compose -f env/cassandra.yml exec cassandra cqlsh`. Run the box.",
+     "Before query 3, say the order of its rows. Leave Cassandra on for the next boxes."
+    ],
+    "code": {
+     "lang": "sql",
+     "title": "in cqlsh",
+     "src": "-- 1. A-1001's partition: one token, rows stored newest first\nSELECT token(account_id), account_id, created_at, payment_id\nFROM payments.payments_by_account WHERE account_id = 'A-1001';\n\n-- 2. a new payment from 09:00, written last\nINSERT INTO payments.payments_by_account\n    (account_id, created_at, payment_id, merchant_id, status, amount_minor, currency)\nVALUES ('A-1001', '2026-11-07 09:00:00+0000', 'pay-81723', 'M-0042', 'AUTHORIZED', 2500, 'EUR');\n\n-- 3. a time window: one slice of one partition\nSELECT created_at, payment_id, status FROM payments.payments_by_account\nWHERE account_id = 'A-1001'\n  AND created_at >= '2026-11-07 08:00:00+0000' AND created_at < '2026-11-07 10:00:00+0000';\n\n-- 4. two questions that the key cannot answer\nSELECT payment_id, status FROM payments.payments_by_account\nWHERE account_id = 'A-1001' AND payment_id = 'pay-81723';\nSELECT payment_id, account_id FROM payments.payments_by_account WHERE status = 'FAILED';\n"
+    },
+    "expect": "```text\n system.token(account_id) | account_id | created_at                      | payment_id\n--------------------------+------------+---------------------------------+------------\n     -4994511478997274402 |     A-1001 | 2026-11-07 10:30:12.000000+0000 |  pay-81730\n     -4994511478997274402 |     A-1001 | 2026-11-07 09:40:27.000000+0000 |  pay-81720\n     -4994511478997274402 |     A-1001 | 2026-11-07 08:15:03.000000+0000 |  pay-81701\n     -4994511478997274402 |     A-1001 | 2026-11-06 23:59:58.000000+0000 |  pay-81655\n\n created_at                      | payment_id | status\n---------------------------------+------------+------------\n 2026-11-07 09:40:27.000000+0000 |  pay-81720 |     FAILED\n 2026-11-07 09:00:00.000000+0000 |  pay-81723 | AUTHORIZED\n 2026-11-07 08:15:03.000000+0000 |  pay-81701 |    SETTLED\n\nInvalidRequest: ... message=\"PRIMARY KEY column \"payment_id\" cannot be restricted as preceding column \"created_at\" is not restricted\"\nInvalidRequest: ... message=\"Cannot execute this query as it might involve data filtering and thus may have unpredictable performance. If you want to execute this query despite the performance unpredictability, use ALLOW FILTERING\"\n```\n\nEach row has the same token, because only `account_id` is hashed. The 09:00 payment was written last, and it comes back in its sorted place, between 09:40 and 08:15."
+   }
   },
-  "lab": {
-    "title": "Build one Cassandra table: sorted partitions, SSTables, tombstones and compaction",
-    "minutes": 15,
-    "needs": [],
-    "files": [
-      "labs/nosql/src/main/kotlin/sfz/model/l05/WideColumnTable.kt"
-    ],
-    "run": "./gradlew :nosql:test --tests 'sfz.model.l05.*'",
-    "steps": [
-      "Run the tests from the `labs` folder with the command above. They need no Docker: the lab is a small Kotlin model of a Cassandra table. All twelve fail with `NotImplementedError`, Kotlin's way of saying a function's body is still a `TODO`.",
-      "Read `WideColumnTable.kt`. `insert`, `delete`, `flush` and `repairFrom` are given. Writes only ever add a `Version` to the memtable, and `flush` turns the memtable into an `SSTable` that never changes. Each `Version` is a whole row with one timestamp; real Cassandra keeps one per cell.",
-      "Write `filteringReason`, following rules 1 to 5 in its KDoc comment (the documentation above the function). The messages are Cassandra's own, from the Try-it in Model the access patterns first.",
-      "Write `mergedPartition`: for each clustering key, the newest version across the SSTables and the memtable. Then write `select`: refuse a query that breaks the rules, pick the partitions, walk the merged rows, count live rows and tombstones, and stop at the limit. Ten tests pass now, the tombstone storm among them.",
-      "Write `compact`. The last test is the zombie from the tombstone section, made real: drop a tombstone after `gc_grace`, repair from a replica that missed the delete, and the row comes back. Change `gcGrace` in the test to 60 and watch the first half of that test fail, then put it back."
-    ],
-    "hints": [
-      "Rule 1 is one line: `if (!q.where.keys.containsAll(key.partitionKey)) return ALLOW_FILTERING`.",
-      "For rule 3, the limited columns are `q.where.keys + listOfNotNull(q.range?.column)`. A clustering column at index `i >= fixed` that's limited is a gap, unless `i == fixed` and it's the range.",
-      "In `mergedPartition`, the sources are `sstables.mapNotNull { it.partitions[partition] } + listOfNotNull(memtable[partition])`. Use `newer(version, old)` to decide, never `>` on timestamps yourself: it handles a tie, where the tombstone wins.",
-      "In `select`, skip rows outside the slice with the given `inSlice` only when `filteringReason(q)` is null. A filtering query reads every row of the partition, and that cost is what the test checks.",
-      "In `compact`, `v.deadSince(now)` is null for a live row. Drop a row when `deadSince + gcGraceSeconds <= now`."
-    ],
-    "done_when": "All twelve tests in `WideColumnTableTest` pass."
-  },
-  "drill": {
-    "title": "Claim a key once, and follow a delete to the end",
+  {
+   "h": "Every write adds and nothing is edited: commit log, memtable, SSTable",
+   "body": "An `UPDATE` in Cassandra reads nothing first. It adds a new cell with a timestamp, and the old cell stays on disk until compaction merges the files.\n\nEach write on a node takes the same path:\n\n1. The node appends the write to its commit log on disk, so the write survives a crash. The commit log is the notebook of the node, as the write-ahead log is in PostgreSQL.\n2. The node puts the write into the memtable, a sorted table in memory. Then it answers.\n3. When the memtable is full, the node flushes it to disk as an SSTable, a sorted file that never changes.\n4. In the background, compaction merges SSTables into one new file and keeps the newest version of each cell.\n\nThree facts follow, and each one surprises an engineer from SQL.\n\n`INSERT` and `UPDATE` are the same operation, an upsert. An `UPDATE` of a missing row creates it. An `INSERT` of an existing key overwrites the columns that it names, with no duplicate-key error.\n\nEach cell has its own write timestamp, in microseconds. On the test Mac, after an `UPDATE` of `status`, `WRITETIME(status)` was 1797750046304590 and `WRITETIME(amount_minor)` was 1797750044632252: one row, two times. When a read finds two versions of a cell, the higher timestamp wins. That rule is last write wins, and the lesson \"Concurrent writes\" shows the writes that it drops with no error. The Java driver 4.19 stamps each statement with the clock of the client: its `reference.conf` sets `AtomicTimestampGenerator`.\n\nA row can be in pieces. After two flushes, the box found pay-81723 in two SSTables. `nb-1` still said `AUTHORIZED`, and `nb-2` held only the cell `status=CAPTURED`. A read merges the pieces. After `nodetool compact`, one file `nb-3` held one row with `status=CAPTURED`.\n\nCompaction keeps the number of files small. A table on the default settings of Cassandra 5.0.9 uses `SizeTieredCompactionStrategy`, as `DESCRIBE TABLE` showed on the test Mac. The docs of 5.0 recommend the Unified Compaction Strategy (UCS) \"for most workloads\".\n\nNext action: before the box dumps the files, say how many SSTables hold a part of pay-81723.",
+   "figure": {
+    "title": "An update adds a piece in a new file, and compaction merges the pieces",
+    "lead": "The path of the `UPDATE` of pay-81723, from left to right.",
+    "svg": "<svg viewBox=\"0 0 700 72\" role=\"img\" aria-label=\"Flow in four stages: an UPDATE of status goes to the commit log and the memtable, a flush writes the SSTable nb-2 with only the status cell, and compaction merges nb-1 and nb-2 into nb-3 with one row.\"><rect class=\"card peach\" x=\"10\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"82.25\" y=\"34\" text-anchor=\"middle\">UPDATE status</text><text class=\"cap sm\" x=\"82.25\" y=\"50\" text-anchor=\"middle\">one cell, no read</text><rect class=\"card butter\" x=\"188.5\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"260.75\" y=\"34\" text-anchor=\"middle\">log + memtable</text><text class=\"cap sm\" x=\"260.75\" y=\"50\" text-anchor=\"middle\">then it answers</text><line class=\"ln\" x1=\"158.5\" y1=\"36\" x2=\"182.5\" y2=\"36\"/><path class=\"ah\" d=\"M182.5 36L174.5 32.4L174.5 39.6Z\"/><rect class=\"card acc\" x=\"367\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"439.25\" y=\"34\" text-anchor=\"middle\">flush: nb-2</text><text class=\"cap sm on-acc\" x=\"439.25\" y=\"50\" text-anchor=\"middle\">status cell only</text><line class=\"ln\" x1=\"337\" y1=\"36\" x2=\"361\" y2=\"36\"/><path class=\"ah\" d=\"M361 36L353.0 32.4L353.0 39.6Z\"/><rect class=\"card lilac\" x=\"545.5\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"617.75\" y=\"34\" text-anchor=\"middle\">compact: nb-3</text><text class=\"cap sm\" x=\"617.75\" y=\"50\" text-anchor=\"middle\">one merged row</text><line class=\"ln\" x1=\"515.5\" y1=\"36\" x2=\"539.5\" y2=\"36\"/><path class=\"ah\" d=\"M539.5 36L531.5 32.4L531.5 39.6Z\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 298\" role=\"img\" aria-label=\"Flow in four stages: an UPDATE of status goes to the commit log and the memtable, a flush writes the SSTable nb-2 with only the status cell, and compaction merges nb-1 and nb-2 into nb-3 with one row.\"><rect class=\"card peach\" x=\"10\" y=\"4\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"28\" text-anchor=\"middle\">UPDATE status</text><text class=\"cap sm\" x=\"170\" y=\"44\" text-anchor=\"middle\">one cell, no read first</text><rect class=\"card butter\" x=\"10\" y=\"82\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"106\" text-anchor=\"middle\">commit log and memtable</text><text class=\"cap sm\" x=\"170\" y=\"122\" text-anchor=\"middle\">the node answers here</text><line class=\"ln\" x1=\"170\" y1=\"60\" x2=\"170\" y2=\"77\"/><path class=\"ah\" d=\"M170 77L173.6 69.0L166.4 69.0Z\"/><rect class=\"card acc\" x=\"10\" y=\"160\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"184\" text-anchor=\"middle\">flush: SSTable nb-2</text><text class=\"cap sm on-acc\" x=\"170\" y=\"200\" text-anchor=\"middle\">only the status cell; nb-1 unchanged</text><line class=\"ln\" x1=\"170\" y1=\"138\" x2=\"170\" y2=\"155\"/><path class=\"ah\" d=\"M170 155L173.6 147.0L166.4 147.0Z\"/><rect class=\"card lilac\" x=\"10\" y=\"238\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"262\" text-anchor=\"middle\">compact: SSTable nb-3</text><text class=\"cap sm\" x=\"170\" y=\"278\" text-anchor=\"middle\">one merged row, CAPTURED</text><line class=\"ln\" x1=\"170\" y1=\"216\" x2=\"170\" y2=\"233\"/><path class=\"ah\" d=\"M170 233L173.6 225.0L166.4 225.0Z\"/></svg>",
+    "caption": "SSTable names and contents from `sstabledump` in the box below, on the test Mac."
+   },
+   "refs": [
+    {
+     "title": "Apache Cassandra 5.0: Unified Compaction Strategy",
+     "url": "https://cassandra.apache.org/doc/latest/cassandra/managing/operating/compaction/ucs.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "See the pieces that a write leaves on disk",
     "minutes": 5,
-    "prompt": "From memory, write the CQL table for AP4 (an idempotency key and the payment it created), the statement that claims a key exactly once and expires after 24 hours, and what the reply looks like when the key is taken. Then list, in order, what happens to a row from `DELETE` until it's gone from disk.",
-    "answer": {
-      "lang": "sql",
-      "src": "CREATE TABLE payments.idempotency_keys (\n    idem_key   text PRIMARY KEY,\n    payment_id text\n);\n\nINSERT INTO payments.idempotency_keys (idem_key, payment_id)\nVALUES ('idem-7f3a', 'pay-81723')\nIF NOT EXISTS USING TTL 86400;\n\n--  [applied] | idem_key  | payment_id      when the key is taken:\n--      False | idem-7f3a |  pay-81723      the reply carries the winner\n\n-- a DELETE, from start to end:\n-- 1. a tombstone with the delete's timestamp goes to the commit log and memtable of each replica\n-- 2. reads see it shadow every older version of the row, and count it as a tombstone\n-- 3. flushes and compactions carry it along for gc_grace_seconds (864000 s, 10 days)\n-- 4. repair spreads it to any replica that missed it, inside those 10 days\n-- 5. after that, the next compaction of its files drops the tombstone and the row together"
-    }
+    "steps": [
+     "Run the commands of the box from the `labs` folder, one block at a time.",
+     "Compare the two `WRITETIME` values: they belong to two cells of one row.",
+     "Read the dump of each SSTable, and find each part of pay-81723."
+    ],
+    "code": {
+     "lang": "bash",
+     "title": "from the labs folder",
+     "src": "# flush the memtable: A-1001's partition goes into an SSTable\ndocker compose -f env/cassandra.yml exec cassandra nodetool flush payments payments_by_account\ndocker compose -f env/cassandra.yml exec cassandra nodetool tablestats payments.payments_by_account | grep 'SSTable count'\n\n# capture pay-81723: an UPDATE of one cell, then the write time of two cells\ndocker compose -f env/cassandra.yml exec cassandra cqlsh -e \"\n  UPDATE payments.payments_by_account SET status = 'CAPTURED'\n  WHERE account_id = 'A-1001' AND created_at = '2026-11-07 09:00:00+0000' AND payment_id = 'pay-81723';\n  SELECT payment_id, status, WRITETIME(status), WRITETIME(amount_minor) FROM payments.payments_by_account\n  WHERE account_id = 'A-1001' AND created_at = '2026-11-07 09:00:00+0000';\"\n\n# flush again, and print A-1001 from each SSTable\ndocker compose -f env/cassandra.yml exec cassandra nodetool flush payments payments_by_account\ndocker compose -f env/cassandra.yml exec cassandra bash -c 'cd /var/lib/cassandra/data/payments/payments_by_account-*/ &&\n  for f in *-Data.db; do echo \"== $f\"; /opt/cassandra/tools/bin/sstabledump $f -k A-1001 -d 2>/dev/null; done'\n\n# merge the files: compact, then print the merged row\ndocker compose -f env/cassandra.yml exec cassandra nodetool compact payments payments_by_account\ndocker compose -f env/cassandra.yml exec cassandra bash -c 'cd /var/lib/cassandra/data/payments/payments_by_account-*/ &&\n  ls *-Data.db && /opt/cassandra/tools/bin/sstabledump *-Data.db -k A-1001 -d 2>/dev/null | grep 81723'\n"
+    },
+    "expect": "Output trimmed to the lines that matter. Your timestamps are different.\n\n```text\n\t\tSSTable count: 1\n\n payment_id | status   | writetime(status) | writetime(amount_minor)\n------------+----------+-------------------+-------------------------\n  pay-81723 | CAPTURED |  1797750046304590 |        1797750044632252\n\n== nb-1-big-Data.db\n[A-1001]@129 Row[info=[ts=1797750044632252] ]: '2026-11-07T09:00:00.000Z', 'pay-81723' | [amount_minor=2500 ts=1797750044632252], [currency=EUR ts=1797750044632252], [merchant_id=M-0042 ts=1797750044632252], [status=AUTHORIZED ts=1797750044632252]\n(four more rows of A-1001)\n== nb-2-big-Data.db\n[A-1001]@20 Row[info=[ts=-9223372036854775808] ]: '2026-11-07T09:00:00.000Z', 'pay-81723' | [status=CAPTURED ts=1797750046304590]\n\nnb-3-big-Data.db\n[A-1001]@129 Row[info=[ts=1797750044632252] ]: '2026-11-07T09:00:00.000Z', 'pay-81723' | [amount_minor=2500 ts=1797750044632252], [currency=EUR ts=1797750044632252], [merchant_id=M-0042 ts=1797750044632252], [status=CAPTURED ts=1797750046304590]\n```\n\nTwo SSTables held a part of pay-81723. The status cell is 1.67 seconds newer than the amount cell. The merged row keeps the newest cell of each column."
+   }
   },
-  "recap": [
-    "A Cassandra table is a map of partitions. The partition key is hashed to a token that picks the replicas, and inside a partition the rows are sorted by the clustering columns, so a time window is one slice. A partition never splits: keep it under 100,000 rows and 100 MB, where rows = write rate × bucket length.",
-    "Writes never edit in place. Each one goes to the commit log and the memtable, and later into an SSTable that never changes. `INSERT` and `UPDATE` are both upserts, every cell carries a write timestamp (the app's clock, with the Java driver), and a read merges the pieces it finds: the newest timestamp wins.",
-    "Compaction merges SSTables and drops old versions. UCS, new in 5.0, is the strategy its docs recommend for most workloads.",
-    "A delete or an expired TTL is a tombstone, kept for `gc_grace_seconds` (10 days) so repair can spread it. Repair more often than that, or deleted rows come back as zombies.",
-    "Inserting and then deleting rows in one partition causes a tombstone storm: a warning past 1,000 tombstones in a read, a failed read past 100,000. Keep queues in Kafka, use time buckets with TTLs, and start reads after the dead rows.",
-    "The limit: off the key, every tool costs. `ALLOW FILTERING` reads every partition (fine only inside one), an SAI index still asks every node, and `IF NOT EXISTS` adds a Paxos round, so keep it for the few writes that must not race."
-  ],
-  "closing": "We started with a payout worker whose read of ten rows got slower every day. Each delete had added a tombstone that the next read had to step over, and every tombstone stays for 10 days.\n\nOpen the photos or notes app on your phone and delete something. Many apps don't erase it. They move it to a \"Recently deleted\" folder and keep it for about 30 days before it's really gone. A tombstone is a deleted mark with a timer too, kept for a different reason: so every copy hears about the delete.\n\nNext, we'll meet MongoDB, a database that stores each record as a whole tree of fields, and ask what can safely live inside one record.",
-  "quiz": [
+  {
+   "h": "Why a delete is a write too: tombstones, TTL and zombies",
+   "body": "A `DELETE` in Cassandra writes a marker, a tombstone. The marker must reach each replica before anything may drop it, or the row comes back.\n\nTake the test payment pay-81655 of A-1001. Its three replicas are on nodes A, B and C, and C is down for an hour.\n\nSuppose that a delete erased the row on A and B. Then C comes back, and repair runs. Repair compares the replicas and copies to each one the data that it lacks. Repair finds the row on C and not on A and B. Nothing tells it that A and B deleted the row, so it copies the row back.\n\nSo a delete is a write. It writes a tombstone with a timestamp, on the same path as any write. The tombstone is newer than the row, so it wins each merge. Repair now has something to copy, and C gets the tombstone too.\n\nOn the test Mac, the box deleted pay-81655 and read the partition. The trace said `Read 4 live rows and 1 tombstone cells`. After a flush, `sstabledump` showed a new row for pay-81655 with `del=deletedAt=...` and no cells.\n\nHow long does a tombstone stay? `DESCRIBE TABLE` gave `gc_grace_seconds = 864000`, 10 days. After that, compaction may drop it. The Cassandra docs say that a node that stays down longer than `gc_grace_seconds` repairs its deleted data back to the other nodes. Such a row is a zombie. So repair each node more often than every 10 days.\n\nA TTL (time to live) works the same way. `USING TTL 10` gave the cell 10 seconds. After 10 seconds, the same read returned 0 rows, and the trace said `Read 0 live rows and 1 tombstone cells`. An expired cell is a tombstone too.\n\nNext action: run the box, and wait the 10 seconds before the last read.",
+   "figure": {
+    "title": "With a tombstone, repair copies the delete; with an erase, it copies the row back",
+    "lead": "One delete of pay-81655 while node C is down, then repair. An arrow is a copy.",
+    "svg": "<svg viewBox=\"0 0 700 232\" role=\"img\" aria-label=\"Two versions of one delete while node C is down. Erase: A and B have no row, C still has pay-81655, and repair copies the row from C back to A and B. Tombstone: A and B hold a tombstone, and repair copies the tombstone to C.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Erase the row</text><rect class=\"card lilac\" x=\"20\" y=\"32\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"53\" text-anchor=\"middle\">Node A</text><text class=\"cap sm\" x=\"90\" y=\"69\" text-anchor=\"middle\">no row</text><rect class=\"card lilac\" x=\"180\" y=\"32\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"250\" y=\"53\" text-anchor=\"middle\">Node B</text><text class=\"cap sm\" x=\"250\" y=\"69\" text-anchor=\"middle\">no row</text><rect class=\"card lilac\" x=\"100\" y=\"144\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"165\" text-anchor=\"middle\">Node C</text><text class=\"cap sm\" x=\"170\" y=\"181\" text-anchor=\"middle\">pay-81655</text><line class=\"ln\" x1=\"160\" y1=\"140\" x2=\"100\" y2=\"82\"/><path class=\"ah\" d=\"M100 82L103.2 90.1L108.3 85.0Z\"/><line class=\"ln\" x1=\"180\" y1=\"140\" x2=\"240\" y2=\"82\"/><path class=\"ah\" d=\"M240 82L231.7 85.0L236.8 90.1Z\"/><text class=\"cap mute\" x=\"170\" y=\"214\" text-anchor=\"middle\">repair copies the row back</text><text class=\"lbl\" x=\"530\" y=\"18\" text-anchor=\"middle\">Write a tombstone</text><rect class=\"card acc\" x=\"380\" y=\"32\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"450\" y=\"53\" text-anchor=\"middle\">Node A</text><text class=\"cap sm on-acc\" x=\"450\" y=\"69\" text-anchor=\"middle\">tombstone</text><rect class=\"card lilac\" x=\"540\" y=\"32\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"610\" y=\"53\" text-anchor=\"middle\">Node B</text><text class=\"cap sm\" x=\"610\" y=\"69\" text-anchor=\"middle\">tombstone</text><rect class=\"card lilac\" x=\"460\" y=\"144\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"530\" y=\"165\" text-anchor=\"middle\">Node C</text><text class=\"cap sm\" x=\"530\" y=\"181\" text-anchor=\"middle\">tombstone</text><line class=\"ln\" x1=\"450\" y1=\"82\" x2=\"500\" y2=\"140\"/><path class=\"ah\" d=\"M500 140L497.5 131.6L492.0 136.3Z\"/><text class=\"cap mute\" x=\"530\" y=\"214\" text-anchor=\"middle\">repair copies the delete</text><line class=\"axis\" x1=\"350\" y1=\"8\" x2=\"350\" y2=\"224\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 468\" role=\"img\" aria-label=\"Two versions of one delete while node C is down. Erase: A and B have no row, C still has pay-81655, and repair copies the row from C back to A and B. Tombstone: A and B hold a tombstone, and repair copies the tombstone to C.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Erase the row</text><rect class=\"card lilac\" x=\"20\" y=\"32\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"53\" text-anchor=\"middle\">Node A</text><text class=\"cap sm\" x=\"90\" y=\"69\" text-anchor=\"middle\">no row</text><rect class=\"card lilac\" x=\"180\" y=\"32\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"250\" y=\"53\" text-anchor=\"middle\">Node B</text><text class=\"cap sm\" x=\"250\" y=\"69\" text-anchor=\"middle\">no row</text><rect class=\"card lilac\" x=\"100\" y=\"144\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"165\" text-anchor=\"middle\">Node C</text><text class=\"cap sm\" x=\"170\" y=\"181\" text-anchor=\"middle\">pay-81655</text><line class=\"ln\" x1=\"160\" y1=\"140\" x2=\"100\" y2=\"82\"/><path class=\"ah\" d=\"M100 82L103.2 90.1L108.3 85.0Z\"/><line class=\"ln\" x1=\"180\" y1=\"140\" x2=\"240\" y2=\"82\"/><path class=\"ah\" d=\"M240 82L231.7 85.0L236.8 90.1Z\"/><text class=\"cap mute\" x=\"170\" y=\"214\" text-anchor=\"middle\">repair copies the row back</text><text class=\"lbl\" x=\"170\" y=\"254\" text-anchor=\"middle\">Write a tombstone</text><rect class=\"card acc\" x=\"20\" y=\"268\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"90\" y=\"289\" text-anchor=\"middle\">Node A</text><text class=\"cap sm on-acc\" x=\"90\" y=\"305\" text-anchor=\"middle\">tombstone</text><rect class=\"card lilac\" x=\"180\" y=\"268\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"250\" y=\"289\" text-anchor=\"middle\">Node B</text><text class=\"cap sm\" x=\"250\" y=\"305\" text-anchor=\"middle\">tombstone</text><rect class=\"card lilac\" x=\"100\" y=\"380\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"401\" text-anchor=\"middle\">Node C</text><text class=\"cap sm\" x=\"170\" y=\"417\" text-anchor=\"middle\">tombstone</text><line class=\"ln\" x1=\"90\" y1=\"318\" x2=\"140\" y2=\"376\"/><path class=\"ah\" d=\"M140 376L137.5 367.6L132.0 372.3Z\"/><text class=\"cap mute\" x=\"170\" y=\"450\" text-anchor=\"middle\">repair copies the delete</text><line class=\"axis\" x1=\"10\" y1=\"230\" x2=\"330\" y2=\"230\"/></svg>",
+    "caption": "The lab runs one node, so this picture is not measured. Source: the Cassandra 5.0 docs on tombstones."
+   },
+   "refs": [
     {
-      "q": "Table `payments_by_account` has `PRIMARY KEY ((account_id), created_at, payment_id)`, with `created_at` stored newest first. Which query reads one unbroken slice of one partition?",
-      "options": [
-        "`WHERE account_id = 'A-1001' AND created_at >= '2026-11-07' AND created_at < '2026-11-08'`",
-        "`WHERE created_at >= '2026-11-07' ALLOW FILTERING`",
-        "`WHERE account_id = 'A-1001' AND payment_id = 'pay-81723'`",
-        "`WHERE account_id = 'A-1001' ORDER BY amount_minor DESC`"
-      ],
-      "answer": 0,
-      "why": "It gives the partition key with `=` and one range on the first clustering column, so the node jumps to the window and reads until it leaves it. Without the account, there's no token. `payment_id` alone skips `created_at`, which leaves a gap that Cassandra refuses without `ALLOW FILTERING`. And `ORDER BY` works only on clustering columns, in the stored order or its reverse."
-    },
-    {
-      "q": "Two parts of the app set the status of pay-81723 one second apart, first to CAPTURED and then to VOIDED, both with plain `UPDATE`s through the Java driver. The computer that sends the second update has a clock running 3 seconds slow. What does a read return afterwards?",
-      "options": [
-        "VOIDED: Cassandra applies writes in the order they arrive",
-        "An error, because two updates touched the same cell",
-        "CAPTURED: each cell keeps the highest timestamp, and the driver stamped the second update with the slow clock",
-        "Both values, for the app to choose between"
-      ],
-      "answer": 2,
-      "why": "The Java driver 4.x stamps each statement with the clock of the computer that sends it. The VOIDED write carries a timestamp 2 seconds older than CAPTURED's, so last write wins keeps CAPTURED on every replica, and the void disappears without an error. Cassandra never hands back two versions to choose between; that's what Dynamo, from Why other data models exist, does."
-    },
-    {
-      "q": "Why does Cassandra write a tombstone for a delete, instead of removing the row from each replica?",
-      "options": [
-        "Because removing data from an SSTable would mean rewriting the whole file",
-        "So that a replica that missed the delete can't have the row copied back to the others by repair",
-        "So that the delete can be undone within `gc_grace_seconds`",
-        "Because tombstones make reads faster than missing rows"
-      ],
-      "answer": 1,
-      "why": "If the replicas that saw the delete forgot the row, repair would find it on the replica that was down and spread it back. The tombstone is newer than the row, so it wins the merge, and repair spreads the delete instead. It's true that SSTables never change, but the next compaction could still drop a deleted row. The copies on other nodes are the reason, as the Cassandra docs say. Tombstones can't be undone, and they make reads slower, not faster."
-    },
-    {
-      "q": "Support wants every FAILED payment of the day, a few times an hour, and the team adds `CREATE INDEX ... ON payments_by_account (status) USING 'sai'`. What does a query on `status` alone do now?",
-      "options": [
-        "Reads one partition, because the index stores the partition of every FAILED payment in one place",
-        "Asks every node, and each node reads only its matching rows through its own index",
-        "The same full scan as `ALLOW FILTERING`, because SAI only works with a partition key",
-        "It's refused: an indexed column still needs `ALLOW FILTERING`"
-      ],
-      "answer": 1,
-      "why": "SAI is a local index: each node indexes its own SSTables and memtable. A query without a partition key can't know which nodes hold FAILED payments, so it visits every slice of the ring (17 in the Try-it). But each node reads only the matching rows instead of all of them. That's fine a few times an hour and wrong for a request customers wait on, where a table built for the question wins."
-    },
-    {
-      "q": "From Model the access patterns first: a Cassandra table for the shop dashboard (AP3) is keyed `((merchant_id), status, created_at, payment_id)`, with no day in the partition key. The busiest shop takes 5 payments a second. What goes wrong?",
-      "options": [
-        "Cassandra refuses inserts once a partition reaches 100,000 rows",
-        "Queries for one status become scans, because status is a clustering column",
-        "Nothing: Cassandra splits a large partition across nodes when it grows",
-        "The shop's partition gains about 432,000 rows a day and never stops growing, far past the 100,000-row and 100 MB guideline"
-      ],
-      "answer": 3,
-      "why": "A partition never splits, so everything under one partition key stays on the same replicas and grows with the write rate: 5 a second is 432,000 rows a day. Nothing enforces the guideline, so nothing stops the writes. Reads, compaction and repair of that partition keep getting slower instead. Putting status first is what makes AP3 one slice. Add a time bucket to the partition key, sized for the busiest shop.",
-      "from": "model-02"
+     "title": "Apache Cassandra 5.0: tombstones (gc_grace_seconds, zombies)",
+     "url": "https://cassandra.apache.org/doc/latest/cassandra/managing/operating/compaction/tombstones.html",
+     "kind": "docs"
     }
-  ],
-  "flashcards": [
-    {
-      "front": "What do the partition key and the clustering columns each decide?",
-      "back": "The partition key is hashed to a token, which picks the replicas and the partition. The clustering columns decide the sorted order of rows inside the partition."
+   ],
+   "try": {
+    "title": "Delete a row and let a key expire",
+    "minutes": 3,
+    "steps": [
+     "In cqlsh, run blocks 1 to 3 of the box.",
+     "Wait 10 seconds. Then run block 4.",
+     "Find the word `tombstone` in each trace."
+    ],
+    "code": {
+     "lang": "sql",
+     "title": "in cqlsh",
+     "src": "-- 1. delete a test payment: a tombstone, not an erase\nDELETE FROM payments.payments_by_account\nWHERE account_id = 'A-1001' AND created_at = '2026-11-06 23:59:58+0000' AND payment_id = 'pay-81655';\n\n-- 2. read the partition, and count what the node stepped over\nTRACING ON;\nSELECT payment_id FROM payments.payments_by_account WHERE account_id = 'A-1001';\nTRACING OFF;\n\n-- 3. a key that expires: TTL 10 seconds\nCREATE TABLE IF NOT EXISTS payments.idempotency_keys (idem_key text PRIMARY KEY, payment_id text);\nINSERT INTO payments.idempotency_keys (idem_key, payment_id) VALUES ('idem-9b21', 'pay-81724') USING TTL 10;\nSELECT idem_key, payment_id, TTL(payment_id) FROM payments.idempotency_keys WHERE idem_key = 'idem-9b21';\n\n-- 4. after 10 seconds\nTRACING ON;\nSELECT idem_key, payment_id FROM payments.idempotency_keys WHERE idem_key = 'idem-9b21';\nTRACING OFF;\n"
     },
-    {
-      "front": "What happens on a Cassandra write, in order?",
-      "back": "Append to the commit log, add to the memtable, answer \"done\". Later the memtable is flushed to an SSTable that never changes. Nothing is read first."
-    },
-    {
-      "front": "What's the difference between INSERT and UPDATE in Cassandra?",
-      "back": "Almost none: both are upserts that write cells with a timestamp. There's no duplicate-key error and no \"row not found\"."
-    },
-    {
-      "front": "Who sets a cell's write timestamp when you use the Java driver 4.x?",
-      "back": "The app: the default `AtomicTimestampGenerator` uses the clock of the computer the app runs on, unless the statement says `USING TIMESTAMP`."
-    },
-    {
-      "front": "What is `gc_grace_seconds`, and its default?",
-      "back": "How long compaction must keep a tombstone before it may drop it: 864,000 seconds, 10 days. Repair every node more often than that."
-    },
-    {
-      "front": "At how many tombstones in one read does Cassandra 5.0.9 warn, and fail?",
-      "back": "It logs a warning past 1,000 (`tombstone_warn_threshold`) and gives up on the read past 100,000 (`tombstone_failure_threshold`)."
-    },
-    {
-      "front": "How big should a Cassandra partition be, and how do you keep it there?",
-      "back": "Under 100,000 rows and 100 MB, say the Cassandra docs. Rows = write rate × bucket length, so add a time bucket to the partition key, sized for the busiest key."
-    }
-  ],
-  "terms": [
-    {
-      "term": "Partition",
-      "plain": "All the rows with the same partition key, stored together and sorted by the clustering columns, on each of the key's replicas."
-    },
-    {
-      "term": "Clustering columns",
-      "plain": "The primary-key columns after the partition key. They set the order of the rows inside a partition."
-    },
-    {
-      "term": "Memtable",
-      "plain": "A node's sorted table of recent writes, kept in memory and written to disk as an SSTable when it's full."
-    },
-    {
-      "term": "SSTable",
-      "plain": "A sorted file of rows on disk that never changes once written. Compaction merges several into one."
-    },
-    {
-      "term": "Upsert",
-      "plain": "A write that adds the row if it's absent and overwrites the named columns if it's there. Every Cassandra INSERT and UPDATE is one."
-    },
-    {
-      "term": "Tombstone",
-      "plain": "A dated marker that says a row or a cell was deleted or has expired. It's kept for gc_grace_seconds so repair can spread it."
-    },
-    {
-      "term": "Storage-attached index (SAI)",
-      "plain": "Cassandra 5.0's index for columns outside the key. Each node indexes its own data, next to its memtable and SSTables."
-    },
-    {
-      "term": "Lightweight transaction (LWT)",
-      "plain": "A write with a condition (`IF NOT EXISTS`, `IF col = ?`) that the replicas agree on with a Paxos round before it's applied."
-    }
-  ],
-  "explain_back": {
-    "prompt": "A teammate says: \"Deletes in Cassandra are free, they come back in a millisecond. Let's keep the waiting payouts in a table and delete each one when it's paid.\" Explain what a delete really writes, why it has to, and what this design does to the worker's reads after a few days.",
-    "answer": "A delete in Cassandra doesn't remove anything. It writes a tombstone, a marker with a timestamp, along the normal write path, which is why it's fast. It has to be a write because the data lives on three replicas. If the replicas that saw the delete forgot the row, repair would find it on a replica that was down and copy it back. The tombstone is newer than the row, so it wins the merge, and repair spreads the delete instead. Cassandra keeps tombstones for gc_grace_seconds, 10 days by default, before compaction may drop them. In a queue partition, every paid payout leaves a tombstone at the front, and the worker's \"next 10\" read starts at the front, so it steps over all of them. At 30,000 payouts a day, the read meets 30,000 tombstones after one day. It logs warnings past 1,000 and fails outright past 100,000, after about four days. I'd keep the queue in Kafka, or bucket the table by hour with a TTL and have the worker read from its last position, so no read ever starts among the dead rows."
+    "expect": "The trace lines trimmed to their activity column:\n\n```text\n payment_id\n------------\n  pay-81730\n  pay-81720\n  pay-81723\n  pay-81701\n(4 rows)\n Read 4 live rows and 1 tombstone cells\n\n idem_key  | payment_id | ttl(payment_id)\n-----------+------------+-----------------\n idem-9b21 |  pay-81724 |              10\n\n idem_key | payment_id\n----------+------------\n(0 rows)\n Read 0 live rows and 1 tombstone cells\n```\n\nThe deleted payment is gone from the result, and the read still met its tombstone. The expired key is a tombstone too."
+   }
   },
-  "deeper": {
-    "minutes": 10,
-    "body": "Cassandra 5.0 also ships newer storage formats that its default settings file, `cassandra.yaml`, leaves off. The `cassandra_latest.yaml` in the same 5.0.9 image turns them on: memtables built as tries (`TrieMemtable`, a tree that shares the common beginnings of keys), the BTI SSTable format (`sstable: selected_format: bti`, which replaces the old partition index and summary files) and UCS as the default compaction. The default file sets `storage_compatibility_mode: CASSANDRA_4`, so a cluster upgraded from 4.x keeps writing files that 4.x could read. That's why the Try-it's files are named `nb-...-big-...`. A new cluster can start from `cassandra_latest.yaml` instead.\n\nThere's a fourth compaction strategy besides size-tiered, time-window and UCS. Leveled compaction arranges files in levels so that a read touches fewer of them, at the price of rewriting data more often.\n\nTwo tools are worth keeping. `sstablepartitions`, new in 5.0, lists the largest partitions in an SSTable, which is how you find the account that broke the 100 MB guideline before it hurts. `sstablemetadata` prints, among other things, an estimate of the tombstones in each file that compaction could drop.\n\nMaterialized views were Cassandra's attempt to keep the extra \"one table per question\" tables up to date for you: you declare a view with a different primary key, and the server writes it. The Cassandra docs still mark them experimental, and most teams write the extra tables from the app, often in a logged batch. A logged batch promises that if any statement in it is applied, all of them eventually are, which is what you want when one payment goes to three tables. It isn't isolated, though: a reader can see one table updated before the other.\n\nThe database researchers Michael Stonebraker and Andy Pavlo, in a 2024 survey, describe the wide-column model as a document model with one level of nesting: a partition key, then a sorted list of rows that each have their own columns. MongoDB, in the next lesson, allows any depth.\n\nScyllaDB speaks CQL and runs the same data model on an engine written in C++, so this lesson's tables and queries work there unchanged. Since its 2025.1 release, it's source-available (you can read the code, under limits on how you use it) rather than open source."
-  },
-  "sources": [
+  {
+   "h": "The tombstone storm: a partition used as a queue",
+   "body": "Do not use one partition as a queue. Each deleted job leaves a tombstone at the front, and the next read steps over all of them.\n\nThe payout worker of shop M-0042 keeps its waiting payouts in the table `payout_queue`. The shop is one partition, with one row for each payout, sorted by `payout_id`. When a payout is paid, the worker deletes its row. Then it asks for the next 10.\n\n`TombstoneDemo.kt` does that with 2,000 payouts, and the worker deletes the first 1,990. On the test Mac, three runs gave the same trace: `Read 10 live rows and 1990 tombstone cells`. The server added a warning, because 1,990 is above `tombstone_warn_threshold`. The read took 4.0 to 6.3 ms on the server in the three runs. Times change with the load of the computer.\n\nTwo settings of `cassandra.yaml` in the 5.0.9 image set the limits: `tombstone_warn_threshold: 1000` and `tombstone_failure_threshold: 100000`. With `-Pargs=101000`, the demo printed `read failed`. The server log said `Scanned over 100001 tombstones during query ... query aborted`. That failure is a tombstone storm.\n\nThe tombstones stay for 10 days, so a busy shop gets there. A shop with 30,000 payouts a day passes 100,000 tombstones in four days.\n\nThere are two fixes:\n\n1. Start the read after the dead rows. The worker keeps the last id that it paid and asks for `payout_id > 1989`. On the same partition, the trace said `Read 10 live rows and 0 tombstone cells`.\n2. Do not delete. Put a time bucket in the partition key, and let old buckets expire with a TTL. The worked example builds that table.\n\nA real work queue belongs in a log such as Kafka, where a read deletes nothing.\n\nNext action: guess the number of tombstones in the trace, then run the demo.",
+   "figure": {
+    "title": "A read that starts after the last paid id steps over no tombstone",
+    "lead": "The partition of M-0042: plain cells are tombstones, green cells are live payouts. The arrow is the read.",
+    "svg": "<svg viewBox=\"0 0 700 186\" role=\"img\" aria-label=\"Two versions of the read of the next 10 payouts. From the start of the partition, the read steps over 1,990 tombstones before the 10 live rows. With payout_id &gt; 1989, the read starts at the first live row and meets 0 tombstones.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">From the start</text><rect class=\"card stone\" x=\"20\" y=\"72\" width=\"28\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"54\" y=\"72\" width=\"28\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"88\" y=\"72\" width=\"28\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"122\" y=\"72\" width=\"28\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"156\" y=\"72\" width=\"28\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"190\" y=\"72\" width=\"28\" height=\"40\" rx=\"6\"/><text class=\"cap mute\" x=\"122\" y=\"136\" text-anchor=\"middle\">1,990 tombstones</text><rect class=\"card mint\" x=\"224\" y=\"72\" width=\"28\" height=\"40\" rx=\"6\"/><rect class=\"card mint\" x=\"258\" y=\"72\" width=\"28\" height=\"40\" rx=\"6\"/><rect class=\"card mint\" x=\"292\" y=\"72\" width=\"28\" height=\"40\" rx=\"6\"/><text class=\"cap mute\" x=\"275\" y=\"136\" text-anchor=\"middle\">10 live</text><rect class=\"card stone\" x=\"20\" y=\"32\" width=\"160\" height=\"30\" rx=\"6\"/><text class=\"lbl sm\" x=\"100\" y=\"51.5\" text-anchor=\"middle\">LIMIT 10 from start</text><line class=\"ln\" x1=\"34\" y1=\"118\" x2=\"310\" y2=\"118\"/><path class=\"ah\" d=\"M310 118L302.0 114.4L302.0 121.6Z\"/><text class=\"cap\" x=\"170\" y=\"168\" text-anchor=\"middle\">1,990 tombstones read</text><text class=\"lbl\" x=\"530\" y=\"18\" text-anchor=\"middle\">After the last paid id</text><rect class=\"card stone\" x=\"380\" y=\"72\" width=\"28\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"414\" y=\"72\" width=\"28\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"448\" y=\"72\" width=\"28\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"482\" y=\"72\" width=\"28\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"516\" y=\"72\" width=\"28\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"550\" y=\"72\" width=\"28\" height=\"40\" rx=\"6\"/><text class=\"cap mute\" x=\"482\" y=\"136\" text-anchor=\"middle\">1,990 tombstones</text><rect class=\"card mint\" x=\"584\" y=\"72\" width=\"28\" height=\"40\" rx=\"6\"/><rect class=\"card mint\" x=\"618\" y=\"72\" width=\"28\" height=\"40\" rx=\"6\"/><rect class=\"card mint\" x=\"652\" y=\"72\" width=\"28\" height=\"40\" rx=\"6\"/><text class=\"cap mute\" x=\"635\" y=\"136\" text-anchor=\"middle\">10 live</text><rect class=\"card acc\" x=\"520\" y=\"32\" width=\"160\" height=\"30\" rx=\"6\"/><text class=\"lbl sm on-acc\" x=\"600\" y=\"51.5\" text-anchor=\"middle\">payout_id &gt; 1989</text><line class=\"ln\" x1=\"584\" y1=\"118\" x2=\"670\" y2=\"118\"/><path class=\"ah\" d=\"M670 118L662.0 114.4L662.0 121.6Z\"/><text class=\"cap\" x=\"530\" y=\"168\" text-anchor=\"middle\">0 tombstones read</text><line class=\"axis\" x1=\"350\" y1=\"8\" x2=\"350\" y2=\"178\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 376\" role=\"img\" aria-label=\"Two versions of the read of the next 10 payouts. From the start of the partition, the read steps over 1,990 tombstones before the 10 live rows. With payout_id &gt; 1989, the read starts at the first live row and meets 0 tombstones.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">From the start</text><rect class=\"card stone\" x=\"20\" y=\"72\" width=\"28\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"54\" y=\"72\" width=\"28\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"88\" y=\"72\" width=\"28\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"122\" y=\"72\" width=\"28\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"156\" y=\"72\" width=\"28\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"190\" y=\"72\" width=\"28\" height=\"40\" rx=\"6\"/><text class=\"cap mute\" x=\"122\" y=\"136\" text-anchor=\"middle\">1,990 tombstones</text><rect class=\"card mint\" x=\"224\" y=\"72\" width=\"28\" height=\"40\" rx=\"6\"/><rect class=\"card mint\" x=\"258\" y=\"72\" width=\"28\" height=\"40\" rx=\"6\"/><rect class=\"card mint\" x=\"292\" y=\"72\" width=\"28\" height=\"40\" rx=\"6\"/><text class=\"cap mute\" x=\"275\" y=\"136\" text-anchor=\"middle\">10 live</text><rect class=\"card stone\" x=\"20\" y=\"32\" width=\"160\" height=\"30\" rx=\"6\"/><text class=\"lbl sm\" x=\"100\" y=\"51.5\" text-anchor=\"middle\">LIMIT 10 from start</text><line class=\"ln\" x1=\"34\" y1=\"118\" x2=\"310\" y2=\"118\"/><path class=\"ah\" d=\"M310 118L302.0 114.4L302.0 121.6Z\"/><text class=\"cap\" x=\"170\" y=\"168\" text-anchor=\"middle\">1,990 tombstones read</text><text class=\"lbl\" x=\"170\" y=\"208\" text-anchor=\"middle\">After the last paid id</text><rect class=\"card stone\" x=\"20\" y=\"262\" width=\"28\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"54\" y=\"262\" width=\"28\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"88\" y=\"262\" width=\"28\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"122\" y=\"262\" width=\"28\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"156\" y=\"262\" width=\"28\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"190\" y=\"262\" width=\"28\" height=\"40\" rx=\"6\"/><text class=\"cap mute\" x=\"122\" y=\"326\" text-anchor=\"middle\">1,990 tombstones</text><rect class=\"card mint\" x=\"224\" y=\"262\" width=\"28\" height=\"40\" rx=\"6\"/><rect class=\"card mint\" x=\"258\" y=\"262\" width=\"28\" height=\"40\" rx=\"6\"/><rect class=\"card mint\" x=\"292\" y=\"262\" width=\"28\" height=\"40\" rx=\"6\"/><text class=\"cap mute\" x=\"275\" y=\"326\" text-anchor=\"middle\">10 live</text><rect class=\"card acc\" x=\"160\" y=\"222\" width=\"160\" height=\"30\" rx=\"6\"/><text class=\"lbl sm on-acc\" x=\"240\" y=\"241.5\" text-anchor=\"middle\">payout_id &gt; 1989</text><line class=\"ln\" x1=\"224\" y1=\"308\" x2=\"310\" y2=\"308\"/><path class=\"ah\" d=\"M310 308L302.0 304.4L302.0 311.6Z\"/><text class=\"cap\" x=\"170\" y=\"358\" text-anchor=\"middle\">0 tombstones read</text><line class=\"axis\" x1=\"10\" y1=\"184\" x2=\"330\" y2=\"184\"/></svg>",
+    "caption": "Counts from the traces of `TombstoneDemo.kt` and the box below, on the test Mac."
+   },
+   "refs": [
     {
-      "title": "Apache Cassandra documentation: data modeling introduction",
-      "url": "https://cassandra.apache.org/doc/latest/cassandra/developing/data-modeling/intro.html"
-    },
-    {
-      "title": "Apache Cassandra documentation: CQL data manipulation (SELECT, ALLOW FILTERING, lightweight transactions, TTL)",
-      "url": "https://cassandra.apache.org/doc/latest/cassandra/developing/cql/dml.html"
-    },
-    {
-      "title": "Apache Cassandra documentation: tombstones",
-      "url": "https://cassandra.apache.org/doc/latest/cassandra/managing/operating/compaction/tombstones.html"
-    },
-    {
-      "title": "Apache Cassandra documentation: Unified Compaction Strategy",
-      "url": "https://cassandra.apache.org/doc/latest/cassandra/managing/operating/compaction/ucs.html"
-    },
-    {
-      "title": "Apache Cassandra: what's new in 5.0 (SAI, UCS, trie memtables and SSTables, sstablepartitions)",
-      "url": "https://cassandra.apache.org/doc/latest/cassandra/new/index.html"
+     "title": "Apache Cassandra 5.0: tombstones",
+     "url": "https://cassandra.apache.org/doc/latest/cassandra/managing/operating/compaction/tombstones.html",
+     "kind": "docs"
     }
+   ],
+   "try": {
+    "title": "Fill a partition with tombstones",
+    "minutes": 5,
+    "steps": [
+     "Read `TombstoneDemo.kt` in `labs/nosql/src/demo`. Say how many tombstones the read of the next 10 meets.",
+     "From the `labs` folder, run `./gradlew :nosql:demo -Pmain=sfz.model.l05.demo.TombstoneDemoKt`.",
+     "In cqlsh, run the box: the read that starts after the last paid id.",
+     "Optional, about 10 seconds: run the demo again with `-Pargs=101000` at the end."
+    ],
+    "code": {
+     "lang": "sql",
+     "title": "in cqlsh, after the demo",
+     "src": "-- the worker keeps the last payout id that it paid (1989), and starts after it\nTRACING ON;\nSELECT payout_id FROM payments.payout_queue WHERE merchant_id = 'M-0042' AND payout_id > 1989 LIMIT 10;\nTRACING OFF;\n"
+    },
+    "expect": "The demo, on the test Mac (the warning line is cut):\n\n```text\nenqueued 2000 payouts, processed and deleted 1990\nnext batch: 10 payouts, 1990 to 1999\ntrace:   Skipped 0/0 non-slice-intersecting sstables, included 0 due to tombstones\ntrace:   Read 10 live rows and 1990 tombstone cells (see tombstone_warn_threshold)\ntrace:   took 6259 microseconds on the server\nwarning: Read 10 live rows and 1990 tombstone cells for query SELECT * FROM payments.payout_queue ...\n```\n\nThe box returns 1990 to 1999, and its trace says `Read 10 live rows and 0 tombstone cells`. With `-Pargs=101000`, the demo prints `read failed: Cassandra failure during read query at consistency LOCAL_ONE (1 responses were required but only 0 replica responded, 1 failed)`."
+   }
+  },
+  {
+   "h": "Questions the key cannot answer: ALLOW FILTERING and SAI indexes",
+   "body": "A query without the partition key asks each node and reads each row, unless an index narrows the read. `ALLOW FILTERING` and a storage-attached index (SAI) are the two tools.\n\nSupport wants each FAILED payment, of any account. The table has no key for that, and the box of the first part got the refusal that ends with `use ALLOW FILTERING`. The docs say what the option does: it \"explicitly executes a full scan\".\n\nOn the test Mac, the query with `ALLOW FILTERING` returned 2 rows. Its trace said:\n\n- `Submitting range requests on 17 ranges`: the node asked each slice of the ring.\n- `Executing seq scan across 2 sstables`: it read the files from the start to the end.\n- `Read 6 live rows and 1 tombstone cells`: it read the full table to return 2 rows.\n\nWith 50 million payments on 12 nodes, that is 50 million rows on 12 nodes for each request. `ALLOW FILTERING` is safe in one case: the query also names the partition key, so it reads one partition.\n\nCassandra 5.0 adds the SAI: `CREATE INDEX ... USING 'sai'`. Each node indexes its own data, next to its memtable and its SSTables. After the index, the same query without `ALLOW FILTERING` returned the same 2 rows. The trace said `Executing read ... using index payments_by_account_status` and `Read 2 live rows and 0 tombstone cells`.\n\nThe index did not stop the fan-out. The trace still said `Submitting range requests on 17 ranges`, because any node can hold a FAILED payment. So an SAI fits a query that runs a few times a minute, or a filter inside one partition (`account_id = ? AND status = ?`). Each write also pays to keep the index current.\n\nFor a question that the app asks often, the answer is still a new table, such as `failed_payments_by_day`, written next to the others.\n\nNext action: run the box, and compare the \"Read\" lines of the two traces.",
+   "no_figure": "The two traces are the figure of this part: they are code, and the box prints them. A drawing would repeat the trace lines.",
+   "refs": [
+    {
+     "title": "Apache Cassandra 5.0: CQL data manipulation (ALLOW FILTERING)",
+     "url": "https://cassandra.apache.org/doc/latest/cassandra/developing/cql/dml.html",
+     "kind": "docs"
+    },
+    {
+     "title": "Apache Cassandra 5.0: SAI concepts",
+     "url": "https://cassandra.apache.org/doc/latest/cassandra/developing/cql/indexing/sai/sai-concepts.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Filter, then index",
+    "minutes": 3,
+    "steps": [
+     "In cqlsh, run block 1. Say how many rows the node reads to return 2.",
+     "Run block 2. Wait 5 seconds, because the index builds in the background.",
+     "Run block 3, and compare the two `Read` lines."
+    ],
+    "code": {
+     "lang": "sql",
+     "title": "in cqlsh",
+     "src": "-- 1. FAILED payments of any account, with ALLOW FILTERING\nTRACING ON;\nSELECT payment_id, account_id FROM payments.payments_by_account WHERE status = 'FAILED' ALLOW FILTERING;\nTRACING OFF;\n\n-- 2. a storage-attached index on status (it builds in the background)\nCREATE INDEX IF NOT EXISTS payments_by_account_status ON payments.payments_by_account (status) USING 'sai';\n\n-- 3. after 5 seconds: the same question, through the index\nTRACING ON;\nSELECT payment_id, account_id FROM payments.payments_by_account WHERE status = 'FAILED';\nTRACING OFF;\n"
+    },
+    "expect": "The two queries return pay-81720 (A-1001) and pay-81724 (A-2002). The traces, trimmed to the activity column:\n\n```text\n-- with ALLOW FILTERING\n Submitting range requests on 17 ranges with a concurrency of 2 (64.8 rows per range expected)\n Executing seq scan across 2 sstables for (min(-9223372036854775808), min(-9223372036854775808)]\n Read 6 live rows and 1 tombstone cells\n-- with the SAI index\n Index mean cardinalities are payments_by_account_status:9223372036854775807. Scanning with payments_by_account_status.\n Submitting range requests on 17 ranges with a concurrency of 17\n Executing read on payments.payments_by_account using index payments_by_account_status\n Read 2 live rows and 0 tombstone cells\n```\n\nThe tombstone in the first trace is pay-81655, from the box of the part on deletes."
+   }
+  },
+  {
+   "h": "Claim a key one time: lightweight transactions",
+   "body": "To claim an idempotency key one time, write it with `IF NOT EXISTS`. A plain `INSERT` of the same key succeeds two times, and the later write wins with no error.\n\nA client retries a payment, and two requests with the key `idem-7f3a` reach two coordinators at the same moment. Each one inserts the key. An insert is an upsert, so each insert succeeds. Each request believes that it made the payment, and the customer pays two times. On the test Mac, two plain inserts of `idem-c400` both returned with no error, and a read gave the second value, `pay-81799`.\n\n`INSERT ... IF NOT EXISTS` is a lightweight transaction (LWT). The replicas first agree, with a round of Paxos, that the row is absent. Only then do they write. The reply has the column `[applied]`:\n\n1. The first claim of `idem-7f3a` returned `True`.\n2. The second claim returned `False`, with the row that won: `idem-7f3a | pay-81723`.\n\nSo the losing request reads the payment id of the winner and returns that result to its client. The lesson \"Faults, failures and the people who run systems\" gave the same rule. A retry must find the first result, not make a second one.\n\nThe CQL docs warn that `IF NOT EXISTS` costs \"a non-negligible performance cost, because Paxos is used\". A Paxos round adds round trips between the replicas. The lab node has one replica, so the test Mac cannot show that cost; it is not measured here. Keep an LWT for the few writes that must not race, such as a key claim. The lesson \"Transactions in NoSQL\" shows how Paxos makes this safe.\n\nNext action: guess the reply of the second claim, then run the box.",
+   "figure": {
+    "title": "The second claim of one key gets False and the id of the winner",
+    "lead": "Two retries of one payment claim the key `idem-7f3a`, from the top to the bottom.",
+    "svg": "<svg viewBox=\"0 0 700 251\" role=\"img\" aria-label=\"Sequence with three parties: retry 1 sends INSERT IF NOT EXISTS for idem-7f3a with pay-81723, the replicas agree with Paxos that the key is absent and reply applied True. Retry 2 sends the same claim with pay-81799, and the replicas reply applied False with the winner pay-81723.\"><line class=\"axis\" x1=\"116.667\" y1=\"46\" x2=\"116.667\" y2=\"247\"/><line class=\"axis\" x1=\"350\" y1=\"46\" x2=\"350\" y2=\"92\"/><line class=\"axis\" x1=\"350\" y1=\"122\" x2=\"350\" y2=\"247\"/><line class=\"axis\" x1=\"583.333\" y1=\"46\" x2=\"583.333\" y2=\"247\"/><rect class=\"card sky\" x=\"12\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"116.667\" y=\"31.5\" text-anchor=\"middle\">Retry 1</text><rect class=\"card lilac\" x=\"245.333\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"350\" y=\"31.5\" text-anchor=\"middle\">Replicas</text><rect class=\"card sky\" x=\"478.667\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"583.333\" y=\"31.5\" text-anchor=\"middle\">Retry 2</text><text class=\"cap\" x=\"233.333\" y=\"71\" text-anchor=\"middle\">IF NOT EXISTS, pay-81723</text><line class=\"ln\" x1=\"119.667\" y1=\"79\" x2=\"346\" y2=\"79\"/><path class=\"ah\" d=\"M346 79L338.0 75.4L338.0 82.6Z\"/><rect class=\"card stone\" x=\"267.688\" y=\"92\" width=\"164.625\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"350\" y=\"111.5\" text-anchor=\"middle\">Paxos: key absent</text><text class=\"cap\" x=\"233.333\" y=\"147\" text-anchor=\"middle\">[applied] True</text><line class=\"ln-r\" x1=\"347\" y1=\"155\" x2=\"120.667\" y2=\"155\"/><path class=\"ah\" d=\"M120.667 155L128.7 158.6L128.7 151.4Z\"/><text class=\"cap\" x=\"466.667\" y=\"179\" text-anchor=\"middle\">IF NOT EXISTS, pay-81799</text><line class=\"ln\" x1=\"580.333\" y1=\"187\" x2=\"354\" y2=\"187\"/><path class=\"ah\" d=\"M354 187L362.0 190.6L362.0 183.4Z\"/><rect class=\"card acc\" x=\"358.479\" y=\"198\" width=\"216.375\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"466.667\" y=\"216.5\" text-anchor=\"middle\">False, winner pay-81723</text><line class=\"ln-r\" x1=\"353\" y1=\"234\" x2=\"579.333\" y2=\"234\"/><path class=\"ah\" d=\"M579.333 234L571.3 230.4L571.3 237.6Z\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 251\" role=\"img\" aria-label=\"Sequence with three parties: retry 1 sends INSERT IF NOT EXISTS for idem-7f3a with pay-81723, the replicas agree with Paxos that the key is absent and reply applied True. Retry 2 sends the same claim with pay-81799, and the replicas reply applied False with the winner pay-81723.\"><line class=\"axis\" x1=\"56.6667\" y1=\"46\" x2=\"56.6667\" y2=\"247\"/><line class=\"axis\" x1=\"170\" y1=\"46\" x2=\"170\" y2=\"92\"/><line class=\"axis\" x1=\"170\" y1=\"122\" x2=\"170\" y2=\"197\"/><line class=\"axis\" x1=\"170\" y1=\"232\" x2=\"170\" y2=\"247\"/><line class=\"axis\" x1=\"283.333\" y1=\"46\" x2=\"283.333\" y2=\"197\"/><line class=\"axis\" x1=\"283.333\" y1=\"232\" x2=\"283.333\" y2=\"247\"/><rect class=\"card sky\" x=\"3.5\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"56.6667\" y=\"31.5\" text-anchor=\"middle\">Retry 1</text><rect class=\"card lilac\" x=\"116.833\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"170\" y=\"31.5\" text-anchor=\"middle\">Replicas</text><rect class=\"card sky\" x=\"230.167\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"283.333\" y=\"31.5\" text-anchor=\"middle\">Retry 2</text><text class=\"cap\" x=\"113.333\" y=\"71\" text-anchor=\"middle\">pay-81723</text><line class=\"ln\" x1=\"59.6667\" y1=\"79\" x2=\"166\" y2=\"79\"/><path class=\"ah\" d=\"M166 79L158.0 75.4L158.0 82.6Z\"/><rect class=\"card stone\" x=\"104.938\" y=\"92\" width=\"130.125\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"111.5\" text-anchor=\"middle\">Paxos: absent</text><text class=\"cap\" x=\"113.333\" y=\"147\" text-anchor=\"middle\">True</text><line class=\"ln-r\" x1=\"167\" y1=\"155\" x2=\"60.6667\" y2=\"155\"/><path class=\"ah\" d=\"M60.6667 155L68.7 158.6L68.7 151.4Z\"/><text class=\"cap\" x=\"226.667\" y=\"179\" text-anchor=\"middle\">pay-81799</text><line class=\"ln\" x1=\"280.333\" y1=\"187\" x2=\"174\" y2=\"187\"/><path class=\"ah\" d=\"M174 187L182.0 190.6L182.0 183.4Z\"/><rect class=\"card acc\" x=\"148.667\" y=\"198\" width=\"156\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"226.667\" y=\"216.5\" text-anchor=\"middle\">False, pay-81723</text><line class=\"ln-r\" x1=\"173\" y1=\"234\" x2=\"279.333\" y2=\"234\"/><path class=\"ah\" d=\"M279.333 234L271.3 230.4L271.3 237.6Z\"/></svg>",
+    "caption": "Replies from the box below on the test Mac. The lab node has one replica, so the Paxos round has no network cost there."
+   },
+   "refs": [
+    {
+     "title": "Apache Cassandra 5.0: CQL data manipulation (IF NOT EXISTS)",
+     "url": "https://cassandra.apache.org/doc/latest/cassandra/developing/cql/dml.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Claim a key two times",
+    "minutes": 2,
+    "steps": [
+     "In cqlsh, run the two claims of `idem-7f3a`. Guess the reply of the second claim first.",
+     "Run the two plain inserts of `idem-c400` and the read.",
+     "Stop Cassandra: `docker compose -f env/cassandra.yml down -v`."
+    ],
+    "code": {
+     "lang": "sql",
+     "title": "in cqlsh",
+     "src": "-- two retries of one payment claim the same idempotency key\nINSERT INTO payments.idempotency_keys (idem_key, payment_id) VALUES ('idem-7f3a', 'pay-81723') IF NOT EXISTS;\nINSERT INTO payments.idempotency_keys (idem_key, payment_id) VALUES ('idem-7f3a', 'pay-81799') IF NOT EXISTS;\n\n-- the same two writes as plain inserts: both succeed, and the last one wins\nINSERT INTO payments.idempotency_keys (idem_key, payment_id) VALUES ('idem-c400', 'pay-81723');\nINSERT INTO payments.idempotency_keys (idem_key, payment_id) VALUES ('idem-c400', 'pay-81799');\nSELECT idem_key, payment_id FROM payments.idempotency_keys WHERE idem_key = 'idem-c400';\n"
+    },
+    "expect": "```text\n [applied]\n-----------\n      True\n\n [applied] | idem_key  | payment_id\n-----------+-----------+------------\n     False | idem-7f3a |  pay-81723\n\n idem_key  | payment_id\n-----------+------------\n idem-c400 |  pay-81799\n```\n\nThe plain inserts gave no reply line and no error. Stop Cassandra when you are done: `docker compose -f env/cassandra.yml down -v`."
+   }
+  }
+ ],
+ "analogy": "The partition is the statement of one bank account: its lines are sorted by date, and you read this morning from one place. A clerk never rubs out a line. A change is a new line with a time on it, and a cancelled payment gets a \"void\" line that points to it. That void line is a tombstone.\n\nThe picture breaks in two places. A bank keeps void lines forever, and Cassandra drops a tombstone after 10 days. A bank also orders lines by its own clock, and Cassandra trusts the clock of each client, so a fast clock wins.",
+ "in_your_world": "You meet these rules in each service that writes events to Cassandra or ScyllaDB: a payment history, a device log, a chat. Read `nodetool tablestats` for the tombstones that each read meets, and search the server log for `tombstone_warn_threshold`. A job table that the code deletes from is the usual cause. Before a new table goes live, multiply the write rate of the busiest key by the time that its partition key stays the same.",
+ "mistake": "The usual mistake is to keep a list of jobs in one partition and delete each job when it is done. The reads get slow, then fail past 100,000 tombstones, and nothing fails at write time. Keep the queue in a log such as Kafka. Or put a time bucket in the partition key, start each read after the last handled id, and let old buckets expire with a TTL.",
+ "compare": {
+  "title": "One status change: PostgreSQL finds the row, Cassandra adds a piece",
+  "a": {
+   "label": "PostgreSQL: find the row, then write",
+   "lang": "sql",
+   "title": "psql",
+   "src": "BEGIN;\nUPDATE payment SET status = 'CAPTURED' WHERE payment_id = 'pay-81723';\n-- PostgreSQL finds the page that holds the row and reads it into memory,\n-- writes a new version of the row and marks the old one dead.\nCOMMIT;"
+  },
+  "b": {
+   "label": "Cassandra: append, merge later",
+   "lang": "text",
+   "title": "sstabledump of two SSTables",
+   "src": "UPDATE payments.payments_by_account SET status = 'CAPTURED' WHERE ...;\n\n== nb-1-big-Data.db  (the first insert, unchanged)\n'pay-81723' | [amount_minor=2500 ts=1797750044632252], ..., [status=AUTHORIZED ts=1797750044632252]\n== nb-2-big-Data.db  (the update: one cell)\n'pay-81723' | [status=CAPTURED ts=1797750046304590]\n\n-- a read merges the two pieces; compaction writes one merged row"
+  },
+  "note": "PostgreSQL finds the row before it writes, so an update can say \"0 rows\" and an insert can fail on a duplicate key. Cassandra reads nothing before a write. It adds the new cell with its timestamp, and the old cell stays until compaction. That makes writes cheap and steady, and it makes a delete a marker, not an erase."
+ },
+ "worked": {
+  "title": "Redesign the payout queue so that no read meets a tombstone",
+  "steps": [
+   {
+    "say": "Write the access patterns first. The worker asks for the oldest waiting payouts of one shop. A busy shop has 30,000 payouts a day.",
+    "lang": "text",
+    "code": "P1  next waiting payouts of a shop, oldest first    each second\nvolume: 30,000 payouts a day for M-0042"
+   },
+   {
+    "say": "Count what the queue design leaves. Each paid payout is a tombstone for 10 days, at the front of the partition.",
+    "lang": "text",
+    "code": "PRIMARY KEY ((merchant_id), payout_id)       -- delete when paid\n\nafter 1 day:   30,000 tombstones in front of the live rows\nafter 4 days:  120,000 -> above tombstone_failure_threshold (100000): P1 fails"
+   },
+   {
+    "say": "Stop the deletes. Put the hour in the partition key, keep the state as a column, and let each row expire after 7 days (604,800 seconds). Time-window compaction drops a file of expired rows in one piece.",
+    "lang": "sql",
+    "code": "CREATE TABLE payments.payouts_by_merchant_hour (\n    merchant_id  text,\n    hour         timestamp,\n    payout_id    timeuuid,\n    status       text,\n    amount_minor bigint,\n    PRIMARY KEY ((merchant_id, hour), payout_id)\n) WITH default_time_to_live = 604800\n  AND compaction = {'class': 'TimeWindowCompactionStrategy',\n                    'compaction_window_unit': 'DAYS', 'compaction_window_size': 1};"
+   },
+   {
+    "say": "The worker keeps its place: the hour and the last payout id that it handled. Each read starts after that id. A `timeuuid` sorts in time order. On the test Mac, two payouts came back with `TTL(status)` 604800.",
+    "lang": "sql",
+    "code": "SELECT payout_id, status, amount_minor, TTL(status) FROM payments.payouts_by_merchant_hour\nWHERE merchant_id = 'M-0042' AND hour = '2026-11-07 09:00:00+0000'\n  AND payout_id > minTimeuuid('2026-01-01 00:00+0000')   -- the last id handled\nLIMIT 10;\n\n payout_id                            | status  | amount_minor | ttl(status)\n 41b69850-fc43-11f1-9a66-43aaaf4a10d8 | WAITING |          500 |      604800\n 41b6bf60-fc43-11f1-9a66-43aaaf4a10d8 | WAITING |          700 |      604800"
+   },
+   {
+    "say": "A paid payout is an update of one cell, not a delete. The partition of one hour holds at most one hour of payouts: 1,250 at 30,000 a day.",
+    "lang": "sql",
+    "code": "UPDATE payments.payouts_by_merchant_hour SET status = 'PAID'\nWHERE merchant_id = 'M-0042' AND hour = '2026-11-07 09:00:00+0000' AND payout_id = ?;"
+   }
   ]
+ },
+ "lab": {
+  "title": "Build one Cassandra table: sorted partitions, SSTables, tombstones and compaction",
+  "minutes": 15,
+  "needs": [],
+  "files": [
+   "labs/nosql/src/main/kotlin/sfz/model/l05/WideColumnTable.kt"
+  ],
+  "run": "./gradlew :nosql:test --tests 'sfz.model.l05.*'",
+  "steps": [
+   "Run the tests from the `labs` folder. They need no Docker: the lab is a small Kotlin model of one table. On the test Mac, all 12 tests failed.",
+   "Read `WideColumnTable.kt`. `insert`, `delete`, `flush` and `repairFrom` are given. Each `Version` is a full row with one timestamp; real Cassandra keeps one for each cell.",
+   "Write `filteringReason` from rules 1 to 5 of its KDoc. The messages are the messages of Cassandra from the first box.",
+   "Write `mergedPartition` (the newest version of each row across the SSTables and the memtable), then `select`. Run the tests.",
+   "Write `compact`. The last test is the zombie: a tombstone dropped before repair lets the deleted row come back."
+  ],
+  "hints": [
+   "Rule 1 is one line: `if (!q.where.keys.containsAll(key.partitionKey)) return ALLOW_FILTERING`.",
+   "In `mergedPartition`, use `newer(version, old)`, not `>` on timestamps: on a tie, the tombstone wins.",
+   "In `compact`, `v.deadSince(now)` is null for a live row. Drop a row when `deadSince + gcGraceSeconds <= now`."
+  ],
+  "done_when": "All 12 tests in `WideColumnTableTest` pass."
+ },
+ "drill": {
+  "title": "Claim a key one time, and follow a delete to the end",
+  "minutes": 5,
+  "prompt": "Close the lesson. Write the CQL table for idempotency keys. Write the statement that claims a key one time and expires after 24 hours, and the reply when the key is taken. Then list what occurs to a row from `DELETE` until it is gone from disk.",
+  "answer": {
+   "lang": "sql",
+   "src": "CREATE TABLE payments.idempotency_keys (\n    idem_key   text PRIMARY KEY,\n    payment_id text\n);\n\nINSERT INTO payments.idempotency_keys (idem_key, payment_id)\nVALUES ('idem-7f3a', 'pay-81723')\nIF NOT EXISTS USING TTL 86400;\n\n--  [applied] | idem_key  | payment_id      when the key is taken,\n--      False | idem-7f3a |  pay-81723      the reply holds the winner\n\n-- a DELETE, from start to end:\n-- 1. a tombstone with the timestamp of the delete goes to the commit log and the memtable of each replica\n-- 2. each read meets it, and it hides each older version of the row\n-- 3. flushes and compactions keep it for gc_grace_seconds (864000, 10 days)\n-- 4. repair copies it to a replica that missed it, inside those 10 days\n-- 5. after that, the next compaction of its file drops the tombstone and the row"
+  }
+ },
+ "recap": [
+  "The partition key gives a token that picks the replicas, and the clustering columns sort the rows, so a time window is one slice.",
+  "Each write goes to the commit log, the memtable and then an SSTable that never changes, and a read merges the pieces by timestamp.",
+  "A delete or an expired TTL is a tombstone, kept for 10 days so that repair copies the delete and not the old row.",
+  "A partition used as a queue fills with tombstones, and a read fails past 100,000, so start each read after the last handled id.",
+  "`ALLOW FILTERING` reads each row of the table, and an SAI index reads only the matching rows but still asks each range.",
+  "`IF NOT EXISTS` claims a key one time with a Paxos round, and a plain insert of the same key lets the last write win."
+ ],
+ "quiz": [
+  {
+   "q": "Table `payments_by_account` has `PRIMARY KEY ((account_id), created_at, payment_id)`. Which query reads one slice of one partition?",
+   "options": [
+    "`WHERE account_id = 'A-1001' AND created_at >= '2026-11-07'`",
+    "`WHERE created_at >= '2026-11-07' ALLOW FILTERING`",
+    "`WHERE account_id = 'A-1001' AND payment_id = 'pay-81723'`",
+    "`WHERE status = 'FAILED'`"
+   ],
+   "answer": 0,
+   "why": "It gives the partition key with `=` and a range on the first clustering column. Without the account there is no token. `payment_id` alone skips `created_at`, and Cassandra refuses it with the message of the first box. `status` is not in the key."
+  },
+  {
+   "q": "Two services set the status of pay-81723 one second apart, first to CAPTURED and then to VOIDED, with plain `UPDATE`s through the Java driver. The clock of the second service is 3 seconds slow. What does a read return?",
+   "options": [
+    "VOIDED, because Cassandra applies writes in the order that they arrive",
+    "CAPTURED, because its cell has the higher timestamp",
+    "An error, because two updates changed one cell",
+    "Both values, for the app to choose"
+   ],
+   "answer": 1,
+   "why": "The driver stamps each statement with the clock of its client. The VOIDED cell has a timestamp 2 seconds older than the CAPTURED cell, so last write wins keeps CAPTURED, with no error. Cassandra never returns two versions."
+  },
+  {
+   "q": "Why does Cassandra write a tombstone for a delete, and not erase the row on each replica?",
+   "options": [
+    "Because an erase rewrites the full SSTable at once",
+    "So that a delete can be undone inside `gc_grace_seconds`",
+    "So that repair cannot copy the row back from a replica that missed the delete",
+    "Because a tombstone makes the next read faster"
+   ],
+   "answer": 2,
+   "why": "A replica that was down still has the row. Without a marker, repair sees the row there and copies it back. The tombstone is newer than the row, so it wins the merge, and repair copies the delete. A tombstone cannot be undone, and it makes reads slower."
+  },
+  {
+   "q": "Support adds `CREATE INDEX ... ON payments_by_account (status) USING 'sai'` and queries `status = 'FAILED'` with no account. What did the trace of the test Mac show?",
+   "options": [
+    "One partition read, because the index stores the token of each row",
+    "The same work as `ALLOW FILTERING`: 6 live rows read",
+    "An error, because an SAI query needs the partition key",
+    "Requests on 17 ranges, and 2 live rows read through the index"
+   ],
+   "answer": 3,
+   "why": "The index lets each node read only the matching rows: `Read 2 live rows and 0 tombstone cells`. Any node can hold a FAILED payment, so the trace still says `Submitting range requests on 17 ranges`."
+  },
+  {
+   "q": "A Cassandra table stands for a job table, and the code deletes each job when it is done. Which earlier design avoids the tombstones?",
+   "options": [
+    "A read that starts at the first row of the partition",
+    "A write path that reads the row before it writes",
+    "A log, such as Kafka, where a read deletes nothing",
+    "A larger `tombstone_failure_threshold`"
+   ],
+   "answer": 2,
+   "why": "The lesson \"Why other data models exist\" showed the log: readers keep their own position, and nothing is deleted when a job is read. A higher threshold only moves the failure. A read from the start meets each tombstone.",
+   "from": "model-01"
+  }
+ ],
+ "terms": [
+  {
+   "term": "Partition",
+   "plain": "All rows with the same partition key, stored together and sorted by the clustering columns, on each replica of the key."
+  },
+  {
+   "term": "Clustering columns",
+   "plain": "The columns of the primary key after the partition key. They give the order of the rows in a partition."
+  },
+  {
+   "term": "Memtable",
+   "plain": "A sorted table of recent writes in memory. A flush writes it to disk as an SSTable."
+  },
+  {
+   "term": "SSTable",
+   "plain": "A sorted file of rows on disk that never changes. Compaction merges several into one."
+  },
+  {
+   "term": "Upsert",
+   "plain": "A write that adds a missing row and overwrites the named columns of an existing row. Each Cassandra INSERT and UPDATE is one."
+  },
+  {
+   "term": "Tombstone",
+   "plain": "A marker with a timestamp that says that a row or a cell was deleted or expired. It stays for gc_grace_seconds."
+  },
+  {
+   "term": "Storage-attached index (SAI)",
+   "plain": "The index of Cassandra 5.0 for a column outside the key. Each node indexes its own data."
+  },
+  {
+   "term": "Lightweight transaction (LWT)",
+   "plain": "A write with a condition, such as IF NOT EXISTS, that the replicas agree on with Paxos before they apply it."
+  }
+ ],
+ "explain_back": {
+  "prompt": "A teammate says: \"A delete in Cassandra is fast. We keep the waiting payouts in a table and delete each one when it is paid.\" Explain what a delete writes, why, and what this design does to the reads of the worker after some days.",
+  "answer": "A delete writes a tombstone, a marker with a timestamp, on the normal write path. That is why it is fast. It must be a write, because the row has replicas: if the replicas that saw the delete erased the row, repair could copy it back from a replica that was down. Cassandra keeps the tombstone for gc_grace_seconds, 10 days by default. In a queue partition, each paid payout leaves a tombstone in front of the live rows, and the read of the next 10 starts at the front. On the test Mac, after 1,990 deletes, that read met 1,990 tombstones. Past 100,000 the read fails, so a shop with 30,000 payouts a day fails in four days. I suggest Kafka for the queue, or a table with the hour in the partition key, a TTL, and a read that starts after the last handled id."
+ },
+ "deeper": {
+  "minutes": 10,
+  "body": "The image of Cassandra 5.0.9 has two settings files. The default `cassandra.yaml` sets `storage_compatibility_mode: CASSANDRA_4`, so a cluster that comes from 4.x keeps writing files that 4.x can read. That is why the files of the boxes are named `nb-...-big-...`. The file `cassandra_latest.yaml` in the same image turns on the newer formats of 5.0: trie memtables, the BTI SSTable format and UCS.\n\nTwo tools of 5.0 help with the rules of this lesson. `sstablepartitions` lists the largest partitions of an SSTable, so you find the account that broke the size guideline. `sstablemetadata` prints an estimate of the tombstones in each file that compaction can drop.\n\nMaterialized views keep the extra tables of \"one table per question\" up to date for you. The Cassandra docs still mark them experimental, and most teams write the extra tables from the app, often in a logged batch. A logged batch promises that all its statements are applied in the end, but a reader can see one table changed before the other.\n\nScyllaDB speaks CQL and runs the same data model on an engine in C++. The tables and the queries of this lesson work there too.\n\nThe lessons \"Inside a Cassandra cluster\" and \"Setting up and running a Cassandra cluster\" open the ring, gossip and repair."
+ },
+ "sources": [
+  {
+   "title": "Apache Cassandra 5.0 documentation: data modeling introduction",
+   "url": "https://cassandra.apache.org/doc/latest/cassandra/developing/data-modeling/intro.html"
+  },
+  {
+   "title": "Apache Cassandra 5.0 documentation: CQL data manipulation (ALLOW FILTERING, IF NOT EXISTS, TTL)",
+   "url": "https://cassandra.apache.org/doc/latest/cassandra/developing/cql/dml.html"
+  },
+  {
+   "title": "Apache Cassandra 5.0 documentation: tombstones",
+   "url": "https://cassandra.apache.org/doc/latest/cassandra/managing/operating/compaction/tombstones.html"
+  },
+  {
+   "title": "Apache Cassandra 5.0 documentation: Unified Compaction Strategy",
+   "url": "https://cassandra.apache.org/doc/latest/cassandra/managing/operating/compaction/ucs.html"
+  },
+  {
+   "title": "Apache Cassandra 5.0 documentation: SAI concepts",
+   "url": "https://cassandra.apache.org/doc/latest/cassandra/developing/cql/indexing/sai/sai-concepts.html"
+  }
+ ]
 }
