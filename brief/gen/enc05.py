@@ -399,6 +399,9 @@ L = {
   {"title": "temporal-kotlin README", "url": T_KOTLIN}
  ]
 }
+# the stage: the lesson in five steps, at the top of the page (brief/gen/enc05_stage.py)
+from enc05_stage import STAGE
+L["stage"] = STAGE
 dest = ROOT / "content/lessons/enc-05.json"
 dest.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(dest)

@@ -481,6 +481,9 @@ L = {
   {"title": "RFC 8949: Concise Binary Object Representation (CBOR)", "url": "https://www.rfc-editor.org/rfc/rfc8949"}
  ]
 }
+# the stage: the lesson in five steps, at the top of the page (brief/gen/enc01_stage.py)
+from enc01_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/enc-01.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

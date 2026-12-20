@@ -418,6 +418,9 @@ L = {
   {"title": "Confluent: Schema evolution and compatibility", "url": CONFLUENT}
  ]
 }
+# the stage: the lesson in four steps, at the top of the page (brief/gen/enc02_stage.py)
+from enc02_stage import STAGE
+L["stage"] = STAGE
 dest = ROOT / "content/lessons/enc-02.json"
 dest.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(dest)

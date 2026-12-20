@@ -410,6 +410,9 @@ L = {
   {"title": "Stripe API reference: Versioning", "url": STRIPE_VERS}
  ]
 }
+# the stage: the lesson in five steps, at the top of the page (brief/gen/enc04_stage.py)
+from enc04_stage import STAGE
+L["stage"] = STAGE
 dest = ROOT / "content/lessons/enc-04.json"
 dest.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(dest)

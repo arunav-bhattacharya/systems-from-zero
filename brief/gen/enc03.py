@@ -443,6 +443,9 @@ L = {
   {"title": "PostgreSQL 18: ALTER TABLE", "url": PG_ALTER}
  ]
 }
+# the stage: the lesson in five steps, at the top of the page (brief/gen/enc03_stage.py)
+from enc03_stage import STAGE
+L["stage"] = STAGE
 dest = ROOT / "content/lessons/enc-03.json"
 dest.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(dest)
