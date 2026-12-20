@@ -460,6 +460,10 @@ L = {
   {"title": "PostgreSQL 18: Unique indexes", "url": "https://www.postgresql.org/docs/18/indexes-unique.html"}
  ]
 }
+# the stage: the lesson in five steps, at the top of the page (brief/gen/derive04_stage.py)
+from derive04_stage import STAGE
+L["stage"] = STAGE
+
 out = ROOT / "content/lessons/derive-04.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

@@ -491,6 +491,10 @@ L = {
   {"title": "Open Data Contract Standard (ODCS)", "url": ODCS}
  ]
 }
+# the stage: the lesson in five steps, at the top of the page (brief/gen/derive05_stage.py)
+from derive05_stage import STAGE
+L["stage"] = STAGE
+
 out = ROOT / "content/lessons/derive-05.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

@@ -448,6 +448,10 @@ L = {
   {"title": "GDPR text (gdpr-info.eu)", "url": GDPR}
  ]
 }
+# the stage: the lesson in six steps, at the top of the page (brief/gen/derive06_stage.py)
+from derive06_stage import STAGE
+L["stage"] = STAGE
+
 out = ROOT / "content/lessons/derive-06.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

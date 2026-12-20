@@ -382,6 +382,9 @@ tries = sum(s.get("try", {}).get("minutes", 0) for s in L["sections"])
 video = 0   # no video
 est = prose / 130 + tries + 3 * len(L["lab"]["steps"]) + len(L["quiz"]) + L["drill"]["minutes"] + video
 L["minutes"] = int(5 * round(est / 5))
+# the stage: the lesson in five steps, at the top of the page (brief/gen/batch15_stage.py), added by another agent
+from batch15_stage import STAGE
+L["stage"] = STAGE
 if __name__ == "__main__":
     out = ROOT / "content/lessons/batch-15.json"
     out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")

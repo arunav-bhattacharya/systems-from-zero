@@ -514,6 +514,9 @@ tries = sum(s.get("try", {}).get("minutes", 0) for s in L["sections"])
 video = 4   # the video iceberg-snapshots, about 4 minutes (web/video/iceberg-snapshots.vtt)
 est = prose / 130 + tries + 3 * len(L["lab"]["steps"]) + len(L["quiz"]) + L["drill"]["minutes"] + video
 L["minutes"] = int(5 * round(est / 5))
+# the stage: the lesson in six steps, at the top of the page (brief/gen/batch11_stage.py), added by another agent
+from batch11_stage import STAGE
+L["stage"] = STAGE
 if __name__ == "__main__":
     out = ROOT / "content/lessons/batch-11.json"
     out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
