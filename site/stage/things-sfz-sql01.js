@@ -79,8 +79,8 @@
 
   // begin ReceiptEnvelope
   // ReceiptEnvelope: a large paper envelope that stands upright on a small wooden foot, with its face along U, the flap
-  // open at the top, receipts that stick out of it, and a total written on its front. In this course: one group of
-  // GROUP BY (the envelope of one shop), and the total on its front is the aggregate.
+  // open at the top, receipts that stick out of it, and a total written on its front. In this course: not used by a lesson
+  // now (the envelope means NULL in sql-01, so sql-04 uses LabelTray); kept for a later lesson.
   // o: total (a short text, 6 characters at most; none: the front is blank), receipts (0 to 3 that stick out, default
   //    2), copy (true: one more receipt, red, a photocopy that a join made), bad (true: the total is red), empty (true:
   //    a flat empty envelope, a group with no rows), highlight, enter, dim.
@@ -127,11 +127,41 @@
   G.shoebox = function (x, y) { return { x: x, y: y, a: 30, t: 20, hu: 25, hv: 15 }; };
   // end Shoebox
 
+  // begin LabelTray
+  // LabelTray: a shallow wooden desk tray with paper receipts that lie in it, and a label card that stands on its front
+  // edge with a total written on it. In this course: one group of GROUP BY (the tray of one shop: the shop is the key),
+  // and the total on the label is the aggregate.
+  // o: total (a short text, 6 characters at most; none: the label is blank), receipts (0 to 3, default 2), copy (true:
+  //    one more receipt, red, a photocopy that a join made), bad (true: the total is red), highlight, enter, dim.
+  // (x, y) is the top edge of the label; floor at y + 15. Outline G.labelTray(x, y).
+  function LabelTray(o) {
+    o = o || {}; var x = o.x, y = o.y, hu = 34, hv = 14, h = 8, s = '', g = '', i;
+    var k = Math.max(0, Math.min(3, o.receipts == null ? 2 : o.receipts)), ty = y + 14 - hv / 2;
+    if (o.highlight) s += ring(x, ty + h, hu + 7, hv + 7);
+    s += prism(x, ty, hu, hv, h, WOOD, { sdy: 4 });                                        // the tray
+    s += '<g transform="' + onTop(x, ty) + '"><rect x="' + (-hu + 3) + '" y="' + (-hv + 3) + '" width="' + (2 * hu - 6) + '" height="' + (2 * hv - 6) + '" fill="#c99a5e"/></g>';   // the inside
+    var slips = [[-14, 4, 14], [0, 2, -10], [14, 4, 20]];
+    var slip = function (q, red) {
+      var c = Q(x, ty, q[0], q[1], .8), f = red ? '#fde0dc' : '#fdfaf5', st = red ? '#c4302b' : INK;
+      return '<g transform="translate(' + P(c) + ') ' + onTop(0, 0) + '"><g transform="rotate(' + q[2] + ')"><rect x="-7" y="-4.5" width="14" height="9" fill="' + f + '" stroke="' + st + '" stroke-width="' + (red ? 1.2 : .9) + '"' + NS + '/><path d="M-5,-1.6 h8 M-5,1.2 h6" stroke="' + (red ? '#c4302b' : '#8a8590') + '" stroke-width=".9"/></g></g>';
+    };
+    for (i = 0; i < k; i++) s += slip(slips[i], false);
+    if (o.copy) s += slip([6, 7, -24], true);
+    // the label card, upright on the front edge (the face along U)
+    g += '<path d="M' + n(-hu + 3) + ',-14 H' + n(hu - 3) + ' V3 H' + n(-hu + 3) + ' Z" fill="#fdfaf5" stroke="' + INK + '" stroke-width="1.1" stroke-linejoin="round"' + NS + '/>';
+    if (o.total != null && o.total !== '') g += txt(0, -1.6, o.total, 12.6, { weight: 800, max: 2 * hu - 9, fill: o.bad ? '#c4302b' : INK });
+    s += '<g transform="' + onLeft(x, ty, hv) + '">' + g + '</g>';
+    return wrapG('ido-labeltray', s, o);
+  }
+  G.labelTray = function (x, y) { return { x: x, y: y, a: 36, t: 30, hu: 34, hv: 14 }; };
+  // end LabelTray
+
   var SFZ_SQL01_CATALOG = [
     { name: 'CoatRail', geo: 'coatRail', what: 'the coat rail of a cloakroom with up to four coats on hangers, each with a ticket: the rows of the right table of a join, and with signs the buckets of a hash table (coats: colour or [colour, smudge | mark | gap], signs)' },
     { name: 'ReceiptEnvelope', geo: 'receiptEnvelope', what: 'a large paper envelope on a foot with receipts in it and a total on its front: one group of GROUP BY and its aggregate (total, receipts: 0 to 3, copy: a red photocopy, bad, empty)' },
+    { name: 'LabelTray', geo: 'labelTray', what: 'a shallow desk tray with receipts in it and a label card on its front edge with a total: one group of GROUP BY (the shop is the key) and its aggregate (total, receipts: 0 to 3, copy: a red photocopy, bad)' },
     { name: 'Shoebox', geo: 'shoebox', what: 'an open shoebox full of paper receipts, the lid behind it: the rows of a table before GROUP BY (fill: 0 to 3)' }
   ];
-  Object.assign(D, { CoatRail: CoatRail, ReceiptEnvelope: ReceiptEnvelope, Shoebox: Shoebox });
+  Object.assign(D, { CoatRail: CoatRail, ReceiptEnvelope: ReceiptEnvelope, LabelTray: LabelTray, Shoebox: Shoebox });
   SFZ_SQL01_CATALOG.forEach(function (c) { c.jvm = true; D.library.push(c); });
 })();

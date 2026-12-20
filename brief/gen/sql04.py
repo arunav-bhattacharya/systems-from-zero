@@ -405,7 +405,7 @@ L = {
     "code": TRY4,
     "expect": "Merchant 5 shows `paid` 383500 and `paid_distinct` 335500, merchant 3 shows 1375 and 825, and merchant 4 shows 340346 and 302348. The second query gives merchant 5 6 payments, 335500 paid and 18000 refunded, where the first query had 7 rows."}}
  ],
- "analogy": "Picture a shoebox of paper receipts after a day of sales. You sort them into one envelope for each shop, count the receipts in each envelope, and write the total on the front. Each receipt is a row, each envelope is a group, the shop is the key, and the total on the front is the aggregate. A shop with no receipts gets no envelope. This is the picture of the video of part 1.\n\nThe picture breaks at the join of part 5. The join puts two photocopies of one receipt into the envelope, one for each refund. A person sees the copy. GROUP BY adds it.",
+ "analogy": "Picture a shoebox of paper receipts after a day of sales. You sort them into one tray for each shop, count the receipts in each tray, and write the total on the label of the tray. Each receipt is a row, each tray is a group, the shop is the key, and the total on the label is the aggregate. A shop with no receipts gets no tray. This is the picture of the video of part 1.\n\nThe picture breaks at the join of part 5. The join puts two photocopies of one receipt into the tray, one for each refund. A person sees the copy. GROUP BY adds it.",
  "in_your_world": "You meet this in each dashboard query and each report endpoint. A count of orders that joins order items or shipments first counts items, not orders. A success rate computed in SQL needs `100.0 *` and `nullif`, or a merchant with no traffic crashes the report. A monthly report must name its time zone. A total line built with `coalesce` mixes real NULL keys with the total.",
  "mistake": "The usual mistake is a sum over a join to a one-to-many table. The query runs, five totals are right, and one total grows with no error. The fix is to fold the child table to one row for each key in a subquery, then join. `sum(DISTINCT ...)` is not a fix: it merges two real payments with the same amount.",
  "worked": {
@@ -506,6 +506,9 @@ L = {
   {"title": "PostgreSQL 18: SELECT", "url": PG + "sql-select.html"}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/sql04_stage.py), added by another agent
+from sql04_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/sql-04.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)
