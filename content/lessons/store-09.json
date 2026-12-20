@@ -1,447 +1,430 @@
 {
-  "id": "store-09",
-  "title": "Query execution: iterators, joins and vectors",
-  "minutes": 40,
-  "goal": "By the end, you can explain how a database runs a plan as a chain of steps that pull one row at a time, predict the work a nested loop, hash or merge join does and find it in EXPLAIN ANALYZE, and say why passing rows in batches, or compiling each query, beats one row at a time, and when.",
-  "opening": "Picture asking a friend in a second-hand bookshop for five novels priced under 5. They don't list every book in the shop first. They walk along the shelves, check each price, and come back the moment they have five.\n\nNow ask for the five cheapest novels in the shop. They can't come back until they've seen every price, because the cheapest one might be on the last shelf.\n\nIt's easy to picture a database doing the first job the slow way: read the whole table, then keep what was asked for. That's how many of us would write it, one step after another, each finished before the next begins. A database runs a query more like the friend.\n\nIn Indexes for text, time and vectors, we built indexes that find rows. In this lesson, we'll follow the rows once they're found: how the steps of a plan hand them on, how a join pairs two tables, and why handing them over in batches is far faster. Before we start, make a guess, and keep it in mind.",
-  "warmup": {
-    "q": "A table of 100,000 payments has no index on the amount, and about 1 payment in 10 is over 900.00. You ask for any 5 of those: `SELECT id FROM payments WHERE amount_cents > 90000 LIMIT 5`. (Amounts are stored in cents, and `LIMIT 5` means \"stop at 5 rows\".) Roughly how many rows does the database read?",
-    "options": [
-      "All 100,000: it has to check every row before it can pick 5",
-      "About 50 or 60: it stops reading once it has 5 rows",
-      "Exactly 5",
-      "About 10,000: every matching row, of which it then keeps 5"
-    ],
-    "answer": 1,
-    "why": "PostgreSQL's executor pulls rows. The LIMIT step asks the filter for a row, the filter asks the scan until a row passes, and after the fifth row the LIMIT stops asking. With 1 row in 10 matching, the scan reads about 50 rows; the first Try it shows 62. Reading all 100,000 is what happens when every step builds its whole result before passing it on. Exactly 5 would need an index that finds only matching rows."
+ "id": "store-09",
+ "format": 2,
+ "title": "Query execution: iterators, joins and vectors",
+ "minutes": 65,
+ "goal": "By the end, you can read in EXPLAIN ANALYZE how a plan pulls rows. You can predict the work of a nested loop, hash or merge join. You can also say when batches or a compiled query beat one row at a time.",
+ "before": [
+  {
+   "id": "store-07",
+   "idea": "EXPLAIN ANALYZE runs a query and prints its plan tree, with the real rows and loops of each node."
   },
-  "sections": [
-    {
-      "h": "A plan is a tree of steps that pull rows one at a time",
-      "body": "The last few lessons were about where rows live and how indexes find them. Something has to run the query that uses them. A query is a question written in SQL, the language databases understand, and the part of the database that runs it is the executor. Take the warm-up's query on PostgreSQL, the free database program this course uses: `SELECT id, amount_cents FROM payments WHERE amount_cents > 90000 LIMIT 5`. It asks a table of 100,000 card payments, one row per payment, for any 5 rows above 900.00. (A small company's program records each card payment at a shop, with amounts in cents.)\n\nBefore anything runs, the planner, the part that decides how to answer, turns the query into a **plan**: a tree of small operators that each do one job. A scan reads the table, a filter keeps the rows that pass the WHERE condition, and a limit stops after 5 rows. EXPLAIN, PostgreSQL's command for showing a plan, prints that tree with the root at the top and the scan at the bottom. How the planner chooses is the next lesson's subject. This one is about how rows move through the tree.\n\nVersion 1 runs each operator to the end and hands its whole result to the next. The scan reads all 100,000 payments into a list, the filter builds a second list of the 10,000 that pass, and the limit keeps 5 and throws the rest away. It works. But it holds whole in-between results in memory, which a table of 200 million rows won't fit, and it reads 100,000 rows to answer a question about 5. That's the friend who carries the whole shop to the counter.\n\nVersion 2 turns the flow around. Every operator has the same three methods: `open()` to get ready, `next()` to return one row (or null when there are no more), and `close()` to clean up. An operator gets its input by calling `next()` on its child, the operator below it. To produce a row, the limit calls the filter's `next()`. The filter calls the scan's `next()` until a row passes, and that row travels back up. After the fifth row, the limit returns null without calling its child again, so the scan never reads another row. Nothing is collected in a list: each operator holds one row at a time.\n\nThis is the **iterator model**, also called the Volcano model after Goetz Graefe's research system from the early 1990s. PostgreSQL's executor works this way, and its documentation calls it \"a demand-pull pipeline\". In Kotlin terms it's a `Sequence` rather than a `List`: `payments.asSequence().filter { it.amount > 90_000 }.take(5)` stops after five matches. In the bookshop, each `next()` is you saying \"one more, please\", the filter is your friend checking the price, and the scan is the walk along the shelves. The picture breaks in one place: your friend keeps walking on their own, while an operator moves only when its parent asks.\n\nThe stepper shows the calls going down and the rows coming up. In the Try it, the Seq Scan under the Limit returns 5 rows and throws away 57, so it read 62 of the 100,000 rows. Without the LIMIT, it reads them all and throws away 90,001.\n\nSome operators can't pass rows on one at a time. A sort can't return its first row before it has seen every input row, because the last row read might sort first: that's the friend asked for the five cheapest books. So on its first `next()`, a sort pulls its whole input, sorts it, and then hands rows out one per call. Grouping rows with a hash table, the lookup table of the third section, works the same way. These are called blocking operators, or pipeline breakers, and they're where memory limits come in: `work_mem` sets how much memory each may use before it spills to temporary files on disk.\n\nA scan, a filter and a limit each have one child. Next comes an operator with two: the join.",
-      "stepper": {
-        "title": "Rows flow up as next() calls go down",
-        "intro": "The plan for `SELECT * FROM payments WHERE amount > 9000 LIMIT 2` over six rows. Use Next and Back, or the arrow keys.",
-        "frames": [
-          {
-            "svg": "<svg viewBox=\"0 0 700 300\" role=\"img\" aria-label=\"open() travels from Limit down to the scan; no row has been read.\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box\" x=\"40\" y=\"16\" width=\"210\" height=\"40\" rx=\"8\"/><text class=\"t-s\" x=\"145\" y=\"41.0\" text-anchor=\"middle\">client (psql)</text><rect class=\"box-a\" x=\"40\" y=\"90\" width=\"210\" height=\"48\" rx=\"8\"/><text class=\"t-s t-a\" x=\"145\" y=\"119.0\" text-anchor=\"middle\">Limit 2</text><rect class=\"box-a\" x=\"40\" y=\"168\" width=\"210\" height=\"48\" rx=\"8\"/><text class=\"t-s t-a\" x=\"145\" y=\"197.0\" text-anchor=\"middle\">Filter amount &gt; 9000</text><rect class=\"box-a\" x=\"40\" y=\"246\" width=\"210\" height=\"48\" rx=\"8\"/><text class=\"t-s t-a\" x=\"145\" y=\"275.0\" text-anchor=\"middle\">Seq Scan on payments</text><line class=\"ln-a\" x1=\"110\" y1=\"58\" x2=\"110\" y2=\"88\" marker-end=\"url(#arr)\"/><text class=\"t-s t-code t-a\" x=\"102\" y=\"77.0\" text-anchor=\"end\">open()</text><line class=\"ln-a\" x1=\"110\" y1=\"140\" x2=\"110\" y2=\"166\" marker-end=\"url(#arr)\"/><text class=\"t-s t-code t-a\" x=\"102\" y=\"157.0\" text-anchor=\"end\">open()</text><line class=\"ln-a\" x1=\"110\" y1=\"218\" x2=\"110\" y2=\"244\" marker-end=\"url(#arr)\"/><text class=\"t-s t-code t-a\" x=\"102\" y=\"235.0\" text-anchor=\"end\">open()</text><text class=\"t-s t-m\" x=\"330\" y=\"30\" text-anchor=\"start\">payments, in file order</text><rect class=\"box\" x=\"330\" y=\"44\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"65\" text-anchor=\"middle\">p1   amount 4,200</text><text class=\"t-s t-m\" x=\"522\" y=\"65\" text-anchor=\"start\">not read</text><rect class=\"box\" x=\"330\" y=\"84\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"105\" text-anchor=\"middle\">p2   amount 9,700</text><text class=\"t-s t-m\" x=\"522\" y=\"105\" text-anchor=\"start\">not read</text><rect class=\"box\" x=\"330\" y=\"124\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"145\" text-anchor=\"middle\">p3   amount 1,100</text><text class=\"t-s t-m\" x=\"522\" y=\"145\" text-anchor=\"start\">not read</text><rect class=\"box\" x=\"330\" y=\"164\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"185\" text-anchor=\"middle\">p4   amount 9,900</text><text class=\"t-s t-m\" x=\"522\" y=\"185\" text-anchor=\"start\">not read</text><rect class=\"box\" x=\"330\" y=\"204\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"225\" text-anchor=\"middle\">p5   amount 9,300</text><text class=\"t-s t-m\" x=\"522\" y=\"225\" text-anchor=\"start\">not read</text><rect class=\"box\" x=\"330\" y=\"244\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"265\" text-anchor=\"middle\">p6   amount 2,800</text><text class=\"t-s t-m\" x=\"522\" y=\"265\" text-anchor=\"start\">not read</text></svg>",
-            "say": "The plan for `SELECT * FROM payments WHERE amount > 9000 LIMIT 2` is three operators. The client (here psql, PostgreSQL's program for typing queries) opens the root, and each operator opens its child: `open()` travels down the tree. The scan gets ready at the start of the table. No row has been read yet."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 300\" role=\"img\" aria-label=\"next() goes down to the scan, which returns p1; the filter rejects it.\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box\" x=\"40\" y=\"16\" width=\"210\" height=\"40\" rx=\"8\"/><text class=\"t-s\" x=\"145\" y=\"41.0\" text-anchor=\"middle\">client (psql)</text><rect class=\"box\" x=\"40\" y=\"90\" width=\"210\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"145\" y=\"110\" text-anchor=\"middle\">Limit 2</text><text class=\"t-s t-m\" x=\"145\" y=\"128\" text-anchor=\"middle\">waiting for a row</text><rect class=\"box-a\" x=\"40\" y=\"168\" width=\"210\" height=\"48\" rx=\"8\"/><text class=\"t-s t-a\" x=\"145\" y=\"197.0\" text-anchor=\"middle\">Filter amount &gt; 9000</text><rect class=\"box-a\" x=\"40\" y=\"246\" width=\"210\" height=\"48\" rx=\"8\"/><text class=\"t-s t-a\" x=\"145\" y=\"275.0\" text-anchor=\"middle\">Seq Scan on payments</text><line class=\"ln-a\" x1=\"110\" y1=\"58\" x2=\"110\" y2=\"88\" marker-end=\"url(#arr)\"/><text class=\"t-s t-code t-a\" x=\"102\" y=\"77.0\" text-anchor=\"end\">next()</text><line class=\"ln-a\" x1=\"110\" y1=\"140\" x2=\"110\" y2=\"166\" marker-end=\"url(#arr)\"/><text class=\"t-s t-code t-a\" x=\"102\" y=\"157.0\" text-anchor=\"end\">next()</text><line class=\"ln-a\" x1=\"110\" y1=\"218\" x2=\"110\" y2=\"244\" marker-end=\"url(#arr)\"/><text class=\"t-s t-code t-a\" x=\"102\" y=\"235.0\" text-anchor=\"end\">next()</text><line class=\"ln\" x1=\"180\" y1=\"244\" x2=\"180\" y2=\"218\" marker-end=\"url(#arr)\"/><text class=\"t-s\" x=\"188\" y=\"235.0\" text-anchor=\"start\">p1 (4,200)</text><text class=\"t-s t-m\" x=\"330\" y=\"30\" text-anchor=\"start\">payments, in file order</text><rect class=\"box-dim\" x=\"330\" y=\"44\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"65\" text-anchor=\"middle\">p1   amount 4,200</text><text class=\"t-s t-bad\" x=\"522\" y=\"65\" text-anchor=\"start\">read, filtered out</text><rect class=\"box\" x=\"330\" y=\"84\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"105\" text-anchor=\"middle\">p2   amount 9,700</text><text class=\"t-s t-m\" x=\"522\" y=\"105\" text-anchor=\"start\">not read</text><rect class=\"box\" x=\"330\" y=\"124\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"145\" text-anchor=\"middle\">p3   amount 1,100</text><text class=\"t-s t-m\" x=\"522\" y=\"145\" text-anchor=\"start\">not read</text><rect class=\"box\" x=\"330\" y=\"164\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"185\" text-anchor=\"middle\">p4   amount 9,900</text><text class=\"t-s t-m\" x=\"522\" y=\"185\" text-anchor=\"start\">not read</text><rect class=\"box\" x=\"330\" y=\"204\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"225\" text-anchor=\"middle\">p5   amount 9,300</text><text class=\"t-s t-m\" x=\"522\" y=\"225\" text-anchor=\"start\">not read</text><rect class=\"box\" x=\"330\" y=\"244\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"265\" text-anchor=\"middle\">p6   amount 2,800</text><text class=\"t-s t-m\" x=\"522\" y=\"265\" text-anchor=\"start\">not read</text></svg>",
-            "say": "The client calls `next()` on Limit, Limit calls the filter, and the filter calls the scan. The scan reads one row, p1, and returns it. The filter checks `4,200 > 9000`: false. It doesn't return to Limit yet; it throws p1 away and asks the scan again."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 300\" role=\"img\" aria-label=\"The scan returns p2, it passes the filter, and travels up to the client.\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-ok\" x=\"40\" y=\"16\" width=\"210\" height=\"40\" rx=\"8\"/><text class=\"t-s t-ok\" x=\"145\" y=\"41.0\" text-anchor=\"middle\">client (psql)</text><rect class=\"box\" x=\"40\" y=\"90\" width=\"210\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"145\" y=\"110\" text-anchor=\"middle\">Limit 2</text><text class=\"t-s t-m\" x=\"145\" y=\"128\" text-anchor=\"middle\">returned 1 of 2</text><rect class=\"box\" x=\"40\" y=\"168\" width=\"210\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"145\" y=\"197.0\" text-anchor=\"middle\">Filter amount &gt; 9000</text><rect class=\"box\" x=\"40\" y=\"246\" width=\"210\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"145\" y=\"275.0\" text-anchor=\"middle\">Seq Scan on payments</text><line class=\"ln\" x1=\"180\" y1=\"244\" x2=\"180\" y2=\"218\" marker-end=\"url(#arr)\"/><text class=\"t-s t-ok\" x=\"188\" y=\"235.0\" text-anchor=\"start\">p2 (9,700)</text><line class=\"ln\" x1=\"180\" y1=\"166\" x2=\"180\" y2=\"140\" marker-end=\"url(#arr)\"/><text class=\"t-s t-ok\" x=\"188\" y=\"157.0\" text-anchor=\"start\">p2</text><line class=\"ln\" x1=\"180\" y1=\"88\" x2=\"180\" y2=\"58\" marker-end=\"url(#arr)\"/><text class=\"t-s t-ok\" x=\"188\" y=\"77.0\" text-anchor=\"start\">p2</text><text class=\"t-s t-m\" x=\"330\" y=\"30\" text-anchor=\"start\">payments, in file order</text><rect class=\"box-dim\" x=\"330\" y=\"44\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"65\" text-anchor=\"middle\">p1   amount 4,200</text><text class=\"t-s t-bad\" x=\"522\" y=\"65\" text-anchor=\"start\">read, filtered out</text><rect class=\"box-ok\" x=\"330\" y=\"84\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"105\" text-anchor=\"middle\">p2   amount 9,700</text><text class=\"t-s t-ok\" x=\"522\" y=\"105\" text-anchor=\"start\">read, passed</text><rect class=\"box\" x=\"330\" y=\"124\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"145\" text-anchor=\"middle\">p3   amount 1,100</text><text class=\"t-s t-m\" x=\"522\" y=\"145\" text-anchor=\"start\">not read</text><rect class=\"box\" x=\"330\" y=\"164\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"185\" text-anchor=\"middle\">p4   amount 9,900</text><text class=\"t-s t-m\" x=\"522\" y=\"185\" text-anchor=\"start\">not read</text><rect class=\"box\" x=\"330\" y=\"204\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"225\" text-anchor=\"middle\">p5   amount 9,300</text><text class=\"t-s t-m\" x=\"522\" y=\"225\" text-anchor=\"start\">not read</text><rect class=\"box\" x=\"330\" y=\"244\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"265\" text-anchor=\"middle\">p6   amount 2,800</text><text class=\"t-s t-m\" x=\"522\" y=\"265\" text-anchor=\"start\">not read</text></svg>",
-            "say": "The second `next()` on the scan returns p2. `9,700 > 9000` is true, so the filter returns p2 to Limit, and Limit returns it to the client. One call from the client cost two calls on the scan. The client has its first row before the table has been read any further."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 300\" role=\"img\" aria-label=\"The next call reads p3, which is filtered out, then p4, which goes up to the client.\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-ok\" x=\"40\" y=\"16\" width=\"210\" height=\"40\" rx=\"8\"/><text class=\"t-s t-ok\" x=\"145\" y=\"41.0\" text-anchor=\"middle\">client (psql)</text><rect class=\"box\" x=\"40\" y=\"90\" width=\"210\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"145\" y=\"110\" text-anchor=\"middle\">Limit 2</text><text class=\"t-s t-m\" x=\"145\" y=\"128\" text-anchor=\"middle\">returned 2 of 2</text><rect class=\"box\" x=\"40\" y=\"168\" width=\"210\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"145\" y=\"197.0\" text-anchor=\"middle\">Filter amount &gt; 9000</text><rect class=\"box\" x=\"40\" y=\"246\" width=\"210\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"145\" y=\"275.0\" text-anchor=\"middle\">Seq Scan on payments</text><line class=\"ln-a\" x1=\"110\" y1=\"58\" x2=\"110\" y2=\"88\" marker-end=\"url(#arr)\"/><text class=\"t-s t-code t-a\" x=\"102\" y=\"77.0\" text-anchor=\"end\">next()</text><line class=\"ln-a\" x1=\"110\" y1=\"140\" x2=\"110\" y2=\"166\" marker-end=\"url(#arr)\"/><text class=\"t-s t-code t-a\" x=\"102\" y=\"157.0\" text-anchor=\"end\">next()</text><line class=\"ln-a\" x1=\"110\" y1=\"218\" x2=\"110\" y2=\"244\" marker-end=\"url(#arr)\"/><text class=\"t-s t-code t-a\" x=\"102\" y=\"235.0\" text-anchor=\"end\">next() x2</text><line class=\"ln\" x1=\"180\" y1=\"166\" x2=\"180\" y2=\"140\" marker-end=\"url(#arr)\"/><text class=\"t-s t-ok\" x=\"188\" y=\"157.0\" text-anchor=\"start\">p4</text><line class=\"ln\" x1=\"180\" y1=\"88\" x2=\"180\" y2=\"58\" marker-end=\"url(#arr)\"/><text class=\"t-s t-ok\" x=\"188\" y=\"77.0\" text-anchor=\"start\">p4</text><text class=\"t-s t-m\" x=\"330\" y=\"30\" text-anchor=\"start\">payments, in file order</text><rect class=\"box-dim\" x=\"330\" y=\"44\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"65\" text-anchor=\"middle\">p1   amount 4,200</text><text class=\"t-s t-bad\" x=\"522\" y=\"65\" text-anchor=\"start\">read, filtered out</text><rect class=\"box-ok\" x=\"330\" y=\"84\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"105\" text-anchor=\"middle\">p2   amount 9,700</text><text class=\"t-s t-ok\" x=\"522\" y=\"105\" text-anchor=\"start\">read, passed</text><rect class=\"box-dim\" x=\"330\" y=\"124\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"145\" text-anchor=\"middle\">p3   amount 1,100</text><text class=\"t-s t-bad\" x=\"522\" y=\"145\" text-anchor=\"start\">read, filtered out</text><rect class=\"box-ok\" x=\"330\" y=\"164\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"185\" text-anchor=\"middle\">p4   amount 9,900</text><text class=\"t-s t-ok\" x=\"522\" y=\"185\" text-anchor=\"start\">read, passed</text><rect class=\"box\" x=\"330\" y=\"204\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"225\" text-anchor=\"middle\">p5   amount 9,300</text><text class=\"t-s t-m\" x=\"522\" y=\"225\" text-anchor=\"start\">not read</text><rect class=\"box\" x=\"330\" y=\"244\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"265\" text-anchor=\"middle\">p6   amount 2,800</text><text class=\"t-s t-m\" x=\"522\" y=\"265\" text-anchor=\"start\">not read</text></svg>",
-            "say": "The client asks again. The filter pulls p3 (1,100, rejected) and p4 (9,900, passed), and p4 travels up. Limit has now returned 2 rows, its whole quota. Each operator held one row at a time; nothing built a list."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 300\" role=\"img\" aria-label=\"The client asks a third time; Limit returns null without calling the filter.\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box\" x=\"40\" y=\"16\" width=\"210\" height=\"40\" rx=\"8\"/><text class=\"t-s\" x=\"145\" y=\"41.0\" text-anchor=\"middle\">client (psql)</text><rect class=\"box-b\" x=\"40\" y=\"90\" width=\"210\" height=\"48\" rx=\"8\"/><text class=\"t-s t-b\" x=\"145\" y=\"110\" text-anchor=\"middle\">Limit 2</text><text class=\"t-s t-m\" x=\"145\" y=\"128\" text-anchor=\"middle\">quota met: returns null</text><rect class=\"box\" x=\"40\" y=\"168\" width=\"210\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"145\" y=\"197.0\" text-anchor=\"middle\">Filter amount &gt; 9000</text><rect class=\"box\" x=\"40\" y=\"246\" width=\"210\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"145\" y=\"275.0\" text-anchor=\"middle\">Seq Scan on payments</text><line class=\"ln-a\" x1=\"110\" y1=\"58\" x2=\"110\" y2=\"88\" marker-end=\"url(#arr)\"/><text class=\"t-s t-code t-a\" x=\"102\" y=\"77.0\" text-anchor=\"end\">next()</text><line class=\"ln\" x1=\"180\" y1=\"88\" x2=\"180\" y2=\"58\" marker-end=\"url(#arr)\"/><text class=\"t-s t-b\" x=\"188\" y=\"77.0\" text-anchor=\"start\">null</text><text class=\"t-s t-m\" x=\"330\" y=\"30\" text-anchor=\"start\">payments, in file order</text><rect class=\"box-dim\" x=\"330\" y=\"44\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"65\" text-anchor=\"middle\">p1   amount 4,200</text><text class=\"t-s t-bad\" x=\"522\" y=\"65\" text-anchor=\"start\">read, filtered out</text><rect class=\"box-ok\" x=\"330\" y=\"84\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"105\" text-anchor=\"middle\">p2   amount 9,700</text><text class=\"t-s t-ok\" x=\"522\" y=\"105\" text-anchor=\"start\">read, passed</text><rect class=\"box-dim\" x=\"330\" y=\"124\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"145\" text-anchor=\"middle\">p3   amount 1,100</text><text class=\"t-s t-bad\" x=\"522\" y=\"145\" text-anchor=\"start\">read, filtered out</text><rect class=\"box-ok\" x=\"330\" y=\"164\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"185\" text-anchor=\"middle\">p4   amount 9,900</text><text class=\"t-s t-ok\" x=\"522\" y=\"185\" text-anchor=\"start\">read, passed</text><rect class=\"box\" x=\"330\" y=\"204\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"225\" text-anchor=\"middle\">p5   amount 9,300</text><text class=\"t-s t-m\" x=\"522\" y=\"225\" text-anchor=\"start\">not read</text><rect class=\"box\" x=\"330\" y=\"244\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"265\" text-anchor=\"middle\">p6   amount 2,800</text><text class=\"t-s t-m\" x=\"522\" y=\"265\" text-anchor=\"start\">not read</text></svg>",
-            "say": "The client calls `next()` once more. Limit has its 2 rows, so it returns null at once, **without calling its child**. The filter and the scan are never asked again, so p5 and p6 are never read. On the 100,000-row table in the Try it, this is why the scan reads 62 rows instead of 100,000."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 300\" role=\"img\" aria-label=\"close() travels down the tree; the scan read 4 of 6 rows.\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box\" x=\"40\" y=\"16\" width=\"210\" height=\"40\" rx=\"8\"/><text class=\"t-s\" x=\"145\" y=\"41.0\" text-anchor=\"middle\">client (psql)</text><rect class=\"box-dim\" x=\"40\" y=\"90\" width=\"210\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"145\" y=\"119.0\" text-anchor=\"middle\">Limit 2</text><rect class=\"box-dim\" x=\"40\" y=\"168\" width=\"210\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"145\" y=\"197.0\" text-anchor=\"middle\">Filter amount &gt; 9000</text><rect class=\"box-dim\" x=\"40\" y=\"246\" width=\"210\" height=\"48\" rx=\"8\"/><text class=\"t-s\" x=\"145\" y=\"266\" text-anchor=\"middle\">Seq Scan on payments</text><text class=\"t-s t-m\" x=\"145\" y=\"284\" text-anchor=\"middle\">read 4 of 6 rows</text><line class=\"ln-a\" x1=\"110\" y1=\"58\" x2=\"110\" y2=\"88\" marker-end=\"url(#arr)\"/><text class=\"t-s t-code t-a\" x=\"102\" y=\"77.0\" text-anchor=\"end\">close()</text><line class=\"ln-a\" x1=\"110\" y1=\"140\" x2=\"110\" y2=\"166\" marker-end=\"url(#arr)\"/><text class=\"t-s t-code t-a\" x=\"102\" y=\"157.0\" text-anchor=\"end\">close()</text><line class=\"ln-a\" x1=\"110\" y1=\"218\" x2=\"110\" y2=\"244\" marker-end=\"url(#arr)\"/><text class=\"t-s t-code t-a\" x=\"102\" y=\"235.0\" text-anchor=\"end\">close()</text><text class=\"t-s t-m\" x=\"330\" y=\"30\" text-anchor=\"start\">payments, in file order</text><rect class=\"box-dim\" x=\"330\" y=\"44\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"65\" text-anchor=\"middle\">p1   amount 4,200</text><text class=\"t-s t-bad\" x=\"522\" y=\"65\" text-anchor=\"start\">read, filtered out</text><rect class=\"box-ok\" x=\"330\" y=\"84\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"105\" text-anchor=\"middle\">p2   amount 9,700</text><text class=\"t-s t-ok\" x=\"522\" y=\"105\" text-anchor=\"start\">read, passed</text><rect class=\"box-dim\" x=\"330\" y=\"124\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"145\" text-anchor=\"middle\">p3   amount 1,100</text><text class=\"t-s t-bad\" x=\"522\" y=\"145\" text-anchor=\"start\">read, filtered out</text><rect class=\"box-ok\" x=\"330\" y=\"164\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"185\" text-anchor=\"middle\">p4   amount 9,900</text><text class=\"t-s t-ok\" x=\"522\" y=\"185\" text-anchor=\"start\">read, passed</text><rect class=\"box\" x=\"330\" y=\"204\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"225\" text-anchor=\"middle\">p5   amount 9,300</text><text class=\"t-s t-m\" x=\"522\" y=\"225\" text-anchor=\"start\">not read</text><rect class=\"box\" x=\"330\" y=\"244\" width=\"180\" height=\"32\" rx=\"8\"/><text class=\"t-s t-code\" x=\"420\" y=\"265\" text-anchor=\"middle\">p6   amount 2,800</text><text class=\"t-s t-m\" x=\"522\" y=\"265\" text-anchor=\"start\">not read</text></svg>",
-            "say": "The client closes the plan, and `close()` travels down so each operator can let go of what it holds: pages it pinned in memory, working memory, temporary files. Count the work: 4 rows read, 2 returned, 6 `next()` calls on the scan side. A plan that built full lists would have read all 6, or all 100,000."
-          }
-        ]
-      },
-      "try": {
-        "title": "Watch LIMIT stop a scan",
-        "minutes": 4,
-        "steps": [
-          "From the `labs` folder, start PostgreSQL in Docker (a program that runs small separate machines, called containers, on your computer): `docker compose -f env/postgres.yml up -d --wait`. Then open psql: `docker compose -f env/postgres.yml exec db psql -U sfz`.",
-          "Create `merchants` (1,000 shops) and `payments` (100,000 rows). The next Try its use them too.",
-          "Predict how many rows the scan reads for the LIMIT 5 query, then run both EXPLAINs. `EXPLAIN ANALYZE` runs the query and reports the real row counts; `COSTS OFF, TIMING OFF` hides the noise."
-        ],
-        "code": {
-          "lang": "postgresql",
-          "title": "psql",
-          "src": "CREATE TABLE merchants (id int PRIMARY KEY, name text, country text);\nINSERT INTO merchants\n  SELECT g, 'merchant-' || g, (ARRAY['NL','DE','FR','ES','IT'])[1 + g % 5]\n  FROM generate_series(1, 1000) g;\nCREATE TABLE payments (id bigint PRIMARY KEY, merchant_id int, amount_cents bigint);\nINSERT INTO payments\n  SELECT g, 1 + (g * 7919) % 1000, (g * 104729) % 100000\n  FROM generate_series(1, 100000::bigint) g;\nVACUUM ANALYZE merchants, payments;\nSET max_parallel_workers_per_gather = 0;\n\nEXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)\n  SELECT id, amount_cents FROM payments WHERE amount_cents > 90000 LIMIT 5;\nEXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)\n  SELECT id, amount_cents FROM payments WHERE amount_cents > 90000;"
-        },
-        "expect": "```text\n                      QUERY PLAN\n-------------------------------------------------------\n Limit (actual rows=5.00 loops=1)\n   ->  Seq Scan on payments (actual rows=5.00 loops=1)\n         Filter: (amount_cents > 90000)\n         Rows Removed by Filter: 57\n\n                     QUERY PLAN\n----------------------------------------------------\n Seq Scan on payments (actual rows=9999.00 loops=1)\n   Filter: (amount_cents > 90000)\n   Rows Removed by Filter: 90001\n```\n\nWith the LIMIT, the scan returned 5 rows and threw away 57: it read 62 rows and stopped, because the Limit stopped asking. Without it, the scan read all 100,000. The filter is printed as a line of the Seq Scan node, because PostgreSQL checks simple WHERE conditions inside the scan instead of in a separate operator; it's the same pull. `max_parallel_workers_per_gather = 0` turns off parallel query (splitting a big scan between several processes) for your session, so each plan runs in one process and the trees stay small."
-      },
-      "refs": [
-        {
-          "title": "PostgreSQL 18: Executor (a demand-pull pipeline)",
-          "url": "https://www.postgresql.org/docs/18/executor.html",
-          "kind": "docs"
-        },
-        {
-          "title": "PostgreSQL 18: Using EXPLAIN",
-          "url": "https://www.postgresql.org/docs/18/using-explain.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Joining two tables, version 1: a nested loop compares every pair",
-      "body": "Now a join: each payment with its shop's name. `payments` has 100,000 rows and `merchants` has 1,000 (the code calls a shop a merchant). The condition is `m.id = p.merchant_id`: a payment belongs to the shop whose `id` equals the payment's `merchant_id`. Those two columns are the join keys. A join is an operator with two children, called the outer and the inner, and its `next()` must return the next matching pair.\n\nVersion 1 is the **nested loop join**, the two for-loops anyone would write. For each outer row, scan the whole inner input and return every pair whose keys are equal. In iterator terms, the join closes and reopens its inner child for every outer row. The cost is outer rows times inner rows: 1,000 x 100,000 = 100 million comparisons to produce 100,000 pairs. In the Try it, PostgreSQL was forced into this plan. It put the merchants outside, scanned all of `payments` once per merchant (`loops=1000`), reported `Rows Removed by Join Filter: 99900000` and took about 14 seconds.\n\nYou may be thinking that nobody would run that on purpose. PostgreSQL agrees, which is why the Try it has to switch the other choices off by hand.\n\nThe cost multiplies, so the fix is to make the inner side cheap. Say the inner table has an index on the join key: a B+tree (the lesson B+trees), a tree of pages that keeps keys sorted, so finding one key takes three or four page reads. Then the join does one index lookup per outer row instead of a full scan. Most of those page reads come from the buffer pool, PostgreSQL's cache of pages in memory, so they cost little. That's the **index nested loop join**, and for a small outer side it's the best plan there is. In the Try it, joining 10 payments to their merchants does 10 index lookups and touches 10 merchant rows.\n\nA nested loop is also the only join that works for any condition, such as `p.amount_cents > m.daily_limit_cents` (payments above their shop's daily limit), because it compares every pair.\n\nReading the numbers needs one rule. EXPLAIN reports a node that ran several times as an average per run. `actual rows=1.00 loops=10` means the inner index scan ran 10 times and returned 1 row each time on average, 10 rows in total. Multiply rows by loops to get the total. PostgreSQL 18 prints rows with two decimals because they're averages.\n\nA nested loop is cheap when one side is tiny or indexed. When both sides are big and nothing is indexed, we need another idea. Next: a lookup table.",
-      "try": {
-        "title": "Count the work of two nested loops",
-        "minutes": 4,
-        "steps": [
-          "Turn off hash joins (and memoize, a small cache PostgreSQL can put in front of the inner side), and join 10 payments to their merchants. Predict the inner node's `loops`.",
-          "Turn off the other join methods and index scans, and join everything. Predict `Rows Removed by Join Filter` before you run it. It takes several seconds."
-        ],
-        "code": {
-          "lang": "postgresql",
-          "title": "psql",
-          "src": "SET max_parallel_workers_per_gather = 0;\nSET enable_hashjoin = off;\nSET enable_memoize = off;\nEXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)\n  SELECT p.id, m.name FROM payments p JOIN merchants m ON m.id = p.merchant_id\n  WHERE p.id <= 10;\n\nSET enable_mergejoin = off;\nSET enable_indexscan = off;\nSET enable_bitmapscan = off;\nSET enable_material = off;\nEXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF)\n  SELECT m.country, sum(p.amount_cents)\n  FROM payments p JOIN merchants m ON m.id = p.merchant_id GROUP BY m.country;\nRESET ALL;"
-        },
-        "expect": "The index nested loop:\n\n```text\n                                    QUERY PLAN\n----------------------------------------------------------------------------------\n Nested Loop (actual rows=10.00 loops=1)\n   ->  Index Scan using payments_pkey on payments p (actual rows=10.00 loops=1)\n         Index Cond: (id <= 10)\n         Index Searches: 1\n   ->  Index Scan using merchants_pkey on merchants m (actual rows=1.00 loops=10)\n         Index Cond: (id = p.merchant_id)\n         Index Searches: 10\n```\n\nThe plain nested loop over everything:\n\n```text\n         ->  Nested Loop (actual rows=100000.00 loops=1)\n               Join Filter: (m.id = p.merchant_id)\n               Rows Removed by Join Filter: 99900000\n               ->  Seq Scan on merchants m (actual rows=1000.00 loops=1)\n               ->  Seq Scan on payments p (actual rows=100000.00 loops=1000)\n Execution Time: 13751.943 ms\n```\n\n(output trimmed). The inner index scan ran 10 times, one lookup per payment. The plain version scanned `payments` 1,000 times and compared 100 million pairs to keep 100,000: about 14 seconds here, more or less on your machine. The `enable_*` settings only tell the planner to avoid one kind of plan, which is how you see a plan it would never pick. Never set them on a real system; `RESET ALL` puts them back."
-      },
-      "refs": [
-        {
-          "title": "PostgreSQL 18: Planner/optimizer (the three join methods)",
-          "url": "https://www.postgresql.org/docs/18/planner-optimizer.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Version 2, the hash join: build a lookup table, then read each side once",
-      "body": "For an equality join on two big inputs, there's a better idea: build a lookup table first. The **hash join** reads the smaller input completely into a hash table keyed on the join column. A hash table turns each key into a slot number, so finding a key takes one step, like a Kotlin `HashMap`. That's the build phase, and it happens before the first row comes out. Then the join pulls rows from the other input one at a time and looks up each one's key: the probe phase.\n\nEach input is read once, so the work grows with outer plus inner rows: 101,000 row reads instead of 100 million comparisons. In the Try it, the hash join takes tens of milliseconds where the nested loop took 14 seconds. The build side is a pipeline breaker; the probe side streams.\n\nTwo limits come with it. It works only for equality: a hash table answers \"which rows have key 17\", never \"which rows have a key below 17\". And the table needs memory. PostgreSQL allows a hash table `work_mem` times `hash_mem_multiplier`, 4 MB times 2 by default. If the build side doesn't fit, the join splits both inputs into batches by hash value, writes the batches to temporary files and joins them one pair at a time. EXPLAIN then shows `Batches: 4` instead of 1, and the join still finishes, with extra disk work.\n\nThe third classic join is the **merge join**. If both inputs arrive sorted on the join key, walk them side by side, the way you'd merge two sorted piles of cards. Always take from the side with the smaller key. Each side is read once, and nothing extra is held in memory. It shines when the order comes free, for example from a B+tree index scan, or when the result must be sorted anyway. When the order isn't free, the merge join has to sort first. In the Try it, it sorts all 100,000 payments, spilling 2.5 MB to a temporary file, and it's slower than the hash join.\n\nThe figure puts the three side by side. The planner chooses among them from its estimates of how many rows each side will have, and the next lesson shows how. The rough rule: index nested loop for a small outer side with an index on the inner, hash join for big unsorted equality joins, and merge join when both inputs already come sorted.\n\nAll three joins still pass one row per `next()` call. On a query that reads millions of rows, that habit itself becomes the cost. Next, we'll measure it.",
-      "figure": {
-        "svg": "<svg viewBox=\"0 0 700 310\" role=\"img\" aria-label=\"Three join algorithms for 100,000 payments and 1,000 merchants: nested loop does 100 million comparisons, hash join builds a table of merchants and probes it once per payment, merge join walks two sorted inputs.\"><text class=\"t-s t-m\" x=\"16\" y=\"22\" text-anchor=\"start\">join 100,000 payments with 1,000 merchants on merchant_id</text><rect class=\"box-bad\" x=\"16\" y=\"36\" width=\"204\" height=\"196\" rx=\"8\"/><text class=\"t t-bad\" x=\"118\" y=\"62\" text-anchor=\"middle\">nested loop</text><text class=\"t-s t-code\" x=\"32\" y=\"94\" text-anchor=\"start\">for each payment:</text><text class=\"t-s t-code\" x=\"32\" y=\"118\" text-anchor=\"start\">  scan all merchants</text><text class=\"t-s t-code\" x=\"32\" y=\"166\" text-anchor=\"start\">100,000 x 1,000 =</text><text class=\"t-s\" x=\"32\" y=\"190\" text-anchor=\"start\">100 million comparisons</text><rect class=\"box-a\" x=\"248\" y=\"36\" width=\"204\" height=\"196\" rx=\"8\"/><text class=\"t t-a\" x=\"350\" y=\"62\" text-anchor=\"middle\">hash join</text><text class=\"t-s t-code\" x=\"264\" y=\"94\" text-anchor=\"start\">build: hash table of</text><text class=\"t-s t-code\" x=\"264\" y=\"118\" text-anchor=\"start\">  1,000 merchants</text><text class=\"t-s t-code\" x=\"264\" y=\"142\" text-anchor=\"start\">probe: one lookup</text><text class=\"t-s t-code\" x=\"264\" y=\"166\" text-anchor=\"start\">  per payment</text><text class=\"t-s\" x=\"264\" y=\"190\" text-anchor=\"start\">about 101,000 row reads</text><rect class=\"box\" x=\"480\" y=\"36\" width=\"204\" height=\"196\" rx=\"8\"/><text class=\"t\" x=\"582\" y=\"62\" text-anchor=\"middle\">merge join</text><text class=\"t-s t-code\" x=\"496\" y=\"94\" text-anchor=\"start\">both sides sorted</text><text class=\"t-s t-code\" x=\"496\" y=\"118\" text-anchor=\"start\">  on merchant_id</text><text class=\"t-s t-code\" x=\"496\" y=\"142\" text-anchor=\"start\">walk them side by side</text><text class=\"t-s\" x=\"496\" y=\"190\" text-anchor=\"start\">each side read once</text><text class=\"t-s\" x=\"16\" y=\"258\" text-anchor=\"start\">nested loop: any condition; fast only if the inner side is tiny or indexed</text><text class=\"t-s\" x=\"16\" y=\"278\" text-anchor=\"start\">hash join: equality only; needs work_mem for the build side</text><text class=\"t-s\" x=\"16\" y=\"298\" text-anchor=\"start\">merge join: equality; cheap when the inputs already come sorted, e.g. from an index</text></svg>",
-        "caption": "The same join three ways: 100 million comparisons, one hash lookup per payment, or one pass over two sorted inputs."
-      },
-      "try": {
-        "title": "Hash join, merge join and a spill",
-        "minutes": 5,
-        "steps": [
-          "Run the planner's own plan for the sum per country, then force a merge join. Predict which side the hash join builds its table from, and what the merge join must do first.",
-          "Create `refunds` (30,000 rows) and join it to payments, first with the default `work_mem`, then with 256 kB. Predict what changes in the Hash node."
-        ],
-        "code": {
-          "lang": "postgresql",
-          "title": "psql",
-          "src": "SET max_parallel_workers_per_gather = 0;\nEXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF)\n  SELECT m.country, sum(p.amount_cents)\n  FROM payments p JOIN merchants m ON m.id = p.merchant_id GROUP BY m.country;\n\nSET enable_hashjoin = off;\nSET enable_nestloop = off;\nEXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF)\n  SELECT m.country, sum(p.amount_cents)\n  FROM payments p JOIN merchants m ON m.id = p.merchant_id GROUP BY m.country;\nRESET enable_hashjoin;\nRESET enable_nestloop;\n\nCREATE TABLE refunds AS\n  SELECT g AS id, g * 3 AS payment_id, 500 AS amount_cents FROM generate_series(1, 30000::bigint) g;\nVACUUM ANALYZE refunds;\nEXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF)\n  SELECT sum(p.amount_cents - r.amount_cents) FROM payments p JOIN refunds r ON r.payment_id = p.id;\nSET work_mem = '256kB';\nEXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF)\n  SELECT sum(p.amount_cents - r.amount_cents) FROM payments p JOIN refunds r ON r.payment_id = p.id;\nRESET ALL;"
-        },
-        "expect": "The planner's own choice is a hash join, with the 1,000 merchants as the build side:\n\n```text\n   ->  Hash Join (actual rows=100000.00 loops=1)\n         Hash Cond: (p.merchant_id = m.id)\n         ->  Seq Scan on payments p (actual rows=100000.00 loops=1)\n         ->  Hash (actual rows=1000.00 loops=1)\n               Buckets: 1024  Batches: 1  Memory Usage: 48kB\n               ->  Seq Scan on merchants m (actual rows=1000.00 loops=1)\n Execution Time: 45.003 ms\n```\n\nForced to merge, it reads the merchants in key order from the primary key's index (the index on `id`) and sorts the payments, on disk:\n\n```text\n   ->  Merge Join (actual rows=100000.00 loops=1)\n         Merge Cond: (m.id = p.merchant_id)\n         ->  Index Scan using merchants_pkey on merchants m (actual rows=1000.00 loops=1)\n               Index Searches: 1\n         ->  Sort (actual rows=100000.00 loops=1)\n               Sort Key: p.merchant_id\n               Sort Method: external sort  Disk: 2552kB\n               ->  Seq Scan on payments p (actual rows=100000.00 loops=1)\n Execution Time: 51.954 ms\n```\n\nThe refunds join builds a hash table of 30,000 rows: `Buckets: 32768  Batches: 1  Memory Usage: 1663kB` with the default `work_mem`, and `Buckets: 16384  Batches: 4  Memory Usage: 483kB` with 256 kB, where it splits both sides into 4 batches on disk (output trimmed). Times vary from run to run and from machine to machine, so compare them within one run. The row counts, loops and batches don't change."
-      },
-      "refs": [
-        {
-          "title": "PostgreSQL 18: Resource consumption (work_mem, hash_mem_multiplier)",
-          "url": "https://www.postgresql.org/docs/18/runtime-config-resource.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Version 3 of running a plan: pass a thousand values per call",
-      "body": "The iterator model costs something on every row. For each row, each operator calls its child's `next()` without knowing what kind of operator the child is. With many kinds of operator behind one call, the CPU (the chip that runs the instructions) can't predict well where the call goes. The WHERE condition is worked out by walking a tree of expressions, one node per part of the condition. For `amount_cents > 9000`, the comparison itself takes well under a nanosecond, a billionth of a second. The machinery around it takes many times that. On a query that touches 10 rows through an index, nobody notices. On a report query that reads 100 million rows, it's most of the time.\n\nThe MonetDB/X100 researchers at CWI in Amsterdam measured exactly this in 2005 (Boncz, Zukowski and Nes). They ran query 1 of TPC-H, a standard test made of report queries: a scan of 6 million order lines that computes sums and averages. On MySQL 4.1, a popular free database program, it took 26.6 seconds of CPU time. A profile, a measurement of where the time goes, showed that the actual additions and multiplications took under 10% of it. One addition cost about 49 CPU cycles (ticks of the CPU's clock). Every function call computed a single value, so the CPU could never overlap the work of two rows. A hand-written C program did the whole query in 0.22 seconds.\n\nVectorized execution changes the unit of work. `next()` returns a batch of values stored by column, all the amounts together, so a filter runs one tight loop over a plain array of amounts. There are no calls inside the loop and no expression tree. The CPU can overlap the work of many rows, and the compiler can turn the loop into SIMD instructions, which compare several values in one step. The cost of a call is paid once per batch instead of once per row. In the bookshop, it's your friend bringing a crate of books per trip instead of one book.\n\nX100 ran query 1 in 0.50 seconds: over 50 times faster than MySQL, and about twice as slow as the hand-written program. Its batches held 1,024 values, and the size matters. At 1 value per batch, the MySQL overhead came back. Around 1,000 was fastest. Above about 8,000, the batches no longer fit in the CPU cache, the small, fast memory on the chip, and it slowed down again. DuckDB, a free database program built for reports, runs every query this way, with vectors of 2,048 values (`STANDARD_VECTOR_SIZE`). Column stores and compression, lesson 11 of this track, covers the column storage it pairs with.\n\nIn the Try it, the lab's demo runs the same filter and sum over 10 million payments three ways. In the run shown, the row-at-a-time pipeline took 13.9 ns per row, batches of 1,024 took 1.9 ns, and a hand-written loop 0.33 ns. That last line is the next section's subject.\n\nWhy does PostgreSQL keep the iterator model? Its typical query finds a few rows through an index, where the cost per row is noise, and the model keeps every operator small and easy to combine. DuckDB is built for the other end, scans over millions of rows. Your lab builds both: the iterator operators, then a vectorized filter that pulls batches of 1,024.",
-      "try": {
-        "title": "Time rows against batches",
-        "minutes": 3,
-        "steps": [
-          "Read `VectorDemo.kt`: the same `sum(amount) WHERE amount > 9000` as a Volcano pipeline, as batches of 1,024, and as one plain loop.",
-          "From the `labs` folder, run the demo (no Docker needed). Predict the ratio between the Volcano time and the batch time."
-        ],
-        "code": {
-          "lang": "bash",
-          "title": "in labs/",
-          "src": "./gradlew :internals:demo -Pmain=sfz.store.l09.demo.VectorDemoKt --console=plain -q",
-          "run": "./gradlew :internals:demo -Pmain=sfz.store.l09.demo.VectorDemoKt --console=plain -q",
-          "file": "labs/internals/src/demo/kotlin/sfz/store/l09/demo/VectorDemo.kt"
-        },
-        "expect": "```text\nrows: 10,000,000   matching sum: 9,490,500,000\nplan             cpu ms     ns/row\nvolcano           139.3      13.93\nvectorized         18.8       1.88\nplain loop          3.3       0.33\n```\n\nHere the Volcano pipeline needed about 7 times as long per row as the batch pipeline, and the plain loop was about 6 times faster again. Your numbers depend on your CPU, your JDK (the Java toolkit that runs the demo) and what else the machine is doing. The demo prints the best of 5 runs to soften that, and the order stays the same. The batch version spends its time in two loops with no calls inside. The Volcano version makes a `next()` call per row per operator and works out the WHERE condition by walking an expression tree. The first run also compiles the demo, which takes longer."
-      },
-      "refs": [
-        {
-          "title": "Boncz, Zukowski, Nes: MonetDB/X100, Hyper-Pipelining Query Execution (CIDR 2005)",
-          "url": "https://www.cidrdb.org/cidr2005/papers/P19.pdf",
-          "kind": "read"
-        },
-        {
-          "title": "DuckDB 2.0 docs: Vector (STANDARD_VECTOR_SIZE)",
-          "url": "https://duckdb.org/docs/2.0/internals/vector.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Version 4: compile one loop per query, and pay to compile it",
-      "body": "Batches are one way to stop paying for the machinery on every row. The other is to stop interpreting, which means working through a description of the query step by step. Instead, generate code for this one query and compile it, the way a compiler turns Kotlin into machine instructions. Thomas Neumann's HyPer, a research database, did this in 2011. Its compiler cuts the plan at the pipeline breakers from the first section. It turns each pipeline (a scan, its filters, and the hash table or total it feeds) into one loop. That loop keeps the current row in CPU registers, the few storage slots inside the chip, from start to end. No `next()` calls are left. It's the demo's plain loop, written by the database.\n\nHyPer generated code for LLVM, a toolkit that turns a portable form of code into machine code, and that took milliseconds. Its first version generated C++, another programming language, and waited seconds for the C++ compiler. TPC-CH is a test that mixes everyday work with reports. On its query 1, a sum by group over the order lines of 12 warehouses, HyPer took 35 ms on one CPU core with everything in memory. VectorWise, the product X100 became, took 98 ms, MonetDB (the research database X100 grew out of) 72 ms, and a traditional disk-based database 4,221 ms. Compiling cost 16 to 41 ms per query with LLVM, and 1.5 to 2.6 seconds with C++.\n\nSo which design wins? In 2018, Kersten, Leis, Kemper, Neumann, Pavlo and Boncz built both into one test system, with the same hash tables and the same use of several cores. They found the two surprisingly close on report queries. Compiled code runs fewer instructions, so it wins when a query computes a lot on data already in the CPU cache. Vectorized code keeps more memory reads going at once, so it wins when a query spends its time waiting on large hash tables for joins and grouping. SIMD helped less than expected, because most of the time goes to waiting for memory.\n\nThe cost that comparison sets aside is compile time. 16 ms is nothing next to a 10-second report, and a lot next to a 2 ms lookup. PostgreSQL's JIT shows it. JIT, just-in-time compilation, means compiling code while the program runs. Since version 11, PostgreSQL can compile a query's expressions and its row decoding (turning a page's bytes into column values) with LLVM once the query's estimated cost passes `jit_above_cost` (100,000). In the Try it, a 100,000-row sum took 7.8 ms without JIT, and 76 ms with full JIT optimization, 69 ms of it compiling. PostgreSQL 19, a release candidate in November 2026, turns JIT off by default.\n\nMost of today's new engines are vectorized libraries that others build databases from, such as Meta's Velox and Apache DataFusion; the Deeper notes say where they run. And every design in this lesson runs whatever plan it's given. None of them chooses the plan, and a fast executor running a bad plan is still slow.",
-      "try": {
-        "title": "Watch PostgreSQL compile a query, and pay for it",
-        "minutes": 4,
-        "steps": [
-          "In psql, with the `payments` table from the first Try it, run the same sum three times: without JIT, with JIT forced on even for this small query (`jit_above_cost = 0`), and with LLVM's optimization and inlining forced on too. `EXPLAIN (ANALYZE)` prints a `JIT:` section only when costs are shown, so this one keeps them.",
-          "Predict which run is fastest before you look. Then compare each `Execution Time` with the `Total` on the `Timing:` line.",
-          "When you're done with this lesson, stop and delete the database: `docker compose -f env/postgres.yml down -v`."
-        ],
-        "code": {
-          "lang": "postgresql",
-          "title": "psql",
-          "src": "SET max_parallel_workers_per_gather = 0;\nSELECT sum(amount_cents) FROM payments WHERE amount_cents > 9000;   -- warms the cache\n\nSET jit = off;\nEXPLAIN (ANALYZE, BUFFERS OFF) SELECT sum(amount_cents) FROM payments WHERE amount_cents > 9000;\n\nSET jit = on;\nSET jit_above_cost = 0;             -- compile even this cheap query\nEXPLAIN (ANALYZE, BUFFERS OFF) SELECT sum(amount_cents) FROM payments WHERE amount_cents > 9000;\n\nSET jit_optimize_above_cost = 0;    -- and optimize and inline it, as for an expensive one\nSET jit_inline_above_cost = 0;\nEXPLAIN (ANALYZE, BUFFERS OFF) SELECT sum(amount_cents) FROM payments WHERE amount_cents > 9000;\nRESET ALL;"
-        },
-        "expect": "Output trimmed: the plan has the same shape all three times (an Aggregate over a Seq Scan of 90,999 rows), so it's shown for the first run only.\n\n```text\n Aggregate  (cost=2114.39..2114.40 rows=1 width=32) (actual time=7.817..7.817 rows=1.00 loops=1)\n   ->  Seq Scan on payments  (cost=0.00..1887.00 rows=90955 width=8) (actual time=0.004..4.823 rows=90999.00 loops=1)\n         Filter: (amount_cents > 9000)\n         Rows Removed by Filter: 9001\n Execution Time: 7.831 ms\n\n JIT:\n   Functions: 5\n   Options: Inlining false, Optimization false, Expressions true, Deforming true\n   Timing: Generation 0.191 ms (Deform 0.064 ms), Inlining 0.000 ms, Optimization 0.239 ms, Emission 3.120 ms, Total 3.550 ms\n Execution Time: 24.559 ms\n\n JIT:\n   Functions: 5\n   Options: Inlining true, Optimization true, Expressions true, Deforming true\n   Timing: Generation 0.322 ms (Deform 0.122 ms), Inlining 46.891 ms, Optimization 11.787 ms, Emission 10.216 ms, Total 69.215 ms\n Execution Time: 76.514 ms\n```\n\nWithout JIT, the sum took about 8 ms. With JIT, PostgreSQL compiled 5 functions, covering the WHERE condition, the sum and the decoding of rows (\"deforming\"), and the query got slower: compiling cost more than it saved on 100,000 rows. With inlining and optimization, LLVM spent 69 ms of the 76. On a scan of 100 million rows, the same compile cost would be small next to the time saved, which is why PostgreSQL only compiles queries whose estimated cost is high. Your times will differ; the order won't. The plan's `cost=` numbers are shown here only because the `JIT:` section is printed with them."
-      },
-      "refs": [
-        {
-          "title": "Neumann: Efficiently Compiling Efficient Query Plans for Modern Hardware (PVLDB 2011)",
-          "url": "https://www.vldb.org/pvldb/vol4/p539-neumann.pdf",
-          "kind": "read"
-        },
-        {
-          "title": "Kersten et al.: Everything You Always Wanted to Know About Compiled and Vectorized Queries But Were Afraid to Ask (PVLDB 2018)",
-          "url": "https://www.vldb.org/pvldb/vol11/p2209-kersten.pdf",
-          "kind": "read"
-        },
-        {
-          "title": "PostgreSQL 18: Just-in-Time Compilation (JIT)",
-          "url": "https://www.postgresql.org/docs/18/jit.html",
-          "kind": "docs"
-        },
-        {
-          "title": "Pedreira et al.: Velox, Meta's Unified Execution Engine (PVLDB 2022)",
-          "url": "https://www.vldb.org/pvldb/vol15/p3372-pedreira.pdf",
-          "kind": "read"
-        }
-      ]
-    }
+  {
+   "id": "store-04",
+   "idea": "A B+tree finds one key in a few page reads, so a lookup costs almost nothing next to a full scan."
+  },
+  {
+   "id": "sql-03",
+   "idea": "A hash join puts one side in a hash table, and it looks up each row of the other side there."
+  }
+ ],
+ "warmup": {
+  "q": "A table of 100,000 payments has no index on `amount_cents`, and about 1 payment in 10 is over 90000. How many rows does PostgreSQL read for `SELECT id FROM payments WHERE amount_cents > 90000 LIMIT 5`?",
+  "options": [
+   "All 100,000, to check each row first",
+   "About 60, then it stops",
+   "Exactly 5",
+   "About 10,000: each match, then it keeps 5"
   ],
-  "compare": {
-    "title": "One filter, two ways of running it (the lab's code)",
-    "a": {
-      "label": "Volcano",
-      "lang": "kotlin",
-      "title": "one row per call",
-      "src": "class Filter(child: Operator, private val predicate: (Row) -> Boolean) : Unary(child) {\n    override fun next(): Row? {\n        while (true) {\n            val row = child.next() ?: return null   // a call per row\n            if (predicate(row)) return row           // another call per row\n        }\n    }\n}"
+  "answer": 1,
+  "why": "On the test Mac, the scan read 62 rows: it returned 5 and removed 57. The limit asks for one row at a time, and after the fifth row it asks no more. Exactly 5 needs an index that finds only the matching rows."
+ },
+ "sections": [
+  {
+   "h": "A plan pulls one row at a time",
+   "body": "Each step of a plan asks the step below it for one row, and it asks again only when it needs another row. So `LIMIT 5` stops the scan after the fifth match, and the table is not read to its end.\n\nThe executor is the part of PostgreSQL that runs a plan. A plan is a tree of operators, and each operator does one job. For `SELECT id, amount_cents FROM payments WHERE amount_cents > 90000 LIMIT 5`, a scan reads `payments`, a filter keeps the rows over 90000, and a limit stops after 5 rows. `EXPLAIN` prints the tree with the root at the top.\n\nEach operator has the same three calls:\n\n1. `open()` gets the operator ready.\n2. `next()` returns one row, or null at the end.\n3. `close()` frees what the operator holds.\n\nAn operator gets its input with `next()` on its child. The limit calls the filter, and the filter calls the scan until a row passes. That row goes up, and the next call starts the chain again. No operator keeps a list of rows. This design is the iterator model, also called the Volcano model. The PostgreSQL docs call the executor \"a demand-pull pipeline\".\n\nOn the test Mac, with PostgreSQL 18.7, the scan read 62 rows for `LIMIT 5`: it returned 5 and removed 57. Without the limit, it read all 100,000 rows. In the data of the box, row 20 is the first row over 90000, and row 62 is the fifth.\n\nKotlin gives the same difference. `payments.asSequence().filter { it > 90_000 }.take(5)` stops after five matches. The same chain on a `List` builds each full list first.\n\nThe model has a limit. Some operators must read all of their input before they return the first row: a sort, and the build side of a hash join. Such an operator is a pipeline breaker, and a limit above it does not save that work.\n\nNext action: run the box, and write how many rows you expect the scan to read before you look.",
+   "figure": {
+    "title": "LIMIT stops the pull, so the scan reads 62 rows",
+    "lead": "The calls for the first row of `LIMIT 5`, from the top to the bottom. Each `next()` returns one row.",
+    "svg": "<svg viewBox=\"0 0 700 316\" role=\"img\" aria-label=\"Sequence with four parties: the query calls next on Limit, Limit calls next on Filter, and Filter calls next on Scan 20 times. Rows 1 to 19 fail the filter, and row 20, with 94580, goes up to the query. After the fifth row, row 62, Limit stops and calls next no more.\"><line class=\"axis\" x1=\"87.5\" y1=\"46\" x2=\"87.5\" y2=\"312\"/><line class=\"axis\" x1=\"262.5\" y1=\"46\" x2=\"262.5\" y2=\"252\"/><line class=\"axis\" x1=\"262.5\" y1=\"298\" x2=\"262.5\" y2=\"312\"/><line class=\"axis\" x1=\"437.5\" y1=\"46\" x2=\"437.5\" y2=\"312\"/><line class=\"axis\" x1=\"612.5\" y1=\"46\" x2=\"612.5\" y2=\"312\"/><rect class=\"card sky\" x=\"12\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"87.5\" y=\"31.5\" text-anchor=\"middle\">Your query</text><rect class=\"card mint\" x=\"187\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"262.5\" y=\"31.5\" text-anchor=\"middle\">Limit</text><rect class=\"card mint\" x=\"362\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"437.5\" y=\"31.5\" text-anchor=\"middle\">Filter</text><rect class=\"card mint\" x=\"537\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"612.5\" y=\"31.5\" text-anchor=\"middle\">Scan</text><text class=\"cap\" x=\"175\" y=\"71\" text-anchor=\"middle\">next()</text><line class=\"ln\" x1=\"90.5\" y1=\"79\" x2=\"258.5\" y2=\"79\"/><path class=\"ah\" d=\"M258.5 79L250.5 75.4L250.5 82.6Z\"/><text class=\"cap\" x=\"350\" y=\"103\" text-anchor=\"middle\">next()</text><line class=\"ln\" x1=\"265.5\" y1=\"111\" x2=\"433.5\" y2=\"111\"/><path class=\"ah\" d=\"M433.5 111L425.5 107.4L425.5 114.6Z\"/><text class=\"cap\" x=\"525\" y=\"135\" text-anchor=\"middle\">next(), 20 times</text><line class=\"ln\" x1=\"440.5\" y1=\"143\" x2=\"608.5\" y2=\"143\"/><path class=\"ah\" d=\"M608.5 143L600.5 139.4L600.5 146.6Z\"/><text class=\"cap\" x=\"525\" y=\"167\" text-anchor=\"middle\">rows 1 to 20</text><line class=\"ln-r\" x1=\"609.5\" y1=\"175\" x2=\"441.5\" y2=\"175\"/><path class=\"ah\" d=\"M441.5 175L449.5 178.6L449.5 171.4Z\"/><text class=\"cap\" x=\"350\" y=\"199\" text-anchor=\"middle\">row 20: 94580</text><line class=\"ln-r\" x1=\"434.5\" y1=\"207\" x2=\"266.5\" y2=\"207\"/><path class=\"ah\" d=\"M266.5 207L274.5 210.6L274.5 203.4Z\"/><text class=\"cap\" x=\"175\" y=\"231\" text-anchor=\"middle\">row 20</text><line class=\"ln-r\" x1=\"259.5\" y1=\"239\" x2=\"91.5\" y2=\"239\"/><path class=\"ah\" d=\"M91.5 239L99.5 242.6L99.5 235.4Z\"/><rect class=\"card acc\" x=\"175.875\" y=\"252\" width=\"173.25\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"262.5\" y=\"273\" text-anchor=\"middle\">after row 62: stop</text><text class=\"cap sm on-acc\" x=\"262.5\" y=\"289\" text-anchor=\"middle\">no more next() calls</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 316\" role=\"img\" aria-label=\"Sequence with four parties: the query calls next on Limit, Limit calls next on Filter, and Filter calls next on Scan 20 times. Rows 1 to 19 fail the filter, and row 20, with 94580, goes up to the query. After the fifth row, row 62, Limit stops and calls next no more.\"><line class=\"axis\" x1=\"42.5\" y1=\"46\" x2=\"42.5\" y2=\"312\"/><line class=\"axis\" x1=\"127.5\" y1=\"46\" x2=\"127.5\" y2=\"252\"/><line class=\"axis\" x1=\"127.5\" y1=\"298\" x2=\"127.5\" y2=\"312\"/><line class=\"axis\" x1=\"212.5\" y1=\"46\" x2=\"212.5\" y2=\"312\"/><line class=\"axis\" x1=\"297.5\" y1=\"46\" x2=\"297.5\" y2=\"312\"/><rect class=\"card sky\" x=\"3.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"42.5\" y=\"31.5\" text-anchor=\"middle\">Query</text><rect class=\"card mint\" x=\"88.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"127.5\" y=\"31.5\" text-anchor=\"middle\">Limit</text><rect class=\"card mint\" x=\"173.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"212.5\" y=\"31.5\" text-anchor=\"middle\">Filter</text><rect class=\"card mint\" x=\"258.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"297.5\" y=\"31.5\" text-anchor=\"middle\">Scan</text><text class=\"cap\" x=\"85\" y=\"71\" text-anchor=\"middle\">next()</text><line class=\"ln\" x1=\"45.5\" y1=\"79\" x2=\"123.5\" y2=\"79\"/><path class=\"ah\" d=\"M123.5 79L115.5 75.4L115.5 82.6Z\"/><text class=\"cap\" x=\"170\" y=\"103\" text-anchor=\"middle\">next()</text><line class=\"ln\" x1=\"130.5\" y1=\"111\" x2=\"208.5\" y2=\"111\"/><path class=\"ah\" d=\"M208.5 111L200.5 107.4L200.5 114.6Z\"/><text class=\"cap\" x=\"255\" y=\"135\" text-anchor=\"middle\">next() x20</text><line class=\"ln\" x1=\"215.5\" y1=\"143\" x2=\"293.5\" y2=\"143\"/><path class=\"ah\" d=\"M293.5 143L285.5 139.4L285.5 146.6Z\"/><text class=\"cap\" x=\"255\" y=\"167\" text-anchor=\"middle\">rows 1-20</text><line class=\"ln-r\" x1=\"294.5\" y1=\"175\" x2=\"216.5\" y2=\"175\"/><path class=\"ah\" d=\"M216.5 175L224.5 178.6L224.5 171.4Z\"/><text class=\"cap\" x=\"170\" y=\"199\" text-anchor=\"middle\">row 20</text><line class=\"ln-r\" x1=\"209.5\" y1=\"207\" x2=\"131.5\" y2=\"207\"/><path class=\"ah\" d=\"M131.5 207L139.5 210.6L139.5 203.4Z\"/><text class=\"cap\" x=\"85\" y=\"231\" text-anchor=\"middle\">row 20</text><line class=\"ln-r\" x1=\"124.5\" y1=\"239\" x2=\"46.5\" y2=\"239\"/><path class=\"ah\" d=\"M46.5 239L54.5 242.6L54.5 235.4Z\"/><rect class=\"card acc\" x=\"65.37\" y=\"252\" width=\"124.26\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"127.5\" y=\"273\" text-anchor=\"middle\">row 62: stop</text><text class=\"cap sm on-acc\" x=\"127.5\" y=\"289\" text-anchor=\"middle\">no more next()</text></svg>",
+    "caption": "Run of the box on the test Mac: `Rows Removed by Filter: 57` and 5 rows returned. PostgreSQL checks the filter inside the Seq Scan node, but the pull is the same."
+   },
+   "refs": [
+    {
+     "title": "PostgreSQL 18: Executor (a demand-pull pipeline)",
+     "url": "https://www.postgresql.org/docs/18/executor.html",
+     "kind": "docs"
     },
-    "b": {
-      "label": "Vectorized",
-      "lang": "kotlin",
-      "title": "1,024 rows per call",
-      "src": "override fun nextBatch(): Batch? {\n    while (true) {\n        val b = child.nextBatch() ?: return null     // a call per batch\n        val c = b.columns[column]\n        val selected = IntArray(b.size)\n        var n = 0\n        for (i in 0 until b.size) {                    // a tight loop, no calls\n            if (c[i] > greaterThan) selected[n++] = i\n        }\n        if (n == 0) continue\n        return Batch(b.columns.map { col -> LongArray(n) { col[selected[it]] } }, n)\n    }\n}"
+    {
+     "title": "PostgreSQL 18: Using EXPLAIN",
+     "url": "https://www.postgresql.org/docs/18/using-explain.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Watch LIMIT stop a scan",
+    "minutes": 4,
+    "steps": [
+     "From the `labs` folder, start PostgreSQL 18: `docker compose -f env/postgres.yml up -d --wait`.",
+     "Open psql: `docker compose -f env/postgres.yml exec db psql -U sfz`.",
+     "Run the box. It makes `merchants` and `payments` for each box of this lesson.",
+     "Compare the two plans: the rows that the scan returned and removed."
+    ],
+    "code": {
+     "lang": "postgresql",
+     "title": "psql",
+     "src": "CREATE TABLE merchants (id int PRIMARY KEY, name text, country text);\nINSERT INTO merchants\n  SELECT g, 'merchant-' || g, (ARRAY['NL','DE','FR','ES','IT'])[1 + g % 5]\n  FROM generate_series(1, 1000) g;\nCREATE TABLE payments (id bigint PRIMARY KEY, merchant_id int, amount_cents bigint);\nINSERT INTO payments\n  SELECT g, 1 + (g * 7919) % 1000, (g * 104729) % 100000\n  FROM generate_series(1, 100000::bigint) g;\nVACUUM ANALYZE merchants, payments;\nSET max_parallel_workers_per_gather = 0;\n\nEXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)\n  SELECT id, amount_cents FROM payments WHERE amount_cents > 90000 LIMIT 5;\nEXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)\n  SELECT id, amount_cents FROM payments WHERE amount_cents > 90000;\n"
     },
-    "note": "Both compute the same rows, and both are pulled from above. The Volcano filter makes two calls per row and works on boxed values in a list, each number wrapped in an object. The vectorized one makes one call per 1,024 rows and spends its time in a loop over a `LongArray`, which the JVM's JIT compiler turns into fast machine code. The price is that every operator must work on batches, which makes LIMIT and joins harder to write."
+    "expect": "```text\n Limit (actual rows=5.00 loops=1)\n   ->  Seq Scan on payments (actual rows=5.00 loops=1)\n         Filter: (amount_cents > 90000)\n         Rows Removed by Filter: 57\n\n Seq Scan on payments (actual rows=9999.00 loops=1)\n   Filter: (amount_cents > 90000)\n   Rows Removed by Filter: 90001\n```\n\nWith the limit, the scan read 62 rows and stopped. Without it, the scan read 100,000 rows. `max_parallel_workers_per_gather = 0` keeps each plan in one process, so the trees stay small. The setup output is not shown."
+   }
   },
-  "worked": {
-    "title": "Trace a hash join on five rows",
+  {
+   "h": "Nested loop: each pair, or one lookup",
+   "body": "A nested loop join reads the inner side one time for each outer row. With no index, that is each pair of rows. With an index on the inner key, it is one lookup for each outer row.\n\nThe join of this part gives each payment the name of its shop: `m.id = p.merchant_id`. A join is an operator with two children, the outer side and the inner side. Its `next()` returns the next pair with equal keys.\n\nThe plain nested loop is the two `for` loops that each engineer writes first. For each outer row, it closes the inner side, opens it again, and compares each inner row. The work is outer rows times inner rows.\n\nThe box forces this plan. On the test Mac, PostgreSQL put the 1,000 merchants outside and scanned `payments` 1,000 times (`loops=1000`). It compared 100 million pairs to keep 100,000, and it printed `Rows Removed by Join Filter: 99900000`. Five runs took 2.2 to 2.8 seconds. The times change with the load of the computer.\n\nThe fix is a cheap inner side. With a B+tree index on `merchants.id`, each outer row costs one index lookup of a few pages. The buffer pool holds most of those pages. That plan is the index nested loop join. For 10 payments, the box shows 10 lookups and 10 merchant rows. For a small outer side, it is the best plan.\n\nRead the counts with one rule. EXPLAIN gives a node that ran many times as an average for each run. `actual rows=1.00 loops=10` is 10 rows in total: multiply rows by loops.\n\nA nested loop also works for any condition, such as `p.amount_cents > m.daily_limit_cents`. The other two join methods need an equal sign.\n\nNext action: in the box, write the `loops` value that you expect for the inner index scan, then run it.",
+   "figure": {
+    "title": "The inner side runs once for each outer row",
+    "lead": "Two plans from the box, each with the outer side on the left and the inner side on the right.",
+    "svg": "<svg viewBox=\"0 0 700 190\" role=\"img\" aria-label=\"Two plan trees of a nested loop join. Left, the plain nested loop: outer merchants, one scan; inner payments, 1,000 full scans, so 100 million pairs. Right, the index nested loop: outer 10 payments; inner merchants, 10 index lookups, so 10 pairs.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Plain nested loop</text><rect class=\"card mint\" x=\"95\" y=\"32\" width=\"150\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"53\" text-anchor=\"middle\">Nested Loop</text><text class=\"cap sm\" x=\"170\" y=\"69\" text-anchor=\"middle\">100M pairs</text><line class=\"ln\" x1=\"140\" y1=\"82\" x2=\"85\" y2=\"118\"/><path class=\"ah\" d=\"M85 118L93.7 116.6L89.7 110.6Z\"/><line class=\"ln\" x1=\"200\" y1=\"82\" x2=\"255\" y2=\"118\"/><path class=\"ah\" d=\"M255 118L250.3 110.6L246.3 116.6Z\"/><rect class=\"card lilac\" x=\"10\" y=\"124\" width=\"150\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"85\" y=\"145\" text-anchor=\"middle\">merchants</text><text class=\"cap sm\" x=\"85\" y=\"161\" text-anchor=\"middle\">outer, 1 scan</text><rect class=\"card acc\" x=\"180\" y=\"124\" width=\"150\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"255\" y=\"145\" text-anchor=\"middle\">payments</text><text class=\"cap sm on-acc\" x=\"255\" y=\"161\" text-anchor=\"middle\">1,000 full scans</text><text class=\"lbl\" x=\"530\" y=\"18\" text-anchor=\"middle\">Index nested loop</text><rect class=\"card mint\" x=\"455\" y=\"32\" width=\"150\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"530\" y=\"53\" text-anchor=\"middle\">Nested Loop</text><text class=\"cap sm\" x=\"530\" y=\"69\" text-anchor=\"middle\">10 pairs</text><line class=\"ln\" x1=\"500\" y1=\"82\" x2=\"445\" y2=\"118\"/><path class=\"ah\" d=\"M445 118L453.7 116.6L449.7 110.6Z\"/><line class=\"ln\" x1=\"560\" y1=\"82\" x2=\"615\" y2=\"118\"/><path class=\"ah\" d=\"M615 118L610.3 110.6L606.3 116.6Z\"/><rect class=\"card lilac\" x=\"370\" y=\"124\" width=\"150\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"445\" y=\"145\" text-anchor=\"middle\">payments</text><text class=\"cap sm\" x=\"445\" y=\"161\" text-anchor=\"middle\">outer, 10 rows</text><rect class=\"card lilac\" x=\"540\" y=\"124\" width=\"150\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"615\" y=\"145\" text-anchor=\"middle\">merchants</text><text class=\"cap sm\" x=\"615\" y=\"161\" text-anchor=\"middle\">10 index lookups</text><line class=\"axis\" x1=\"350\" y1=\"8\" x2=\"350\" y2=\"182\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 384\" role=\"img\" aria-label=\"Two plan trees of a nested loop join. Left, the plain nested loop: outer merchants, one scan; inner payments, 1,000 full scans, so 100 million pairs. Right, the index nested loop: outer 10 payments; inner merchants, 10 index lookups, so 10 pairs.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Plain nested loop</text><rect class=\"card mint\" x=\"95\" y=\"32\" width=\"150\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"53\" text-anchor=\"middle\">Nested Loop</text><text class=\"cap sm\" x=\"170\" y=\"69\" text-anchor=\"middle\">100M pairs</text><line class=\"ln\" x1=\"140\" y1=\"82\" x2=\"85\" y2=\"118\"/><path class=\"ah\" d=\"M85 118L93.7 116.6L89.7 110.6Z\"/><line class=\"ln\" x1=\"200\" y1=\"82\" x2=\"255\" y2=\"118\"/><path class=\"ah\" d=\"M255 118L250.3 110.6L246.3 116.6Z\"/><rect class=\"card lilac\" x=\"10\" y=\"124\" width=\"150\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"85\" y=\"145\" text-anchor=\"middle\">merchants</text><text class=\"cap sm\" x=\"85\" y=\"161\" text-anchor=\"middle\">outer, 1 scan</text><rect class=\"card acc\" x=\"180\" y=\"124\" width=\"150\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"255\" y=\"145\" text-anchor=\"middle\">payments</text><text class=\"cap sm on-acc\" x=\"255\" y=\"161\" text-anchor=\"middle\">1,000 full scans</text><text class=\"lbl\" x=\"170\" y=\"212\" text-anchor=\"middle\">Index nested loop</text><rect class=\"card mint\" x=\"95\" y=\"226\" width=\"150\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"247\" text-anchor=\"middle\">Nested Loop</text><text class=\"cap sm\" x=\"170\" y=\"263\" text-anchor=\"middle\">10 pairs</text><line class=\"ln\" x1=\"140\" y1=\"276\" x2=\"85\" y2=\"312\"/><path class=\"ah\" d=\"M85 312L93.7 310.6L89.7 304.6Z\"/><line class=\"ln\" x1=\"200\" y1=\"276\" x2=\"255\" y2=\"312\"/><path class=\"ah\" d=\"M255 312L250.3 304.6L246.3 310.6Z\"/><rect class=\"card lilac\" x=\"10\" y=\"318\" width=\"150\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"85\" y=\"339\" text-anchor=\"middle\">payments</text><text class=\"cap sm\" x=\"85\" y=\"355\" text-anchor=\"middle\">outer, 10 rows</text><rect class=\"card lilac\" x=\"180\" y=\"318\" width=\"150\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"255\" y=\"339\" text-anchor=\"middle\">merchants</text><text class=\"cap sm\" x=\"255\" y=\"355\" text-anchor=\"middle\">10 index lookups</text><line class=\"axis\" x1=\"10\" y1=\"188\" x2=\"330\" y2=\"188\"/></svg>",
+    "caption": "Runs of the box on the test Mac: `loops=1000` and 99,900,000 rows removed for the plain loop, `loops=10` for the index loop."
+   },
+   "refs": [
+    {
+     "title": "PostgreSQL 18: Planner/optimizer (the three join methods)",
+     "url": "https://www.postgresql.org/docs/18/planner-optimizer.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Count the work of two nested loops",
+    "minutes": 4,
     "steps": [
-      {
-        "say": "The build side is three shops, and the probe side is four payments, one of them with no shop (a null merchant). The join is `HashJoin(build = merchants, probe = payments, buildKey = 0, probeKey = 1)`.",
-        "code": "merchants (id, name):   (1, Acme)  (2, Bolt)  (3, Cord)\npayments (id, merchant): (p1, 2)  (p2, null)  (p3, 1)  (p4, 2)",
-        "lang": "text"
-      },
-      {
-        "say": "`open()` runs the build phase: it pulls every row from the build side into a hash table from key to rows, then opens the probe side. Nothing has been read from `payments` yet.",
-        "code": "override fun open() {\n    build.open()\n    while (true) {\n        val row = build.next() ?: break\n        val k = row[buildKey] ?: continue          // a null key never matches\n        table.getOrPut(k) { mutableListOf() } += row\n    }\n    probe.open()\n}\n// table = {1: [(1, Acme)], 2: [(2, Bolt)], 3: [(3, Cord)]}",
-        "lang": "kotlin"
-      },
-      {
-        "say": "Each `next()` first hands out any waiting matches for the current probe row. When there are none, it pulls the next probe row and looks its key up once.",
-        "code": "override fun next(): Row? {\n    while (true) {\n        if (matches.hasNext()) return matches.next() + probeRow!!\n        val p = probe.next() ?: return null\n        probeRow = p\n        matches = p[probeKey]?.let { table[it] }?.iterator() ?: emptyList<Row>().iterator()\n    }\n}",
-        "lang": "kotlin"
-      },
-      {
-        "say": "Call `next()` four times. p2's null key skips the lookup. None of the calls reads the build side again.",
-        "code": "next() -> pulls p1, key 2 -> (2, Bolt, p1, 2)\nnext() -> pulls p2, key null, no lookup; pulls p3, key 1 -> (1, Acme, p3, 1)\nnext() -> pulls p4, key 2 -> (2, Bolt, p4, 2)\nnext() -> probe returns null -> null",
-        "lang": "text"
-      },
-      {
-        "say": "Count the work. The hash join read 3 build rows and 4 probe rows, and did 3 lookups. A nested loop over the same inputs would have examined 4 x 3 = 12 pairs. With 100,000 payments and 1,000 merchants, that's 101,000 reads against 100 million comparisons.",
-        "code": "hash join:    build 3 rows + probe 4 rows, 3 lookups\nnested loop:  4 outer rows x 3 inner rows = 12 comparisons",
-        "lang": "text"
-      }
-    ]
+     "Run the first EXPLAIN. It turns off the other join methods and joins 10 payments to their merchants.",
+     "Write the value of `Rows Removed by Join Filter` that you expect for the second EXPLAIN.",
+     "Run the rest of the box. The second EXPLAIN takes some seconds."
+    ],
+    "code": {
+     "lang": "postgresql",
+     "title": "psql",
+     "src": "SET max_parallel_workers_per_gather = 0;\nSET enable_hashjoin = off;\nSET enable_mergejoin = off;\nSET enable_memoize = off;\nEXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)\n  SELECT p.id, m.name FROM payments p JOIN merchants m ON m.id = p.merchant_id\n  WHERE p.id <= 10;\n\nSET enable_indexscan = off;\nSET enable_bitmapscan = off;\nSET enable_material = off;\nEXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF)\n  SELECT m.country, sum(p.amount_cents)\n  FROM payments p JOIN merchants m ON m.id = p.merchant_id GROUP BY m.country;\nRESET ALL;\n"
+    },
+    "expect": "The index nested loop:\n\n```text\n Nested Loop (actual rows=10.00 loops=1)\n   ->  Index Scan using payments_pkey on payments p (actual rows=10.00 loops=1)\n         Index Cond: (id <= 10)\n         Index Searches: 1\n   ->  Index Scan using merchants_pkey on merchants m (actual rows=1.00 loops=10)\n         Index Cond: (id = p.merchant_id)\n         Index Searches: 10\n```\n\nThe plain nested loop, shortened:\n\n```text\n         ->  Nested Loop (actual rows=100000.00 loops=1)\n               Join Filter: (m.id = p.merchant_id)\n               Rows Removed by Join Filter: 99900000\n               ->  Seq Scan on merchants m (actual rows=1000.00 loops=1)\n               ->  Seq Scan on payments p (actual rows=100000.00 loops=1000)\n Execution Time: 2405.268 ms\n```\n\nFive runs on the test Mac took 2196 to 2805 ms. An `enable_*` setting only tells the planner to avoid a kind of plan. Do not set one on a real server: `RESET ALL` puts them back."
+   }
   },
-  "lab": {
-    "title": "Build a Volcano executor with joins and a vectorized filter",
-    "minutes": 15,
-    "files": [
-      "labs/internals/src/main/kotlin/sfz/store/l09/Operators.kt",
-      "labs/internals/src/main/kotlin/sfz/store/l09/Vectors.kt"
-    ],
-    "run": "./gradlew :internals:test --tests 'sfz.store.l09.*'",
-    "steps": [
-      "Read the top of `Operators.kt`: the `Operator` interface, `Scan`, and `Unary`, which opens and closes its child for you. Then read the `Counting` wrapper at the top of `ExecutorTest.kt`: it's how the tests see what each operator pulled.",
-      "Run the tests once from the `labs` folder (no Docker needed). All 11 fail.",
-      "Write `next()` for `Filter`, `Project` and `Limit`. The pipeline and limit tests pass.",
-      "Write `open()` and `next()` for `NestedLoopJoin`, then for `HashJoin`. The join tests compare your hash join with your nested loop join on random data with repeated and null keys.",
-      "Write `BatchFilter.nextBatch()` in `Vectors.kt`, and run the tests until all 11 pass. Then run the demo from the fourth Try it again and read its code next to yours."
-    ],
-    "hints": [
-      "`Limit.next()` must check its count before it calls `child.next()`. If it calls first and checks after, it pulls one row too many, and the limit test counts the scan's rows.",
-      "In `NestedLoopJoin`, keep the current outer row in `outer`. When the inner side returns null, take the next outer row; if there is none, return null; otherwise `right.close()` and `right.open()` to scan it again, and loop.",
-      "In `HashJoin`, a waiting list of matches for the current probe row (an `Iterator<Row>`) is the whole trick: one probe row can match several build rows, and `next()` returns them one call at a time.",
-      "In `BatchFilter`, collect the passing positions first, then copy those positions of every column. Skip a batch where nothing passed: the tests check that you never return an empty batch."
-    ],
-    "done_when": "All 11 tests in `ExecutorTest` pass."
-  },
-  "drill": {
-    "title": "Write a nested loop join from memory",
+  {
+   "h": "Hash join: build once, probe each row",
+   "body": "A hash join reads the smaller side into a hash table first. Then it reads the other side one row at a time and looks up each key, so each side is read one time.\n\nPicture the cloakroom clerk of the lesson on joins. The clerk hangs the coats on rails by the last digit of the ticket. Then each guest sends the clerk to one rail, not along each coat. The coats on the rails are the build phase, and each guest is one probe.\n\n1. Build: the join pulls each row of the build side into a hash table by its join key.\n2. Probe: the join pulls one row of the probe side, looks up its key, and returns each match.\n\nThe build phase ends before the first row comes out, so the build side is a pipeline breaker. The probe side streams.\n\nOn the test Mac, PostgreSQL chose this plan for the sum of payments for each country. It built a table of the 1,000 merchants in 48 kB and read the 100,000 payments one time. Three runs took 14 to 18 ms. The forced plain nested loop of the same query took 2.2 to 2.8 seconds.\n\nA hash join has two limits:\n\n1. It works only for an equal sign. A hash table finds key 17. It cannot find the keys below 17.\n2. The table needs memory. PostgreSQL 18 gives it `work_mem` times `hash_mem_multiplier`: 4MB times 2 on the test server.\n\nIf the build side does not fit, the join cuts the two sides into batches by hash value and writes them to temporary files. In the box, the join of 30,000 refunds used `Batches: 1` and 1663 kB. With `work_mem = '256kB'`, it used `Batches: 4` and 483 kB. Three runs took 10 to 11 ms with one batch and 15 to 18 ms with four.\n\nThe third method is the merge join. It walks two inputs that are sorted on the key, as you merge two sorted piles of cards. It is good when an index gives the order. Forced here, it sorted the payments on disk (`external sort  Disk: 2552kB`) and took 29 to 34 ms.\n\nNext action: in the box, write which table you expect on the build side, then run it.",
+   "figure": {
+    "title": "Hash join reads all merchants first",
+    "lead": "The calls of the hash join in the box, from the top to the bottom.",
+    "svg": "<svg viewBox=\"0 0 700 312\" role=\"img\" aria-label=\"Sequence with three parties: Hash Join reads all 1,000 merchants and builds a hash table of 48 kB. Then it calls next on payments, gets one payment row, and does one lookup in the table for each payment.\"><line class=\"axis\" x1=\"116.667\" y1=\"46\" x2=\"116.667\" y2=\"124\"/><line class=\"axis\" x1=\"116.667\" y1=\"170\" x2=\"116.667\" y2=\"248\"/><line class=\"axis\" x1=\"116.667\" y1=\"294\" x2=\"116.667\" y2=\"308\"/><line class=\"axis\" x1=\"350\" y1=\"46\" x2=\"350\" y2=\"181\"/><line class=\"axis\" x1=\"350\" y1=\"201\" x2=\"350\" y2=\"213\"/><line class=\"axis\" x1=\"350\" y1=\"233\" x2=\"350\" y2=\"308\"/><line class=\"axis\" x1=\"583.333\" y1=\"46\" x2=\"583.333\" y2=\"308\"/><rect class=\"card mint\" x=\"12\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"116.667\" y=\"31.5\" text-anchor=\"middle\">Hash Join</text><rect class=\"card lilac\" x=\"245.333\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"350\" y=\"31.5\" text-anchor=\"middle\">merchants</text><rect class=\"card lilac\" x=\"478.667\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"583.333\" y=\"31.5\" text-anchor=\"middle\">payments</text><text class=\"cap\" x=\"233.333\" y=\"71\" text-anchor=\"middle\">build: read all rows</text><line class=\"ln\" x1=\"119.667\" y1=\"79\" x2=\"346\" y2=\"79\"/><path class=\"ah\" d=\"M346 79L338.0 75.4L338.0 82.6Z\"/><text class=\"cap\" x=\"233.333\" y=\"103\" text-anchor=\"middle\">1,000 rows</text><line class=\"ln-r\" x1=\"347\" y1=\"111\" x2=\"120.667\" y2=\"111\"/><path class=\"ah\" d=\"M120.667 111L128.7 114.6L128.7 107.4Z\"/><rect class=\"card butter\" x=\"34.3542\" y=\"124\" width=\"164.625\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"116.667\" y=\"145\" text-anchor=\"middle\">hash table, 48 kB</text><text class=\"cap sm\" x=\"116.667\" y=\"161\" text-anchor=\"middle\">Batches: 1</text><text class=\"cap\" x=\"350\" y=\"195\" text-anchor=\"middle\">next()</text><line class=\"ln\" x1=\"119.667\" y1=\"203\" x2=\"579.333\" y2=\"203\"/><path class=\"ah\" d=\"M579.333 203L571.3 199.4L571.3 206.6Z\"/><text class=\"cap\" x=\"350\" y=\"227\" text-anchor=\"middle\">one payment</text><line class=\"ln-r\" x1=\"580.333\" y1=\"235\" x2=\"120.667\" y2=\"235\"/><path class=\"ah\" d=\"M120.667 235L128.7 238.6L128.7 231.4Z\"/><rect class=\"card acc\" x=\"27.9717\" y=\"248\" width=\"177.39\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"116.667\" y=\"269\" text-anchor=\"middle\">one lookup</text><text class=\"cap sm on-acc\" x=\"116.667\" y=\"285\" text-anchor=\"middle\">then the next payment</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 312\" role=\"img\" aria-label=\"Sequence with three parties: Hash Join reads all 1,000 merchants and builds a hash table of 48 kB. Then it calls next on payments, gets one payment row, and does one lookup in the table for each payment.\"><line class=\"axis\" x1=\"56.6667\" y1=\"46\" x2=\"56.6667\" y2=\"124\"/><line class=\"axis\" x1=\"56.6667\" y1=\"170\" x2=\"56.6667\" y2=\"248\"/><line class=\"axis\" x1=\"56.6667\" y1=\"294\" x2=\"56.6667\" y2=\"308\"/><line class=\"axis\" x1=\"170\" y1=\"46\" x2=\"170\" y2=\"181\"/><line class=\"axis\" x1=\"170\" y1=\"201\" x2=\"170\" y2=\"213\"/><line class=\"axis\" x1=\"170\" y1=\"233\" x2=\"170\" y2=\"308\"/><line class=\"axis\" x1=\"283.333\" y1=\"46\" x2=\"283.333\" y2=\"308\"/><rect class=\"card mint\" x=\"3.5\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"56.6667\" y=\"31.5\" text-anchor=\"middle\">Hash Join</text><rect class=\"card lilac\" x=\"116.833\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"170\" y=\"31.5\" text-anchor=\"middle\">merchants</text><rect class=\"card lilac\" x=\"230.167\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"283.333\" y=\"31.5\" text-anchor=\"middle\">payments</text><text class=\"cap\" x=\"113.333\" y=\"71\" text-anchor=\"middle\">read all</text><line class=\"ln\" x1=\"59.6667\" y1=\"79\" x2=\"166\" y2=\"79\"/><path class=\"ah\" d=\"M166 79L158.0 75.4L158.0 82.6Z\"/><text class=\"cap\" x=\"113.333\" y=\"103\" text-anchor=\"middle\">1,000</text><line class=\"ln-r\" x1=\"167\" y1=\"111\" x2=\"60.6667\" y2=\"111\"/><path class=\"ah\" d=\"M60.6667 111L68.7 114.6L68.7 107.4Z\"/><rect class=\"card butter\" x=\"4\" y=\"124\" width=\"121.5\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"64.75\" y=\"145\" text-anchor=\"middle\">table, 48 kB</text><text class=\"cap sm\" x=\"64.75\" y=\"161\" text-anchor=\"middle\">1 batch</text><text class=\"cap\" x=\"170\" y=\"195\" text-anchor=\"middle\">next()</text><line class=\"ln\" x1=\"59.6667\" y1=\"203\" x2=\"279.333\" y2=\"203\"/><path class=\"ah\" d=\"M279.333 203L271.3 199.4L271.3 206.6Z\"/><text class=\"cap\" x=\"170\" y=\"227\" text-anchor=\"middle\">1 row</text><line class=\"ln-r\" x1=\"280.333\" y1=\"235\" x2=\"60.6667\" y2=\"235\"/><path class=\"ah\" d=\"M60.6667 235L68.7 238.6L68.7 231.4Z\"/><rect class=\"card acc\" x=\"4\" y=\"248\" width=\"116.67\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"62.335\" y=\"269\" text-anchor=\"middle\">1 lookup</text><text class=\"cap sm on-acc\" x=\"62.335\" y=\"285\" text-anchor=\"middle\">then next row</text></svg>",
+    "caption": "Run of the box on the test Mac: `Buckets: 1024  Batches: 1  Memory Usage: 48kB`, 100,000 payments read one time."
+   },
+   "refs": [
+    {
+     "title": "PostgreSQL 18: Resource consumption (work_mem, hash_mem_multiplier)",
+     "url": "https://www.postgresql.org/docs/18/runtime-config-resource.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Hash join, merge join and a spill",
     "minutes": 5,
-    "prompt": "Close the lab. Write `open()` and `next()` of a `NestedLoopJoin(left, right, leftKey, rightKey)` over the `Operator` interface (`open`, `next(): Row?`, `close`). It returns `leftRow + rightRow` for every pair with equal keys that aren't null, and scans the right side again for every left row. Then say how many times the right side is opened for 100 left rows.",
-    "answer": {
-      "lang": "kotlin",
-      "src": "private var outer: Row? = null\n\noverride fun open() {\n    left.open()\n    outer = left.next()\n    if (outer != null) right.open()\n}\n\noverride fun next(): Row? {\n    while (true) {\n        val l = outer ?: return null              // left side used up: done\n        val r = right.next()\n        if (r == null) {                          // right side used up for this left row\n            outer = left.next() ?: return null\n            right.close()                         // rescan it for the next left row\n            right.open()\n            continue\n        }\n        val k = l[leftKey]\n        if (k != null && k == r[rightKey]) return l + r\n    }\n}\n\n// 100 left rows: the right side is opened 100 times (once in open, then 99 rescans),\n// and it produces 100 x |right| rows in total."
-    }
+    "steps": [
+     "Run the first two EXPLAINs: the plan of the planner, then a forced merge join.",
+     "Write what the merge join must do first, and check it in the plan.",
+     "Run the rest. Compare the `Batches` value of the two Hash nodes."
+    ],
+    "code": {
+     "lang": "postgresql",
+     "title": "psql",
+     "src": "SET max_parallel_workers_per_gather = 0;\nEXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF)\n  SELECT m.country, sum(p.amount_cents)\n  FROM payments p JOIN merchants m ON m.id = p.merchant_id GROUP BY m.country;\n\nSET enable_hashjoin = off;\nSET enable_nestloop = off;\nEXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF)\n  SELECT m.country, sum(p.amount_cents)\n  FROM payments p JOIN merchants m ON m.id = p.merchant_id GROUP BY m.country;\nRESET enable_hashjoin;\nRESET enable_nestloop;\n\nCREATE TABLE refunds AS\n  SELECT g AS id, g * 3 AS payment_id, 500 AS amount_cents FROM generate_series(1, 30000::bigint) g;\nVACUUM ANALYZE refunds;\nEXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF)\n  SELECT sum(p.amount_cents - r.amount_cents) FROM payments p JOIN refunds r ON r.payment_id = p.id;\nSET work_mem = '256kB';\nEXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF)\n  SELECT sum(p.amount_cents - r.amount_cents) FROM payments p JOIN refunds r ON r.payment_id = p.id;\nRESET ALL;\n"
+    },
+    "expect": "The plan of the planner, shortened:\n\n```text\n   ->  Hash Join (actual rows=100000.00 loops=1)\n         Hash Cond: (p.merchant_id = m.id)\n         ->  Seq Scan on payments p (actual rows=100000.00 loops=1)\n         ->  Hash (actual rows=1000.00 loops=1)\n               Buckets: 1024  Batches: 1  Memory Usage: 48kB\n```\n\nThe merge join reads the merchants in key order through `merchants_pkey`, and it sorts the payments first: `Sort Method: external sort  Disk: 2552kB`. The refunds join shows `Buckets: 32768  Batches: 1  Memory Usage: 1663kB`, then `Buckets: 16384  Batches: 4  Memory Usage: 483kB` with 256 kB. On the test Mac, three runs took 14 to 18 ms for the hash join and 29 to 34 ms for the merge join. The rows, loops and batches do not change between runs."
+   }
   },
-  "recap": [
-    "A plan is a tree of operators with `open`, `next` and `close`. Each `next()` pulls one row from below, so LIMIT stops the scan early and nothing is collected in lists. Sorts and hash-table builds are pipeline breakers: they read all their input first.",
-    "A nested loop join costs outer x inner comparisons. With an index on the inner side, it becomes one lookup per outer row, the best plan for a small outer side.",
-    "A hash join builds a table from the smaller side and probes it once per row of the other: about outer + inner work, equality only, and batches on disk when the table outgrows `work_mem`. A merge join walks two inputs sorted on the key.",
-    "One row at a time spends most of a report query on overhead: MySQL spent over 90% of TPC-H query 1 outside the arithmetic. Vectorized engines (X100, DuckDB, Velox, DataFusion) pass batches of about a thousand values and run tight loops over arrays.",
-    "Compiled engines (HyPer) generate one loop per pipeline and keep rows in CPU registers. The two designs end up close: compiled wins on computation, vectorized on joins and grouping that wait on memory.",
-    "The limit: compiling costs milliseconds per query, which can be more than the query itself (PostgreSQL's JIT made a 100,000-row sum slower, and PostgreSQL 19 turns JIT off by default), and no executor can rescue a badly chosen plan."
-  ],
-  "closing": "We started with a friend in a bookshop who came back with five cheap novels before seeing every book. The executor works the same way: LIMIT 5 read 62 rows of 100,000. A hash join read each table once where a nested loop compared 100 million pairs, and batches of 1,024 cut the cost per row about seven times.\n\nIf you have psql open, run `EXPLAIN (ANALYZE)` on a query with a join and find the join's node. Is it a Nested Loop, a Hash Join or a Merge Join, and what are its children's `loops`?\n\nNext, we'll see how the planner chooses among all these plans without running any. How does it guess how many rows each step will return?",
-  "quiz": [
+  {
+   "h": "Batches: one call for 1,024 rows",
+   "body": "Pass 1,024 values in each `next()` call, and the cost of the call goes to the batch, not to each row. On the test Mac, that made the same filter and sum about 7 times faster.\n\nWhy is one row at a time slow? The comparison `amount > 9000` takes less than one nanosecond. The work around it takes more. Each operator calls `next()` on a child that it does not know, so the CPU cannot predict where the call goes. The filter also walks a small tree of expression nodes for each row.\n\nThe lab demo shows the cost. It adds up the amounts over 9000 of 10 million payments in memory, three ways:\n\n1. Volcano: a scan, a filter and a sum, with one `next()` call for each row and each operator.\n2. Vectorized: the same three operators, but `nextBatch()` returns an array of 1,024 amounts, and the filter is one loop over it.\n3. A plain loop: the code that a person writes for this one query.\n\nOn the test Mac, with JDK 25, three runs gave these times for each row:\n\n- Volcano: 6.13 to 6.20 ns.\n- Batches: 0.80 to 0.82 ns.\n- The plain loop: 0.25 to 0.26 ns.\n\nThe demo prints the best of 5 runs in CPU time.\n\nA batch stores one column in one plain array. The loop over it has no calls inside, so the CPU can work on many rows at the same time. The compiler can also use SIMD instructions, which compare several values in one step.\n\nThe MonetDB/X100 paper (Boncz, Zukowski and Nes, CIDR 2005) gave the same result on a larger scale. Not measured here. Source: the paper.\n\nTPC-H query 1 over about 6 million order lines took 26.6 seconds on MySQL 4.1, and the real arithmetic was under 10% of the time. X100 took 0.50 seconds, and a program written by hand took 0.22 seconds. Its batch size of about 1,000 was fastest. Above 8K values, a batch no longer fit in the CPU cache.\n\nDuckDB runs each query this way, with vectors of 2,048 values. PostgreSQL 18 keeps one row for each call. Most of its queries read a few rows through an index, and there the call cost is too small to see.\n\nNext action: run the demo, and write the ratio of the Volcano time to the batch time.",
+   "figure": {
+    "title": "Batches cut the cost of each row about 7 times",
+    "lead": "CPU time for each row of `sum(amount) WHERE amount > 9000` over 10 million payments, in nanoseconds.",
+    "svg": "<svg viewBox=\"0 0 700 122\" role=\"img\" aria-label=\"Bar chart of nanoseconds for each row: Volcano 6.16, batches of 1,024 0.81, plain loop 0.25.\"><line class=\"axis\" x1=\"154\" y1=\"12\" x2=\"154\" y2=\"114\"/><text class=\"lbl\" x=\"10\" y=\"33\">Volcano, 1 row</text><rect class=\"bar mint\" x=\"154\" y=\"17\" width=\"439.374\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"33\" text-anchor=\"end\">6.16 ns</text><text class=\"lbl\" x=\"10\" y=\"67\">Batches of 1,024</text><rect class=\"bar acc\" x=\"154\" y=\"51\" width=\"57.7748\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"67\" text-anchor=\"end\">0.81 ns</text><text class=\"lbl\" x=\"10\" y=\"101\">Plain loop</text><rect class=\"bar stone\" x=\"154\" y=\"85\" width=\"17.8317\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"101\" text-anchor=\"end\">0.25 ns</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 148\" role=\"img\" aria-label=\"Bar chart of nanoseconds for each row: Volcano 6.16, batches of 1,024 0.81, plain loop 0.25.\"><text class=\"lbl\" x=\"10\" y=\"21\">Volcano, 1 row</text><rect class=\"bar mint\" x=\"10\" y=\"26\" width=\"234.672\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"40\" text-anchor=\"end\">6.16 ns</text><text class=\"lbl\" x=\"10\" y=\"67\">Batches of 1,024</text><rect class=\"bar acc\" x=\"10\" y=\"72\" width=\"30.8579\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"86\" text-anchor=\"end\">0.81 ns</text><text class=\"lbl\" x=\"10\" y=\"113\">Plain loop</text><rect class=\"bar stone\" x=\"10\" y=\"118\" width=\"9.52404\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"132\" text-anchor=\"end\">0.25 ns</text></svg>",
+    "caption": "Middle run of three on the test Mac, JDK 25. Each run prints the best of 5. Your numbers can be different, and the order stays."
+   },
+   "refs": [
     {
-      "q": "EXPLAIN ANALYZE shows `Index Scan using merchants_pkey on merchants m (actual rows=1.00 loops=250)` under a Nested Loop. How many shop rows did this node return in total?",
-      "options": [
-        "1",
-        "250",
-        "1,000",
-        "It can't be known from this line"
-      ],
-      "answer": 1,
-      "why": "For a node that runs several times, EXPLAIN shows rows as an average per run. The inner index scan ran 250 times, once per outer row, and returned 1 row each time on average: 250 rows in total. Reading `rows=1.00` as the total is the classic mistake, and it hides that the node ran 250 times."
+     "title": "Boncz, Zukowski, Nes: MonetDB/X100, Hyper-Pipelining Query Execution (CIDR 2005)",
+     "url": "https://www.cidrdb.org/cidr2005/papers/P19.pdf",
+     "kind": "read"
     },
     {
-      "q": "Join 2 million payments with a table of 50 card companies on `network_id`. Neither table has an index on the join columns, and nothing is sorted. Which join does the least work?",
-      "options": [
-        "Nested loop with the card companies outside: 50 scans of 2 million rows",
-        "Nested loop with the payments outside: 2 million scans of 50 rows",
-        "Hash join building a table of the 50 card companies and probing it once per payment",
-        "Merge join after sorting both tables"
-      ],
-      "answer": 2,
-      "why": "The hash join reads each table once: 50 rows to build a tiny table, then 2 million probes, about 2 million units of work. Either nested loop examines 100 million pairs. A merge join would first sort 2 million rows, which costs more than hashing them, since nothing arrives sorted."
-    },
-    {
-      "q": "A program's lookups take about 3 ms each. Someone sets `jit_above_cost = 0` for its database user, so that \"every query gets compiled\". What happens?",
-      "options": [
-        "Every lookup gets about 3 times faster, because compiled code runs in registers",
-        "Nothing, because PostgreSQL only compiles queries that scan more than 100,000 rows",
-        "Only the first run of each query pays to compile; later runs reuse the machine code",
-        "Most lookups get slower, because each query now pays milliseconds of LLVM compilation that its few rows can never earn back"
-      ],
-      "answer": 3,
-      "why": "PostgreSQL compiles at the start of every run of the query and keeps nothing for the next one. In the Try it, compiling a 100,000-row sum turned 8 ms into 25 ms, and into 76 ms with optimization. A lookup that touches a few rows has nothing to win back. `jit_above_cost` exists so that only expensive queries pay, and its 100,000 is an estimated cost, not a row count."
-    },
-    {
-      "q": "From B+trees: an index nested loop join looks up the shops of 10,000 payments in a B+tree of height 3 (three levels of pages) on `merchants.id`. Roughly how many index page reads does that take, and why is it cheaper than it sounds?",
-      "options": [
-        "About 30,000, three per lookup from root to leaf, but the root and the level below it stay in the buffer pool, so most are memory hits",
-        "10,000, one per lookup",
-        "3, because the tree is read once and reused",
-        "About 10 million, because each lookup scans the leaf level"
-      ],
-      "answer": 0,
-      "why": "Each lookup goes down from the root through one inner level to a leaf: three page reads. The root and the inner pages are touched by every lookup, so they stay in the buffer pool, the page cache from The buffer pool, and only leaf pages may need a disk read. Scanning the whole leaf level is exactly what a B+tree lets you avoid.",
-      "from": "store-04"
-    },
-    {
-      "q": "On one CPU core, why does a vectorized filter over 10 million amounts run several times faster than a Volcano filter over the same data?",
-      "options": [
-        "It reads less data from disk",
-        "It pays the call overhead once per batch and spends its time in a tight loop over an array that the CPU can pipeline and the compiler can vectorize",
-        "It uses an index to skip rows",
-        "It runs the batches on several threads"
-      ],
-      "answer": 1,
-      "why": "Both read the same values, on one thread, with no index. The Volcano filter makes calls and walks an expression for every row. The vectorized one makes one call per 1,024 rows and runs a loop with no calls inside, which modern CPUs and JIT compilers run very fast. The demo measured 13.9 ns per row against 1.9."
+     "title": "DuckDB 2.0 docs: Vector (STANDARD_VECTOR_SIZE)",
+     "url": "https://duckdb.org/docs/2.0/internals/vector.html",
+     "kind": "docs"
     }
-  ],
-  "flashcards": [
-    {
-      "front": "What are the three methods of an operator in the iterator (Volcano) model?",
-      "back": "`open()` to get ready, `next()` to return one row or null at the end, `close()` to clean up. Parents call `next()` on their children."
+   ],
+   "try": {
+    "title": "Time rows against batches",
+    "minutes": 3,
+    "steps": [
+     "Read `VectorDemo.kt`: the same sum as a Volcano pipeline, as batches of 1,024, and as one plain loop.",
+     "Write the ratio that you expect between the Volcano time and the batch time.",
+     "From the `labs` folder, run the demo with the command of the box. It needs no Docker."
+    ],
+    "code": {
+     "lang": "kotlin",
+     "title": "VectorDemo.kt",
+     "src": "package sfz.store.l09.demo\n\nimport java.lang.management.ManagementFactory\n\n/**\n * Runs `SELECT sum(amount_cents) FROM payments WHERE amount_cents > 9000` over 10 million in-memory payments\n * (or as many millions as the first argument says) three ways and prints the CPU time per row:\n *\n * 1. Volcano: Scan -> Filter -> Sum, one `next()` call per row per operator, and the WHERE clause\n *    evaluated by walking a small expression tree for every row, as an interpreter does.\n * 2. Vectorized: the same three operators, but `nextBatch()` hands over 1,024 values at a time and the\n *    filter is one tight loop over a `LongArray`.\n * 3. A hand-written loop: what a query compiler aims to produce.\n *\n * A real engine runs many different plans in one process, so its `next()` call sites see many operator\n * classes and the JIT can't inline them. The demo warms up with several plan shapes and expressions to get\n * the same effect, then prints the best of 5 runs of each plan, in CPU time of the main thread.\n */\nfun main(args: Array<String>) {\n    val n = (args.firstOrNull()?.toInt() ?: 10) * 1_000_000\n    val amounts = LongArray(n) { (it * 7919L) % 10_000 }\n    val where: Expr = Gt(Col(0), Const(9_000))\n    val expected = amounts.filter { it > 9_000 }.sum()\n\n    fun volcano(): Long = Sum(Filter(Scan(amounts), where)).run()\n    fun vectorized(): Long = BatchSum(BatchFilter(BatchScan(amounts), 9_000)).run()\n    fun loop(): Long { var s = 0L; for (a in amounts) if (a > 9_000) s += a; return s }\n\n    // Warm-up on a small table. A real server runs many different plans, so each next() and eval()\n    // call site sees several classes and the JIT can't inline them away. Run several plan shapes and\n    // expressions round-robin BEFORE the JIT compiles anything, so the profiles look like a server's.\n    val small = LongArray(20_000) { (it * 7919L) % 10_000 }\n    val exprs = listOf(Gt(Col(0), Const(9_000)), Gt(Const(9_000), Col(0)), Gt(Add(Col(0), Const(1)), Const(9_001)))\n    repeat(300) { round ->\n        val e = exprs[round % exprs.size]\n        Sum(Project(Scan(small))).run()\n        Sum(Limit(Scan(small), 15_000)).run()\n        Sum(Filter(Project(Scan(small)), e)).run()\n        Sum(Filter(Limit(Scan(small), 15_000), e)).run()\n        Sum(Filter(Scan(small), e)).run()\n        BatchSum(BatchFilter(BatchScan(small), 9_000)).run()\n    }\n    volcano(); vectorized(); loop()\n    val cpu = ManagementFactory.getThreadMXBean()\n    println(\"rows: %,d   matching sum: %,d\".format(n, expected))\n    println(\"%-12s %10s %10s\".format(\"plan\", \"cpu ms\", \"ns/row\"))\n    for ((name, run) in listOf(\"volcano\" to ::volcano, \"vectorized\" to ::vectorized, \"plain loop\" to ::loop)) {\n        val best = (1..5).minOf {\n            val t0 = cpu.currentThreadCpuTime                  // CPU time, so a busy machine doesn't inflate it\n            check(run() == expected) { \"$name computed a wrong sum\" }\n            cpu.currentThreadCpuTime - t0\n        }\n        println(\"%-12s %10.1f %10.2f\".format(name, best / 1e6, best.toDouble() / n))\n    }\n}\n\n// ---------------------------------------------------------------- row at a time\n\n/** A row with one column; the scan reuses one instance, as PostgreSQL reuses a tuple slot. */\nclass Row(var amount: Long)\n\ninterface Operator { fun next(): Row? }\n\nclass Scan(private val amounts: LongArray) : Operator {\n    private var i = 0\n    private val row = Row(0)\n    override fun next(): Row? {\n        if (i == amounts.size) return null\n        row.amount = amounts[i++]\n        return row\n    }\n}\n\nclass Filter(private val child: Operator, private val predicate: Expr) : Operator {\n    override fun next(): Row? {\n        while (true) {\n            val r = child.next() ?: return null\n            if (predicate.eval(r) != 0L) return r\n        }\n    }\n}\n\nclass Project(private val child: Operator) : Operator {\n    private val out = Row(0)\n    override fun next(): Row? = child.next()?.let { out.amount = it.amount; out }\n}\n\nclass Limit(private val child: Operator, private val n: Int) : Operator {\n    private var left = n\n    override fun next(): Row? = if (left-- > 0) child.next() else null\n}\n\nclass Sum(private val child: Operator) {\n    fun run(): Long {\n        var s = 0L\n        while (true) s += (child.next() ?: return s).amount\n    }\n}\n\n/** The WHERE clause as a tree, evaluated per row: 1 means true, 0 false. */\nsealed interface Expr { fun eval(r: Row): Long }\nclass Col(@Suppress(\"unused\") val index: Int) : Expr { override fun eval(r: Row) = r.amount }\nclass Const(private val v: Long) : Expr { override fun eval(r: Row) = v }\nclass Gt(private val a: Expr, private val b: Expr) : Expr {\n    override fun eval(r: Row) = if (a.eval(r) > b.eval(r)) 1L else 0L\n}\nclass Add(private val a: Expr, private val b: Expr) : Expr {\n    override fun eval(r: Row) = a.eval(r) + b.eval(r)\n}\n\n// ---------------------------------------------------------------- a batch at a time\n\nconst val BATCH = 1024\n\n/** A batch: [size] values in [values], plus which of them passed the filters so far. */\nclass Batch(val values: LongArray, var size: Int, val selected: IntArray, var count: Int)\n\nclass BatchScan(private val amounts: LongArray) {\n    private var pos = 0\n    private val batch = Batch(LongArray(BATCH), 0, IntArray(BATCH), 0)\n    fun nextBatch(): Batch? {\n        if (pos >= amounts.size) return null\n        val len = minOf(BATCH, amounts.size - pos)\n        System.arraycopy(amounts, pos, batch.values, 0, len)\n        pos += len\n        batch.size = len\n        for (i in 0 until len) batch.selected[i] = i\n        batch.count = len\n        return batch\n    }\n}\n\nclass BatchFilter(private val child: BatchScan, private val greaterThan: Long) {\n    fun nextBatch(): Batch? {\n        val b = child.nextBatch() ?: return null\n        var k = 0\n        for (j in 0 until b.count) {                 // one loop, no calls: the CPU and JIT love this\n            val i = b.selected[j]\n            if (b.values[i] > greaterThan) b.selected[k++] = i\n        }\n        b.count = k\n        return b\n    }\n}\n\nclass BatchSum(private val child: BatchFilter) {\n    fun run(): Long {\n        var s = 0L\n        while (true) {\n            val b = child.nextBatch() ?: return s\n            for (j in 0 until b.count) s += b.values[b.selected[j]]\n        }\n    }\n}\n",
+     "file": "labs/internals/src/demo/kotlin/sfz/store/l09/demo/VectorDemo.kt",
+     "run": "./gradlew :internals:demo -Pmain=sfz.store.l09.demo.VectorDemoKt --console=plain -q"
     },
-    {
-      "front": "What is a pipeline breaker?",
-      "back": "An operator that must read all its input before returning its first row, such as a sort or the build side of a hash join."
-    },
-    {
-      "front": "How much work does a nested loop join do?",
-      "back": "Outer rows x inner rows comparisons. With an index on the inner key, one index lookup per outer row instead."
-    },
-    {
-      "front": "What are the two phases of a hash join?",
-      "back": "Build: read the smaller input into a hash table on the join key. Probe: read the other input once and look up each row's key."
-    },
-    {
-      "front": "What does a compiled query engine like HyPer generate?",
-      "back": "One loop per pipeline (a scan and its filters, up to the next hash table or total) that keeps the current row in CPU registers, with no `next()` calls. HyPer compiled it with LLVM in tens of milliseconds."
-    },
-    {
-      "front": "How do you read `rows=1.00 loops=250` in EXPLAIN ANALYZE?",
-      "back": "The node ran 250 times and returned 1 row per run on average: 250 rows in total. Multiply rows by loops."
-    },
-    {
-      "front": "What is vectorized execution, and what batch size works?",
-      "back": "Operators pass batches of values stored by column and handle each batch in a tight loop. X100 found about 1,000 best: 1 brings back the cost per row, and above about 8,000 a batch no longer fits in the CPU cache. DuckDB uses 2,048."
-    }
-  ],
-  "terms": [
-    {
-      "term": "Compiled execution",
-      "plain": "Generating and compiling code for each query, so a whole pipeline runs as one loop, as HyPer does."
-    },
-    {
-      "term": "Iterator (Volcano) model",
-      "plain": "Every operator has open, next and close, and pulls one row at a time from its children."
-    },
-    {
-      "term": "Pipeline breaker",
-      "plain": "An operator that takes in all its input before it produces any output, such as a sort or a hash-table build."
-    },
-    {
-      "term": "Nested loop join",
-      "plain": "For each outer row, scan the inner input and return the matching pairs."
-    },
-    {
-      "term": "Index nested loop join",
-      "plain": "A nested loop whose inner side is an index lookup on the join key, one per outer row."
-    },
-    {
-      "term": "Hash join",
-      "plain": "Build a hash table from one input, then probe it with each row of the other. Equality joins only."
-    },
-    {
-      "term": "Merge join",
-      "plain": "Walk two inputs sorted on the join key side by side, as when merging two sorted lists."
-    },
-    {
-      "term": "Vectorized execution",
-      "plain": "Operators pass batches of about a thousand values, stored by column, instead of one row per call."
-    }
-  ],
-  "explain_back": {
-    "prompt": "A teammate ran the same join twice, once with `enable_hashjoin = off`, and saw 50 ms against 9 seconds. Explain what the executor did differently in the two runs, using the iterator model and the row counts in the plans.",
-    "answer": "Both plans are trees of operators that pull rows with `next()`. In the fast run, the hash join first pulled all 1,000 merchants from its build child into a hash table. Then it pulled the 100,000 payments one at a time and looked each one's merchant id up in the table: about 101,000 rows read and 100,000 lookups. In the slow run, the planner could only use a nested loop. For each of the 1,000 merchants, it closed and reopened the payments scan and compared every payment, so the inner scan ran 1,000 times (`loops=1000`) and 100 million pairs were examined, of which 99.9 million were thrown away (`Rows Removed by Join Filter`). The join produced the same 100,000 rows both times; the nested loop did a thousand times more work to find them. A nested loop is only fast when the outer side is small and the inner side is an index lookup."
+    "expect": "```text\nrows: 10,000,000   matching sum: 9,490,500,000\nplan             cpu ms     ns/row\nvolcano            61.6       6.16\nvectorized          8.0       0.80\nplain loop          2.5       0.25\n```\n\nOn the test Mac, three runs gave 61.3 to 62.0 ms for Volcano and 8.0 to 8.2 ms for batches: about 7.6 times. Your CPU and your JDK give other numbers, and the order stays. The first run also compiles the demo."
+   }
   },
-  "deeper": {
-    "minutes": 10,
-    "body": "**Grouping and sorting.** GROUP BY runs either as a hash aggregate (a hash table from each group's key to its running totals, the `HashAggregate` in the Try its) or as a sort followed by a group aggregate that streams through runs of equal keys. When the input doesn't fit in `work_mem`, a sort writes sorted runs to temporary files and merges them, the external merge sort you see as `Sort Method: external merge`. Hash aggregation spills batches the way the hash join does.\n\n**Parallel query.** With parallel workers turned on, PostgreSQL runs copies of the lower part of a plan in several processes, and a `Gather` node pulls their rows together; a hash join can even build one shared hash table. The Try its turned this off to keep the trees small. HyPer and DuckDB split the work into small morsels of rows that idle threads pick up, which keeps every core busy without planning the split in advance. Kersten and colleagues found that both compiled and vectorized engines scale well this way.\n\n**Push instead of pull.** A compiled pipeline runs from the bottom up: the scan's loop pushes each row into the filter and on into the hash table, with no parent asking for it. Many vectorized engines push batches too. The result is the same set of rows; what changes is who holds the loop.\n\n**Memoize.** Since PostgreSQL 14, a nested loop's inner side can sit behind a `Memoize` node, a small cache from join key to result. When many outer rows share a key, as 100,000 payments share 1,000 merchants, the inner lookup runs once per distinct key and every repeat is a cache hit. That's why the second Try it turned it off.\n\n**Engines as libraries.** Velox is Meta's vectorized engine, written in C++ and used in more than a dozen of its systems. Prestissimo swaps the Java workers of Presto, a query engine, for it, and Gluten runs Spark SQL on it (Spark is a program that runs one job across many machines). Apache DataFusion is an engine written in Rust on the Arrow column format. InfluxDB 3 runs on it, and Comet uses it to run Spark plans natively. The Batch processing and analytics track meets them again where Spark runs.\n\n**A tempting fix that isn't one.** When one join is slow and EXPLAIN shows a nested loop, it's tempting to set `enable_nestloop = off` for the whole server. That one query gets faster, and hundreds of others that relied on index nested loops switch to hash joins that scan whole tables. Usually the real cause is a bad row estimate: the planner expected 10 outer rows and got 100,000, which the next lesson covers. Fix the estimate (`ANALYZE`, extended statistics, a better index), or as a last resort set the flag with `SET LOCAL` inside that one transaction."
-  },
-  "sources": [
+  {
+   "h": "Compiled queries pay to compile",
+   "body": "Compile one plan into one loop of machine code, and the calls go away. The compile takes time, so it pays only on a query that runs long.\n\nA compiled engine generates code for one query. It cuts the plan at each pipeline breaker. Each piece (a scan, its filters, and the hash table or sum that it feeds) becomes one loop. The loop keeps the current row in CPU registers. It is the plain loop of the demo, written by the database.\n\nHyPer did this in 2011 (Neumann, PVLDB 2011). Not measured here. Source: the paper. On query 1 of the TPC-CH test, HyPer took 35 ms, VectorWise 98 ms, MonetDB 72 ms, and a classic database 4,221 ms. The compile took 16 ms with LLVM and 1,556 ms with generated C++.\n\nWhich design wins? Kersten and five other authors built both into one test system (PVLDB 2018). Not measured here. Source: the paper.\n\nThe two were close on report queries. Compiled code runs fewer instructions. Vectorized code hides more of the wait for memory, so it wins on joins with large hash tables. SIMD helped only when the data was in the CPU cache.\n\nPostgreSQL 18 shows the price of the compile. Its JIT compiles the expressions of a query and the decoding of rows with LLVM. It starts when the estimated cost of the query is above `jit_above_cost`, which is 100000 by default.\n\nOn the test Mac, five runs of the box gave these times for the sum over the 100,000 payments:\n\n- JIT off: 7.2 to 8.0 ms.\n- JIT on: 17.3 to 20.4 ms.\n- JIT with optimization and inlining: 55 to 73 ms. Of that time, the `JIT:` part gave 48 to 66 ms to the compile. On a query of 10 seconds, that compile is small. On a lookup of 2 ms, it is most of the time.\n\nPostgreSQL 19, released on 19 November 2026, has `jit` off by default. Source: the PostgreSQL 19 release notes.\n\nNo executor in this lesson chooses the plan. A fast executor with a bad plan is still slow.\n\nNext action: run the box, and write which of the three runs you expect to be fastest.",
+   "figure": {
+    "title": "On a small query, compiling costs more",
+    "lead": "`Execution Time` of `sum(amount_cents)` over 100,000 payments in PostgreSQL 18.7, in milliseconds.",
+    "svg": "<svg viewBox=\"0 0 700 122\" role=\"img\" aria-label=\"Bar chart of the execution time of one sum over 100,000 rows: JIT off 7.8 ms, JIT on 18.0 ms, JIT with optimization and inlining 72.6 ms.\"><line class=\"axis\" x1=\"197.125\" y1=\"12\" x2=\"197.125\" y2=\"114\"/><text class=\"lbl\" x=\"10\" y=\"33\">JIT off</text><rect class=\"bar mint\" x=\"197.125\" y=\"17\" width=\"40.9988\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"33\" text-anchor=\"end\">7.8 ms</text><text class=\"lbl\" x=\"10\" y=\"67\">JIT on</text><rect class=\"bar mint\" x=\"197.125\" y=\"51\" width=\"94.6125\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"67\" text-anchor=\"end\">18.0 ms</text><text class=\"lbl\" x=\"10\" y=\"101\">JIT, optimize, inline</text><rect class=\"bar acc\" x=\"197.125\" y=\"85\" width=\"381.604\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"101\" text-anchor=\"end\">72.6 ms</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 148\" role=\"img\" aria-label=\"Bar chart of the execution time of one sum over 100,000 rows: JIT off 7.8 ms, JIT on 18.0 ms, JIT with optimization and inlining 72.6 ms.\"><text class=\"lbl\" x=\"10\" y=\"21\">JIT off</text><rect class=\"bar mint\" x=\"10\" y=\"26\" width=\"24.1434\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"40\" text-anchor=\"end\">7.8 ms</text><text class=\"lbl\" x=\"10\" y=\"67\">JIT on</text><rect class=\"bar mint\" x=\"10\" y=\"72\" width=\"55.7156\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"86\" text-anchor=\"end\">18.0 ms</text><text class=\"lbl\" x=\"10\" y=\"113\">JIT, optimize, inline</text><rect class=\"bar acc\" x=\"10\" y=\"118\" width=\"224.72\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"132\" text-anchor=\"end\">72.6 ms</text></svg>",
+    "caption": "Middle run of three on the test Mac. The times change with the load of the computer."
+   },
+   "refs": [
     {
-      "title": "PostgreSQL 18: Executor",
-      "url": "https://www.postgresql.org/docs/18/executor.html"
+     "title": "Neumann: Efficiently Compiling Efficient Query Plans for Modern Hardware (PVLDB 2011)",
+     "url": "https://www.vldb.org/pvldb/vol4/p539-neumann.pdf",
+     "kind": "read"
     },
     {
-      "title": "PostgreSQL 18: Planner/optimizer",
-      "url": "https://www.postgresql.org/docs/18/planner-optimizer.html"
+     "title": "Kersten et al.: Everything You Always Wanted to Know About Compiled and Vectorized Queries But Were Afraid to Ask (PVLDB 2018)",
+     "url": "https://www.vldb.org/pvldb/vol11/p2209-kersten.pdf",
+     "kind": "read"
     },
     {
-      "title": "Boncz, Zukowski, Nes: MonetDB/X100 (CIDR 2005)",
-      "url": "https://www.cidrdb.org/cidr2005/papers/P19.pdf"
+     "title": "PostgreSQL 18: Why JIT?",
+     "url": "https://www.postgresql.org/docs/18/jit-reason.html",
+     "kind": "docs"
     },
     {
-      "title": "Neumann: Efficiently Compiling Efficient Query Plans for Modern Hardware (PVLDB 2011)",
-      "url": "https://www.vldb.org/pvldb/vol4/p539-neumann.pdf"
-    },
-    {
-      "title": "Kersten et al.: Compiled and Vectorized Queries (PVLDB 2018)",
-      "url": "https://www.vldb.org/pvldb/vol11/p2209-kersten.pdf"
+     "title": "PostgreSQL 19 release notes",
+     "url": "https://www.postgresql.org/docs/19/release-19.html",
+     "kind": "docs"
     }
+   ],
+   "try": {
+    "title": "Watch PostgreSQL compile a query",
+    "minutes": 4,
+    "steps": [
+     "In psql, run the box: the same sum with JIT off, with JIT on, and with optimization and inlining.",
+     "Write which run you expect to be fastest. Then compare each `Execution Time` with the `Total` of `Timing:`.",
+     "At the end of this lesson, stop and delete the database: `docker compose -f env/postgres.yml down -v`."
+    ],
+    "code": {
+     "lang": "postgresql",
+     "title": "psql",
+     "src": "SET max_parallel_workers_per_gather = 0;\nSELECT sum(amount_cents) FROM payments WHERE amount_cents > 9000;   -- warms the cache\n\nSET jit = off;\nEXPLAIN (ANALYZE, BUFFERS OFF) SELECT sum(amount_cents) FROM payments WHERE amount_cents > 9000;\n\nSET jit = on;\nSET jit_above_cost = 0;             -- compile even this cheap query\nEXPLAIN (ANALYZE, BUFFERS OFF) SELECT sum(amount_cents) FROM payments WHERE amount_cents > 9000;\n\nSET jit_optimize_above_cost = 0;    -- and optimize and inline it, as for an expensive one\nSET jit_inline_above_cost = 0;\nEXPLAIN (ANALYZE, BUFFERS OFF) SELECT sum(amount_cents) FROM payments WHERE amount_cents > 9000;\nRESET ALL;\n"
+    },
+    "expect": "The plan is the same in the three runs. Shortened:\n\n```text\n Aggregate  (cost=2114.51..2114.52 rows=1 width=32) (actual time=8.001..8.001 rows=1.00 loops=1)\n   ->  Seq Scan on payments  (cost=0.00..1887.00 rows=91002 width=8) (actual time=0.008..4.792 rows=90999.00 loops=1)\n         Filter: (amount_cents > 9000)\n         Rows Removed by Filter: 9001\n Execution Time: 8.012 ms\n\n JIT:\n   Functions: 5\n   Options: Inlining false, Optimization false, Expressions true, Deforming true\n Execution Time: 20.433 ms\n\n JIT:\n   Functions: 5\n   Options: Inlining true, Optimization true, Expressions true, Deforming true\n   Timing: Generation 0.142 ms (Deform 0.057 ms), Inlining 38.037 ms, Optimization 10.295 ms, Emission 8.796 ms, Total 57.270 ms\n Execution Time: 64.288 ms\n```\n\nJIT made this small query slower. Your times can be different, and the order stays. `EXPLAIN` prints the `JIT:` part only with costs, so this box keeps them."
+   }
+  }
+ ],
+ "analogy": "Your service reads a partner API that returns items page by page, with a `next` cursor. You ask for the next page only when you need more items. A job that needs 5 items stops after the first page: that is `next()` and `LIMIT`. With a page size of 1, each item pays for a full call, and the job spends its time on calls. With a page size of 1,000, one call carries 1,000 items: that is a batch. The picture breaks at the cost: an executor call takes nanoseconds, not a network trip, and it matters only over millions of rows.",
+ "in_your_world": "You meet the executor each time you read EXPLAIN ANALYZE on a slow endpoint. A `Nested Loop` with a large `loops` on its inner node frequently explains a query that is fast in a test and slow in production. A `Hash` node with `Batches` above 1 tells you that `work_mem` was too small for that join. If you run reports on DuckDB or a cloud warehouse, they run vectorized, so scans of millions of rows are fast there.",
+ "mistake": "The usual mistake is to see a slow `Nested Loop` and set `enable_nestloop = off` for the full server. That one query gets faster, and many other queries lose their index nested loops and scan full tables. The real cause is frequently a bad row estimate: the planner expected 10 outer rows and got 100,000. Fix the estimate with `ANALYZE`, extended statistics or an index. If you must use the setting, use `SET LOCAL` in the one transaction.",
+ "compare": {
+  "title": "One filter, two ways to run it",
+  "a": {
+   "label": "Volcano",
+   "lang": "kotlin",
+   "title": "one row for each call",
+   "src": "class Filter(child: Operator, private val predicate: (Row) -> Boolean) : Unary(child) {\n    override fun next(): Row? {\n        while (true) {\n            val row = child.next() ?: return null  // the child ran out\n            if (predicate(row)) return row         // otherwise skip it and pull the next one\n        }\n    }\n}\n"
+  },
+  "b": {
+   "label": "Vectorized",
+   "lang": "kotlin",
+   "title": "1,024 rows for each call",
+   "src": "override fun nextBatch(): Batch? {\n    while (true) {\n        val b = child.nextBatch() ?: return null\n        val c = b.columns[column]\n        val selected = IntArray(b.size)                      // the \"selection vector\"\n        var n = 0\n        for (i in 0 until b.size) {                          // one tight loop, no calls, no boxing\n            if (c[i] > greaterThan) selected[n++] = i\n        }\n        if (n == 0) continue                                 // nothing passed: try the next batch\n        return Batch(b.columns.map { col -> LongArray(n) { col[selected[it]] } }, n)\n    }\n}\n"
+  },
+  "note": "The two filters return the same rows, and a caller above pulls both. The Volcano filter makes two calls for each row and works on a list of boxed values. The vectorized filter makes one call for each batch, and it spends its time in a loop over a `LongArray`. The price is that each operator must work on batches, so LIMIT and joins are harder to write."
+ },
+ "worked": {
+  "title": "Trace a hash join on seven rows",
+  "steps": [
+   {
+    "say": "Take three shops on the build side and four payments on the probe side. One payment has a null merchant. The join is `HashJoin(build = merchants, probe = payments, buildKey = 0, probeKey = 1)`.",
+    "lang": "text",
+    "code": "merchants (id, name):    (1, Acme)  (2, Bolt)  (3, Cord)\npayments (id, merchant): (p1, 2)  (p2, null)  (p3, 1)  (p4, 2)"
+   },
+   {
+    "say": "`open()` runs the build phase. It pulls each row of the build side into a hash table from key to rows, and then it opens the probe side. No payment is read yet.",
+    "lang": "text",
+    "code": "table = {1: [(1, Acme)], 2: [(2, Bolt)], 3: [(3, Cord)]}"
+   },
+   {
+    "say": "Each `next()` first returns a waiting match of the current probe row. With no match left, it pulls the next probe row and looks up its key one time.",
+    "lang": "text",
+    "code": "next() -> pulls p1, key 2      -> (2, Bolt, p1, 2)\nnext() -> pulls p2, key null   -> no lookup\n          pulls p3, key 1      -> (1, Acme, p3, 1)\nnext() -> pulls p4, key 2      -> (2, Bolt, p4, 2)\nnext() -> probe returns null   -> null"
+   },
+   {
+    "say": "Count the work. The hash join read 3 build rows and 4 probe rows, and it did 3 lookups. A nested loop on the same inputs compares 4 times 3 pairs. At the scale of the boxes, that is 101,000 rows read against 100 million pairs.",
+    "lang": "text",
+    "code": "hash join:    3 build rows + 4 probe rows, 3 lookups\nnested loop:  4 outer rows x 3 inner rows = 12 pairs"
+   }
   ]
+ },
+ "lab": {
+  "title": "Build a Volcano executor with joins and a vectorized filter",
+  "minutes": 15,
+  "needs": [
+   "JDK 21"
+  ],
+  "files": [
+   "labs/internals/src/main/kotlin/sfz/store/l09/Operators.kt",
+   "labs/internals/src/main/kotlin/sfz/store/l09/Vectors.kt"
+  ],
+  "run": "./gradlew :internals:test --tests 'sfz.store.l09.*'",
+  "steps": [
+   "Run the tests from the `labs` folder. They need no Docker. On the test Mac, all 11 tests failed.",
+   "Read `Operator`, `Scan` and `Unary` in `Operators.kt`, and the `Counting` wrapper at the top of `ExecutorTest.kt`.",
+   "Write `next()` of `Filter`, `Project` and `Limit`. Run the tests: the pipeline and limit tests pass.",
+   "Write `open()` and `next()` of `NestedLoopJoin`, then of `HashJoin`. Run the tests: the join tests pass.",
+   "Write `BatchFilter.nextBatch()` in `Vectors.kt`. Run the tests until all 11 pass."
+  ],
+  "hints": [
+   "`Limit.next()` checks its count before it calls `child.next()`. If it calls first, it pulls one row too many, and the limit test counts the rows of the scan.",
+   "In `NestedLoopJoin`, keep the current outer row in `outer`. When the inner side returns null, take the next outer row, then `right.close()` and `right.open()`.",
+   "In `HashJoin`, keep an `Iterator<Row>` of the matches of the current probe row: one probe row can match many build rows."
+  ],
+  "done_when": "All 11 tests in `ExecutorTest` pass."
+ },
+ "drill": {
+  "title": "Write a nested loop join from memory",
+  "minutes": 5,
+  "prompt": "Close the lab. Write `open()` and `next()` of `NestedLoopJoin(left, right, leftKey, rightKey)` on the `Operator` interface. It returns `leftRow + rightRow` for each pair with equal keys that are not null, and it scans the right side again for each left row. Then say how many times the right side opens for 100 left rows. Compare with the answer.",
+  "answer": {
+   "lang": "kotlin",
+   "src": "private var outer: Row? = null\n\noverride fun open() {\n    left.open()\n    outer = left.next()\n    if (outer != null) right.open()            // an empty left side never touches the right one\n}\n\noverride fun next(): Row? {\n    while (true) {\n        val l = outer ?: return null           // the left side ran out: done\n        val r = right.next()\n        if (r == null) {                       // the inner side is used up for this outer row:\n            outer = left.next() ?: return null // take the next outer row, if there is one,\n            right.close()                      // and rescan the inner side from the start\n            right.open()\n            continue\n        }\n        comparisons++\n        val k = l[leftKey]\n        if (k != null && k == r[rightKey]) return l + r\n    }\n}\n\n// 100 left rows: the right side opens 100 times (one time in open, then 99 rescans).\n"
+  }
+ },
+ "recap": [
+  "Each operator asks its child for one row with `next()`, so `LIMIT 5` stopped the scan after 62 rows.",
+  "A plain nested loop compared 100 million pairs in over 2 seconds, and an inner index gives one lookup for each outer row.",
+  "A hash join reads each side one time, and it writes batches to disk when its table does not fit in memory.",
+  "Batches of 1,024 values pay the cost of a call one time for each batch, and the demo ran about 7 times faster.",
+  "A compiled query runs one loop with no calls, but the compile cost made a small PostgreSQL query slower."
+ ],
+ "quiz": [
+  {
+   "q": "An endpoint joins 20 orders to their customers. EXPLAIN shows `Nested Loop` with `Index Scan using customers_pkey ... (actual rows=1.00 loops=20)`. What is the work on `customers`?",
+   "options": [
+    "20 index lookups, 20 rows in total",
+    "20 full scans of `customers`",
+    "One lookup that returns 1 row",
+    "One scan, because the average is 1.00"
+   ],
+   "answer": 0,
+   "why": "EXPLAIN gives a node that ran many times as an average for each run. Multiply rows by loops: 1.00 times 20 is 20 rows from 20 lookups. That is the index nested loop, the best plan for a small outer side."
+  },
+  {
+   "q": "A report joins 5 million events to 2 million sessions on `session_id`, with no index. EXPLAIN shows `Hash` with `Batches: 16`. What does it tell you?",
+   "options": [
+    "The planner chose the wrong join method",
+    "The hash join reads each side 16 times",
+    "The hash table did not fit, so batches went to disk",
+    "PostgreSQL ran the join in 16 parallel workers"
+   ],
+   "answer": 2,
+   "why": "A hash table gets `work_mem` times `hash_mem_multiplier`. When the build side is larger, the join cuts the two sides into batches by hash value and writes them to temporary files. The join still finishes, with more disk work. A larger `work_mem` for that query gives `Batches: 1`."
+  },
+  {
+   "q": "A support screen finds 10 rows through an index. A teammate wants a vectorized engine for it, because batches made a report 7 times faster. What do you say?",
+   "options": [
+    "Yes, batches make each query about 7 times faster",
+    "No, a vectorized engine cannot use an index",
+    "Yes, because the CPU uses SIMD for 10 rows",
+    "No, the call cost of 10 rows is too small to see"
+   ],
+   "answer": 3,
+   "why": "The gain of a batch is the cost of the calls, and that cost matters only over millions of rows. The demo saved about 5 ns for each row. For 10 rows, that is 50 ns in a request of milliseconds."
+  },
+  {
+   "q": "A query joins `payments` to `merchants` for one day. The planner expected 10 payments and chose a nested loop. 100,000 payments came, and the query took seconds. What is the best first fix?",
+   "options": [
+    "Set `enable_nestloop = off` for the server",
+    "Fix the estimate: run `ANALYZE` or add statistics",
+    "Add an index on `merchants.name`",
+    "Raise `work_mem` so that the join fits"
+   ],
+   "answer": 1,
+   "why": "The method came from a wrong row count. A server-wide `enable_nestloop = off` takes the index nested loop away from many good queries. The lesson on query optimization shows where the estimates come from."
+  },
+  {
+   "q": "A hash join needs its hash table, and the probe side reads pages of `payments` again and again in other queries. Which part of PostgreSQL keeps those pages in memory, so that a second scan reads few blocks from disk?",
+   "options": [
+    "The hash table of the join",
+    "The buffer pool",
+    "The JIT compiler",
+    "The write-ahead log"
+   ],
+   "answer": 1,
+   "why": "The buffer pool caches pages of tables and indexes in shared memory. The hash table lives only for one join, in `work_mem`. That is also why an index lookup inside a nested loop costs little: most of its pages are already in the buffer pool.",
+   "from": "store-03"
+  }
+ ],
+ "terms": [
+  {
+   "term": "Executor",
+   "plain": "The part of the database that runs a plan and returns the rows."
+  },
+  {
+   "term": "Iterator model (Volcano model)",
+   "plain": "Each operator has `open`, `next` and `close`, and `next` pulls one row from its child."
+  },
+  {
+   "term": "Pipeline breaker",
+   "plain": "An operator that reads all of its input before it returns the first row, such as a sort or the build of a hash join."
+  },
+  {
+   "term": "Nested loop join",
+   "plain": "A join that reads the inner side one time for each outer row; with an index, one lookup for each outer row."
+  },
+  {
+   "term": "Hash join",
+   "plain": "A join that puts one side in a hash table (build), then looks up each row of the other side (probe)."
+  },
+  {
+   "term": "Merge join",
+   "plain": "A join that walks two inputs sorted on the key, side by side."
+  },
+  {
+   "term": "Vectorized execution",
+   "plain": "Each `next` call returns a batch of values stored by column, and operators loop over arrays."
+  },
+  {
+   "term": "JIT compilation",
+   "plain": "Compiling the code of one query while the database runs, to remove the cost of interpretation."
+  }
+ ],
+ "explain_back": {
+  "prompt": "A teammate asks why the same join took more than 2 seconds in one plan and 15 ms in another. Explain what each plan did, and what you look for in EXPLAIN ANALYZE.",
+  "answer": "The slow plan was a plain nested loop. For each of the 1,000 merchants it scanned all 100,000 payments, so it compared 100 million pairs, and EXPLAIN shows `loops=1000` on the inner scan and 99,900,000 rows removed. The fast plan was a hash join. It read the 1,000 merchants into a hash table one time and read each payment one time with one lookup. In EXPLAIN ANALYZE, I multiply rows by loops on each inner node, and I check `Batches` on each Hash node."
+ },
+ "deeper": {
+  "minutes": 10,
+  "body": "GROUP BY runs as a hash aggregate (a hash table from each group to its totals) or as a sort and a group aggregate. A sort that does not fit in `work_mem` writes sorted runs to disk and merges them: `Sort Method: external merge` in the second box.\n\nMemoize, since PostgreSQL 14, puts a small cache in front of the inner side of a nested loop. When 100,000 payments share 1,000 merchants, the inner lookup runs one time for each different key. The second box turns it off to show the plain loops.\n\nA compiled pipeline pushes rows. The loop of the scan pushes each row into the filter and the hash table, and no parent asks for it. Many vectorized engines push batches too.\n\nVelox (Meta, PVLDB 2022) and Apache DataFusion are vectorized engines that other systems use as libraries. The track \"Batch processing and analytics\" meets them where Spark runs."
+ },
+ "sources": [
+  {
+   "title": "PostgreSQL 18: Executor",
+   "url": "https://www.postgresql.org/docs/18/executor.html"
+  },
+  {
+   "title": "Boncz, Zukowski, Nes: MonetDB/X100 (CIDR 2005)",
+   "url": "https://www.cidrdb.org/cidr2005/papers/P19.pdf"
+  },
+  {
+   "title": "Neumann: Efficiently Compiling Efficient Query Plans for Modern Hardware (PVLDB 2011)",
+   "url": "https://www.vldb.org/pvldb/vol4/p539-neumann.pdf"
+  },
+  {
+   "title": "Kersten et al.: Compiled and Vectorized Queries (PVLDB 2018)",
+   "url": "https://www.vldb.org/pvldb/vol11/p2209-kersten.pdf"
+  }
+ ]
 }

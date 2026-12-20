@@ -1,409 +1,380 @@
 {
-  "id": "store-10",
-  "title": "Query optimization and cardinality estimates",
-  "minutes": 40,
-  "goal": "By the end, you can explain how PostgreSQL picks one plan out of many by pricing each one, work out its guess of how many rows a step returns, show why columns that go together make that guess far too low and fix it, and build a small search for the cheapest order of joins.",
-  "opening": "Picture asking your phone's map app for the fastest way across town to a friend's birthday dinner. In a second, it picks one route out of hundreds without driving any of them. It knows how long each road is, and it guesses how busy each one will be. Tonight it sends you past the football stadium an hour before a match, and you sit in traffic for forty minutes.\n\nIt's tempting to decide the route-finding is broken and to pick the roads yourself. The search did its job, though. It found the fastest route for the traffic it expected, and the traffic guess was wrong.\n\nIn Query execution: iterators, joins and vectors, we watched a database carry out a plan, a list of steps that answers one question. Something has to choose that plan first, out of dozens, without running any. In this lesson, we'll watch PostgreSQL, a free database program, price its plans, catch it guessing 10 when the truth is 1,000, and fix the guess. Before we start, make a guess, and keep it in mind.",
-  "warmup": {
-    "q": "A database keeps a table of 10,000 shops, one line per shop. Its saved summary of the table says that 10% of the shops are in the city of Amsterdam and 10% are in the country NL, the Netherlands. Of course, every Amsterdam shop is in NL. Asked for the shops in Amsterdam and in NL, how many does PostgreSQL guess it will find, before anyone gives it extra help?",
-    "options": [
-      "1,000: it sees that the city and the country go together",
-      "100: it multiplies 10% by 10%",
-      "2,000: it adds the two shares",
-      "It counts a small sample of the shops each time you ask"
-    ],
-    "answer": 1,
-    "why": "PostgreSQL keeps a summary of each column on its own. When a question has two conditions, it multiplies their shares, as if the two columns had nothing to do with each other: 10,000 x 0.1 x 0.1 = 100. The real answer is 1,000, and the third Try it shows both numbers. To learn that the city decides the country, PostgreSQL needs a summary of the two columns together, which you create with `CREATE STATISTICS`. Counting a sample at the moment you ask is what some other database programs do. PostgreSQL only reads the summary it saved earlier."
+ "id": "store-10",
+ "format": 2,
+ "title": "Query optimization and cardinality estimates",
+ "minutes": 60,
+ "goal": "By the end, you can compute the cost of a scan and explain where PostgreSQL gets its row guesses. You can fix a guess that is too low for correlated columns. You can also build a search for the cheapest join order.",
+ "before": [
+  {
+   "id": "store-09",
+   "idea": "A nested loop is cheap for a few outer rows and very slow for many. A hash join reads each side one time."
   },
-  "sections": [
-    {
-      "h": "One question, 72 ways to answer it, and a price for each",
-      "body": "A small company runs the program that records card payments for cafés, bookshops and grocers, and it keeps its data in PostgreSQL. A database keeps data in tables, like the sheets of a spreadsheet: each row is one record, and each column holds one piece of it. `merchants` has a row for each of 10,000 shops (the labs call a shop a merchant), with its city, country and currency. `payments` has 1,000,000 rows, one per card payment, each naming the shop it paid. And sometimes a customer tells their bank that a payment was wrong, and the bank takes the money back from the shop. That's called a chargeback, and `chargebacks` holds 20,000 of them, each pointing at its payment.\n\nEvery night a report asks how many chargebacks hit shops in Amsterdam. Here is the question in SQL, the language most databases understand. A question written in SQL is called a query:\n\n```sql\nSELECT count(*) FROM merchants m\nJOIN payments p ON p.merchant_id = m.id\nJOIN chargebacks c ON c.payment_id = p.id\nWHERE m.city = 'Amsterdam';\n```\n\n`JOIN ... ON` pairs rows of two tables that belong together: each payment with its shop, each chargeback with its payment. `WHERE` keeps only the rows that pass a condition. The query says what we want, and never how to compute it.\n\nChoosing the how is the planner's job. The planner is the part of PostgreSQL that turns a query into a plan for the executor, the part that runs it. Here it must choose which two tables to join first. For each join, it picks the outer side, the one walked through row by row, and one of three methods. A nested loop takes each outer row and looks for its partners on the other side. A hash join loads one side into a lookup table in memory, called a hash table, and reads the other side once. A merge join sorts both sides and walks them together. That's 2 orders, 2 x 2 choices of outer side and 3 x 3 methods: 2 x 4 x 9 = 72 plans, before we count indexes, the lookup structures that find rows without reading a whole table. All of them return the same number. Some take milliseconds (thousandths of a second) and some take minutes.\n\nA first planner could run every plan and keep the fastest. That costs more than running the worst plan once. Strike that one.\n\nA second planner predicts what each plan will cost without running it, the way the map app adds up road lengths without driving them. PostgreSQL's **cost model** counts work in made-up units. A table is stored in pages, blocks of 8 KB that the database reads one at a time. Reading the next page in order costs 1.0 (the setting `seq_page_cost`). Jumping to a page somewhere else costs 4.0, because disks are slower at jumping. Handling one row costs 0.01 (`cpu_tuple_cost`), and checking one condition such as `>` costs 0.0025 (`cpu_operator_cost`).\n\nLet's price the simplest plan, a sequential scan, which reads every page of a table from start to end. `payments` has 6,370 pages and 1,000,000 rows, so the scan costs 6,370 x 1.0 + 1,000,000 x 0.01 = 16,370. Add a WHERE condition and every row also pays for one comparison: 2,500 more. The Try it checks both numbers with `EXPLAIN`, a command that shows the plan PostgreSQL would pick, with its cost, without running it.\n\nThe formula has a hole. PostgreSQL knows how many pages a table has, because it keeps that in `pg_class`, its own table about tables. But the cost of every step above the scan depends on how many rows come out of it, and a join's cost on the rows from both of its inputs. Nobody knows those numbers until the query runs, so the planner guesses them. That guess is the **cardinality estimate**: how many rows each step of a plan will produce. (Cardinality is a formal word for \"how many\".)\n\nSo a planner of this kind, called a cost-based optimizer, has three parts, shown in the figure. One lists the possible plans, one guesses the rows at every step, and one turns rows and pages into a cost. In the map app, they're the list of routes, the traffic guess for each road and the sum of the travel times. The cost formulas are simple enough to check by hand. The guesses are where plans go wrong, so next we'll see where PostgreSQL gets them.",
-      "figure": {
-        "svg": "<svg viewBox=\"0 0 700 280\" role=\"img\" aria-label=\"A planner lists plans, estimates the rows of every step, and turns rows and pages into a cost; it picks the cheapest. The row estimate is highlighted.\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box\" x=\"16\" y=\"70\" width=\"130\" height=\"70\" rx=\"8\"/><text class=\"t\" x=\"81\" y=\"100\" text-anchor=\"middle\">SQL query</text><text class=\"t-s t-m\" x=\"81\" y=\"120\" text-anchor=\"middle\">what, not how</text><rect class=\"box-dim\" x=\"176\" y=\"20\" width=\"360\" height=\"190\" rx=\"8\"/><text class=\"t t-m\" x=\"356\" y=\"42\" text-anchor=\"middle\">the planner</text><rect class=\"box\" x=\"196\" y=\"56\" width=\"320\" height=\"40\" rx=\"8\"/><text class=\"t-s\" x=\"356\" y=\"81\" text-anchor=\"middle\">1. list the possible plans</text><rect class=\"box-a\" x=\"196\" y=\"106\" width=\"320\" height=\"40\" rx=\"8\"/><text class=\"t-s t-a\" x=\"356\" y=\"131\" text-anchor=\"middle\">2. estimate rows at every step</text><rect class=\"box\" x=\"196\" y=\"156\" width=\"320\" height=\"40\" rx=\"8\"/><text class=\"t-s\" x=\"356\" y=\"181\" text-anchor=\"middle\">3. turn rows and pages into a cost</text><rect class=\"box-ok\" x=\"566\" y=\"70\" width=\"118\" height=\"70\" rx=\"8\"/><text class=\"t t-ok\" x=\"625\" y=\"100\" text-anchor=\"middle\">cheapest</text><text class=\"t t-ok\" x=\"625\" y=\"120\" text-anchor=\"middle\">plan</text><line class=\"ln\" x1=\"146\" y1=\"105\" x2=\"174\" y2=\"105\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"538\" y1=\"105\" x2=\"564\" y2=\"105\" marker-end=\"url(#arr)\"/><text class=\"t-s t-code\" x=\"16\" y=\"240\" text-anchor=\"start\">cost of Seq Scan on payments = 6,370 pages x 1.0 + 1,000,000 rows x 0.01 = 16,370</text><text class=\"t-s t-m\" x=\"16\" y=\"262\" text-anchor=\"start\">the page count is known (pg_class); the rows each step produces must be estimated</text></svg>",
-        "caption": "A cost-based planner: list the plans, estimate the rows of every step, price each plan, keep the cheapest."
-      },
-      "try": {
-        "title": "Check the cost model by hand",
-        "minutes": 4,
-        "steps": [
-          "From the `labs` folder, start PostgreSQL with `docker compose -f env/postgres.yml up -d --wait`. Docker runs programs in sealed boxes called containers, so nothing gets installed on your computer. Then open psql, PostgreSQL's command window where you type SQL: `docker compose -f env/postgres.yml exec db psql -U sfz`.",
-          "Paste the statements below. The first one drops this lesson's tables if an earlier run left them. The next ones create `merchants`, `payments` and `chargebacks` and fill them with made-up rows; every Try it in this lesson uses them. The index on `merchant_id` lets PostgreSQL find one shop's payments without reading them all. Then read `relpages` (the pages) and `reltuples` (the rows) of `payments`.",
-          "Predict the total cost of `SELECT * FROM payments` with the formula above, and how much the WHERE condition adds. Then run the two EXPLAINs. The cost is the second number in `cost=0.00..16370.00`. The first is the cost before the first row comes out."
-        ],
-        "code": {
-          "lang": "postgresql",
-          "title": "psql",
-          "src": "DROP TABLE IF EXISTS merchants, payments, chargebacks CASCADE;\nCREATE TABLE merchants (id int PRIMARY KEY, city text, country text, currency text);\nINSERT INTO merchants\n  SELECT g, (ARRAY['Amsterdam','London','Zurich','Stockholm','Oslo','Copenhagen','Warsaw','Prague','Budapest','Tokyo'])[1 + g % 10],\n            (ARRAY['NL','GB','CH','SE','NO','DK','PL','CZ','HU','JP'])[1 + g % 10],\n            (ARRAY['EUR','GBP','CHF','SEK','NOK','DKK','PLN','CZK','HUF','JPY'])[1 + g % 10]\n  FROM generate_series(1, 10000) g;\nCREATE TABLE payments (id bigint PRIMARY KEY, merchant_id int, amount_cents bigint);\nINSERT INTO payments\n  SELECT g, 1 + (g * 7919) % 10000, (100000 * power(((g * 104729) % 100000) / 100000.0, 3))::bigint\n  FROM generate_series(1, 1000000::bigint) g;\nCREATE INDEX ON payments (merchant_id);\nCREATE TABLE chargebacks (id int PRIMARY KEY, payment_id bigint);\nINSERT INTO chargebacks SELECT g, 1 + (g * 49999) % 1000000 FROM generate_series(1, 20000) g;\nVACUUM ANALYZE merchants, payments, chargebacks;\n\nSELECT relpages, reltuples FROM pg_class WHERE relname = 'payments';\nEXPLAIN SELECT * FROM payments;\nEXPLAIN SELECT * FROM payments WHERE amount_cents > 50000;"
-        },
-        "expect": "```text\n relpages | reltuples\n----------+-----------\n     6370 |     1e+06\n\n                            QUERY PLAN\n-------------------------------------------------------------------\n Seq Scan on payments  (cost=0.00..16370.00 rows=1000000 width=20)\n\n                            QUERY PLAN\n------------------------------------------------------------------\n Seq Scan on payments  (cost=0.00..18870.00 rows=206914 width=20)\n   Filter: (amount_cents > 50000)\n```\n\n6,370 pages x 1.0 + 1,000,000 rows x 0.01 = 16,370, and the comparison adds 1,000,000 x 0.0025 = 2,500, which makes 18,870. These costs come out the same on every computer, because they depend only on the numbers of pages and rows. The row guess for `amount_cents > 50000` (206,914 here) comes from a summary of a random sample, so it moves a little each time the summary is rebuilt. The next section shows where it comes from. About 206,000 rows really match."
-      },
-      "refs": [
-        {
-          "title": "PostgreSQL 18: Using EXPLAIN (how the scan cost is computed)",
-          "url": "https://www.postgresql.org/docs/18/using-explain.html",
-          "kind": "docs"
-        },
-        {
-          "title": "PostgreSQL 18: Query planning settings (planner cost constants)",
-          "url": "https://www.postgresql.org/docs/18/runtime-config-query.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Where the guesses come from: a short summary of each column",
-      "body": "Take the condition `amount_cents < 1000` on `payments`, the payments under 10.00 (amounts are kept in cents). The planner needs the share of rows that pass, called the **selectivity**: 0.1 means 10% of the rows. It can't read a million rows to find out, or planning would cost as much as running.\n\nA first guess knows only the smallest and largest amount, 0 and 99,997, and assumes the values spread evenly between them. Then 1,000 is 1% of the way along, so 1% of the rows pass: 10,000. The real count is 215,410. Like real card payments, the Try it's amounts pile up at the low end, with many coffees and few laptops. The even-spread guess is 20 times too low.\n\nA second guess keeps a small picture of each column's shape. The `ANALYZE` command reads a random sample of 30,000 rows (300 times the setting `default_statistics_target`, which is 100) and saves a summary of every column. You rarely run it by hand: autovacuum, a helper PostgreSQL runs in the background, runs it after enough rows change. The summary is called the table's statistics. You can read it in the `pg_stats` view, a saved query that reads like a table. For each column it holds:\n\n- `null_frac`, the share of rows with no value, and `n_distinct`, how many different values there are;\n- `most_common_vals` with `most_common_freqs`: up to 100 values that are clearly more common than the rest, each with its share of the rows (the MCV list);\n- `histogram_bounds`: 101 values that cut the other rows into 100 buckets with the same number of rows in each.\n\nThat last one is an **equi-depth histogram**. Its buckets don't have equal widths. They have equal depths: each holds 1% of the rows. Where amounts crowd together, the buckets are narrow; in the Try it, the first bounds are 51, 125 and 169 cents. Where amounts are sparse, the buckets are wide: the last one runs from 97,124 to 99,985. The figure shows the same idea with 10 buckets.\n\nTo guess `amount_cents < v`, the planner counts the whole buckets below `v`. Inside the one bucket that holds `v`, it still assumes an even spread, and adds that fraction of a bucket. PostgreSQL's documentation writes it as `(i + (v - lo) / (hi - lo)) / buckets`. Here `i` is the number of whole buckets, and `lo` and `hi` are the bounds of the bucket that holds `v`. The even spread is still assumed, but only inside one narrow bucket, so the error stays small. The Try it guesses 213,802 rows against 215,410 real ones.\n\nThe map app does the same. It doesn't watch every car: it keeps a summary of how busy each road usually is at each hour.\n\nA condition with `=` uses the MCV list. `city = 'Amsterdam'` is a common value with a share of 0.1, so the guess is 10,000 x 0.1 = 1,000, exactly right. For a value that isn't on the list, PostgreSQL shares the leftover rows evenly among all the other values: `(1 - sum of MCV shares) / (n_distinct - number of MCVs)`.\n\nA join needs one more formula. Take `p.merchant_id = m.id`, which pairs each payment with its shop. The basic guess multiplies the rows of the two sides, then divides by the larger count of distinct values: 1,000,000 x 10,000 / 10,000 = 1,000,000, one row per payment. That's right here, because every payment's shop exists. Next, we'll combine two conditions and watch the guess fall apart.",
-      "figure": {
-        "svg": "<svg viewBox=\"0 0 700 284\" role=\"img\" aria-label=\"Two histograms of the same skewed amounts. Equi-depth buckets each hold 10% of the rows and are narrow where amounts are dense; equal-width buckets hold very different shares, 46% in the first.\"><text class=\"t-s t-m\" x=\"16\" y=\"20\" text-anchor=\"start\">1,000,000 payment amounts in cents, most of them small (10 buckets here; PostgreSQL keeps 100)</text><text class=\"t-s t-a\" x=\"16\" y=\"46\" text-anchor=\"start\">equi-depth: every bucket holds 10% of the rows</text><rect class=\"box-a\" x=\"42\" y=\"56\" width=\"58\" height=\"36\" rx=\"8\"/><text class=\"t-s t-a\" x=\"71.0\" y=\"79\" text-anchor=\"middle\">10%</text><rect class=\"box-a\" x=\"104\" y=\"56\" width=\"58\" height=\"36\" rx=\"8\"/><text class=\"t-s t-a\" x=\"133.0\" y=\"79\" text-anchor=\"middle\">10%</text><rect class=\"box-a\" x=\"166\" y=\"56\" width=\"58\" height=\"36\" rx=\"8\"/><text class=\"t-s t-a\" x=\"195.0\" y=\"79\" text-anchor=\"middle\">10%</text><rect class=\"box-a\" x=\"228\" y=\"56\" width=\"58\" height=\"36\" rx=\"8\"/><text class=\"t-s t-a\" x=\"257.0\" y=\"79\" text-anchor=\"middle\">10%</text><rect class=\"box-a\" x=\"290\" y=\"56\" width=\"58\" height=\"36\" rx=\"8\"/><text class=\"t-s t-a\" x=\"319.0\" y=\"79\" text-anchor=\"middle\">10%</text><rect class=\"box-a\" x=\"352\" y=\"56\" width=\"58\" height=\"36\" rx=\"8\"/><text class=\"t-s t-a\" x=\"381.0\" y=\"79\" text-anchor=\"middle\">10%</text><rect class=\"box-a\" x=\"414\" y=\"56\" width=\"58\" height=\"36\" rx=\"8\"/><text class=\"t-s t-a\" x=\"443.0\" y=\"79\" text-anchor=\"middle\">10%</text><rect class=\"box-a\" x=\"476\" y=\"56\" width=\"58\" height=\"36\" rx=\"8\"/><text class=\"t-s t-a\" x=\"505.0\" y=\"79\" text-anchor=\"middle\">10%</text><rect class=\"box-a\" x=\"538\" y=\"56\" width=\"58\" height=\"36\" rx=\"8\"/><text class=\"t-s t-a\" x=\"567.0\" y=\"79\" text-anchor=\"middle\">10%</text><rect class=\"box-a\" x=\"600\" y=\"56\" width=\"58\" height=\"36\" rx=\"8\"/><text class=\"t-s t-a\" x=\"629.0\" y=\"79\" text-anchor=\"middle\">10%</text><text class=\"t-s t-code\" x=\"40\" y=\"110\" text-anchor=\"middle\">0</text><text class=\"t-s t-code\" x=\"102\" y=\"110\" text-anchor=\"middle\">100</text><text class=\"t-s t-code\" x=\"164\" y=\"110\" text-anchor=\"middle\">800</text><text class=\"t-s t-code\" x=\"226\" y=\"110\" text-anchor=\"middle\">2,700</text><text class=\"t-s t-code\" x=\"288\" y=\"110\" text-anchor=\"middle\">6,400</text><text class=\"t-s t-code\" x=\"350\" y=\"110\" text-anchor=\"middle\">12,500</text><text class=\"t-s t-code\" x=\"412\" y=\"110\" text-anchor=\"middle\">21,600</text><text class=\"t-s t-code\" x=\"474\" y=\"110\" text-anchor=\"middle\">34,300</text><text class=\"t-s t-code\" x=\"536\" y=\"110\" text-anchor=\"middle\">51,200</text><text class=\"t-s t-code\" x=\"598\" y=\"110\" text-anchor=\"middle\">72,900</text><text class=\"t-s t-code\" x=\"660\" y=\"110\" text-anchor=\"middle\">100,000</text><text class=\"t-s\" x=\"16\" y=\"146\" text-anchor=\"start\">equal width: buckets of 10,000 cents, as a min-max line assumes</text><rect class=\"box-bad\" x=\"42\" y=\"156\" width=\"58\" height=\"36\" rx=\"8\"/><text class=\"t-s t-bad\" x=\"71.0\" y=\"179\" text-anchor=\"middle\">46%</text><rect class=\"box\" x=\"104\" y=\"156\" width=\"58\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"133.0\" y=\"179\" text-anchor=\"middle\">12%</text><rect class=\"box\" x=\"166\" y=\"156\" width=\"58\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"195.0\" y=\"179\" text-anchor=\"middle\">8%</text><rect class=\"box\" x=\"228\" y=\"156\" width=\"58\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"257.0\" y=\"179\" text-anchor=\"middle\">7%</text><rect class=\"box\" x=\"290\" y=\"156\" width=\"58\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"319.0\" y=\"179\" text-anchor=\"middle\">6%</text><rect class=\"box\" x=\"352\" y=\"156\" width=\"58\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"381.0\" y=\"179\" text-anchor=\"middle\">5%</text><rect class=\"box\" x=\"414\" y=\"156\" width=\"58\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"443.0\" y=\"179\" text-anchor=\"middle\">4%</text><rect class=\"box\" x=\"476\" y=\"156\" width=\"58\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"505.0\" y=\"179\" text-anchor=\"middle\">4%</text><rect class=\"box\" x=\"538\" y=\"156\" width=\"58\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"567.0\" y=\"179\" text-anchor=\"middle\">4%</text><rect class=\"box\" x=\"600\" y=\"156\" width=\"58\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"629.0\" y=\"179\" text-anchor=\"middle\">3%</text><text class=\"t-s t-code\" x=\"40\" y=\"210\" text-anchor=\"middle\">0</text><text class=\"t-s t-code\" x=\"102\" y=\"210\" text-anchor=\"middle\">10k</text><text class=\"t-s t-code\" x=\"164\" y=\"210\" text-anchor=\"middle\">20k</text><text class=\"t-s t-code\" x=\"226\" y=\"210\" text-anchor=\"middle\">30k</text><text class=\"t-s t-code\" x=\"288\" y=\"210\" text-anchor=\"middle\">40k</text><text class=\"t-s t-code\" x=\"350\" y=\"210\" text-anchor=\"middle\">50k</text><text class=\"t-s t-code\" x=\"412\" y=\"210\" text-anchor=\"middle\">60k</text><text class=\"t-s t-code\" x=\"474\" y=\"210\" text-anchor=\"middle\">70k</text><text class=\"t-s t-code\" x=\"536\" y=\"210\" text-anchor=\"middle\">80k</text><text class=\"t-s t-code\" x=\"598\" y=\"210\" text-anchor=\"middle\">90k</text><text class=\"t-s t-code\" x=\"660\" y=\"210\" text-anchor=\"middle\">100k</text><text class=\"t-s t-code\" x=\"16\" y=\"246\" text-anchor=\"start\">amount &lt; 1,000: 2 whole buckets + (1,000 - 800) / (2,700 - 800) of the third = 21%</text><text class=\"t-s t-m\" x=\"16\" y=\"268\" text-anchor=\"start\">the true share is 21.5%; assuming an even spread from 0 to 100,000 gives 1%</text></svg>",
-        "caption": "Equi-depth buckets are narrow where values are dense, so assuming an even spread inside one bucket stays close to the truth."
-      },
-      "try": {
-        "title": "Read the statistics and redo a guess",
-        "minutes": 5,
-        "steps": [
-          "Run `ANALYZE VERBOSE payments` and find how many rows it sampled. (`VERBOSE` asks it to report what it did.)",
-          "Read the amount statistics: the smallest and largest amount, then the first and last histogram bounds. Before you run the EXPLAIN, guess the rows for `amount_cents < 1000` two ways: with an even spread from the smallest to the largest amount, and with the histogram. `EXPLAIN (ANALYZE)` runs the query too, and prints the real count (`actual rows`) next to the guess (`rows`).",
-          "Read the MCV list of `merchants.city` and predict the guess for `city = 'Amsterdam'`."
-        ],
-        "code": {
-          "lang": "postgresql",
-          "title": "psql",
-          "src": "ANALYZE VERBOSE payments;\nSELECT min(amount_cents), max(amount_cents) FROM payments;\nSELECT n_distinct, (histogram_bounds::text::bigint[])[1:6] AS first_bounds,\n       (histogram_bounds::text::bigint[])[96:101] AS last_bounds\nFROM pg_stats WHERE tablename = 'payments' AND attname = 'amount_cents';\nEXPLAIN (ANALYZE, TIMING OFF, BUFFERS OFF, SUMMARY OFF)\n  SELECT * FROM payments WHERE amount_cents < 1000;\nSELECT n_distinct, most_common_vals, most_common_freqs\nFROM pg_stats WHERE tablename = 'merchants' AND attname = 'city';\nEXPLAIN (ANALYZE, TIMING OFF, BUFFERS OFF, SUMMARY OFF)\n  SELECT * FROM merchants WHERE city = 'Amsterdam';"
-        },
-        "expect": "```text\nINFO:  \"payments\": scanned 6370 of 6370 pages, containing 1000000 live rows and 0 dead rows; 30000 rows in sample\n...\n\n min |  max\n-----+-------\n   0 | 99997\n\n n_distinct |       first_bounds       |              last_bounds\n------------+--------------------------+---------------------------------------\n      39527 | {51,125,169,208,260,318} | {86798,89317,91898,94321,97124,99985}\n\n                                            QUERY PLAN\n--------------------------------------------------------------------------------------------------\n Seq Scan on payments  (cost=0.00..18870.00 rows=213802 width=20) (actual rows=215410.00 loops=1)\n   Filter: (amount_cents < 1000)\n   Rows Removed by Filter: 784590\n\n n_distinct |                                 most_common_vals                                 |             most_common_freqs\n------------+----------------------------------------------------------------------------------+-------------------------------------------\n         10 | {Amsterdam,Budapest,Copenhagen,London,Oslo,Prague,Stockholm,Tokyo,Warsaw,Zurich} | {0.1,0.1,0.1,0.1,0.1,0.1,0.1,0.1,0.1,0.1}\n\n                                         QUERY PLAN\n---------------------------------------------------------------------------------------------\n Seq Scan on merchants  (cost=0.00..188.00 rows=1000 width=18) (actual rows=1000.00 loops=1)\n   Filter: (city = 'Amsterdam'::text)\n   Rows Removed by Filter: 9000\n```\n\n(output trimmed). ANALYZE read all 6,370 pages but kept a sample of 30,000 rows. An even spread from 0 to 99,997 would put 1% of the rows below 1,000, about 10,000. The histogram's buckets are a few dozen cents wide at the low end and a few thousand at the top, and the planner guessed 213,802 rows against 215,410 real ones. Your bounds and guess will differ a little, because the sample is random. The city column has 10 values, each on the MCV list with a share of 0.1, so the guess of 1,000 is exact."
-      },
-      "refs": [
-        {
-          "title": "PostgreSQL 18: Statistics used by the planner",
-          "url": "https://www.postgresql.org/docs/18/planner-stats.html",
-          "kind": "docs"
-        },
-        {
-          "title": "PostgreSQL 18: Row estimation examples",
-          "url": "https://www.postgresql.org/docs/18/row-estimation-examples.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Columns that go together make the guess far too low",
-      "body": "A search screen in the company's app has three dropdown lists, for city, country and currency, and puts all three into the query: `city = 'Amsterdam' AND country = 'NL' AND currency = 'EUR'`. The statistics say each condition keeps 10% of the shops. What does the AND keep?\n\nPostgreSQL multiplies: 0.1 x 0.1 x 0.1 = 0.001, so 10 shops out of 10,000. That's the **independence assumption**: it treats the columns as unrelated, as if knowing that a shop is in Amsterdam told you nothing about its country. For columns that really are unrelated, such as the currency of a payment and the hour it was made, that's close enough. Here it's absurd. Every Amsterdam shop is in NL and takes EUR, so the AND keeps the same 1,000 shops as the city alone. In the Try it, one condition is guessed at 1,000 rows, two at 100 and three at 10, while the real count stays at 1,000. Columns that move together like this are called correlated, and each extra condition on one divides the guess by 10.\n\nThe map app falls into the same hole. It assumes the traffic on two roads is unrelated. Then one crowd leaves the stadium and fills both.\n\nA wrong guess at the bottom of a plan doesn't stay there. The join above uses the 10 as its input, so it expects 10 x 100 = 1,000 payments (each shop has about 100) and gets 100,000. The next join multiplies again.\n\nHow often does this happen with real data? In 2015, Viktor Leis and five colleagues built the Join Order Benchmark to find out. It has 113 queries, with 3 to 16 joins each (8 on average), over IMDB, a large public database about films. Its 21 tables are full of correlated columns, like most real data. They compared the guesses of PostgreSQL, HyPer (a research database from the Technical University of Munich) and three database programs that companies sell, with the true row counts at every step. Every system was often wrong by a factor of 1,000 or more. For PostgreSQL, 16% of the guesses for one join were off by 10 times or more, 32% for two joins and 52% for three. The best of the three that companies sell managed 15%, 25% and 36%. The errors grew fast with each join, and most guesses were too low. TPC-H, the standard speed test for databases, hides all of this. Its made-up data has evenly spread, unrelated columns, exactly what the planner assumes.\n\nToo low is the dangerous direction. A plan built for 10 rows picks a nested loop that looks up each outer row in an index. That's the best plan for 10 rows, and a far worse one for 100,000.\n\nThe fix is to tell the planner which columns go together. `CREATE STATISTICS merchants_geo (dependencies) ON city, country, currency FROM merchants` makes ANALYZE measure **functional dependencies**: for each pair of columns, the share of rows in which the value of one decides the value of the other. That share is called the degree, and here every degree is 1.0. The planner then combines two `=` conditions as `P(a) x (d + (1 - d) x P(b))`, where `P` is a condition's selectivity and `d` is the degree. With `d = 1`, that's `P(a)` alone. With `d = 0`, it's the old product. The guess becomes 1,000.\n\nTwo more kinds exist. `mcv` stores the most common combinations of values, and helps with ranges too. `ndistinct` counts the distinct combinations, which helps `GROUP BY`, the part of a query that makes one row per group, such as one total per city. Dependencies help only `=` conditions, and they assume the values you ask for belong together: `city = 'Amsterdam' AND country = 'JP'` is still guessed at 1,000 rows instead of 0. Raising the statistics target doesn't help: more detail about each column alone says nothing about pairs.\n\n**The planner can't see what it was never shown. Show it the columns that move together.** Next, we'll see how the planner uses its guesses to choose an order of joins, and what one bad guess does to that choice.",
-      "aside": {
-        "title": "Why doesn't PostgreSQL keep statistics for every pair of columns?",
-        "body": "There are far too many. A table with 20 columns has 190 pairs and 1,140 groups of three, and each one would add work to every ANALYZE and space to store. PostgreSQL's documentation says so plainly: the number of possible combinations is too large to compute these statistics automatically. So you create them yourself, for the few columns you know go together. A good place to look is any screen or report that filters on two columns at once."
-      },
-      "try": {
-        "title": "Watch the guess shrink, then fix it",
-        "minutes": 4,
-        "steps": [
-          "Run the shop query with two conditions, then with three. Predict each guess from the shares you saw (0.1 each) before you look.",
-          "Create the dependency statistics, run ANALYZE, and read the degrees in `pg_stats_ext`, the view of statistics about several columns. The numbers in `\"2 => 3\"` are column positions in the table: 2 is `city`, 3 is `country` and 4 is `currency`. So `\"2 => 3\": 1.000000` says the city decides the country in every row.",
-          "Run the three-condition query again and compare the guess."
-        ],
-        "code": {
-          "lang": "postgresql",
-          "title": "psql",
-          "src": "EXPLAIN (ANALYZE, TIMING OFF, BUFFERS OFF, SUMMARY OFF)\n  SELECT * FROM merchants WHERE city = 'Amsterdam' AND country = 'NL';\nEXPLAIN (ANALYZE, TIMING OFF, BUFFERS OFF, SUMMARY OFF)\n  SELECT * FROM merchants WHERE city = 'Amsterdam' AND country = 'NL' AND currency = 'EUR';\nCREATE STATISTICS merchants_geo (dependencies) ON city, country, currency FROM merchants;\nANALYZE merchants;\nSELECT dependencies FROM pg_stats_ext WHERE statistics_name = 'merchants_geo';\nEXPLAIN (ANALYZE, TIMING OFF, BUFFERS OFF, SUMMARY OFF)\n  SELECT * FROM merchants WHERE city = 'Amsterdam' AND country = 'NL' AND currency = 'EUR';"
-        },
-        "expect": "```text\n                                         QUERY PLAN\n--------------------------------------------------------------------------------------------\n Seq Scan on merchants  (cost=0.00..213.00 rows=100 width=18) (actual rows=1000.00 loops=1)\n   Filter: ((city = 'Amsterdam'::text) AND (country = 'NL'::text))\n   Rows Removed by Filter: 9000\n\n                                           QUERY PLAN\n------------------------------------------------------------------------------------------------\n Seq Scan on merchants  (cost=0.00..238.00 rows=10 width=18) (actual rows=1000.00 loops=1)\n   Filter: ((city = 'Amsterdam'::text) AND (country = 'NL'::text) AND (currency = 'EUR'::text))\n   Rows Removed by Filter: 9000\n\n                                                                                         dependencies\n-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------\n {\"2 => 3\": 1.000000, \"2 => 4\": 1.000000, \"3 => 2\": 1.000000, \"3 => 4\": 1.000000, \"4 => 2\": 1.000000, \"4 => 3\": 1.000000, \"2, 3 => 4\": 1.000000, \"2, 4 => 3\": 1.000000, \"3, 4 => 2\": 1.000000}\n\n                                           QUERY PLAN\n------------------------------------------------------------------------------------------------\n Seq Scan on merchants  (cost=0.00..238.00 rows=1000 width=18) (actual rows=1000.00 loops=1)\n   Filter: ((city = 'Amsterdam'::text) AND (country = 'NL'::text) AND (currency = 'EUR'::text))\n   Rows Removed by Filter: 9000\n```\n\nTwo conditions: guessed 100, actual 1,000. Three: guessed 10, actual 1,000. The planner multiplied by 0.1 for each condition. After `CREATE STATISTICS`, every dependency has a degree of 1.000000 (each column decides the others), and the guess is 1,000, which is right. Leave the statistics in place; the next Try it drops them and creates them again."
-      },
-      "refs": [
-        {
-          "title": "PostgreSQL 18: Multivariate statistics examples",
-          "url": "https://www.postgresql.org/docs/18/multivariate-statistics-examples.html",
-          "kind": "docs"
-        },
-        {
-          "title": "Leis et al., How Good Are Query Optimizers, Really? (PVLDB 2015)",
-          "url": "https://www.vldb.org/pvldb/vol9/p204-leis.pdf",
-          "kind": "read"
-        }
-      ]
-    },
-    {
-      "h": "Searching for the cheapest order of joins, with the guesses it has",
-      "body": "With a guess for every table and every join, the planner can price any plan. It still has to find the cheapest one, and the number of join orders explodes. Take the plans that add one table at a time, called left-deep plans. With n tables, there are n! of them (n x (n - 1) x ... x 1): 6 for 3 tables, 720 for 6 and 3.6 million for 10. Bushy plans, which join two joined pairs, add more.\n\nA first search lists every order and prices it. That works for 3 tables and is hopeless for 12.\n\nA second search notices that orders share parts. Every plan for {merchants, payments, chargebacks} ends with one last join of two smaller groups of tables. And the cheapest plan for a smaller group stays the cheapest, whatever is built on top of it. So the search finds the best plan for every group of tables, smallest first. It starts with each table alone, then every pair that a join condition connects, then every three, building each one only from best plans already found. That's **dynamic programming**: solve each small problem once, keep the answer, and build the big answer from them. IBM's System R, one of the first SQL databases, introduced this search in 1979 (Patricia Selinger and colleagues). It visits about 2^n groups instead of n! orders: 1,023 for 10 tables. PostgreSQL searches this way until a query has 12 tables (`geqo_threshold`), then switches to a search that samples orders and doesn't promise the best one.\n\nThe stepper runs the lab's version on our query, with all three conditions on the shops. Its cost counts the rows the joins produce along the way, the in-between results. With 10 shops expected, joining shops to payments first looks cheapest: 1,020 rows against 20,020. With the real 1,000 shops, it does 102,000 rows of work, where the other order does 22,000. The search found the cheapest plan for the numbers it was given, and the numbers were wrong.\n\nPostgreSQL makes the same mistake in the Try it. Expecting 10 shops, it runs a nested loop. For each shop it does a bitmap index scan of `payments`: it finds the shop's rows in the index, notes which pages hold them, then reads those pages. Its 1,000 scans touch 103,172 buffers, pages read through PostgreSQL's memory (The buffer pool, lesson 3 of this track). Then it loads their output into a hash table sized for 1,000 rows, which ends up holding 100,000. After `CREATE STATISTICS`, it expects 1,000 shops and reads `payments` once into a hash join: 6,542 buffers, 16 times fewer. That costs little time while every page sits in memory, but on a table too big for memory, those scattered page visits become slow disk reads.\n\nThe benchmark measured what wrong guesses cost. Leis and colleagues ran every query in PostgreSQL twice: planned with its own guesses, and planned with the true row counts. With its own guesses, 38% of the queries ran within 10% of the true-count plan, and about 1 in 10 ran more than 10 times slower, some until they timed out. Most timeouts had one cause: a nested loop with no index on the inner side, chosen because the outer side was guessed at a few rows. Then they switched those nested loops off and let the hash table grow while the query runs, as PostgreSQL's has done since version 9.5 (it's the `Buckets: 131072 (originally 1024)` in the Try it). Now fewer than 4% of the queries were more than twice as slow. The cost model mattered far less. With true row counts, a trivial cost that only counted rows chose plans that ran 34% faster overall than with PostgreSQL's default cost model, and tuning the detailed model gained 41%.\n\n**The planner picks the best plan for its guesses. When a plan is slow, check the guesses first.** Read EXPLAIN ANALYZE from the bottom up, and find the first step whose guessed and actual rows differ by 10 times or more. Fix that guess before you add indexes or force a plan. Often a plain ANALYZE is enough: right after a big load of new rows, the statistics still describe the old table. Sometimes it takes `CREATE STATISTICS`, or a higher statistics target for one lopsided column.\n\nHere the map app is ahead. When the traffic turns out different, it gives you a new route on the way. PostgreSQL settles on its plan before the first row and runs it to the end, however wrong the numbers turn out. If a plan must never change, PostgreSQL 19 (a release candidate as of November 2026) adds `pg_plan_advice`, an add-on (an extension) that pins the planner's decisions.",
-      "stepper": {
-        "title": "Choosing a join order, then running it",
-        "intro": "The lab's dynamic programming on our query: `merchants` with its three conditions, `payments` and `chargebacks`. Cost = the rows the joins produce. Use Next and Back, or the arrow keys.",
-        "frames": [
-          {
-            "svg": "<svg viewBox=\"0 0 700 292\" role=\"img\" aria-label=\"Three base tables with their estimated rows: merchants 10, payments 1,000,000, chargebacks 20,000.\"><rect class=\"box-a\" x=\"30\" y=\"226\" width=\"180\" height=\"52\" rx=\"8\"/><text class=\"t-s t-a\" x=\"120\" y=\"247\" text-anchor=\"middle\">merchants, 3 filters</text><text class=\"t-s t-a\" x=\"120\" y=\"267\" text-anchor=\"middle\">est 10 rows</text><rect class=\"box\" x=\"260\" y=\"226\" width=\"180\" height=\"52\" rx=\"8\"/><text class=\"t-s\" x=\"350\" y=\"247\" text-anchor=\"middle\">payments</text><text class=\"t-s\" x=\"350\" y=\"267\" text-anchor=\"middle\">1,000,000 rows</text><rect class=\"box\" x=\"490\" y=\"226\" width=\"180\" height=\"52\" rx=\"8\"/><text class=\"t-s\" x=\"580\" y=\"247\" text-anchor=\"middle\">chargebacks</text><text class=\"t-s\" x=\"580\" y=\"267\" text-anchor=\"middle\">20,000 rows</text><rect class=\"box-dim\" x=\"110\" y=\"128\" width=\"230\" height=\"52\" rx=\"8\"/><text class=\"t-s t-m\" x=\"225\" y=\"149\" text-anchor=\"middle\">merchants JOIN payments</text><rect class=\"box-dim\" x=\"360\" y=\"128\" width=\"230\" height=\"52\" rx=\"8\"/><text class=\"t-s t-m\" x=\"475\" y=\"149\" text-anchor=\"middle\">payments JOIN chargebacks</text><rect class=\"box-dim\" x=\"150\" y=\"30\" width=\"230\" height=\"52\" rx=\"8\"/><text class=\"t-s t-m\" x=\"265\" y=\"51\" text-anchor=\"middle\">all three tables</text><line class=\"ln\" x1=\"120\" y1=\"224\" x2=\"200\" y2=\"182\"/><line class=\"ln\" x1=\"350\" y1=\"224\" x2=\"260\" y2=\"182\"/><line class=\"ln\" x1=\"350\" y1=\"224\" x2=\"450\" y2=\"182\"/><line class=\"ln\" x1=\"580\" y1=\"224\" x2=\"500\" y2=\"182\"/><line class=\"ln\" x1=\"225\" y1=\"126\" x2=\"245\" y2=\"84\"/><line class=\"ln\" x1=\"475\" y1=\"126\" x2=\"300\" y2=\"84\"/></svg>",
-            "say": "The search starts with single tables, each guessed after its own conditions. `merchants` has 10,000 shops and three conditions that each keep 10%: 10,000 x 0.1 x 0.1 x 0.1 = **10 rows**. `payments` and `chargebacks` have no condition: 1,000,000 and 20,000 rows."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 292\" role=\"img\" aria-label=\"The two pairs a join condition connects get estimates: 1,000 and 20,000 rows.\"><rect class=\"box\" x=\"30\" y=\"226\" width=\"180\" height=\"52\" rx=\"8\"/><text class=\"t-s\" x=\"120\" y=\"247\" text-anchor=\"middle\">merchants, 3 filters</text><text class=\"t-s\" x=\"120\" y=\"267\" text-anchor=\"middle\">est 10 rows</text><rect class=\"box\" x=\"260\" y=\"226\" width=\"180\" height=\"52\" rx=\"8\"/><text class=\"t-s\" x=\"350\" y=\"247\" text-anchor=\"middle\">payments</text><text class=\"t-s\" x=\"350\" y=\"267\" text-anchor=\"middle\">1,000,000 rows</text><rect class=\"box\" x=\"490\" y=\"226\" width=\"180\" height=\"52\" rx=\"8\"/><text class=\"t-s\" x=\"580\" y=\"247\" text-anchor=\"middle\">chargebacks</text><text class=\"t-s\" x=\"580\" y=\"267\" text-anchor=\"middle\">20,000 rows</text><rect class=\"box-a\" x=\"110\" y=\"128\" width=\"230\" height=\"52\" rx=\"8\"/><text class=\"t-s t-a\" x=\"225\" y=\"149\" text-anchor=\"middle\">merchants JOIN payments</text><text class=\"t-s t-a\" x=\"225\" y=\"169\" text-anchor=\"middle\">est 1,000 rows</text><rect class=\"box-a\" x=\"360\" y=\"128\" width=\"230\" height=\"52\" rx=\"8\"/><text class=\"t-s t-a\" x=\"475\" y=\"149\" text-anchor=\"middle\">payments JOIN chargebacks</text><text class=\"t-s t-a\" x=\"475\" y=\"169\" text-anchor=\"middle\">est 20,000 rows</text><rect class=\"box-dim\" x=\"150\" y=\"30\" width=\"230\" height=\"52\" rx=\"8\"/><text class=\"t-s t-m\" x=\"265\" y=\"51\" text-anchor=\"middle\">all three tables</text><line class=\"ln\" x1=\"120\" y1=\"224\" x2=\"200\" y2=\"182\"/><line class=\"ln\" x1=\"350\" y1=\"224\" x2=\"260\" y2=\"182\"/><line class=\"ln\" x1=\"350\" y1=\"224\" x2=\"450\" y2=\"182\"/><line class=\"ln\" x1=\"580\" y1=\"224\" x2=\"500\" y2=\"182\"/><line class=\"ln\" x1=\"225\" y1=\"126\" x2=\"245\" y2=\"84\"/><line class=\"ln\" x1=\"475\" y1=\"126\" x2=\"300\" y2=\"84\"/><text class=\"t-s t-m\" x=\"410\" y=\"30\" text-anchor=\"start\">merchants JOIN chargebacks:</text><text class=\"t-s t-m\" x=\"410\" y=\"49\" text-anchor=\"start\">no join condition, skipped</text></svg>",
-            "say": "Next, every pair of tables that a join condition connects. Shops with payments: 10 x 1,000,000 / max(10,000, 10,000) = **1,000**. Payments with chargebacks: 1,000,000 x 20,000 / 1,000,000 = **20,000**. Shops and chargebacks share no condition. Joining them would pair every row with every row, so the search skips that pair."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 292\" role=\"img\" aria-label=\"The full set can be built two ways; plan A costs 1,020 estimated rows and plan B 20,020, so A wins.\"><rect class=\"box\" x=\"30\" y=\"226\" width=\"180\" height=\"52\" rx=\"8\"/><text class=\"t-s\" x=\"120\" y=\"247\" text-anchor=\"middle\">merchants, 3 filters</text><text class=\"t-s\" x=\"120\" y=\"267\" text-anchor=\"middle\">est 10 rows</text><rect class=\"box\" x=\"260\" y=\"226\" width=\"180\" height=\"52\" rx=\"8\"/><text class=\"t-s\" x=\"350\" y=\"247\" text-anchor=\"middle\">payments</text><text class=\"t-s\" x=\"350\" y=\"267\" text-anchor=\"middle\">1,000,000 rows</text><rect class=\"box\" x=\"490\" y=\"226\" width=\"180\" height=\"52\" rx=\"8\"/><text class=\"t-s\" x=\"580\" y=\"247\" text-anchor=\"middle\">chargebacks</text><text class=\"t-s\" x=\"580\" y=\"267\" text-anchor=\"middle\">20,000 rows</text><rect class=\"box-a\" x=\"110\" y=\"128\" width=\"230\" height=\"52\" rx=\"8\"/><text class=\"t-s t-a\" x=\"225\" y=\"149\" text-anchor=\"middle\">merchants JOIN payments</text><text class=\"t-s t-a\" x=\"225\" y=\"169\" text-anchor=\"middle\">est 1,000 rows</text><rect class=\"box\" x=\"360\" y=\"128\" width=\"230\" height=\"52\" rx=\"8\"/><text class=\"t-s\" x=\"475\" y=\"149\" text-anchor=\"middle\">payments JOIN chargebacks</text><text class=\"t-s\" x=\"475\" y=\"169\" text-anchor=\"middle\">est 20,000 rows</text><rect class=\"box-a\" x=\"150\" y=\"30\" width=\"230\" height=\"52\" rx=\"8\"/><text class=\"t-s t-a\" x=\"265\" y=\"51\" text-anchor=\"middle\">all three tables</text><text class=\"t-s t-a\" x=\"265\" y=\"71\" text-anchor=\"middle\">est 20 rows</text><line class=\"ln\" x1=\"120\" y1=\"224\" x2=\"200\" y2=\"182\"/><line class=\"ln\" x1=\"350\" y1=\"224\" x2=\"260\" y2=\"182\"/><line class=\"ln\" x1=\"350\" y1=\"224\" x2=\"450\" y2=\"182\"/><line class=\"ln\" x1=\"580\" y1=\"224\" x2=\"500\" y2=\"182\"/><line class=\"ln\" x1=\"225\" y1=\"126\" x2=\"245\" y2=\"84\"/><line class=\"ln\" x1=\"475\" y1=\"126\" x2=\"300\" y2=\"84\"/><text class=\"t-s t-a\" x=\"410\" y=\"30\" text-anchor=\"start\">A: merchants JOIN payments first</text><text class=\"t-s t-code t-a\" x=\"410\" y=\"49\" text-anchor=\"start\">   1,000 + 20 = 1,020</text><text class=\"t-s\" x=\"410\" y=\"68\" text-anchor=\"start\">B: payments JOIN chargebacks first</text><text class=\"t-s t-code\" x=\"410\" y=\"87\" text-anchor=\"start\">   20,000 + 20 = 20,020</text></svg>",
-            "say": "The group of all three tables is a pair plus the remaining table, built two ways. The lab's cost counts the rows each join produces: plan A makes 1,000 and then 20, plan B makes 20,000 and then 20. The final 20 is the same for both, so the choice comes down to the first, in-between result. **Plan A wins, 1,020 to 20,020.**"
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 292\" role=\"img\" aria-label=\"At run time merchants returns 1,000 rows, not 10, and the first join 100,000, not 1,000.\"><rect class=\"box-bad\" x=\"30\" y=\"226\" width=\"180\" height=\"52\" rx=\"8\"/><text class=\"t-s t-bad\" x=\"120\" y=\"247\" text-anchor=\"middle\">merchants, 3 filters</text><text class=\"t-s t-bad\" x=\"120\" y=\"267\" text-anchor=\"middle\">est 10, actual 1,000</text><rect class=\"box\" x=\"260\" y=\"226\" width=\"180\" height=\"52\" rx=\"8\"/><text class=\"t-s\" x=\"350\" y=\"247\" text-anchor=\"middle\">payments</text><text class=\"t-s\" x=\"350\" y=\"267\" text-anchor=\"middle\">1,000,000 rows</text><rect class=\"box\" x=\"490\" y=\"226\" width=\"180\" height=\"52\" rx=\"8\"/><text class=\"t-s\" x=\"580\" y=\"247\" text-anchor=\"middle\">chargebacks</text><text class=\"t-s\" x=\"580\" y=\"267\" text-anchor=\"middle\">20,000 rows</text><rect class=\"box-bad\" x=\"110\" y=\"128\" width=\"230\" height=\"52\" rx=\"8\"/><text class=\"t-s t-bad\" x=\"225\" y=\"149\" text-anchor=\"middle\">merchants JOIN payments</text><text class=\"t-s t-bad\" x=\"225\" y=\"169\" text-anchor=\"middle\">est 1,000, actual 100,000</text><rect class=\"box\" x=\"360\" y=\"128\" width=\"230\" height=\"52\" rx=\"8\"/><text class=\"t-s\" x=\"475\" y=\"149\" text-anchor=\"middle\">payments JOIN chargebacks</text><text class=\"t-s\" x=\"475\" y=\"169\" text-anchor=\"middle\">est 20,000 rows</text><rect class=\"box-a\" x=\"150\" y=\"30\" width=\"230\" height=\"52\" rx=\"8\"/><text class=\"t-s t-a\" x=\"265\" y=\"51\" text-anchor=\"middle\">all three tables</text><text class=\"t-s t-a\" x=\"265\" y=\"71\" text-anchor=\"middle\">est 20, actual 2,000</text><line class=\"ln\" x1=\"120\" y1=\"224\" x2=\"200\" y2=\"182\"/><line class=\"ln\" x1=\"350\" y1=\"224\" x2=\"260\" y2=\"182\"/><line class=\"ln\" x1=\"350\" y1=\"224\" x2=\"450\" y2=\"182\"/><line class=\"ln\" x1=\"580\" y1=\"224\" x2=\"500\" y2=\"182\"/><line class=\"ln\" x1=\"225\" y1=\"126\" x2=\"245\" y2=\"84\"/><line class=\"ln\" x1=\"475\" y1=\"126\" x2=\"300\" y2=\"84\"/><text class=\"t-s t-a\" x=\"410\" y=\"30\" text-anchor=\"start\">A: merchants JOIN payments first</text><text class=\"t-s t-code t-a\" x=\"410\" y=\"49\" text-anchor=\"start\">   1,000 + 20 = 1,020</text><text class=\"t-s\" x=\"410\" y=\"68\" text-anchor=\"start\">B: payments JOIN chargebacks first</text><text class=\"t-s t-code\" x=\"410\" y=\"87\" text-anchor=\"start\">   20,000 + 20 = 20,020</text></svg>",
-            "say": "The executor runs plan A. Every Amsterdam shop is in NL and takes EUR, so the three conditions keep **1,000** shops, not 10. The error travels up: the first join returns **100,000** rows instead of 1,000, and the result is 2,000 instead of 20."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 292\" role=\"img\" aria-label=\"With real row counts plan A costs 102,000 and plan B 22,000.\"><rect class=\"box-bad\" x=\"30\" y=\"226\" width=\"180\" height=\"52\" rx=\"8\"/><text class=\"t-s t-bad\" x=\"120\" y=\"247\" text-anchor=\"middle\">merchants, 3 filters</text><text class=\"t-s t-bad\" x=\"120\" y=\"267\" text-anchor=\"middle\">est 10, actual 1,000</text><rect class=\"box\" x=\"260\" y=\"226\" width=\"180\" height=\"52\" rx=\"8\"/><text class=\"t-s\" x=\"350\" y=\"247\" text-anchor=\"middle\">payments</text><text class=\"t-s\" x=\"350\" y=\"267\" text-anchor=\"middle\">1,000,000 rows</text><rect class=\"box\" x=\"490\" y=\"226\" width=\"180\" height=\"52\" rx=\"8\"/><text class=\"t-s\" x=\"580\" y=\"247\" text-anchor=\"middle\">chargebacks</text><text class=\"t-s\" x=\"580\" y=\"267\" text-anchor=\"middle\">20,000 rows</text><rect class=\"box-bad\" x=\"110\" y=\"128\" width=\"230\" height=\"52\" rx=\"8\"/><text class=\"t-s t-bad\" x=\"225\" y=\"149\" text-anchor=\"middle\">merchants JOIN payments</text><text class=\"t-s t-bad\" x=\"225\" y=\"169\" text-anchor=\"middle\">actual 100,000 rows</text><rect class=\"box-ok\" x=\"360\" y=\"128\" width=\"230\" height=\"52\" rx=\"8\"/><text class=\"t-s t-ok\" x=\"475\" y=\"149\" text-anchor=\"middle\">payments JOIN chargebacks</text><text class=\"t-s t-ok\" x=\"475\" y=\"169\" text-anchor=\"middle\">actual 20,000 rows</text><rect class=\"box\" x=\"150\" y=\"30\" width=\"230\" height=\"52\" rx=\"8\"/><text class=\"t-s\" x=\"265\" y=\"51\" text-anchor=\"middle\">all three tables</text><text class=\"t-s\" x=\"265\" y=\"71\" text-anchor=\"middle\">actual 2,000 rows</text><line class=\"ln\" x1=\"120\" y1=\"224\" x2=\"200\" y2=\"182\"/><line class=\"ln\" x1=\"350\" y1=\"224\" x2=\"260\" y2=\"182\"/><line class=\"ln\" x1=\"350\" y1=\"224\" x2=\"450\" y2=\"182\"/><line class=\"ln\" x1=\"580\" y1=\"224\" x2=\"500\" y2=\"182\"/><line class=\"ln\" x1=\"225\" y1=\"126\" x2=\"245\" y2=\"84\"/><line class=\"ln\" x1=\"475\" y1=\"126\" x2=\"300\" y2=\"84\"/><text class=\"t-s t-bad\" x=\"410\" y=\"30\" text-anchor=\"start\">A, as it really runs:</text><text class=\"t-s t-code t-bad\" x=\"410\" y=\"49\" text-anchor=\"start\">   100,000 + 2,000 = 102,000</text><text class=\"t-s t-ok\" x=\"410\" y=\"68\" text-anchor=\"start\">B, had it been chosen:</text><text class=\"t-s t-code t-ok\" x=\"410\" y=\"87\" text-anchor=\"start\">   20,000 + 2,000 = 22,000</text></svg>",
-            "say": "Price both plans again with the real counts. Plan A produced 102,000 rows of in-between work; plan B would have produced 22,000. The chosen plan did **4.6 times the work** of the other one. The search was right for what it was given: it found the cheapest plan for the guesses. The guesses were wrong."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 292\" role=\"img\" aria-label=\"With dependency statistics the merchants estimate is 1,000 and the search picks plan B.\"><rect class=\"box-ok\" x=\"30\" y=\"226\" width=\"180\" height=\"52\" rx=\"8\"/><text class=\"t-s t-ok\" x=\"120\" y=\"247\" text-anchor=\"middle\">merchants, 3 filters</text><text class=\"t-s t-ok\" x=\"120\" y=\"267\" text-anchor=\"middle\">est 1,000 rows</text><rect class=\"box\" x=\"260\" y=\"226\" width=\"180\" height=\"52\" rx=\"8\"/><text class=\"t-s\" x=\"350\" y=\"247\" text-anchor=\"middle\">payments</text><text class=\"t-s\" x=\"350\" y=\"267\" text-anchor=\"middle\">1,000,000 rows</text><rect class=\"box\" x=\"490\" y=\"226\" width=\"180\" height=\"52\" rx=\"8\"/><text class=\"t-s\" x=\"580\" y=\"247\" text-anchor=\"middle\">chargebacks</text><text class=\"t-s\" x=\"580\" y=\"267\" text-anchor=\"middle\">20,000 rows</text><rect class=\"box\" x=\"110\" y=\"128\" width=\"230\" height=\"52\" rx=\"8\"/><text class=\"t-s\" x=\"225\" y=\"149\" text-anchor=\"middle\">merchants JOIN payments</text><text class=\"t-s\" x=\"225\" y=\"169\" text-anchor=\"middle\">est 100,000 rows</text><rect class=\"box-ok\" x=\"360\" y=\"128\" width=\"230\" height=\"52\" rx=\"8\"/><text class=\"t-s t-ok\" x=\"475\" y=\"149\" text-anchor=\"middle\">payments JOIN chargebacks</text><text class=\"t-s t-ok\" x=\"475\" y=\"169\" text-anchor=\"middle\">est 20,000 rows</text><rect class=\"box\" x=\"150\" y=\"30\" width=\"230\" height=\"52\" rx=\"8\"/><text class=\"t-s\" x=\"265\" y=\"51\" text-anchor=\"middle\">all three tables</text><text class=\"t-s\" x=\"265\" y=\"71\" text-anchor=\"middle\">est 2,000 rows</text><line class=\"ln\" x1=\"120\" y1=\"224\" x2=\"200\" y2=\"182\"/><line class=\"ln\" x1=\"350\" y1=\"224\" x2=\"260\" y2=\"182\"/><line class=\"ln\" x1=\"350\" y1=\"224\" x2=\"450\" y2=\"182\"/><line class=\"ln\" x1=\"580\" y1=\"224\" x2=\"500\" y2=\"182\"/><line class=\"ln\" x1=\"225\" y1=\"126\" x2=\"245\" y2=\"84\"/><line class=\"ln\" x1=\"475\" y1=\"126\" x2=\"300\" y2=\"84\"/><text class=\"t-s\" x=\"410\" y=\"30\" text-anchor=\"start\">A: merchants JOIN payments first</text><text class=\"t-s t-code\" x=\"410\" y=\"49\" text-anchor=\"start\">   100,000 + 2,000 = 102,000</text><text class=\"t-s t-ok\" x=\"410\" y=\"68\" text-anchor=\"start\">B: payments JOIN chargebacks first</text><text class=\"t-s t-code t-ok\" x=\"410\" y=\"87\" text-anchor=\"start\">   20,000 + 2,000 = 22,000</text></svg>",
-            "say": "With `CREATE STATISTICS ... (dependencies)`, the planner knows that the city decides the country and the currency, so it guesses **1,000** shops. The same search now prices plan A at 102,000 and plan B at 22,000, and picks B. Nothing about the search changed, only what it was given."
-          }
-        ]
-      },
-      "try": {
-        "title": "A wrong guess picks a nested loop",
-        "minutes": 5,
-        "steps": [
-          "Drop the dependency statistics (if the last Try it left them) and run ANALYZE, so the planner expects 10 shops again. The `SET` line stops PostgreSQL from splitting the work across helper processes, which keeps the plan short. Run the three-table join under `EXPLAIN (ANALYZE)`. The plan prints as a tree: each step is a line, and the steps it reads from sit indented below it, after `->`. Find the lowest step whose guessed `rows=` and `actual rows=` differ, and follow the error up the tree.",
-          "Create the statistics again, run ANALYZE, and run the same join. Predict which join method replaces the nested loop. Then compare the top `Buffers` lines, which count the pages each plan touched.",
-          "When you're done with this lesson, stop and delete the database: `docker compose -f env/postgres.yml down -v`."
-        ],
-        "code": {
-          "lang": "postgresql",
-          "title": "psql",
-          "src": "DROP STATISTICS IF EXISTS merchants_geo;\nANALYZE merchants;\nSET max_parallel_workers_per_gather = 0;\nEXPLAIN (ANALYZE, TIMING OFF, BUFFERS)\n  SELECT count(*) FROM merchants m\n  JOIN payments p ON p.merchant_id = m.id\n  JOIN chargebacks c ON c.payment_id = p.id\n  WHERE m.city = 'Amsterdam' AND m.country = 'NL' AND m.currency = 'EUR';\nCREATE STATISTICS merchants_geo (dependencies) ON city, country, currency FROM merchants;\nANALYZE merchants;\nEXPLAIN (ANALYZE, TIMING OFF, BUFFERS)\n  SELECT count(*) FROM merchants m\n  JOIN payments p ON p.merchant_id = m.id\n  JOIN chargebacks c ON c.payment_id = p.id\n  WHERE m.city = 'Amsterdam' AND m.country = 'NL' AND m.currency = 'EUR';\nRESET ALL;"
-        },
-        "expect": "Without the statistics:\n\n```text\n Aggregate  (cost=4057.18..4057.19 rows=1 width=8) (actual rows=1.00 loops=1)\n   Buffers: shared hit=102339 read=833\n   ->  Hash Join  (cost=3672.93..4057.13 rows=20 width=0) (actual rows=2000.00 loops=1)\n         Hash Cond: (c.payment_id = p.id)\n         ->  Seq Scan on chargebacks c  (cost=0.00..309.00 rows=20000 width=8) (actual rows=20000.00 loops=1)\n         ->  Hash  (cost=3660.51..3660.51 rows=994 width=8) (actual rows=100000.00 loops=1)\n               Buckets: 131072 (originally 1024)  Batches: 1 (originally 1)  Memory Usage: 4931kB\n               ->  Nested Loop  (cost=5.19..3660.51 rows=994 width=8) (actual rows=100000.00 loops=1)\n                     ->  Seq Scan on merchants m  (cost=0.00..238.00 rows=10 width=4) (actual rows=1000.00 loops=1)\n                     ->  Bitmap Heap Scan on payments p  (cost=5.19..341.26 rows=99 width=12) (actual rows=100.00 loops=1000)\n                           ->  Bitmap Index Scan on payments_merchant_id_idx  (cost=0.00..5.17 rows=99 width=0) (actual rows=100.00 loops=1000)\n Execution Time: 206.993 ms\n```\n\nWith them:\n\n```text\n Aggregate  (cost=20203.09..20203.10 rows=1 width=8) (actual rows=1.00 loops=1)\n   Buffers: shared hit=6542\n   ->  Hash Join  (cost=809.50..20198.12 rows=1987 width=0) (actual rows=2000.00 loops=1)\n         Hash Cond: (p.id = c.payment_id)\n         ->  Hash Join  (cost=250.50..19246.60 rows=99374 width=8) (actual rows=100000.00 loops=1)\n               Hash Cond: (p.merchant_id = m.id)\n               ->  Seq Scan on payments p  (cost=0.00..16370.00 rows=1000000 width=12) (actual rows=1000000.00 loops=1)\n               ->  Hash  (cost=238.00..238.00 rows=1000 width=4) (actual rows=1000.00 loops=1)\n                     ->  Seq Scan on merchants m  (cost=0.00..238.00 rows=1000 width=4) (actual rows=1000.00 loops=1)\n         ->  Hash  (cost=309.00..309.00 rows=20000 width=8) (actual rows=20000.00 loops=1)\n               ->  Seq Scan on chargebacks c  (cost=0.00..309.00 rows=20000 width=8) (actual rows=20000.00 loops=1)\n Execution Time: 210.904 ms\n```\n\n(output trimmed). Expecting 10 shops, the planner chose a nested loop: one bitmap index scan of `payments` per shop, run 1,000 times (`loops=1000`). It fed a hash table sized for 1,000 rows that had to grow to hold 100,000. With the right guess, it reads `payments` once and joins it to the 1,000 shops with a hash join. The top `Buffers` line counts every page the plan touched: 103,172 for the nested loop (102,339 + 833), which visits the pages of each shop's 100 payments one scan at a time, against 6,542 for one pass over `payments`. Those counts barely change from run to run. The times do: here 207 ms against 211 ms (milliseconds, thousandths of a second). Across several runs, the first plan took from about the same time to 3 times as long, depending on what else the computer was doing and what was already in memory. So compare plans by the pages they touch, not by one timing."
-      },
-      "refs": [
-        {
-          "title": "PostgreSQL 19 Beta 1 release notes (pg_plan_advice)",
-          "url": "https://www.postgresql.org/about/news/postgresql-19-beta-1-released-3313/",
-          "kind": "read"
-        }
-      ]
-    }
+  {
+   "id": "store-07",
+   "idea": "EXPLAIN ANALYZE prints the guessed rows (`rows=`) and the real rows (`actual rows=`) of each step."
+  }
+ ],
+ "warmup": {
+  "q": "A table has 10,000 shops. Its statistics say 10% are in Amsterdam and 10% are in NL, and each Amsterdam shop is in NL. With no extra statistics, how many rows does PostgreSQL guess for `city = 'Amsterdam' AND country = 'NL'`?",
+  "options": [
+   "1,000: it sees that the columns go together",
+   "100: it multiplies 10% by 10%",
+   "2,000: it adds the two shares",
+   "It counts a sample each time you ask"
   ],
-  "worked": {
-    "title": "Work out a filter guess and a join guess by hand",
-    "steps": [
-      {
-        "say": "Here are the statistics, as ANALYZE stores them. `merchants` has 10,000 rows. `city` has the common value 'Amsterdam' with a share of 0.1, and `country` has 'NL' with 0.1. A dependency `city => country` has a degree of 1.0. `payments.amount_cents` has no common values here and a histogram with 4 buckets.",
-        "code": "merchants.city      MCV {Amsterdam: 0.1, ...}\nmerchants.country   MCV {NL: 0.1, ...}\ndependency          city => country, degree 1.0\npayments            1,000,000 rows\namount_cents        histogram_bounds {0, 250, 900, 4000, 99000}",
-        "lang": "text"
-      },
-      {
-        "say": "First, treat the two columns as unrelated and multiply their selectivities. This is PostgreSQL's guess without `CREATE STATISTICS`.",
-        "code": "sel = 0.1 x 0.1 = 0.01\nrows = 10,000 x 0.01 = 100        # the truth is 1,000",
-        "lang": "text"
-      },
-      {
-        "say": "Now use the dependency: `P(a) x (d + (1 - d) x P(b))`. Knowing the city fixes the country, so the country condition keeps every row that the city condition kept.",
-        "code": "sel = 0.1 x (1.0 + (1 - 1.0) x 0.1) = 0.1\nrows = 10,000 x 0.1 = 1,000      # right",
-        "lang": "text"
-      },
-      {
-        "say": "A range on the histogram: `amount_cents < 1000`. Buckets count from 0, and 1,000 falls in bucket 2, which runs from 900 to 4,000. Count the two whole buckets before it, add the share of bucket 2 that lies below 1,000, and divide by the number of buckets.",
-        "code": "i = 2, lo = 900, hi = 4000\nsel = (2 + (1000 - 900) / (4000 - 900)) / 4\n    = (2 + 0.032) / 4 = 0.508\nrows = 1,000,000 x 0.508 = 508,000",
-        "lang": "text"
-      },
-      {
-        "say": "The join of the 1,000 Amsterdam shops with `payments` on `p.merchant_id = m.id`. Both columns have 10,000 distinct values, so the guess is the two input sizes times `1 / max(distinct, distinct)`.",
-        "code": "rows = 1,000 x 1,000,000 / max(10,000, 10,000) = 100,000\n# with the independence estimate of 100 merchants: 10,000, ten times too few",
-        "lang": "text"
-      },
-      {
-        "say": "The same numbers through the lab's code, which is what the tests check.",
-        "code": "val city = ColumnStats(rows = 10_000, distinct = 10, mcv = mapOf(0L to 0.1), histogram = null, min = 0, max = 9)\nval selCity = city.eq(0)                                  // 0.1\nval naive = Selectivity.independent(selCity, 0.1)         // 0.01\nval fixed = Selectivity.withDependency(selCity, 0.1, 1.0) // 0.1\nval h = EquiDepthHistogram(longArrayOf(0, 250, 900, 4000, 99000), 4)\nh.fractionBelow(1000)                                     // 0.508\nval joinRows = 1_000.0 * 1_000_000 * joinSelectivity(10_000, 10_000)  // 100,000",
-        "lang": "kotlin"
-      }
-    ]
-  },
-  "lab": {
-    "title": "Build a row estimator and a join-order search",
-    "minutes": 15,
-    "files": [
-      "labs/internals/src/main/kotlin/sfz/store/l10/Statistics.kt",
-      "labs/internals/src/main/kotlin/sfz/store/l10/JoinOrder.kt"
-    ],
-    "run": "./gradlew :internals:test --tests 'sfz.store.l10.*'",
-    "steps": [
-      "Read `ColumnStats.analyze()` in `Statistics.kt`. It builds the list of most common values and hands the other values to `EquiDepthHistogram`. Then run the tests once with the command above. Tests are small programs that check your code, and all 13 fail for now.",
-      "Write the `bounds` of `EquiDepthHistogram` and `fractionBelow()`. The two histogram tests pass.",
-      "Write `eq()` and `lt()` of `ColumnStats`, the guesses for `=` and `<`, then `Selectivity.withDependency()`. The guess tests pass, including the one that shows a guess 10 times too low on columns that go together.",
-      "In `JoinOrder.kt`, write `joinSelectivity()`, `JoinGraph.estimate()` and `bestPlan()`. A group of tables is a bitmask, a number whose bits say which tables are in it: `0b011` is tables 0 and 1.",
-      "Run the tests until all 13 pass. The last one replays the stepper. With the guesses, your search picks the plan that does 102,000 rows of work. With the real counts, it picks the one that does 22,000."
-    ],
-    "hints": [
-      "Bounds: `sortedValues[((n - 1).toLong() * i / buckets).toInt()]` for `i` from 0 to `buckets`. Use Long math, or `(n - 1) * i` overflows for big columns.",
-      "In `fractionBelow`, handle `v <= bounds[0]` (0.0) and `v > bounds.last()` (1.0) first. Then move `i` up while `bounds[i + 1] < v`, and count a bucket whose two bounds are equal as full.",
-      "`bestPlan`: counting `set` up from 1 to `graph.all` visits every smaller group inside a set before the set itself. To walk the non-empty parts of `set` other than `set` itself, start with `left = (set - 1) and set` and step with `left = (left - 1) and set` until it's 0. The other side is `set xor left`.",
-      "Skip a split when `best[left]` or `best[right]` is null, or when `graph.connects(left, right)` is false. The candidate's cost is `best[left].cost + best[right].cost + rows(set)`, and `Join` computes it for you."
-    ],
-    "done_when": "All 13 tests in `EstimatorTest` pass."
-  },
-  "drill": {
-    "title": "Write the join-order search from memory",
+  "answer": 1,
+  "why": "PostgreSQL keeps a summary of each column alone, and it multiplies the shares of two conditions: 10,000 times 0.1 times 0.1 = 100. On the test Mac, it guessed 100 and the query returned 1,000. `CREATE STATISTICS` gives it a summary of the columns together."
+ },
+ "sections": [
+  {
+   "h": "Each plan gets a price",
+   "body": "The planner gives each possible plan a price in cost units, and it runs the cheapest one. The price comes from two inputs: the pages that a plan reads, and the rows that each step returns.\n\nThe nightly report of this lesson counts the chargebacks at shops in Amsterdam:\n\n```sql\nSELECT count(*) FROM merchants m\nJOIN payments p ON p.merchant_id = m.id\nJOIN chargebacks c ON c.payment_id = p.id\nWHERE m.city = 'Amsterdam';\n```\n\nThe query says what to return, not how. The planner chooses the how. It chooses which two tables to join first and the outer side of each join. It also chooses one of three join methods: nested loop, hash join or merge join. That is 2 orders, 4 choices of sides and 9 pairs of methods: 72 plans before the indexes. Each plan returns the same number.\n\nTo run all 72 and keep the fastest costs more than the worst plan. So the planner predicts the cost of each plan and runs none of them. These are the constants of PostgreSQL 18, as `SHOW` gave them on the test server:\n\n1. `seq_page_cost` = 1: read the next page in order.\n2. `random_page_cost` = 4: read a page at another place.\n3. `cpu_tuple_cost` = 0.01: handle one row.\n4. `cpu_operator_cost` = 0.0025: check one condition, such as `>`.\n\nA sequential scan of `payments` reads 6,370 pages and 1,000,000 rows: 6,370 + 10,000 = 16,370. A `WHERE` adds one check for each row: 2,500 more, so 18,870. On the test Mac, `EXPLAIN` printed `cost=0.00..16370.00` and `cost=0.00..18870.00`. These costs are the same on each computer, because they depend only on pages and rows.\n\nPostgreSQL knows the pages of each table from `pg_class`. It does not know how many rows come out of a filter or a join until the query runs. So it guesses them. That guess is the cardinality estimate, and each cost above the scan depends on it.\n\nA cost-based planner has three parts: a list of possible plans, a row guess for each step, and a cost for each step. The formulas are simple. The guesses are where plans go wrong.\n\nNext action: run the box, and compute the cost of the second scan before you read it.",
+   "figure": {
+    "title": "A scan costs its pages plus its rows",
+    "lead": "The parts of the cost that `EXPLAIN` printed for `SELECT * FROM payments WHERE amount_cents > 50000`.",
+    "svg": "<svg viewBox=\"0 0 700 150\" role=\"img\" aria-label=\"Anatomy of the cost 18,870 of a scan of payments with a WHERE: 6,370 pages times 1.0 is 6,370, 1,000,000 rows times 0.01 is 10,000, and 1,000,000 checks times 0.0025 is 2,500.\"><rect class=\"card acc\" x=\"225\" y=\"10\" width=\"250\" height=\"40\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"350\" y=\"34.5\" text-anchor=\"middle\">cost=0.00..18870.00</text><line class=\"ln-b\" x1=\"115\" y1=\"96\" x2=\"290\" y2=\"56\"/><path class=\"ah\" d=\"M290 56L281.4 54.3L283.0 61.3Z\"/><rect class=\"card lilac\" x=\"15\" y=\"100\" width=\"210\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"120\" y=\"121\" text-anchor=\"middle\">6,370 pages</text><text class=\"cap sm\" x=\"120\" y=\"137\" text-anchor=\"middle\">x 1.0 = 6,370</text><line class=\"ln-b\" x1=\"345\" y1=\"96\" x2=\"350\" y2=\"56\"/><path class=\"ah\" d=\"M350 56L345.4 63.5L352.6 64.4Z\"/><rect class=\"card mint\" x=\"245\" y=\"100\" width=\"210\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"350\" y=\"121\" text-anchor=\"middle\">1,000,000 rows</text><text class=\"cap sm\" x=\"350\" y=\"137\" text-anchor=\"middle\">x 0.01 = 10,000</text><line class=\"ln-b\" x1=\"575\" y1=\"96\" x2=\"410\" y2=\"56\"/><path class=\"ah\" d=\"M410 56L416.9 61.4L418.6 54.4Z\"/><rect class=\"card mint\" x=\"475\" y=\"100\" width=\"210\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"580\" y=\"121\" text-anchor=\"middle\">1,000,000 checks</text><text class=\"cap sm\" x=\"580\" y=\"137\" text-anchor=\"middle\">x 0.0025 = 2,500</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 300\" role=\"img\" aria-label=\"Anatomy of the cost 18,870 of a scan of payments with a WHERE: 6,370 pages times 1.0 is 6,370, 1,000,000 rows times 0.01 is 10,000, and 1,000,000 checks times 0.0025 is 2,500.\"><rect class=\"card acc\" x=\"45\" y=\"8\" width=\"250\" height=\"40\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"32.5\" text-anchor=\"middle\">cost=0.00..18870.00</text><rect class=\"card lilac\" x=\"70\" y=\"100\" width=\"200\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"121\" text-anchor=\"middle\">6,370 pages</text><text class=\"cap sm\" x=\"170\" y=\"137\" text-anchor=\"middle\">x 1.0 = 6,370</text><rect class=\"card mint\" x=\"70\" y=\"166\" width=\"200\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"187\" text-anchor=\"middle\">1,000,000 rows</text><text class=\"cap sm\" x=\"170\" y=\"203\" text-anchor=\"middle\">x 0.01 = 10,000</text><rect class=\"card mint\" x=\"70\" y=\"232\" width=\"200\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"253\" text-anchor=\"middle\">1,000,000 checks</text><text class=\"cap sm\" x=\"170\" y=\"269\" text-anchor=\"middle\">x 0.0025 = 2,500</text><line class=\"ln-b\" x1=\"170\" y1=\"96\" x2=\"170\" y2=\"54\"/><path class=\"ah\" d=\"M170 54L166.4 62.0L173.6 62.0Z\"/></svg>",
+    "caption": "From the run of the box on the test Mac and the four constants of PostgreSQL 18. The cost is in units, not in milliseconds."
+   },
+   "refs": [
+    {
+     "title": "PostgreSQL 18: Using EXPLAIN (how the scan cost is computed)",
+     "url": "https://www.postgresql.org/docs/18/using-explain.html",
+     "kind": "docs"
+    },
+    {
+     "title": "PostgreSQL 18: Query planning settings (planner cost constants)",
+     "url": "https://www.postgresql.org/docs/18/runtime-config-query.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Check the cost model by hand",
     "minutes": 5,
-    "prompt": "Close the lab. Write `bestPlan(graph, rows)`: dynamic programming over groups of tables kept as bitmasks, with `Leaf(t, rows)` for one table, `Join(left, right, rows)` (its cost is both sides' costs plus its own rows), `graph.connects(a, b)` and `graph.all`. Skip splits that no join condition connects. Then say how many groups it visits for 10 tables.",
-    "answer": {
-      "lang": "kotlin",
-      "src": "fun bestPlan(graph: JoinGraph, rows: (Int) -> Double = graph::estimate): Plan {\n    val best = arrayOfNulls<Plan>(graph.all + 1)\n    for (t in 0 until graph.size) best[1 shl t] = Leaf(t, rows(1 shl t))\n    for (set in 1..graph.all) {                    // subsets are smaller numbers: done first\n        if (Integer.bitCount(set) < 2) continue\n        val out = rows(set)\n        var left = (set - 1) and set\n        while (left > 0) {\n            val right = set xor left\n            val l = best[left]\n            val r = best[right]\n            if (l != null && r != null && graph.connects(left, right)) {\n                val candidate = Join(l, r, out)\n                if (best[set] == null || candidate.cost < best[set]!!.cost) best[set] = candidate\n            }\n            left = (left - 1) and set\n        }\n    }\n    return best[graph.all] ?: throw IllegalArgumentException(\"join graph not connected\")\n}\n\n// 10 tables: 2^10 - 1 = 1,023 non-empty sets, against 3,628,800 left-deep orders."
-    }
+    "steps": [
+     "From the `labs` folder, start PostgreSQL 18: `docker compose -f env/postgres.yml up -d --wait`.",
+     "Open psql: `docker compose -f env/postgres.yml exec db psql -U sfz`.",
+     "Run the box. It makes the three tables of this lesson, then reads the pages and rows of `payments`.",
+     "Compute the two costs with the formula, then compare them with the two plans."
+    ],
+    "code": {
+     "lang": "postgresql",
+     "title": "psql",
+     "src": "DROP TABLE IF EXISTS merchants, payments, chargebacks CASCADE;\nCREATE TABLE merchants (id int PRIMARY KEY, city text, country text, currency text);\nINSERT INTO merchants\n  SELECT g, (ARRAY['Amsterdam','London','Zurich','Stockholm','Oslo','Copenhagen','Warsaw','Prague','Budapest','Tokyo'])[1 + g % 10],\n            (ARRAY['NL','GB','CH','SE','NO','DK','PL','CZ','HU','JP'])[1 + g % 10],\n            (ARRAY['EUR','GBP','CHF','SEK','NOK','DKK','PLN','CZK','HUF','JPY'])[1 + g % 10]\n  FROM generate_series(1, 10000) g;\nCREATE TABLE payments (id bigint PRIMARY KEY, merchant_id int, amount_cents bigint);\nINSERT INTO payments\n  SELECT g, 1 + (g * 7919) % 10000, (100000 * power(((g * 104729) % 100000) / 100000.0, 3))::bigint\n  FROM generate_series(1, 1000000::bigint) g;\nCREATE INDEX ON payments (merchant_id);\nCREATE TABLE chargebacks (id int PRIMARY KEY, payment_id bigint);\nINSERT INTO chargebacks SELECT g, 1 + (g * 49999) % 1000000 FROM generate_series(1, 20000) g;\nVACUUM ANALYZE merchants, payments, chargebacks;\n\nSELECT relpages, reltuples FROM pg_class WHERE relname = 'payments';\nEXPLAIN SELECT * FROM payments;\nEXPLAIN SELECT * FROM payments WHERE amount_cents > 50000;\n"
+    },
+    "expect": "```text\n relpages | reltuples\n----------+-----------\n     6370 |     1e+06\n\n Seq Scan on payments  (cost=0.00..16370.00 rows=1000000 width=20)\n\n Seq Scan on payments  (cost=0.00..18870.00 rows=205293 width=20)\n   Filter: (amount_cents > 50000)\n```\n\n6,370 times 1.0 plus 1,000,000 times 0.01 is 16,370. The check adds 1,000,000 times 0.0025 = 2,500. The row guess 205,293 comes from a random sample, so your number can be a little different. A count gave 206,290 real rows. The setup output is not shown."
+   }
   },
-  "recap": [
-    "A planner lists the possible plans, guesses how many rows each step produces, prices each plan with a cost model and keeps the cheapest. PostgreSQL's units: 1.0 for a page read in order, 4.0 for a page read out of order, 0.01 per row.",
-    "ANALYZE reads a sample of 30,000 rows and saves, for each column, the share of empty values, the number of distinct values, the most common values with their shares, and a histogram of 100 buckets that hold equal numbers of rows. You can read it all in `pg_stats`.",
-    "A range guess counts whole buckets and assumes an even spread inside one. An `=` guess uses a common value's share, or splits the rest evenly. A join guess is `rows x rows / max(distinct, distinct)`.",
-    "Conditions on one table are multiplied, as if their columns were unrelated. Columns that go together make that guess too low, 10 times per extra condition in the Try it, and every join multiplies the error. `CREATE STATISTICS` tells the planner which columns go together.",
-    "Dynamic programming finds the cheapest order of joins by building the best plan for every group of tables from smaller groups: about 2^n groups instead of n! orders.",
-    "The limit: the search is only as good as its guesses, and PostgreSQL never changes a plan while it runs. On the Join Order Benchmark, half of its guesses for three joins were off by 10 times or more. When a query is slow, fix the lowest guess that's that far off."
-  ],
-  "closing": "We started with a map app that sent you into the crowd by the stadium. Its search was fine; its traffic guess was wrong. PostgreSQL's planner failed the same way. It multiplied three shares of 10% for columns that go together, guessed 10 shops instead of 1,000, and chose a nested loop for a crowd.\n\nOn a PostgreSQL database you can reach, run `EXPLAIN (ANALYZE)` on a slow query. Find the lowest line where `rows=` and `actual rows=` differ by 10 times or more. Start there, not at the slow line above it.\n\nNext, we'll look at reports that read millions of rows but only one or two columns, and see why PostgreSQL reads 66 MB to add up 8 MB of amounts.",
-  "quiz": [
+  {
+   "h": "Guesses come from column statistics",
+   "body": "The row guess comes from statistics: a short summary of each column that `ANALYZE` makes from a sample of rows. For a range, the planner reads a histogram. For an equal sign, it reads the list of most common values.\n\nTake `amount_cents < 1000`, the payments under 10.00. The planner needs the selectivity: the share of rows that pass. It cannot read 1,000,000 rows to find out, because then the plan costs as much as the query.\n\nA first guess uses only the smallest and the largest value, 0 and 99,997, with an even spread between them. Then 1% of the rows pass: 10,000. The real count on the test Mac was 215,410. The amounts of the box are like real card payments: many small ones and few large ones. The even spread is about 20 times too low.\n\n`ANALYZE` keeps more. On the test Mac, `ANALYZE VERBOSE payments` read all 6,370 pages and kept 30,000 rows in its sample. The view `pg_stats` shows the summary of each column:\n\n- `null_frac` and `n_distinct`: the share of nulls and the number of different values.\n- `most_common_vals` and `most_common_freqs`: the most common values and their shares (the MCV list).\n- `histogram_bounds`: 101 values that cut the other rows into 100 buckets with the same number of rows.\n\nThat last item is an equi-depth histogram. Each bucket holds 1% of the rows, so a bucket is narrow where the values crowd and wide where they are rare. In the run of the box, the first bounds were 54, 124 and 168 cents, and the last bucket went from 97,239 to 99,991.\n\nFor `amount_cents < v`, the planner counts the full buckets below `v`, and adds the part of the one bucket that holds `v`. The even spread is still there, but only inside one narrow bucket. Two runs on new tables guessed 217,016 and 211,634 rows against 215,410. The sample is random, so your guess can be different too.\n\nAn equal sign uses the MCV list. `city = 'Amsterdam'` has a share of 0.1, so the guess is 10,000 times 0.1 = 1,000, and the run returned 1,000. For a join on `p.merchant_id = m.id`, the planner multiplies the rows of the two sides and divides by the larger number of distinct values.\n\nNext action: run the box, and guess the rows for `amount_cents < 1000` two ways before you read the plan.",
+   "figure": {
+    "title": "Equal rows per bucket: narrow where values crowd",
+    "lead": "The width in cents of five buckets of `amount_cents`, each with 200,000 payments.",
+    "svg": "<svg viewBox=\"0 0 700 190\" role=\"img\" aria-label=\"Bar chart of the widths of five buckets of payments.amount_cents, each with 20% of the rows: 0 to 800 is 800 cents wide, then 5,600, 15,199, 29,599 and 48,799.\"><line class=\"axis\" x1=\"154\" y1=\"12\" x2=\"154\" y2=\"182\"/><text class=\"lbl\" x=\"10\" y=\"33\">0 to 800</text><rect class=\"bar acc\" x=\"154\" y=\"17\" width=\"6.866\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"33\" text-anchor=\"end\">800 wide</text><text class=\"lbl\" x=\"10\" y=\"67\">800 to 6,400</text><rect class=\"bar butter\" x=\"154\" y=\"51\" width=\"48.062\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"67\" text-anchor=\"end\">5,600 wide</text><text class=\"lbl\" x=\"10\" y=\"101\">6,400 to 21,599</text><rect class=\"bar butter\" x=\"154\" y=\"85\" width=\"130.445\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"101\" text-anchor=\"end\">15,199 wide</text><text class=\"lbl\" x=\"10\" y=\"135\">21,599 to 51,198</text><rect class=\"bar butter\" x=\"154\" y=\"119\" width=\"254.033\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"135\" text-anchor=\"end\">29,599 wide</text><text class=\"lbl\" x=\"10\" y=\"169\">51,198 to 99,997</text><rect class=\"bar butter\" x=\"154\" y=\"153\" width=\"418.817\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"169\" text-anchor=\"end\">48,799 wide</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 240\" role=\"img\" aria-label=\"Bar chart of the widths of five buckets of payments.amount_cents, each with 20% of the rows: 0 to 800 is 800 cents wide, then 5,600, 15,199, 29,599 and 48,799.\"><text class=\"lbl\" x=\"10\" y=\"21\">0 to 800</text><rect class=\"bar acc\" x=\"10\" y=\"26\" width=\"3.41\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"40\" text-anchor=\"end\">800 wide</text><text class=\"lbl\" x=\"10\" y=\"67\">800 to 6,400</text><rect class=\"bar butter\" x=\"10\" y=\"72\" width=\"23.87\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"86\" text-anchor=\"end\">5,600 wide</text><text class=\"lbl\" x=\"10\" y=\"113\">6,400 to 21,599</text><rect class=\"bar butter\" x=\"10\" y=\"118\" width=\"64.7857\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"132\" text-anchor=\"end\">15,199 wide</text><text class=\"lbl\" x=\"10\" y=\"159\">21,599 to 51,198</text><rect class=\"bar butter\" x=\"10\" y=\"164\" width=\"126.166\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"178\" text-anchor=\"end\">29,599 wide</text><text class=\"lbl\" x=\"10\" y=\"205\">51,198 to 99,997</text><rect class=\"bar butter\" x=\"10\" y=\"210\" width=\"208.006\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"224\" text-anchor=\"end\">48,799 wide</text></svg>",
+    "caption": "Bounds of the box data on the test Mac from `percentile_disc`. PostgreSQL keeps 100 buckets of the same kind in `histogram_bounds`."
+   },
+   "refs": [
     {
-      "q": "`payments` has 1,000,000 rows. Its statistics for `currency` say there are 6 different currencies, and the most common values are EUR, with a share of 0.6, and GBP, with 0.25. How many rows does PostgreSQL guess for `currency = 'SEK'`?",
-      "options": [
-        "0, because SEK isn't on the list of common values",
-        "166,667, one sixth of the rows",
-        "37,500",
-        "150,000, all the rows that EUR and GBP don't cover"
-      ],
-      "answer": 2,
-      "why": "A value that isn't on the list gets an even share of the rows the common values leave over: (1 - 0.85) / (6 - 2) = 0.0375, so 37,500 rows. One sixth ignores that EUR and GBP take 85% of the rows. 150,000 gives all of the rest to SEK, though four currencies share it. And a value missing from the list isn't assumed to be absent, because the statistics come from a sample, which can miss a rare value."
+     "title": "PostgreSQL 18: Statistics used by the planner",
+     "url": "https://www.postgresql.org/docs/18/planner-stats.html",
+     "kind": "docs"
     },
     {
-      "q": "A search filters card payments with `country = 'NL' AND currency = 'EUR'`. Each condition alone keeps 30% of the rows, and every NL payment is in EUR. EXPLAIN guesses 9%, and the query really returns 30%. What fixes the guess?",
-      "options": [
-        "Raise `default_statistics_target` to 1000 and run ANALYZE",
-        "Create an index on (country, currency)",
-        "`CREATE STATISTICS ... (dependencies) ON country, currency`, then ANALYZE",
-        "Run VACUUM FULL so the statistics are exact"
-      ],
-      "answer": 2,
-      "why": "The 9% is 0.3 x 0.3: the planner treats the two columns as unrelated. Only statistics about the pair can tell it that the country decides the currency. A bigger statistics target makes each column's own summary more detailed, and still says nothing about pairs. An index on both columns helps find the rows, but PostgreSQL doesn't take statistics about the pair from it. VACUUM FULL rewrites the table to free space and changes no guess."
-    },
-    {
-      "q": "Why can the join-order search keep only the single cheapest plan for each group of tables?",
-      "options": [
-        "Because PostgreSQL has too little memory for more than one plan per group",
-        "Because the cost of a plan for a bigger group is its two parts' costs plus a term that doesn't depend on how the parts were built, so a cheaper part always makes a cheaper whole",
-        "Because the cheapest plan for a group always adds one table at a time",
-        "Because the guesses are exact for small groups"
-      ],
-      "answer": 1,
-      "why": "In the lab's model, cost(S) = cost(L) + cost(R) + rows(S), and rows(S) is the same however L and R were joined. Swapping a part for a cheaper plan of the same group can only lower the total, so the dearer plans can be thrown away. That holds for the guesses whether or not they're right, which is why a correct search can still pick a bad plan. Bushy plans, which join two joined pairs, can beat plans that add one table at a time, and memory has nothing to do with it."
-    },
-    {
-      "q": "The Join Order Benchmark ran each query with PostgreSQL's own row guesses, and again with the true row counts. What did it find mattered most for good plans?",
-      "options": [
-        "The hardware: the same plans ran very differently on different machines",
-        "The search: PostgreSQL's dynamic programming missed good join orders",
-        "The cost model: with true row counts, PostgreSQL still needed its detailed formulas to find good plans",
-        "The row guesses: they were often wrong by 10 times or more, while even a trivial cost model did well once the counts were right"
-      ],
-      "answer": 3,
-      "why": "Wrong guesses outweighed everything else. For three joins, 52% of PostgreSQL's guesses were off by 10 times or more, and about 1 query in 10 ran over 10 times slower than with true counts. With true counts, a cost that only counted rows chose plans 34% faster overall than the default model, so the detailed formulas weren't what held PostgreSQL back. The search finds the cheapest plan for whatever numbers it's given."
-    },
-    {
-      "q": "From Query execution: iterators, joins and vectors: the planner expects 8 rows from the outer side, so it picks a nested loop that looks up each outer row in an index on the inner table. When the query runs, the outer side returns 80,000 rows. What does EXPLAIN ANALYZE show on the inner index scan?",
-      "options": [
-        "`loops=8`, because the plan was made for 8 rows",
-        "`loops=80000`: one index lookup per outer row, far more work than a hash join's single pass over the inner table",
-        "`loops=1`, because PostgreSQL switches to a hash join when the outer side grows",
-        "An error, because the guess was exceeded"
-      ],
-      "answer": 1,
-      "why": "A nested loop runs its inner side once per outer row, however many rows that turns out to be, so the inner index scan shows `loops=80000`. PostgreSQL doesn't change join methods while a query runs: the plan made for 8 rows runs to the end. That's why guesses that are too low are the dangerous kind.",
-      "from": "store-09"
+     "title": "PostgreSQL 18: Row estimation examples",
+     "url": "https://www.postgresql.org/docs/18/row-estimation-examples.html",
+     "kind": "docs"
     }
-  ],
-  "flashcards": [
-    {
-      "front": "What does a cost of 1.0 stand for in PostgreSQL?",
-      "back": "Reading one 8 KB page in order (`seq_page_cost`). A page read out of order is 4.0, handling one row 0.01, checking one condition 0.0025."
+   ],
+   "try": {
+    "title": "Read the statistics and redo a guess",
+    "minutes": 5,
+    "steps": [
+     "Run `ANALYZE VERBOSE payments` and find the rows in its sample.",
+     "Read the smallest and largest amount and the bounds. Guess the rows for `amount_cents < 1000` two ways.",
+     "Run the EXPLAIN, and compare `rows=` with `actual rows=`.",
+     "Read the MCV list of `city`, and guess the rows for `city = 'Amsterdam'`."
+    ],
+    "code": {
+     "lang": "postgresql",
+     "title": "psql",
+     "src": "ANALYZE VERBOSE payments;\nSELECT min(amount_cents), max(amount_cents) FROM payments;\nSELECT n_distinct, (histogram_bounds::text::bigint[])[1:6] AS first_bounds,\n       (histogram_bounds::text::bigint[])[96:101] AS last_bounds\nFROM pg_stats WHERE tablename = 'payments' AND attname = 'amount_cents';\nEXPLAIN (ANALYZE, TIMING OFF, BUFFERS OFF, SUMMARY OFF)\n  SELECT * FROM payments WHERE amount_cents < 1000;\nSELECT n_distinct, most_common_vals, most_common_freqs\nFROM pg_stats WHERE tablename = 'merchants' AND attname = 'city';\nEXPLAIN (ANALYZE, TIMING OFF, BUFFERS OFF, SUMMARY OFF)\n  SELECT * FROM merchants WHERE city = 'Amsterdam';\n"
     },
-    {
-      "front": "What is a cardinality estimate?",
-      "back": "The planner's guess of how many rows one step of a plan will produce, made before the query runs."
-    },
-    {
-      "front": "What does an equi-depth histogram promise?",
-      "back": "Every bucket holds about the same number of rows, so buckets are narrow where values crowd together and wide where they're sparse."
-    },
-    {
-      "front": "How does PostgreSQL combine `a = 1 AND b = 2` unless told otherwise?",
-      "back": "It multiplies the two selectivities, as if the columns were unrelated. Columns that go together make that guess too low."
-    },
-    {
-      "front": "What does `CREATE STATISTICS ... (dependencies)` give the planner?",
-      "back": "For each pair of columns, the share of rows in which one decides the other. For two `=` conditions it uses `P(a) x (d + (1 - d) x P(b))`."
-    },
-    {
-      "front": "How does PostgreSQL guess the rows of `R JOIN S ON R.x = S.y`?",
-      "back": "`rows(R) x rows(S) / max(distinct x, distinct y)`."
-    },
-    {
-      "front": "What did the Join Order Benchmark (Leis and colleagues, 2015) find?",
-      "back": "On 113 queries over real film data, every database misjudged joins, often by 1,000 times or more and mostly too low, and the errors grew fast with each join. Wrong guesses, not the cost formulas, caused the bad plans."
-    }
-  ],
-  "terms": [
-    {
-      "term": "Cost model",
-      "plain": "Formulas that turn pages read and rows handled into one number per plan, so plans can be compared without running them."
-    },
-    {
-      "term": "Cardinality estimate",
-      "plain": "The planner's guess of how many rows a table, a condition or a join will produce."
-    },
-    {
-      "term": "Selectivity",
-      "plain": "The share of rows a condition keeps: 0.1 means 10%."
-    },
-    {
-      "term": "Most common values (MCV)",
-      "plain": "The values ANALYZE found clearly more often than the rest, saved with their shares of the rows."
-    },
-    {
-      "term": "Equi-depth histogram",
-      "plain": "Bucket bounds chosen so that every bucket holds the same number of rows."
-    },
-    {
-      "term": "Independence assumption",
-      "plain": "Treating conditions on different columns as unrelated, so their selectivities are multiplied."
-    },
-    {
-      "term": "Extended statistics",
-      "plain": "Statistics about several columns together, made with `CREATE STATISTICS`: dependencies, common combinations and distinct counts."
-    },
-    {
-      "term": "Join ordering",
-      "plain": "Choosing which tables to join first. PostgreSQL does it by dynamic programming over groups of tables."
-    }
-  ],
-  "explain_back": {
-    "prompt": "A friend who looks after a database says: \"The planner chose a nested loop that took 9 seconds, when a hash join takes 3. The planner is broken. Let's switch nested loops off.\" Explain to them, using the three parts of a planner, what most likely happened and what to do instead.",
-    "answer": "A planner lists the possible plans, guesses how many rows each step will produce, and prices each plan with a cost model. Then it keeps the cheapest. The search and the cost formulas are rarely the problem: with the rows it expected, the nested loop probably was the cheapest plan. The likely failure is the guess, as it usually is. On the Join Order Benchmark, half of PostgreSQL's guesses for three joins were off by 10 times or more. If the outer side was expected to return a few rows and returned tens of thousands, the nested loop ran its inner side once for each of them. Two common causes are conditions on columns that go together, such as city and country, which the planner multiplies as if they were unrelated, and statistics that are out of date after a big load. I'd run EXPLAIN ANALYZE, find the lowest step where the guessed and actual rows differ by 10 times or more, and fix that guess: run ANALYZE on the table, or add `CREATE STATISTICS` for the columns that go together. Switching nested loops off for the whole server would slow down every query that looks up a few rows by key."
+    "expect": "Shortened:\n\n```text\nINFO:  \"payments\": scanned 6370 of 6370 pages, containing 1000000 live rows and 0 dead rows; 30000 rows in sample, 1000000 estimated total rows\n\n min |  max\n-----+-------\n   0 | 99997\n\n n_distinct |       first_bounds       |              last_bounds\n------------+--------------------------+---------------------------------------\n      38296 | {54,124,168,216,259,312} | {87238,89567,91935,94662,97239,99991}\n\n Seq Scan on payments  (cost=0.00..18870.00 rows=217016 width=20) (actual rows=215410.00 loops=1)\n   Filter: (amount_cents < 1000)\n   Rows Removed by Filter: 784590\n\n Seq Scan on merchants  (cost=0.00..188.00 rows=1000 width=18) (actual rows=1000.00 loops=1)\n```\n\nThe even spread gives 10,000 rows. The histogram gave 217,016 against 215,410. The city column has 10 values, each with a share of 0.1, so the guess of 1,000 is exact. Your bounds and guess can be a little different, because the sample is random."
+   }
   },
-  "deeper": {
-    "minutes": 10,
-    "body": "**Why errors grow with joins.** Each join guess multiplies the guesses for its inputs by a selectivity. If every input is off by a factor of 3, a five-table join can be off by 3^5, about 240. Leis and colleagues also saw PostgreSQL's guess for one simple query with two joins change with the order of the tables and conditions in the SQL text: 3, 9, 128 or 310 rows, against 2,600 real ones. Part of the reason is that guesses below 1 are rounded up to 1 at different points of the search. Their advice: avoid plans that are only good if the guess is right. A nested loop without an index gains a little when the guess holds and loses hugely when it doesn't.\n\n**Bigger queries.** Above 12 tables, PostgreSQL's genetic optimizer (GEQO), a search modelled on evolution, samples join orders instead of trying them all. Two more settings, `join_collapse_limit` and `from_collapse_limit` (both 8), stop the planner from reordering long lists of explicit JOINs, so above 8 tables the order you write starts to matter.\n\n**Changing course, and keeping a plan steady.** Oracle, a database program many large companies buy, has adaptive plans: it keeps a hash join ready behind a nested loop, and switches while the query runs if the outer side returns more rows than a threshold. PostgreSQL decides everything up front. PostgreSQL 19 adds two extensions for the opposite problem, a plan that flips after an ANALYZE: `pg_plan_advice` lets you steady and control the planner's decisions, and `pg_stash_advice` applies that advice to a query automatically.\n\n**Learned estimators.** Research systems train models on samples of the data, or on past queries, to guess joins of correlated tables. Leis and colleagues' benchmark (JOB) is the standard test for them."
-  },
-  "sources": [
+  {
+   "h": "Correlated columns: guesses far too low",
+   "body": "When two conditions are on columns that go together, PostgreSQL multiplies their shares, and the guess falls far too low. `CREATE STATISTICS` tells it which columns go together.\n\nA search screen sends three dropdown values: `city = 'Amsterdam' AND country = 'NL' AND currency = 'EUR'`. Each condition keeps 10% of the shops. PostgreSQL multiplies 0.1 times 0.1 times 0.1 and expects 10 shops. That rule is the independence assumption: the planner treats the columns as unrelated.\n\nHere they are not. Each Amsterdam shop is in NL and takes EUR, so the three conditions keep the same 1,000 shops as one. Columns like these are correlated. On the test Mac, one condition was guessed at 1,000 rows, two at 100 and three at 10. Each run returned 1,000.\n\nA low guess at the bottom of a plan grows on the way up. The join above the shops expects 10 shops times about 100 payments, and gets 100,000 rows.\n\nHow often does this occur in real data? Leis and five colleagues built the Join Order Benchmark (PVLDB 2015). It has 113 queries with 3 to 16 joins over the 21 tables of a film database. Not measured here. Source: the paper.\n\nFor PostgreSQL, 16% of the guesses for one join were wrong by 10 times or more, 32% for two joins and 52% for three. Most wrong guesses were too low.\n\nThe fix is a statistics object:\n\n1. `CREATE STATISTICS merchants_geo (dependencies) ON city, country, currency FROM merchants;`\n2. `ANALYZE merchants;`\n\n`ANALYZE` then measures functional dependencies: for each pair of columns, the share of rows where one value decides the other. That share is the degree. On the test Mac, each degree was 1.000000. The lab combines two conditions as `P(a) x (d + (1 - d) x P(b))`, where `d` is the degree. With `d = 1`, that is `P(a)`, and the guess became 1,000.\n\nThe fix has limits. The PostgreSQL docs say that dependencies help only conditions with `=` or `IN` on constants. They also trust that the values belong together: on the test Mac, `city = 'Amsterdam' AND country = 'JP'` was guessed at 1,000 rows and returned 0. The kinds `mcv` and `ndistinct` cover other cases.\n\nNext action: run the box, and write the guesses for two and three conditions before you look.",
+   "figure": {
+    "title": "Each extra condition divides the guess by 10",
+    "lead": "The rows that PostgreSQL guessed for the shops in Amsterdam, with one, two and three conditions.",
+    "svg": "<svg viewBox=\"0 0 700 174\" role=\"img\" aria-label=\"Bar chart of the row guess for shops in Amsterdam: one condition 1,000, two conditions 100, three conditions 10, three conditions with dependency statistics 1,000. Each query returned 1,000 rows.\"><line class=\"ln-r\" x1=\"634.875\" y1=\"22\" x2=\"634.875\" y2=\"166\"/><text class=\"cap mute\" x=\"634.875\" y=\"14\" text-anchor=\"middle\">actual: 1,000</text><line class=\"axis\" x1=\"214.375\" y1=\"30\" x2=\"214.375\" y2=\"166\"/><text class=\"lbl\" x=\"10\" y=\"51\">City</text><rect class=\"bar mint\" x=\"214.375\" y=\"35\" width=\"420.5\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"51\" text-anchor=\"end\">1,000</text><text class=\"lbl\" x=\"10\" y=\"85\">City, country</text><rect class=\"bar mint\" x=\"214.375\" y=\"69\" width=\"42.05\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"85\" text-anchor=\"end\">100</text><text class=\"lbl\" x=\"10\" y=\"119\">City, country, currency</text><rect class=\"bar acc\" x=\"214.375\" y=\"103\" width=\"4.205\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"119\" text-anchor=\"end\">10</text><text class=\"lbl\" x=\"10\" y=\"153\">Same, with statistics</text><rect class=\"bar mint\" x=\"214.375\" y=\"137\" width=\"420.5\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"153\" text-anchor=\"end\">1,000</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 214\" role=\"img\" aria-label=\"Bar chart of the row guess for shops in Amsterdam: one condition 1,000, two conditions 100, three conditions 10, three conditions with dependency statistics 1,000. Each query returned 1,000 rows.\"><line class=\"ln-r\" x1=\"274.875\" y1=\"20\" x2=\"274.875\" y2=\"204\"/><text class=\"cap sm mute\" x=\"274.875\" y=\"13\" text-anchor=\"middle\">actual: 1,000</text><text class=\"lbl\" x=\"10\" y=\"41\">City</text><rect class=\"bar mint\" x=\"10\" y=\"46\" width=\"264.875\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"60\" text-anchor=\"end\">1,000</text><text class=\"lbl\" x=\"10\" y=\"87\">City, country</text><rect class=\"bar mint\" x=\"10\" y=\"92\" width=\"26.4875\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"106\" text-anchor=\"end\">100</text><text class=\"lbl\" x=\"10\" y=\"133\">City, country, currency</text><rect class=\"bar acc\" x=\"10\" y=\"138\" width=\"2.64875\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"152\" text-anchor=\"end\">10</text><text class=\"lbl\" x=\"10\" y=\"179\">Same, with statistics</text><rect class=\"bar mint\" x=\"10\" y=\"184\" width=\"264.875\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"198\" text-anchor=\"end\">1,000</text></svg>",
+    "caption": "Runs of the box on the test Mac. The dashed line is the real count, the same for each query."
+   },
+   "refs": [
     {
-      "title": "PostgreSQL 18: Statistics used by the planner",
-      "url": "https://www.postgresql.org/docs/18/planner-stats.html"
+     "title": "PostgreSQL 18: Extended statistics (functional dependencies)",
+     "url": "https://www.postgresql.org/docs/18/planner-stats.html",
+     "kind": "docs"
     },
     {
-      "title": "PostgreSQL 18: Row estimation examples",
-      "url": "https://www.postgresql.org/docs/18/row-estimation-examples.html"
-    },
-    {
-      "title": "PostgreSQL 18: Multivariate statistics examples",
-      "url": "https://www.postgresql.org/docs/18/multivariate-statistics-examples.html"
-    },
-    {
-      "title": "Leis, Gubichev, Mirchev, Boncz, Kemper, Neumann: How Good Are Query Optimizers, Really? (PVLDB 9(3), 2015)",
-      "url": "https://www.vldb.org/pvldb/vol9/p204-leis.pdf"
-    },
-    {
-      "title": "PostgreSQL 18: Using EXPLAIN",
-      "url": "https://www.postgresql.org/docs/18/using-explain.html"
+     "title": "Leis et al.: How Good Are Query Optimizers, Really? (PVLDB 2015)",
+     "url": "https://www.vldb.org/pvldb/vol9/p204-leis.pdf",
+     "kind": "read"
     }
+   ],
+   "try": {
+    "title": "Watch the guess shrink, then fix it",
+    "minutes": 4,
+    "steps": [
+     "Write your guesses for two and three conditions. Then run the first two EXPLAINs.",
+     "Run `CREATE STATISTICS` and `ANALYZE`, and read the degrees. Column 2 is `city`, 3 is `country`, 4 is `currency`.",
+     "Run the last two EXPLAINs: the three conditions again, and a pair that does not exist."
+    ],
+    "code": {
+     "lang": "postgresql",
+     "title": "psql",
+     "src": "EXPLAIN (ANALYZE, TIMING OFF, BUFFERS OFF, SUMMARY OFF)\n  SELECT * FROM merchants WHERE city = 'Amsterdam' AND country = 'NL';\nEXPLAIN (ANALYZE, TIMING OFF, BUFFERS OFF, SUMMARY OFF)\n  SELECT * FROM merchants WHERE city = 'Amsterdam' AND country = 'NL' AND currency = 'EUR';\nCREATE STATISTICS merchants_geo (dependencies) ON city, country, currency FROM merchants;\nANALYZE merchants;\nSELECT dependencies FROM pg_stats_ext WHERE statistics_name = 'merchants_geo';\nEXPLAIN (ANALYZE, TIMING OFF, BUFFERS OFF, SUMMARY OFF)\n  SELECT * FROM merchants WHERE city = 'Amsterdam' AND country = 'NL' AND currency = 'EUR';\nEXPLAIN (ANALYZE, TIMING OFF, BUFFERS OFF, SUMMARY OFF)\n  SELECT * FROM merchants WHERE city = 'Amsterdam' AND country = 'JP';\n"
+    },
+    "expect": "```text\n Seq Scan on merchants  (cost=0.00..213.00 rows=100 width=18) (actual rows=1000.00 loops=1)\n Seq Scan on merchants  (cost=0.00..238.00 rows=10 width=18) (actual rows=1000.00 loops=1)\n\n {\"2 => 3\": 1.000000, \"2 => 4\": 1.000000, \"3 => 2\": 1.000000, \"3 => 4\": 1.000000, ...}\n\n Seq Scan on merchants  (cost=0.00..238.00 rows=1000 width=18) (actual rows=1000.00 loops=1)\n Seq Scan on merchants  (cost=0.00..213.00 rows=1000 width=18) (actual rows=0.00 loops=1)\n```\n\nShortened to the plan lines. With the statistics, the three conditions get the right guess. Amsterdam with JP gets 1,000 too, and no row exists. Leave the statistics in place: the next box drops them and makes them again."
+   }
+  },
+  {
+   "h": "Join order: best plan for the guesses",
+   "body": "The planner searches for the cheapest join order with the guesses that it has. With a wrong guess, it finds the best plan for the wrong numbers.\n\nThe number of join orders grows fast. Plans that add one table at a time give n! orders for n tables: 6 for 3 tables, 720 for 6, and 3,628,800 for 10. Orders share parts. The cheapest plan for a group of tables stays the cheapest, whatever comes after it. So the search finds the best plan for each group, smallest first:\n\n1. Each table alone.\n2. Each pair that a join condition connects, built from the best single tables.\n3. Each group of three, built from the best smaller groups, up to the group of all tables.\n\nThis is dynamic programming. It visits each group one time: 1,023 groups for 10 tables. On the test server, `geqo_threshold` is 12: at 12 tables or more, PostgreSQL samples orders and gives no promise of the best one.\n\nThe lab runs this search on the report. Its cost is the rows that the joins make on the way. With 10 shops guessed, shops with payments first looks cheapest: 1,000 rows, then 20, so 1,020. Payments with chargebacks first costs 20,020. With the real 1,000 shops, the chosen order does 102,000 rows of work, and the other order does 22,000. The lab test checks these numbers.\n\nPostgreSQL makes the same choice in the box. With 10 shops expected, it runs a nested loop with 1,000 index scans of `payments`, and it touches 103,172 buffers. With the statistics, it expects 1,000 shops and reads `payments` one time in a hash join: 6,542 buffers, 16 times fewer. Both took 62 to 69 ms in three runs, because each page was in memory. On a larger table, the scattered reads go to disk.\n\nThe benchmark measured the price. Not measured here. Source: Leis et al. With its own guesses, about 1 query in 10 ran more than 10 times slower than with the true row counts. Most timeouts came from a nested loop with no index, chosen because the outer side was guessed at a few rows.\n\nSo when a plan is slow, check the guesses first. Read EXPLAIN ANALYZE from the bottom up, and fix the first step where the guess and the actual rows differ by 10 times or more.\n\nNext action: run the box, and find the lowest step where `rows=` and `actual rows=` differ.",
+   "figure": {
+    "title": "The guess picks 4.6 times the work",
+    "lead": "The two join orders of the lab test, each a tree with its first join at the bottom left. The work is the rows that the joins make.",
+    "svg": "<svg viewBox=\"0 0 700 240\" role=\"img\" aria-label=\"Two join orders of the report. Chosen with the guesses: merchants join payments first, 1,000 rows guessed, 100,000 real, then chargebacks: 102,000 rows of work. The other order: payments join chargebacks first, 20,000 rows, then merchants: 22,000 rows of work.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Chosen: 1,020 guessed</text><rect class=\"card mint\" x=\"90\" y=\"32\" width=\"160\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"53\" text-anchor=\"middle\">Join</text><text class=\"cap sm\" x=\"170\" y=\"69\" text-anchor=\"middle\">work: 102,000</text><line class=\"ln\" x1=\"140\" y1=\"82\" x2=\"110\" y2=\"112\"/><path class=\"ah\" d=\"M110 112L118.2 108.9L113.1 103.8Z\"/><line class=\"ln\" x1=\"210\" y1=\"82\" x2=\"265\" y2=\"112\"/><path class=\"ah\" d=\"M265 112L259.7 105.0L256.3 111.3Z\"/><rect class=\"card acc\" x=\"10\" y=\"118\" width=\"200\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"110\" y=\"139\" text-anchor=\"middle\">Join</text><text class=\"cap sm on-acc\" x=\"110\" y=\"155\" text-anchor=\"middle\">100,000 real rows</text><rect class=\"card lilac\" x=\"220\" y=\"118\" width=\"110\" height=\"40\" rx=\"6\"/><text class=\"lbl\" x=\"275\" y=\"142.5\" text-anchor=\"middle\">chargebacks</text><line class=\"ln\" x1=\"80\" y1=\"168\" x2=\"60\" y2=\"192\"/><path class=\"ah\" d=\"M60 192L67.9 188.2L62.4 183.5Z\"/><line class=\"ln\" x1=\"140\" y1=\"168\" x2=\"160\" y2=\"192\"/><path class=\"ah\" d=\"M160 192L157.6 183.5L152.1 188.2Z\"/><rect class=\"card lilac\" x=\"10\" y=\"198\" width=\"98\" height=\"34\" rx=\"6\"/><text class=\"lbl sm\" x=\"59\" y=\"219.5\" text-anchor=\"middle\">shops</text><rect class=\"card lilac\" x=\"112\" y=\"198\" width=\"98\" height=\"34\" rx=\"6\"/><text class=\"lbl sm\" x=\"161\" y=\"219.5\" text-anchor=\"middle\">payments</text><text class=\"lbl\" x=\"530\" y=\"18\" text-anchor=\"middle\">Other: 20,020 guessed</text><rect class=\"card mint\" x=\"450\" y=\"32\" width=\"160\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"530\" y=\"53\" text-anchor=\"middle\">Join</text><text class=\"cap sm\" x=\"530\" y=\"69\" text-anchor=\"middle\">work: 22,000</text><line class=\"ln\" x1=\"500\" y1=\"82\" x2=\"470\" y2=\"112\"/><path class=\"ah\" d=\"M470 112L478.2 108.9L473.1 103.8Z\"/><line class=\"ln\" x1=\"570\" y1=\"82\" x2=\"625\" y2=\"112\"/><path class=\"ah\" d=\"M625 112L619.7 105.0L616.3 111.3Z\"/><rect class=\"card mint\" x=\"370\" y=\"118\" width=\"200\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"470\" y=\"139\" text-anchor=\"middle\">Join</text><text class=\"cap sm\" x=\"470\" y=\"155\" text-anchor=\"middle\">20,000 real rows</text><rect class=\"card lilac\" x=\"580\" y=\"118\" width=\"110\" height=\"40\" rx=\"6\"/><text class=\"lbl\" x=\"635\" y=\"142.5\" text-anchor=\"middle\">shops</text><line class=\"ln\" x1=\"440\" y1=\"168\" x2=\"420\" y2=\"192\"/><path class=\"ah\" d=\"M420 192L427.9 188.2L422.4 183.5Z\"/><line class=\"ln\" x1=\"500\" y1=\"168\" x2=\"520\" y2=\"192\"/><path class=\"ah\" d=\"M520 192L517.6 183.5L512.1 188.2Z\"/><rect class=\"card lilac\" x=\"370\" y=\"198\" width=\"98\" height=\"34\" rx=\"6\"/><text class=\"lbl sm\" x=\"419\" y=\"219.5\" text-anchor=\"middle\">payments</text><rect class=\"card lilac\" x=\"472\" y=\"198\" width=\"98\" height=\"34\" rx=\"6\"/><text class=\"lbl sm\" x=\"521\" y=\"219.5\" text-anchor=\"middle\">chargebacks</text><line class=\"axis\" x1=\"350\" y1=\"8\" x2=\"350\" y2=\"232\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 484\" role=\"img\" aria-label=\"Two join orders of the report. Chosen with the guesses: merchants join payments first, 1,000 rows guessed, 100,000 real, then chargebacks: 102,000 rows of work. The other order: payments join chargebacks first, 20,000 rows, then merchants: 22,000 rows of work.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Chosen: 1,020 guessed</text><rect class=\"card mint\" x=\"90\" y=\"32\" width=\"160\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"53\" text-anchor=\"middle\">Join</text><text class=\"cap sm\" x=\"170\" y=\"69\" text-anchor=\"middle\">work: 102,000</text><line class=\"ln\" x1=\"140\" y1=\"82\" x2=\"110\" y2=\"112\"/><path class=\"ah\" d=\"M110 112L118.2 108.9L113.1 103.8Z\"/><line class=\"ln\" x1=\"210\" y1=\"82\" x2=\"265\" y2=\"112\"/><path class=\"ah\" d=\"M265 112L259.7 105.0L256.3 111.3Z\"/><rect class=\"card acc\" x=\"10\" y=\"118\" width=\"200\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"110\" y=\"139\" text-anchor=\"middle\">Join</text><text class=\"cap sm on-acc\" x=\"110\" y=\"155\" text-anchor=\"middle\">100,000 real rows</text><rect class=\"card lilac\" x=\"220\" y=\"118\" width=\"110\" height=\"40\" rx=\"6\"/><text class=\"lbl\" x=\"275\" y=\"142.5\" text-anchor=\"middle\">chargebacks</text><line class=\"ln\" x1=\"80\" y1=\"168\" x2=\"60\" y2=\"192\"/><path class=\"ah\" d=\"M60 192L67.9 188.2L62.4 183.5Z\"/><line class=\"ln\" x1=\"140\" y1=\"168\" x2=\"160\" y2=\"192\"/><path class=\"ah\" d=\"M160 192L157.6 183.5L152.1 188.2Z\"/><rect class=\"card lilac\" x=\"10\" y=\"198\" width=\"98\" height=\"34\" rx=\"6\"/><text class=\"lbl sm\" x=\"59\" y=\"219.5\" text-anchor=\"middle\">shops</text><rect class=\"card lilac\" x=\"112\" y=\"198\" width=\"98\" height=\"34\" rx=\"6\"/><text class=\"lbl sm\" x=\"161\" y=\"219.5\" text-anchor=\"middle\">payments</text><text class=\"lbl\" x=\"170\" y=\"262\" text-anchor=\"middle\">Other: 20,020 guessed</text><rect class=\"card mint\" x=\"90\" y=\"276\" width=\"160\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"297\" text-anchor=\"middle\">Join</text><text class=\"cap sm\" x=\"170\" y=\"313\" text-anchor=\"middle\">work: 22,000</text><line class=\"ln\" x1=\"140\" y1=\"326\" x2=\"110\" y2=\"356\"/><path class=\"ah\" d=\"M110 356L118.2 352.9L113.1 347.8Z\"/><line class=\"ln\" x1=\"210\" y1=\"326\" x2=\"265\" y2=\"356\"/><path class=\"ah\" d=\"M265 356L259.7 349.0L256.3 355.3Z\"/><rect class=\"card mint\" x=\"10\" y=\"362\" width=\"200\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"110\" y=\"383\" text-anchor=\"middle\">Join</text><text class=\"cap sm\" x=\"110\" y=\"399\" text-anchor=\"middle\">20,000 real rows</text><rect class=\"card lilac\" x=\"220\" y=\"362\" width=\"110\" height=\"40\" rx=\"6\"/><text class=\"lbl\" x=\"275\" y=\"386.5\" text-anchor=\"middle\">shops</text><line class=\"ln\" x1=\"80\" y1=\"412\" x2=\"60\" y2=\"436\"/><path class=\"ah\" d=\"M60 436L67.9 432.2L62.4 427.5Z\"/><line class=\"ln\" x1=\"140\" y1=\"412\" x2=\"160\" y2=\"436\"/><path class=\"ah\" d=\"M160 436L157.6 427.5L152.1 432.2Z\"/><rect class=\"card lilac\" x=\"10\" y=\"442\" width=\"98\" height=\"34\" rx=\"6\"/><text class=\"lbl sm\" x=\"59\" y=\"463.5\" text-anchor=\"middle\">payments</text><rect class=\"card lilac\" x=\"112\" y=\"442\" width=\"98\" height=\"34\" rx=\"6\"/><text class=\"lbl sm\" x=\"161\" y=\"463.5\" text-anchor=\"middle\">chargebacks</text><line class=\"axis\" x1=\"10\" y1=\"238\" x2=\"330\" y2=\"238\"/></svg>",
+    "caption": "From `EstimatorTest` (the solution passes): the search chose the left tree on the guesses. The right tree is its choice on the real counts."
+   },
+   "refs": [
+    {
+     "title": "Leis et al.: How Good Are Query Optimizers, Really? (PVLDB 2015)",
+     "url": "https://www.vldb.org/pvldb/vol9/p204-leis.pdf",
+     "kind": "read"
+    },
+    {
+     "title": "PostgreSQL 18: Genetic query optimizer (geqo_threshold)",
+     "url": "https://www.postgresql.org/docs/18/runtime-config-query.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "A wrong guess picks a nested loop",
+    "minutes": 5,
+    "steps": [
+     "Run the first EXPLAIN. The plan is a tree: the steps that a step reads sit below it, after `->`.",
+     "Find the lowest step where `rows=` and `actual rows=` differ, and follow the error up.",
+     "Run the rest. Write the join method that replaces the nested loop, and compare the top `Buffers` lines.",
+     "At the end of this lesson, stop and delete the database: `docker compose -f env/postgres.yml down -v`."
+    ],
+    "code": {
+     "lang": "postgresql",
+     "title": "psql",
+     "src": "DROP STATISTICS IF EXISTS merchants_geo;\nANALYZE merchants;\nSET max_parallel_workers_per_gather = 0;\nEXPLAIN (ANALYZE, TIMING OFF, BUFFERS)\n  SELECT count(*) FROM merchants m\n  JOIN payments p ON p.merchant_id = m.id\n  JOIN chargebacks c ON c.payment_id = p.id\n  WHERE m.city = 'Amsterdam' AND m.country = 'NL' AND m.currency = 'EUR';\nCREATE STATISTICS merchants_geo (dependencies) ON city, country, currency FROM merchants;\nANALYZE merchants;\nEXPLAIN (ANALYZE, TIMING OFF, BUFFERS)\n  SELECT count(*) FROM merchants m\n  JOIN payments p ON p.merchant_id = m.id\n  JOIN chargebacks c ON c.payment_id = p.id\n  WHERE m.city = 'Amsterdam' AND m.country = 'NL' AND m.currency = 'EUR';\nRESET ALL;\n"
+    },
+    "expect": "Without the statistics, shortened:\n\n```text\n Aggregate  (cost=4092.12..4092.13 rows=1 width=8) (actual rows=1.00 loops=1)\n   Buffers: shared hit=102339 read=833\n   ->  Hash Join  (cost=3707.87..4092.07 rows=20 width=0) (actual rows=2000.00 loops=1)\n         ->  Hash  (cost=3695.39..3695.39 rows=999 width=8) (actual rows=100000.00 loops=1)\n               Buckets: 131072 (originally 1024)  Batches: 1 (originally 1)  Memory Usage: 4931kB\n               ->  Nested Loop  (cost=5.20..3695.39 rows=999 width=8) (actual rows=100000.00 loops=1)\n                     ->  Seq Scan on merchants m  (cost=0.00..238.00 rows=10 width=4) (actual rows=1000.00 loops=1)\n                     ->  Bitmap Heap Scan on payments p  (cost=5.20..344.74 rows=100 width=12) (actual rows=100.00 loops=1000)\n Execution Time: 69.316 ms\n```\n\nWith them:\n\n```text\n Aggregate  (cost=20205.14..20205.15 rows=1 width=8) (actual rows=1.00 loops=1)\n   Buffers: shared hit=6542\n   ->  Hash Join  (cost=809.50..20200.14 rows=1998 width=0) (actual rows=2000.00 loops=1)\n         ->  Hash Join  (cost=250.50..19246.61 rows=99880 width=8) (actual rows=100000.00 loops=1)\n               ->  Seq Scan on payments p  (cost=0.00..16370.00 rows=1000000 width=12) (actual rows=1000000.00 loops=1)\n Execution Time: 63.133 ms\n```\n\nThe error starts at the shops: 10 guessed, 1,000 real. The first plan touched 103,172 buffers (102,339 + 833), the second 6,542. In later runs, all pages were in memory: `shared hit=103172`. The `I/O Timings` lines are left out."
+   }
+  }
+ ],
+ "analogy": "A map app picks your route to a dinner without driving any road. It knows the length of each road, and it guesses the traffic from a summary of past days: the cost model and the statistics. The app treats the traffic on two roads as unrelated. Then one crowd leaves the stadium and fills both: that is a correlated pair of columns. The search was correct, and the traffic guess was wrong. The picture breaks on the way: the app gives you a new route, and PostgreSQL keeps its plan to the end.",
+ "in_your_world": "You meet this when an endpoint is fast in staging and slow in production with the same query. Read `EXPLAIN (ANALYZE, BUFFERS)` from the bottom up and look for the first step where `rows=` and `actual rows=` differ by 10 times. Filters on columns that go together, such as country and currency or tenant and region, are the usual cause. After a large load of new rows, run `ANALYZE` before the first report.",
+ "mistake": "The usual mistake is to force a plan when a query is slow: a hint, an `enable_*` setting or a rewrite of the join order. The plan was the best one for the guesses, and the guesses were wrong. The forced plan is wrong the next time the data changes. Fix the guess first: `ANALYZE`, `CREATE STATISTICS` for correlated columns, or a higher statistics target for one skewed column.",
+ "worked": {
+  "title": "Work out a filter guess and a join guess",
+  "steps": [
+   {
+    "say": "Take these statistics. `merchants` has 10,000 rows. 'Amsterdam' has a share of 0.1 in `city`, and 'NL' has 0.1 in `country`. The dependency `city => country` has a degree of 1.0. `amount_cents` has a histogram with 4 buckets.",
+    "lang": "text",
+    "code": "merchants.city      MCV {Amsterdam: 0.1, ...}\nmerchants.country   MCV {NL: 0.1, ...}\ndependency          city => country, degree 1.0\npayments            1,000,000 rows\namount_cents        histogram_bounds {0, 250, 900, 4000, 99000}"
+   },
+   {
+    "say": "Treat the two columns as unrelated, and multiply. This is the guess of PostgreSQL with no statistics object.",
+    "lang": "text",
+    "code": "sel  = 0.1 x 0.1 = 0.01\nrows = 10,000 x 0.01 = 100        # the truth is 1,000"
+   },
+   {
+    "say": "Use the dependency: `P(a) x (d + (1 - d) x P(b))`. The city decides the country, so the second condition keeps each row.",
+    "lang": "text",
+    "code": "sel  = 0.1 x (1.0 + (1 - 1.0) x 0.1) = 0.1\nrows = 10,000 x 0.1 = 1,000      # right"
+   },
+   {
+    "say": "Guess `amount_cents < 1000` from the histogram. 1,000 falls in bucket 2 (from 900 to 4,000). Count the two full buckets, add the part of bucket 2 below 1,000, and divide by 4.",
+    "lang": "text",
+    "code": "sel  = (2 + (1000 - 900) / (4000 - 900)) / 4\n     = (2 + 0.032) / 4 = 0.508\nrows = 1,000,000 x 0.508 = 508,000"
+   },
+   {
+    "say": "Join the 1,000 Amsterdam shops to `payments` on `p.merchant_id = m.id`. Both columns have 10,000 distinct values.",
+    "lang": "text",
+    "code": "rows = 1,000 x 1,000,000 / max(10,000, 10,000) = 100,000\n# with the guess of 100 shops: 10,000, ten times too few"
+   }
   ]
+ },
+ "lab": {
+  "title": "Build a row estimator and a join-order search",
+  "minutes": 15,
+  "needs": [
+   "JDK 21"
+  ],
+  "files": [
+   "labs/internals/src/main/kotlin/sfz/store/l10/Statistics.kt",
+   "labs/internals/src/main/kotlin/sfz/store/l10/JoinOrder.kt"
+  ],
+  "run": "./gradlew :internals:test --tests 'sfz.store.l10.*'",
+  "steps": [
+   "Run the tests from the `labs` folder. They need no Docker. On the test Mac, all 13 tests failed.",
+   "Read `ColumnStats.analyze()` in `Statistics.kt`. Write the `bounds` of `EquiDepthHistogram` and `fractionBelow()`.",
+   "Write `eq()`, `lt()` and `Selectivity.withDependency()`. Run the tests: the histogram and guess tests pass.",
+   "In `JoinOrder.kt`, write `joinSelectivity()`, `JoinGraph.estimate()` and `bestPlan()`. A group of tables is a bitmask: `0b011` is tables 0 and 1.",
+   "Run the tests until all 13 pass. The test with 102,000 and 22,000 rows of work is the figure of the join-order part."
+  ],
+  "hints": [
+   "Bounds: `sortedValues[((n - 1).toLong() * i / buckets).toInt()]` for `i` from 0 to `buckets`. Use Long math, so `(n - 1) * i` does not overflow.",
+   "In `fractionBelow`, return 0.0 for `v <= bounds[0]` and 1.0 for `v > bounds.last()` first. A bucket with two equal bounds counts as full.",
+   "In `bestPlan`, walk the parts of `set` with `left = (set - 1) and set`, then `left = (left - 1) and set` until 0. The other side is `set xor left`."
+  ],
+  "done_when": "All 13 tests in `EstimatorTest` pass."
+ },
+ "drill": {
+  "title": "Write the join-order search from memory",
+  "minutes": 5,
+  "prompt": "Close the lab. Write `bestPlan(graph, rows)`: dynamic programming over groups of tables kept as bitmasks. Use `Leaf(t, rows)`, `Join(left, right, rows)`, `graph.connects(a, b)` and `graph.all`. Skip a split that no join condition connects. Then say how many groups it visits for 10 tables.",
+  "answer": {
+   "lang": "kotlin",
+   "src": "fun bestPlan(graph: JoinGraph, rows: (Int) -> Double = graph::estimate): Plan {\n    val best = arrayOfNulls<Plan>(graph.all + 1)\n    for (t in 0 until graph.size) best[1 shl t] = Leaf(t, rows(1 shl t))\n    for (set in 1..graph.all) {                        // numeric order: every subset of set comes earlier\n        if (Integer.bitCount(set) < 2) continue\n        val out = rows(set)                            // the same for every way of building this set\n        var left = (set - 1) and set                   // walk the non-empty proper subsets of set\n        while (left > 0) {\n            val right = set xor left\n            val l = best[left]\n            val r = best[right]\n            if (l != null && r != null && graph.connects(left, right)) {\n                val candidate = Join(l, r, out)\n                val current = best[set]\n                if (current == null || candidate.cost < current.cost) best[set] = candidate\n            }\n            left = (left - 1) and set\n        }\n    }\n    return best[graph.all] ?: throw IllegalArgumentException(\"no plan without a cross product: the join graph is not connected\")\n}\n\n// 10 tables: 2^10 - 1 = 1,023 groups, against 3,628,800 orders that add one table at a time.\n"
+  }
+ },
+ "recap": [
+  "The planner prices each plan from pages and rows, and a scan of `payments` cost 6,370 + 10,000 = 16,370 units.",
+  "Row guesses come from `ANALYZE`: a histogram for a range and the MCV list for an equal sign.",
+  "On correlated columns PostgreSQL multiplies the shares, guessed 10 shops for 1,000, and `CREATE STATISTICS` fixed it.",
+  "Dynamic programming finds the cheapest join order for the guesses, and a wrong guess gave 102,000 rows of work for 22,000."
+ ],
+ "quiz": [
+  {
+   "q": "`payments` has 1,000,000 rows. `currency` has 6 values: 'EUR' has a share of 0.5 and 'USD' 0.3 in the MCV list, and the other 4 are not on it. What does PostgreSQL guess for `currency = 'CHF'`?",
+   "options": [
+    "50,000 rows: the other 0.2, shared by 4 values",
+    "166,667 rows: one sixth of the table",
+    "200,000 rows: all of the rest",
+    "1 row, because CHF is not on the list"
+   ],
+   "answer": 0,
+   "why": "A value that is not on the MCV list gets an equal part of the rest: (1 - 0.5 - 0.3) / (6 - 2) = 0.05, so 50,000 rows. The PostgreSQL docs give this formula in the row estimation examples."
+  },
+  {
+   "q": "A search filters `tenant_id = 42 AND region = 'eu-west'`, and each tenant lives in one region. EXPLAIN shows `rows=12` and `actual rows=1800`. What is the best fix?",
+   "options": [
+    "Raise `default_statistics_target` to 1000",
+    "Add an index on `region`",
+    "Create dependency statistics on the two columns",
+    "Set `enable_nestloop = off`"
+   ],
+   "answer": 2,
+   "why": "The two columns go together, and the planner multiplies their shares. A larger target gives more detail on each column alone, and nothing on the pair. `CREATE STATISTICS ... (dependencies)` and `ANALYZE` measure the pair."
+  },
+  {
+   "q": "Why can the join-order search keep only the cheapest plan for each group of tables?",
+   "options": [
+    "A larger group never costs less than a smaller one",
+    "The cheapest plan of a group stays the cheapest inside a larger plan",
+    "PostgreSQL keeps only 12 plans in memory",
+    "Each join of a group returns the same rows"
+   ],
+   "answer": 1,
+   "why": "The cost of a larger plan is the cost of its parts plus the rows of its own join. The rows of a group are the same for each plan of that group, so a cheaper part always gives a cheaper whole. This is why dynamic programming works here."
+  },
+  {
+   "q": "EXPLAIN ANALYZE shows the shops step at 10 guessed and 1,000 actual, and the join above it at 1,000 guessed and 100,000 actual. Where do you start?",
+   "options": [
+    "At the join, because its error is larger",
+    "At the top node, because it sums the cost",
+    "At the shops step, the lowest step with the error",
+    "At the index of `payments`"
+   ],
+   "answer": 2,
+   "why": "The join only carries the error of the shops up and multiplies it. Fix the lowest wrong guess, and the guesses above it follow."
+  },
+  {
+   "q": "With 10 shops expected, PostgreSQL ran a nested loop with 1,000 index scans of `payments`. Why does a low guess make a nested loop look cheap?",
+   "options": [
+    "A nested loop always costs less than a hash join",
+    "A nested loop needs no memory for a hash table",
+    "For a few outer rows, a few index lookups cost less than a full scan",
+    "The planner prefers the first join in the SQL text"
+   ],
+   "answer": 2,
+   "why": "The lesson on query execution showed it: the work of a nested loop grows with the outer rows. For 10 shops, 10 index lookups beat one scan of 6,370 pages. For 1,000 shops, the same plan touched 103,172 buffers.",
+   "from": "store-09"
+  }
+ ],
+ "terms": [
+  {
+   "term": "Planner (optimizer)",
+   "plain": "The part of PostgreSQL that chooses the plan of a query from many possible plans."
+  },
+  {
+   "term": "Cost model",
+   "plain": "The formulas that give each plan a price in units, from the pages that it reads and the rows that it handles."
+  },
+  {
+   "term": "Cardinality estimate",
+   "plain": "The guess of how many rows a step of a plan returns."
+  },
+  {
+   "term": "Selectivity",
+   "plain": "The share of rows that pass a condition: 0.1 is 10%."
+  },
+  {
+   "term": "Equi-depth histogram",
+   "plain": "Bucket bounds chosen so that each bucket holds the same number of rows."
+  },
+  {
+   "term": "MCV list",
+   "plain": "The most common values of a column, each with its share of the rows."
+  },
+  {
+   "term": "Independence assumption",
+   "plain": "The rule that multiplies the shares of two conditions, as if the columns were unrelated."
+  },
+  {
+   "term": "Functional dependency",
+   "plain": "A pair of columns where the value of one decides the value of the other; its degree is the share of rows where it holds."
+  }
+ ],
+ "explain_back": {
+  "prompt": "A teammate says that the planner of PostgreSQL is bad, because the nightly report used a nested loop. Explain what went wrong, and what you change.",
+  "answer": "The planner chose the cheapest plan for its guesses. It multiplied the shares of city, country and currency, so it expected 10 shops, and for 10 shops a nested loop with index lookups is cheap. The real count was 1,000, so the loop did 1,000 index scans and touched 103,172 buffers. I add dependency statistics on the three columns and run ANALYZE. Then it expects 1,000 shops and reads `payments` one time in a hash join, with 6,542 buffers."
+ },
+ "deeper": {
+  "minutes": 10,
+  "body": "Errors grow with each join. A join guess multiplies the guesses of its inputs. An error of 3 times on each of five inputs can give 3 to the fifth power, about 240.\n\nAbove 8 tables in one list of explicit JOINs, the order that you write starts to matter. `join_collapse_limit` is 8 on the test server. At 12 tables, the genetic optimizer (GEQO) takes over.\n\nPostgreSQL 19 (released on 19 November 2026) adds two extensions for the opposite problem, a plan that flips after an ANALYZE. The release notes say that `pg_plan_advice` stabilizes and controls planner decisions, and that `pg_stash_advice` applies advice for each query id.\n\nThe Join Order Benchmark of Leis and colleagues is the standard test for new estimators. The paper also found that true row counts gain far more than a better cost model."
+ },
+ "sources": [
+  {
+   "title": "PostgreSQL 18: Statistics used by the planner",
+   "url": "https://www.postgresql.org/docs/18/planner-stats.html"
+  },
+  {
+   "title": "PostgreSQL 18: Row estimation examples",
+   "url": "https://www.postgresql.org/docs/18/row-estimation-examples.html"
+  },
+  {
+   "title": "Leis, Gubichev, Mirchev, Boncz, Kemper, Neumann: How Good Are Query Optimizers, Really? (PVLDB 9(3), 2015)",
+   "url": "https://www.vldb.org/pvldb/vol9/p204-leis.pdf"
+  },
+  {
+   "title": "PostgreSQL 18: Using EXPLAIN",
+   "url": "https://www.postgresql.org/docs/18/using-explain.html"
+  },
+  {
+   "title": "PostgreSQL 19 release notes",
+   "url": "https://www.postgresql.org/docs/19/release-19.html"
+  }
+ ]
 }

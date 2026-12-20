@@ -1,444 +1,383 @@
 {
-  "id": "store-11",
-  "title": "Column stores and compression",
-  "minutes": 40,
-  "goal": "By the end, you can explain why storing a table by column lets a report read a small part of the bytes, squeeze a column with dictionary, run-length and bit-packing encodings, use each chunk's smallest and largest value to skip it unread, and build a compressed column chunk that does both.",
-  "opening": "Picture a café owner at the end of the month with a shoebox of paper receipts, one for every card payment. Each receipt shows the date and time, the card, what was bought, the currency and the amount. She wants one number, the month's takings. So she picks up every receipt, reads past everything else on it, and adds up the amounts.\n\nA database does the same, and that surprises people. `SELECT sum(amount_cents) FROM payments` names one column, so it feels as if only that column gets read. In PostgreSQL, a free database program, it reads the whole table: 66 MB to add up 8 MB of amounts.\n\nIn Query optimization and cardinality estimates, the planner chose how to read each table, but every plan it chose still read whole rows. In this lesson, we'll store a table by column instead, squeeze each column to a fraction of its size, and skip most of it without reading it. Before we start, make a guess, and keep it in mind.",
-  "warmup": {
-    "q": "A `payments` table in PostgreSQL has six columns and 1,000,000 rows, and takes about 66 MB on disk. One column, `amount_cents`, holds each amount as an 8-byte number. Roughly how much of the table does `SELECT sum(amount_cents) FROM payments` read?",
-    "options": [
-      "About 8 MB: one 8-byte number per row",
-      "All of it, about 66 MB: every part of the table holds some amounts",
-      "About 33 MB: half the table, on average",
-      "Almost nothing: PostgreSQL keeps a running total for each column"
-    ],
-    "answer": 1,
-    "why": "PostgreSQL stores whole rows together, so every page of the table (an 8 KB block) holds some amounts, and the scan must read every page: 8,404 pages, 66 MB, in the first Try it. Reading only 8 MB needs the amounts stored next to each other, which is what a column store does. And PostgreSQL keeps no running totals. Its statistics, the summary of each column it uses for planning, hold samples and counts, not sums."
+ "id": "store-11",
+ "format": 2,
+ "title": "Column stores and compression",
+ "minutes": 60,
+ "goal": "By the end, you can explain why a column store reads few bytes for a report. You can squeeze a column with a dictionary, bit-packing or runs. You can also use zone maps to skip chunks, and say where each layout belongs.",
+ "before": [
+  {
+   "id": "store-02",
+   "idea": "PostgreSQL stores a table as a heap of 8 kB pages, and each page holds whole rows."
   },
-  "sections": [
-    {
-      "h": "Adding up one column means reading all six",
-      "body": "A small company runs the program that records card payments for cafés, bookshops and grocers, and keeps its data in PostgreSQL. A database keeps data in tables, like the sheets of a spreadsheet: each row is one record, and each column holds one piece of it. In the Try it, the `payments` table has 1,000,000 rows and six columns. They hold an id, the shop that was paid (`merchant_id`: the labs call a shop a merchant), the currency, a status, the amount in cents and the time. At the end of the month, someone asks for the total in SQL, the language most databases understand: `SELECT sum(amount_cents) FROM payments`. A question written in SQL is called a query.\n\nThe query needs 8 bytes from each row, the amount. To answer it, PostgreSQL scans the table, reading it from start to end: all 8,404 pages, 66 MB. (A page is the 8 KB block a database reads from disk at a time.) The query uses one column, and the scan pays for six.\n\nThat follows from how PostgreSQL stores a table. Its heap, the file of a table's rows from Pages, tuples and heap files (lesson 2 of this track), fills each page with whole rows, one after another. Each row is a 24-byte header, PostgreSQL's own notes about the row, followed by its six values: 64 bytes in all here. So every page holds some amounts, and the scan reads every page, though most of each page is ids, shops, currencies, statuses and times. Keeping complete rows together is called the row layout, or the N-ary storage model (NSM), and a database that stores tables this way is a row store.\n\nThe shoebox from the opening is a row store, one receipt per payment with every detail on it.\n\nFor the work the app does all day, the row layout is right. Recording a payment writes one row into one page. Fetching payment 42 by its id reads one page and gets every column at once. A report is the opposite case: a few columns of millions of rows. That's analytics: questions about many rows at once. The monthly report adds up amounts by currency over 50 million payments, and needs two columns out of six.\n\nA second layout turns the table on its side. It keeps each column in its own array, a list of values one after another, in row order. Row 1 is the first value of every array, row 2 the second, so the database can put any row back together from its position. `sum(amount_cents)` now reads one array of 1,000,000 x 8 bytes = 8 MB instead of 66 MB, before any compression (squeezing the data smaller). That's the **column layout**, also called the decomposition storage model (DSM), and a database that stores tables this way is a column store.\n\nIn the shoebox, that means cutting every receipt into strips, one strip per detail, and keeping one binder per detail, with the strips in the same order. To total the amounts, you open one binder.\n\nIt has a price. Recording one payment writes to six arrays, and fetching one whole payment reads from six places: six binders, opened at the same position. Column stores accept that, because their users load data in big batches and read it with big scans. They also don't keep a column as one endless array. They cut the table into row groups, slices of so many rows, and store each column of a row group separately. DuckDB, a free analytics database that runs inside your own program, uses row groups of 122,880 rows. Parquet, a common file format for tables stored by column, is a series of row groups, each with one column chunk per column. A scan of one column reads one chunk per row group. Chunks are what the next two sections squeeze and skip, starting with the squeezing.",
-      "figure": {
-        "svg": "<svg viewBox=\"0 0 700 300\" role=\"img\" aria-label=\"The same four payments stored by row and by column. The amount values, highlighted, are scattered across rows in the row store and contiguous in the column store.\"><text class=\"t-s t-m\" x=\"16\" y=\"20\" text-anchor=\"start\">row store: whole rows, one after another</text><text class=\"t-s t-m\" x=\"372\" y=\"20\" text-anchor=\"start\">column store: one array per column</text><text class=\"t-s t-m\" x=\"46\" y=\"42\" text-anchor=\"middle\">id</text><text class=\"t-s t-m\" x=\"402\" y=\"42\" text-anchor=\"middle\">id</text><text class=\"t-s t-m\" x=\"110\" y=\"42\" text-anchor=\"middle\">merchant</text><text class=\"t-s t-m\" x=\"466\" y=\"42\" text-anchor=\"middle\">merchant</text><text class=\"t-s t-m\" x=\"174\" y=\"42\" text-anchor=\"middle\">currency</text><text class=\"t-s t-m\" x=\"530\" y=\"42\" text-anchor=\"middle\">currency</text><text class=\"t-s t-m\" x=\"238\" y=\"42\" text-anchor=\"middle\">amount</text><text class=\"t-s t-m\" x=\"594\" y=\"42\" text-anchor=\"middle\">amount</text><text class=\"t-s t-m\" x=\"302\" y=\"42\" text-anchor=\"middle\">created</text><text class=\"t-s t-m\" x=\"658\" y=\"42\" text-anchor=\"middle\">created</text><rect class=\"box\" x=\"16\" y=\"52\" width=\"316\" height=\"32\" rx=\"8\"/><text class=\"t-s\" x=\"46\" y=\"73\" text-anchor=\"middle\">p1</text><text class=\"t-s\" x=\"110\" y=\"73\" text-anchor=\"middle\">m42</text><text class=\"t-s\" x=\"174\" y=\"73\" text-anchor=\"middle\">EUR</text><rect class=\"box-a\" x=\"212\" y=\"56\" width=\"52\" height=\"24\" rx=\"8\"/><text class=\"t-s t-a\" x=\"238\" y=\"73\" text-anchor=\"middle\">1,250</text><text class=\"t-s\" x=\"302\" y=\"73\" text-anchor=\"middle\">10:00</text><rect class=\"box\" x=\"16\" y=\"92\" width=\"316\" height=\"32\" rx=\"8\"/><text class=\"t-s\" x=\"46\" y=\"113\" text-anchor=\"middle\">p2</text><text class=\"t-s\" x=\"110\" y=\"113\" text-anchor=\"middle\">m7</text><text class=\"t-s\" x=\"174\" y=\"113\" text-anchor=\"middle\">EUR</text><rect class=\"box-a\" x=\"212\" y=\"96\" width=\"52\" height=\"24\" rx=\"8\"/><text class=\"t-s t-a\" x=\"238\" y=\"113\" text-anchor=\"middle\">300</text><text class=\"t-s\" x=\"302\" y=\"113\" text-anchor=\"middle\">10:00</text><rect class=\"box\" x=\"16\" y=\"132\" width=\"316\" height=\"32\" rx=\"8\"/><text class=\"t-s\" x=\"46\" y=\"153\" text-anchor=\"middle\">p3</text><text class=\"t-s\" x=\"110\" y=\"153\" text-anchor=\"middle\">m42</text><text class=\"t-s\" x=\"174\" y=\"153\" text-anchor=\"middle\">GBP</text><rect class=\"box-a\" x=\"212\" y=\"136\" width=\"52\" height=\"24\" rx=\"8\"/><text class=\"t-s t-a\" x=\"238\" y=\"153\" text-anchor=\"middle\">8,900</text><text class=\"t-s\" x=\"302\" y=\"153\" text-anchor=\"middle\">10:01</text><rect class=\"box\" x=\"16\" y=\"172\" width=\"316\" height=\"32\" rx=\"8\"/><text class=\"t-s\" x=\"46\" y=\"193\" text-anchor=\"middle\">p4</text><text class=\"t-s\" x=\"110\" y=\"193\" text-anchor=\"middle\">m19</text><text class=\"t-s\" x=\"174\" y=\"193\" text-anchor=\"middle\">EUR</text><rect class=\"box-a\" x=\"212\" y=\"176\" width=\"52\" height=\"24\" rx=\"8\"/><text class=\"t-s t-a\" x=\"238\" y=\"193\" text-anchor=\"middle\">450</text><text class=\"t-s\" x=\"302\" y=\"193\" text-anchor=\"middle\">10:01</text><rect class=\"box\" x=\"372\" y=\"52\" width=\"60\" height=\"152\" rx=\"8\"/><text class=\"t-s\" x=\"402\" y=\"76\" text-anchor=\"middle\">p1</text><text class=\"t-s\" x=\"402\" y=\"114\" text-anchor=\"middle\">p2</text><text class=\"t-s\" x=\"402\" y=\"152\" text-anchor=\"middle\">p3</text><text class=\"t-s\" x=\"402\" y=\"190\" text-anchor=\"middle\">p4</text><rect class=\"box\" x=\"436\" y=\"52\" width=\"60\" height=\"152\" rx=\"8\"/><text class=\"t-s\" x=\"466\" y=\"76\" text-anchor=\"middle\">m42</text><text class=\"t-s\" x=\"466\" y=\"114\" text-anchor=\"middle\">m7</text><text class=\"t-s\" x=\"466\" y=\"152\" text-anchor=\"middle\">m42</text><text class=\"t-s\" x=\"466\" y=\"190\" text-anchor=\"middle\">m19</text><rect class=\"box\" x=\"500\" y=\"52\" width=\"60\" height=\"152\" rx=\"8\"/><text class=\"t-s\" x=\"530\" y=\"76\" text-anchor=\"middle\">EUR</text><text class=\"t-s\" x=\"530\" y=\"114\" text-anchor=\"middle\">EUR</text><text class=\"t-s\" x=\"530\" y=\"152\" text-anchor=\"middle\">GBP</text><text class=\"t-s\" x=\"530\" y=\"190\" text-anchor=\"middle\">EUR</text><rect class=\"box-a\" x=\"564\" y=\"52\" width=\"60\" height=\"152\" rx=\"8\"/><text class=\"t-s t-a\" x=\"594\" y=\"76\" text-anchor=\"middle\">1,250</text><text class=\"t-s t-a\" x=\"594\" y=\"114\" text-anchor=\"middle\">300</text><text class=\"t-s t-a\" x=\"594\" y=\"152\" text-anchor=\"middle\">8,900</text><text class=\"t-s t-a\" x=\"594\" y=\"190\" text-anchor=\"middle\">450</text><rect class=\"box\" x=\"628\" y=\"52\" width=\"60\" height=\"152\" rx=\"8\"/><text class=\"t-s\" x=\"658\" y=\"76\" text-anchor=\"middle\">10:00</text><text class=\"t-s\" x=\"658\" y=\"114\" text-anchor=\"middle\">10:00</text><text class=\"t-s\" x=\"658\" y=\"152\" text-anchor=\"middle\">10:01</text><text class=\"t-s\" x=\"658\" y=\"190\" text-anchor=\"middle\">10:01</text><text class=\"t-s\" x=\"16\" y=\"236\" text-anchor=\"start\">row 1 is stored, then row 2: the amounts are spread over every page</text><text class=\"t-s\" x=\"16\" y=\"258\" text-anchor=\"start\">column store: the amounts sit together; row i is position i of every array</text><text class=\"t-s t-a\" x=\"16\" y=\"286\" text-anchor=\"start\">sum(amount) on 1,000,000 rows: 8,404 pages (66 MB) in the row store, one 8 MB array in the column store</text></svg>",
-        "caption": "The same payments by row and by column: a sum over amounts reads every page of the row store and one array of the column store."
-      },
-      "try": {
-        "title": "Count the pages a one-column sum reads",
-        "minutes": 4,
-        "steps": [
-          "From the `labs` folder, start PostgreSQL with `docker compose -f env/postgres.yml up -d --wait`. Docker runs programs in sealed boxes called containers, so nothing gets installed on your computer. Then open psql, PostgreSQL's command window where you type SQL: `docker compose -f env/postgres.yml exec db psql -U sfz`.",
-          "Paste the statements below. They create `payments` with six columns and 1,000,000 made-up rows; the first one drops the table if an earlier lesson left one. The next Try its use it too.",
-          "Read the table's size, the average size of a row and the size of the amount. Predict how many pages `sum(amount_cents)` touches. `EXPLAIN (ANALYZE, BUFFERS)` runs the query and shows its steps, and `Buffers` counts the pages each step touched. Check your guess there."
-        ],
-        "code": {
-          "lang": "postgresql",
-          "title": "psql",
-          "src": "DROP TABLE IF EXISTS payments, shuffled CASCADE;\nCREATE TABLE payments (id bigint, merchant_id int, currency text, status text,\n                       amount_cents bigint, created_at timestamp);\nINSERT INTO payments\n  SELECT g, 1 + (g * 7919) % 10000,\n         (ARRAY['EUR','EUR','EUR','GBP','USD','SEK'])[1 + (g * 31) % 6],\n         CASE WHEN g % 50 = 0 THEN 'refunded' WHEN g % 20 = 0 THEN 'failed' ELSE 'settled' END,\n         (g * 104729) % 100000,\n         TIMESTAMP '2026-10-01' + g * interval '2 seconds'\n  FROM generate_series(1, 1000000::bigint) g;\nVACUUM ANALYZE payments;\n\nSELECT pg_size_pretty(pg_relation_size('payments')) AS heap, relpages FROM pg_class WHERE relname = 'payments';\nSELECT avg(pg_column_size(p.*))::int AS row_bytes, avg(pg_column_size(p.amount_cents))::int AS amount_bytes\nFROM payments p;\nSET max_parallel_workers_per_gather = 0;\nEXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF, SUMMARY OFF) SELECT sum(amount_cents) FROM payments;"
-        },
-        "expect": "```text\n heap  | relpages\n-------+----------\n 66 MB |     8404\n\n row_bytes | amount_bytes\n-----------+--------------\n        64 |            8\n\n                         QUERY PLAN\n-------------------------------------------------------------\n Aggregate (actual rows=1.00 loops=1)\n   Buffers: shared hit=8404\n   ->  Seq Scan on payments (actual rows=1000000.00 loops=1)\n         Buffers: shared hit=8404\n```\n\n(output trimmed). The heap is 66 MB in 8,404 pages of 8 KB. A row takes 64 bytes, of which the amount is 8. Each row also needs a 4-byte pointer at the top of its page, so a page holds about 119 rows, and about 12% of every page is amounts. `Buffers: shared hit=8404` says the scan touched every page of the table to add up one column. That count is the same on every computer."
-      },
-      "refs": [
-        {
-          "title": "Parquet: file format (row groups and column chunks)",
-          "url": "https://parquet.apache.org/docs/file-format/",
-          "kind": "docs"
-        },
-        {
-          "title": "Why DuckDB (columnar-vectorized execution)",
-          "url": "https://duckdb.org/why_duckdb",
-          "kind": "read"
-        }
-      ]
-    },
-    {
-      "h": "One column's values look alike, so they squeeze small",
-      "body": "Put a column's values next to each other, and they turn out to be very repetitive. The `currency` column of a million payments holds four different strings, or pieces of text. `status` holds three. `amount_cents` holds numbers below 100,000, each in an 8-byte slot that could hold numbers up to about 9 quintillion (a 9 with 18 zeros after it). `created_at` rises by 2 seconds from one row to the next.\n\nA first idea is to run a general-purpose compressor over each column: a program such as gzip or zstd that shrinks any file, the way you zip files before you email them. But every scan pays to unzip everything it touches, and reading one value means unzipping the block around it. DuckDB's engineers explained in 2022 why their tables mostly avoid such compressors. They're slow to undo, they need blocks of about 256 KB to work well, and they hide the shape of the data from the rest of the database.\n\nA second idea uses **lightweight encodings**. Each one is built for one pattern in the data, and is cheap enough to undo in the middle of a scan. They count in bits: a bit is a single 0 or 1, and 8 bits make a byte. A number from 0 to 3 fits in 2 bits, and a number up to 16,383 in 14.\n\n- Dictionary encoding stores each distinct value once, in a sorted list, and replaces every value by its position in the list, a small number called a code. Four currencies become codes 0 to 3. Because the list is sorted, `currency < 'GBP'` can be tested on the codes.\n- Bit-packing stores each number in the fewest bits that hold the largest one. Codes 0 to 3 need 2 bits, so a million currencies take 250 KB. With a frame of reference, the chunk's smallest value is subtracted first. Then amounts from 0 to 99,999 need 17 bits instead of 64, and the times of one hour need 12 bits once the hour's first second is subtracted.\n- Run-length encoding (RLE) stores a value once, with the number of times it repeats in a row. It wins on sorted or slowly changing columns: a `status` column sorted by status is three runs, however many rows the table has.\n\nHere the binders stop being a good picture. A binder of paper strips that all say EUR is as thick as one with mixed currencies. A column chunk of a thousand EURs becomes one dictionary entry and one run.\n\nThe encodings stack: dictionary codes are then bit-packed or run-length encoded, as the stepper shows. And none of them wins everywhere. A chunk of random 64-bit numbers gains nothing from any of them, and RLE on data without runs makes it bigger. So engines decide chunk by chunk. DuckDB looks at each segment of a column (its word for a chunk), tries its encodings and keeps the smallest. In the Try it, it chose bit-packing for the four number columns and DICT_FSST for the two text columns. That's a dictionary whose strings are squeezed again with FSST, a method that replaces common pieces of text with one-byte codes. The whole table takes 5.5 MB on disk, against PostgreSQL's 66 MB heap. Your lab's `ColumnChunk.of` makes the same choice between three encodings.\n\nNext, we'll skip chunks without reading them at all.",
-      "aside": {
-        "title": "Disks are cheap. Why squeeze the data at all?",
-        "body": "Space is the smaller win. A scan spends most of its time moving bytes: from the disk into memory, and from memory into the processor. A currency column of 250 KB instead of 7 MB moves about 28 times fewer bytes, and it stays in memory more easily. Undoing a 2-bit code costs the processor a few simple steps, far less than waiting for the bytes it replaced."
-      },
-      "stepper": {
-        "title": "One chunk, encoded three ways",
-        "intro": "Twelve values of `currency`, then twelve amounts, as a column store might encode them. Use Next and Back, or the arrow keys.",
-        "frames": [
-          {
-            "svg": "<svg viewBox=\"0 0 700 260\" role=\"img\" aria-label=\"Twelve currency strings stored plainly: 84 bytes.\"><text class=\"t\" x=\"24\" y=\"24\" text-anchor=\"start\">plain: 12 currency values as strings</text><text class=\"t-s t-m\" x=\"24\" y=\"52\" text-anchor=\"start\">a chunk of the currency column, in row order</text><rect class=\"box\" x=\"24\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code\" x=\"50.0\" y=\"96\" text-anchor=\"middle\">EUR</text><rect class=\"box\" x=\"78\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code\" x=\"104.0\" y=\"96\" text-anchor=\"middle\">EUR</text><rect class=\"box\" x=\"132\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code\" x=\"158.0\" y=\"96\" text-anchor=\"middle\">EUR</text><rect class=\"box\" x=\"186\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code\" x=\"212.0\" y=\"96\" text-anchor=\"middle\">GBP</text><rect class=\"box\" x=\"240\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code\" x=\"266.0\" y=\"96\" text-anchor=\"middle\">EUR</text><rect class=\"box\" x=\"294\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code\" x=\"320.0\" y=\"96\" text-anchor=\"middle\">USD</text><rect class=\"box\" x=\"348\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code\" x=\"374.0\" y=\"96\" text-anchor=\"middle\">EUR</text><rect class=\"box\" x=\"402\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code\" x=\"428.0\" y=\"96\" text-anchor=\"middle\">EUR</text><rect class=\"box\" x=\"456\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code\" x=\"482.0\" y=\"96\" text-anchor=\"middle\">SEK</text><rect class=\"box\" x=\"510\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code\" x=\"536.0\" y=\"96\" text-anchor=\"middle\">EUR</text><rect class=\"box\" x=\"564\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code\" x=\"590.0\" y=\"96\" text-anchor=\"middle\">GBP</text><rect class=\"box\" x=\"618\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code\" x=\"644.0\" y=\"96\" text-anchor=\"middle\">EUR</text><text class=\"t-s\" x=\"24\" y=\"140\" text-anchor=\"start\">each value is stored in full: a 4-byte length and 3 bytes of text</text><text class=\"t-s t-code\" x=\"24\" y=\"222\" text-anchor=\"start\">12 x (4 + 3) = 84 bytes</text></svg>",
-            "say": "A chunk of the `currency` column: 12 values in row order. Stored plainly, each one is a 4-byte length plus 3 bytes of text: **84 bytes**. A million rows of it would take 7 MB, for a column with four different values."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 260\" role=\"img\" aria-label=\"The same chunk dictionary-encoded: a sorted dictionary of four strings and twelve codes from 0 to 3.\"><text class=\"t t-a\" x=\"24\" y=\"24\" text-anchor=\"start\">dictionary: each distinct value once, then codes</text><text class=\"t-s t-m\" x=\"24\" y=\"52\" text-anchor=\"start\">dictionary, sorted:  0 = EUR   1 = GBP   2 = SEK   3 = USD</text><rect class=\"box-a\" x=\"24\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"50.0\" y=\"96\" text-anchor=\"middle\">0</text><rect class=\"box-a\" x=\"78\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"104.0\" y=\"96\" text-anchor=\"middle\">0</text><rect class=\"box-a\" x=\"132\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"158.0\" y=\"96\" text-anchor=\"middle\">0</text><rect class=\"box-a\" x=\"186\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"212.0\" y=\"96\" text-anchor=\"middle\">1</text><rect class=\"box-a\" x=\"240\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"266.0\" y=\"96\" text-anchor=\"middle\">0</text><rect class=\"box-a\" x=\"294\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"320.0\" y=\"96\" text-anchor=\"middle\">3</text><rect class=\"box-a\" x=\"348\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"374.0\" y=\"96\" text-anchor=\"middle\">0</text><rect class=\"box-a\" x=\"402\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"428.0\" y=\"96\" text-anchor=\"middle\">0</text><rect class=\"box-a\" x=\"456\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"482.0\" y=\"96\" text-anchor=\"middle\">2</text><rect class=\"box-a\" x=\"510\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"536.0\" y=\"96\" text-anchor=\"middle\">0</text><rect class=\"box-a\" x=\"564\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"590.0\" y=\"96\" text-anchor=\"middle\">1</text><rect class=\"box-a\" x=\"618\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"644.0\" y=\"96\" text-anchor=\"middle\">0</text><text class=\"t-s\" x=\"24\" y=\"140\" text-anchor=\"start\">the column is now 12 small numbers; the strings are in the dictionary once</text><text class=\"t-s t-m\" x=\"24\" y=\"162\" text-anchor=\"start\">sorted dictionary: code order = string order, so currency &lt; &#x27;GBP&#x27; is code &lt; 1</text><text class=\"t-s t-code\" x=\"24\" y=\"222\" text-anchor=\"start\">dictionary 4 x (4 + 3) = 28 bytes, plus 12 codes</text></svg>",
-            "say": "**Dictionary encoding** stores each distinct string once, in a sorted list, and replaces every value by its position in that list. The chunk becomes 12 codes from 0 to 3. Because the list is sorted, `currency < 'GBP'` is the same test as `code < 1`, so a filter can run on the codes."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 260\" role=\"img\" aria-label=\"The twelve codes bit-packed at 2 bits each: 3 bytes, 31 bytes with the dictionary.\"><text class=\"t t-a\" x=\"24\" y=\"24\" text-anchor=\"start\">bit-packing: each code in 2 bits</text><text class=\"t-s t-m\" x=\"24\" y=\"52\" text-anchor=\"start\">the largest code is 3, which fits in 2 bits</text><rect class=\"box-a\" x=\"24\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"50.0\" y=\"96\" text-anchor=\"middle\">00</text><rect class=\"box-a\" x=\"78\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"104.0\" y=\"96\" text-anchor=\"middle\">00</text><rect class=\"box-a\" x=\"132\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"158.0\" y=\"96\" text-anchor=\"middle\">00</text><rect class=\"box-a\" x=\"186\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"212.0\" y=\"96\" text-anchor=\"middle\">01</text><rect class=\"box-a\" x=\"240\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"266.0\" y=\"96\" text-anchor=\"middle\">00</text><rect class=\"box-a\" x=\"294\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"320.0\" y=\"96\" text-anchor=\"middle\">11</text><rect class=\"box-a\" x=\"348\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"374.0\" y=\"96\" text-anchor=\"middle\">00</text><rect class=\"box-a\" x=\"402\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"428.0\" y=\"96\" text-anchor=\"middle\">00</text><rect class=\"box-a\" x=\"456\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"482.0\" y=\"96\" text-anchor=\"middle\">10</text><rect class=\"box-a\" x=\"510\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"536.0\" y=\"96\" text-anchor=\"middle\">00</text><rect class=\"box-a\" x=\"564\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"590.0\" y=\"96\" text-anchor=\"middle\">01</text><rect class=\"box-a\" x=\"618\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"644.0\" y=\"96\" text-anchor=\"middle\">00</text><text class=\"t-s\" x=\"24\" y=\"140\" text-anchor=\"start\">the 12 codes, back to back: 24 bits</text><text class=\"t-s t-code t-ok\" x=\"24\" y=\"222\" text-anchor=\"start\">28 + 3 = 31 bytes, against 84</text></svg>",
-            "say": "A code is a number from 0 to 3, so it needs **2 bits**, not the 32 or 64 bits of a Kotlin `Int` or `Long`. **Bit-packing** writes the codes back to back: 24 bits, 3 bytes. With the dictionary, the chunk takes **31 bytes instead of 84**. A million currencies would take 250 KB."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 260\" role=\"img\" aria-label=\"The chunk sorted by currency: four runs, 0 eight times, 1 twice, 2 once, 3 once.\"><text class=\"t t-a\" x=\"24\" y=\"24\" text-anchor=\"start\">run-length: the same values, sorted</text><text class=\"t-s t-m\" x=\"24\" y=\"52\" text-anchor=\"start\">if the chunk is sorted by currency, equal codes sit together</text><rect class=\"box-a\" x=\"24\" y=\"74\" width=\"428\" height=\"34\" rx=\"8\"/><text class=\"t-s t-a\" x=\"238.0\" y=\"96\" text-anchor=\"middle\">0 x 8</text><rect class=\"box-a\" x=\"456\" y=\"74\" width=\"104\" height=\"34\" rx=\"8\"/><text class=\"t-s t-a\" x=\"508.0\" y=\"96\" text-anchor=\"middle\">1 x 2</text><rect class=\"box-a\" x=\"564\" y=\"74\" width=\"50\" height=\"34\" rx=\"8\"/><text class=\"t-s t-a\" x=\"589.0\" y=\"96\" text-anchor=\"middle\">2 x 1</text><rect class=\"box-a\" x=\"618\" y=\"74\" width=\"50\" height=\"34\" rx=\"8\"/><text class=\"t-s t-a\" x=\"643.0\" y=\"96\" text-anchor=\"middle\">3 x 1</text><text class=\"t-s\" x=\"24\" y=\"140\" text-anchor=\"start\">4 runs: (code, how many in a row)</text><text class=\"t-s t-m\" x=\"24\" y=\"162\" text-anchor=\"start\">a status column sorted by status: 3 runs, however many rows</text><text class=\"t-s t-code\" x=\"24\" y=\"222\" text-anchor=\"start\">4 runs x (value + count), whatever the chunk length</text></svg>",
-            "say": "**Run-length encoding** stores each run of equal neighbours once, with its length. On this chunk in row order, it would save nothing: the runs are short. Sorted by currency, the chunk is **4 runs**. RLE wins when data is sorted or changes slowly, such as a `status` column in a table sorted by status: 3 runs for any number of rows."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 260\" role=\"img\" aria-label=\"Twelve amounts minus their minimum, 300, need 14 bits each: 40 bytes instead of 96.\"><text class=\"t t-a\" x=\"24\" y=\"24\" text-anchor=\"start\">frame of reference + bit-packing: 12 amounts</text><text class=\"t-s t-m\" x=\"24\" y=\"52\" text-anchor=\"start\">amount_cents, minus the chunk&#x27;s smallest value (300)</text><rect class=\"box-a\" x=\"24\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"50.0\" y=\"96\" text-anchor=\"middle\">950</text><rect class=\"box-a\" x=\"78\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"104.0\" y=\"96\" text-anchor=\"middle\">0</text><rect class=\"box-a\" x=\"132\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"158.0\" y=\"96\" text-anchor=\"middle\">8,600</text><rect class=\"box-a\" x=\"186\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"212.0\" y=\"96\" text-anchor=\"middle\">150</text><rect class=\"box-a\" x=\"240\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"266.0\" y=\"96\" text-anchor=\"middle\">1,800</text><rect class=\"box-a\" x=\"294\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"320.0\" y=\"96\" text-anchor=\"middle\">460</text><rect class=\"box-a\" x=\"348\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"374.0\" y=\"96\" text-anchor=\"middle\">0</text><rect class=\"box-a\" x=\"402\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"428.0\" y=\"96\" text-anchor=\"middle\">5,100</text><rect class=\"box-a\" x=\"456\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"482.0\" y=\"96\" text-anchor=\"middle\">690</text><rect class=\"box-a\" x=\"510\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"536.0\" y=\"96\" text-anchor=\"middle\">3,000</text><rect class=\"box-a\" x=\"564\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"590.0\" y=\"96\" text-anchor=\"middle\">310</text><rect class=\"box-a\" x=\"618\" y=\"74\" width=\"52\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"644.0\" y=\"96\" text-anchor=\"middle\">1,500</text><text class=\"t-s t-m\" x=\"24\" y=\"140\" text-anchor=\"start\">raw: 1,250  300  8,900  450 ...   largest after subtracting: 8,600</text><text class=\"t-s\" x=\"24\" y=\"162\" text-anchor=\"start\">8,600 fits in 14 bits (up to 16,383)</text><text class=\"t-s t-code t-ok\" x=\"24\" y=\"222\" text-anchor=\"start\">12 x 14 bits = 168 bits: 3 longs + a 16-byte header = 40 bytes, against 96</text></svg>",
-            "say": "Numbers get the same treatment. Subtract the chunk's smallest amount, 300, from every value (a **frame of reference**), and the largest left is 8,600, which fits in **14 bits**. Twelve values take 168 bits: three 64-bit words plus a header that holds the base, 40 bytes in the lab's format against 96. Times shrink the same way: one hour of seconds needs 12 bits once the hour's first second is subtracted."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 260\" role=\"img\" aria-label=\"Choosing per chunk: run-length 144 bytes, plain 96, bit-packed 40; the bit-packed form is kept.\"><text class=\"t\" x=\"24\" y=\"24\" text-anchor=\"start\">the engine tries each encoding and keeps the smallest</text><text class=\"t-s t-m\" x=\"24\" y=\"52\" text-anchor=\"start\">the 12 amounts, in the lab&#x27;s sizes</text><rect class=\"box-bad\" x=\"24\" y=\"74\" width=\"200\" height=\"34\" rx=\"8\"/><text class=\"t-s t-bad\" x=\"124.0\" y=\"96\" text-anchor=\"middle\">run-length: 144 bytes</text><rect class=\"box\" x=\"236\" y=\"74\" width=\"200\" height=\"34\" rx=\"8\"/><text class=\"t-s \" x=\"336.0\" y=\"96\" text-anchor=\"middle\">plain: 96 bytes</text><rect class=\"box-ok\" x=\"448\" y=\"74\" width=\"200\" height=\"34\" rx=\"8\"/><text class=\"t-s t-ok\" x=\"548.0\" y=\"96\" text-anchor=\"middle\">bit-packed: 40 bytes</text><text class=\"t-s t-bad\" x=\"24\" y=\"140\" text-anchor=\"start\">run-length: 12 runs of length 1, 12 bytes each</text><text class=\"t-s\" x=\"24\" y=\"162\" text-anchor=\"start\">plain: 12 values x 8 bytes</text><text class=\"t-s t-ok\" x=\"24\" y=\"184\" text-anchor=\"start\">bit-packed: 16-byte header + 3 words of 8 bytes</text><text class=\"t-s t-m\" x=\"24\" y=\"222\" text-anchor=\"start\">DuckDB does this per segment: bit-packing for numbers, a dictionary for text</text></svg>",
-            "say": "No encoding wins everywhere: run-length on these unsorted amounts makes the chunk bigger. So the engine encodes each chunk several ways and **keeps the smallest**. Your lab's `ColumnChunk.of` does this, and so does DuckDB for every segment. The chunk also records its smallest and largest value, which the next section uses."
-          }
-        ]
-      },
-      "try": {
-        "title": "Ask DuckDB how it stored each column",
-        "minutes": 4,
-        "steps": [
-          "Read `ColumnStoreDemo.kt`. It loads the same 1,000,000 payments into DuckDB, which runs inside the Java virtual machine (the JVM, the program that runs Kotlin code), so no Docker is needed. It writes them to a temporary file and asks DuckDB's `pragma_storage_info` how each column was stored.",
-          "Before you run it, predict the encoding of `currency` and of `amount_cents`, and the size of the file next to PostgreSQL's 66 MB.",
-          "Run it from the `labs` folder. The first run downloads the DuckDB driver, the library that lets a Kotlin program use DuckDB (about 80 MB), and takes a minute or two."
-        ],
-        "code": {
-          "lang": "bash",
-          "title": "in labs/",
-          "src": "./gradlew :internals:demo -Pmain=sfz.store.l11.demo.ColumnStoreDemoKt --console=plain -q",
-          "run": "./gradlew :internals:demo -Pmain=sfz.store.l11.demo.ColumnStoreDemoKt --console=plain -q",
-          "file": "labs/internals/src/demo/kotlin/sfz/store/l11/demo/ColumnStoreDemo.kt"
-        },
-        "expect": "```text\nDuckDB v2.0.0: 1,000,000 payments, database file 5.5 MB after CHECKPOINT\n\ncolumn         encoding     row groups\nid             BitPacking   9\nmerchant_id    BitPacking   9\ncurrency       DICT_FSST    9\nstatus         DICT_FSST    9\namount_cents   BitPacking   9\ncreated_at     BitPacking   9\n\nzone map of created_at, first 3 row groups:\n  row group 0: 122,880 rows, min 2026-10-01 00:00:02, max 2026-10-03 20:16:00\n  row group 1: 122,880 rows, min 2026-10-03 20:16:02, max 2026-10-06 16:32:00\n  row group 2: 122,880 rows, min 2026-10-06 16:32:02, max 2026-10-09 12:48:00\n\nSELECT count(*), sum(amount_cents) FROM ... WHERE created_at >= TIMESTAMP '2026-10-15' AND created_at < TIMESTAMP '2026-10-16'\n  in insertion order: Row Groups Scanned: 2 / 9, 43,200 rows matched\n  shuffled:           Row Groups Scanned: 9 / 9, 43,200 rows matched\n```\n\nDuckDB stores the same 1,000,000 rows in a 5.5 MB file, against PostgreSQL's 66 MB heap. Every number column was bit-packed, and both text columns got a dictionary. Each row group also has its own zone map, its smallest and largest value, which the next section explains: row group 0 covers October 1 to 3, and row group 1 October 3 to 6. For one day, the scan read 2 row groups of 9. In the shuffled copy, every row group spans the whole month, so it read all 9 to find the same 43,200 rows. The first run also builds the demo and downloads the driver, so it takes longer than the next."
-      },
-      "refs": [
-        {
-          "title": "DuckDB: Lightweight compression in DuckDB (2022)",
-          "url": "https://duckdb.org/2022/10/28/lightweight-compression.html",
-          "kind": "read"
-        }
-      ]
-    },
-    {
-      "h": "Writing down each chunk's smallest and largest value, so a scan can skip it",
-      "body": "Squeezing makes each chunk smaller. But a query about one day, with the condition `WHERE created_at` on October 15, still decodes every chunk of `created_at`: it turns the codes back into values to find the matching rows. (`WHERE` keeps only the rows that pass a test.) The fix costs almost nothing. When the engine writes a chunk, it also notes the chunk's smallest and largest value. That pair is a **zone map**, also called a min-max index. In the binders, it's the first and last date written on the spine of each date binder.\n\nBefore decoding a chunk, the scan compares the chunk's range, from its min to its max, with the condition. If the day lies outside it, no row in the chunk can match, and the chunk is skipped unread. If the whole chunk lies inside the condition, every row matches, and `count(*)`, which counts rows, can add the chunk's row count without decoding it either. Otherwise the chunk is decoded and its rows checked one by one, as the stepper shows.\n\nIn the DuckDB demo, each row group of 122,880 payments covers about 2.8 days, and a one-day query scans 2 of the 9 row groups, the two that overlap October 15. DuckDB keeps a zone map for every column of every row group without being asked.\n\nZone maps only work when a column's values follow the order of the rows on disk. Payments arrive in time order, so `created_at` and `id` rise from chunk to chunk, and each chunk covers a narrow slice. `amount_cents` is in random order. Every chunk holds amounts from almost 0 to almost 100,000, so every zone map overlaps every range, and nothing is skipped. The demo shuffles the same rows into a second table, and the one-day query then scans 9 row groups of 9.\n\n**A zone map can only skip what the load order kept together. Load the data sorted by the column you filter on.**\n\nPostgreSQL has zone maps too, as a kind of index, an extra structure that helps find rows without reading the whole table. A **BRIN** index (block range index) stores the min and max of a column for every 128 pages, by default. On the 1,000,000 payments in time order, it takes 24 kB. A B+tree index on the same column takes 21 MB: that's the usual kind of index, from B+trees (lesson 4 of this track), which points to every row. The one-day query through the BRIN index reads 512 of the 8,404 pages and rechecks the rows in them. On the shuffled copy, the same kind of index reads all 8,384 pages. BRIN fits tables that only ever grow at the end and are asked about by time, such as a log of every change to the accounts. A B+tree finds rows more exactly and works in any order, at about 900 times the size.\n\nCloud services keep zone maps for every file they write. Next, we'll see what that does to a query's cost.",
-      "stepper": {
-        "title": "Zone maps skip chunks, until the data is shuffled",
-        "intro": "Six chunks of `created_at`, each with its min and max written next to it. Use Next and Back, or the arrow keys.",
-        "frames": [
-          {
-            "svg": "<svg viewBox=\"0 0 700 262\" role=\"img\" aria-label=\"Six chunks of created_at, each covering about five days, each with its min and max.\"><text class=\"t\" x=\"24\" y=\"26\" text-anchor=\"start\">payments written in time order</text><text class=\"t-s t-m\" x=\"24\" y=\"52\" text-anchor=\"start\">created_at: 6 chunks, each with its zone map (min, max)</text><rect class=\"box\" x=\"24\" y=\"68\" width=\"100\" height=\"64\" rx=\"8\"/><text class=\"t-s\" x=\"74\" y=\"92\" text-anchor=\"middle\">chunk 1</text><text class=\"t-s\" x=\"74\" y=\"116\" text-anchor=\"middle\"></text><text class=\"t-s t-code\" x=\"74\" y=\"154\" text-anchor=\"middle\">min Oct 1</text><text class=\"t-s t-code\" x=\"74\" y=\"174\" text-anchor=\"middle\">max Oct 5</text><rect class=\"box\" x=\"134\" y=\"68\" width=\"100\" height=\"64\" rx=\"8\"/><text class=\"t-s\" x=\"184\" y=\"92\" text-anchor=\"middle\">chunk 2</text><text class=\"t-s\" x=\"184\" y=\"116\" text-anchor=\"middle\"></text><text class=\"t-s t-code\" x=\"184\" y=\"154\" text-anchor=\"middle\">min Oct 6</text><text class=\"t-s t-code\" x=\"184\" y=\"174\" text-anchor=\"middle\">max Oct 10</text><rect class=\"box\" x=\"244\" y=\"68\" width=\"100\" height=\"64\" rx=\"8\"/><text class=\"t-s\" x=\"294\" y=\"92\" text-anchor=\"middle\">chunk 3</text><text class=\"t-s\" x=\"294\" y=\"116\" text-anchor=\"middle\"></text><text class=\"t-s t-code\" x=\"294\" y=\"154\" text-anchor=\"middle\">min Oct 11</text><text class=\"t-s t-code\" x=\"294\" y=\"174\" text-anchor=\"middle\">max Oct 15</text><rect class=\"box\" x=\"354\" y=\"68\" width=\"100\" height=\"64\" rx=\"8\"/><text class=\"t-s\" x=\"404\" y=\"92\" text-anchor=\"middle\">chunk 4</text><text class=\"t-s\" x=\"404\" y=\"116\" text-anchor=\"middle\"></text><text class=\"t-s t-code\" x=\"404\" y=\"154\" text-anchor=\"middle\">min Oct 16</text><text class=\"t-s t-code\" x=\"404\" y=\"174\" text-anchor=\"middle\">max Oct 20</text><rect class=\"box\" x=\"464\" y=\"68\" width=\"100\" height=\"64\" rx=\"8\"/><text class=\"t-s\" x=\"514\" y=\"92\" text-anchor=\"middle\">chunk 5</text><text class=\"t-s\" x=\"514\" y=\"116\" text-anchor=\"middle\"></text><text class=\"t-s t-code\" x=\"514\" y=\"154\" text-anchor=\"middle\">min Oct 21</text><text class=\"t-s t-code\" x=\"514\" y=\"174\" text-anchor=\"middle\">max Oct 25</text><rect class=\"box\" x=\"574\" y=\"68\" width=\"100\" height=\"64\" rx=\"8\"/><text class=\"t-s\" x=\"624\" y=\"92\" text-anchor=\"middle\">chunk 6</text><text class=\"t-s\" x=\"624\" y=\"116\" text-anchor=\"middle\"></text><text class=\"t-s t-code\" x=\"624\" y=\"154\" text-anchor=\"middle\">min Oct 26</text><text class=\"t-s t-code\" x=\"624\" y=\"174\" text-anchor=\"middle\">max Oct 31</text><text class=\"t-s\" x=\"24\" y=\"210\" text-anchor=\"start\">each chunk covers about 5 days; writing it, the engine noted its smallest and largest value</text><text class=\"t-s t-code\" x=\"24\" y=\"232\" text-anchor=\"start\">query: WHERE created_at on Oct 15</text></svg>",
-            "say": "Payments arrive in time order, so each chunk of `created_at` covers a narrow slice of October. When the engine wrote each chunk, it also stored the chunk's smallest and largest value next to it: its **zone map**. Now a query asks for one day, October 15."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 262\" role=\"img\" aria-label=\"Five chunks are skipped by their zone maps; only chunk 3 is decoded.\"><text class=\"t\" x=\"24\" y=\"26\" text-anchor=\"start\">one day: compare the condition with each zone map</text><text class=\"t-s t-m\" x=\"24\" y=\"52\" text-anchor=\"start\">created_at: 6 chunks, each with its zone map (min, max)</text><rect class=\"box-dim\" x=\"24\" y=\"68\" width=\"100\" height=\"64\" rx=\"8\"/><text class=\"t-s t-m\" x=\"74\" y=\"92\" text-anchor=\"middle\">chunk 1</text><text class=\"t-s t-m\" x=\"74\" y=\"116\" text-anchor=\"middle\">skip</text><text class=\"t-s t-code\" x=\"74\" y=\"154\" text-anchor=\"middle\">min Oct 1</text><text class=\"t-s t-code\" x=\"74\" y=\"174\" text-anchor=\"middle\">max Oct 5</text><rect class=\"box-dim\" x=\"134\" y=\"68\" width=\"100\" height=\"64\" rx=\"8\"/><text class=\"t-s t-m\" x=\"184\" y=\"92\" text-anchor=\"middle\">chunk 2</text><text class=\"t-s t-m\" x=\"184\" y=\"116\" text-anchor=\"middle\">skip</text><text class=\"t-s t-code\" x=\"184\" y=\"154\" text-anchor=\"middle\">min Oct 6</text><text class=\"t-s t-code\" x=\"184\" y=\"174\" text-anchor=\"middle\">max Oct 10</text><rect class=\"box-a\" x=\"244\" y=\"68\" width=\"100\" height=\"64\" rx=\"8\"/><text class=\"t-s t-a\" x=\"294\" y=\"92\" text-anchor=\"middle\">chunk 3</text><text class=\"t-s t-a\" x=\"294\" y=\"116\" text-anchor=\"middle\">decode</text><text class=\"t-s t-code\" x=\"294\" y=\"154\" text-anchor=\"middle\">min Oct 11</text><text class=\"t-s t-code\" x=\"294\" y=\"174\" text-anchor=\"middle\">max Oct 15</text><rect class=\"box-dim\" x=\"354\" y=\"68\" width=\"100\" height=\"64\" rx=\"8\"/><text class=\"t-s t-m\" x=\"404\" y=\"92\" text-anchor=\"middle\">chunk 4</text><text class=\"t-s t-m\" x=\"404\" y=\"116\" text-anchor=\"middle\">skip</text><text class=\"t-s t-code\" x=\"404\" y=\"154\" text-anchor=\"middle\">min Oct 16</text><text class=\"t-s t-code\" x=\"404\" y=\"174\" text-anchor=\"middle\">max Oct 20</text><rect class=\"box-dim\" x=\"464\" y=\"68\" width=\"100\" height=\"64\" rx=\"8\"/><text class=\"t-s t-m\" x=\"514\" y=\"92\" text-anchor=\"middle\">chunk 5</text><text class=\"t-s t-m\" x=\"514\" y=\"116\" text-anchor=\"middle\">skip</text><text class=\"t-s t-code\" x=\"514\" y=\"154\" text-anchor=\"middle\">min Oct 21</text><text class=\"t-s t-code\" x=\"514\" y=\"174\" text-anchor=\"middle\">max Oct 25</text><rect class=\"box-dim\" x=\"574\" y=\"68\" width=\"100\" height=\"64\" rx=\"8\"/><text class=\"t-s t-m\" x=\"624\" y=\"92\" text-anchor=\"middle\">chunk 6</text><text class=\"t-s t-m\" x=\"624\" y=\"116\" text-anchor=\"middle\">skip</text><text class=\"t-s t-code\" x=\"624\" y=\"154\" text-anchor=\"middle\">min Oct 26</text><text class=\"t-s t-code\" x=\"624\" y=\"174\" text-anchor=\"middle\">max Oct 31</text><text class=\"t-s\" x=\"24\" y=\"210\" text-anchor=\"start\">Oct 15 lies outside [min, max] of 5 chunks: no row in them can match, skip them unread</text><text class=\"t-s t-a\" x=\"24\" y=\"232\" text-anchor=\"start\">only chunk 3 is decoded: 1 of 6</text></svg>",
-            "say": "Before decoding a chunk, the scan compares its zone map with the condition. October 15 lies outside the range of five chunks, so no row in them can match, and they're **skipped without being read**. Only chunk 3 is decoded. In the DuckDB demo, the same test skips 7 of 9 row groups."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 262\" role=\"img\" aria-label=\"For October 6 to 15, chunks 2 and 3 lie entirely inside the range and are counted without decoding.\"><text class=\"t\" x=\"24\" y=\"26\" text-anchor=\"start\">a range that covers whole chunks</text><text class=\"t-s t-m\" x=\"24\" y=\"52\" text-anchor=\"start\">created_at: 6 chunks, each with its zone map (min, max)</text><rect class=\"box-dim\" x=\"24\" y=\"68\" width=\"100\" height=\"64\" rx=\"8\"/><text class=\"t-s t-m\" x=\"74\" y=\"92\" text-anchor=\"middle\">chunk 1</text><text class=\"t-s t-m\" x=\"74\" y=\"116\" text-anchor=\"middle\">skip</text><text class=\"t-s t-code\" x=\"74\" y=\"154\" text-anchor=\"middle\">min Oct 1</text><text class=\"t-s t-code\" x=\"74\" y=\"174\" text-anchor=\"middle\">max Oct 5</text><rect class=\"box-ok\" x=\"134\" y=\"68\" width=\"100\" height=\"64\" rx=\"8\"/><text class=\"t-s t-ok\" x=\"184\" y=\"92\" text-anchor=\"middle\">chunk 2</text><text class=\"t-s t-ok\" x=\"184\" y=\"116\" text-anchor=\"middle\">count only</text><text class=\"t-s t-code\" x=\"184\" y=\"154\" text-anchor=\"middle\">min Oct 6</text><text class=\"t-s t-code\" x=\"184\" y=\"174\" text-anchor=\"middle\">max Oct 10</text><rect class=\"box-ok\" x=\"244\" y=\"68\" width=\"100\" height=\"64\" rx=\"8\"/><text class=\"t-s t-ok\" x=\"294\" y=\"92\" text-anchor=\"middle\">chunk 3</text><text class=\"t-s t-ok\" x=\"294\" y=\"116\" text-anchor=\"middle\">count only</text><text class=\"t-s t-code\" x=\"294\" y=\"154\" text-anchor=\"middle\">min Oct 11</text><text class=\"t-s t-code\" x=\"294\" y=\"174\" text-anchor=\"middle\">max Oct 15</text><rect class=\"box-dim\" x=\"354\" y=\"68\" width=\"100\" height=\"64\" rx=\"8\"/><text class=\"t-s t-m\" x=\"404\" y=\"92\" text-anchor=\"middle\">chunk 4</text><text class=\"t-s t-m\" x=\"404\" y=\"116\" text-anchor=\"middle\">skip</text><text class=\"t-s t-code\" x=\"404\" y=\"154\" text-anchor=\"middle\">min Oct 16</text><text class=\"t-s t-code\" x=\"404\" y=\"174\" text-anchor=\"middle\">max Oct 20</text><rect class=\"box-dim\" x=\"464\" y=\"68\" width=\"100\" height=\"64\" rx=\"8\"/><text class=\"t-s t-m\" x=\"514\" y=\"92\" text-anchor=\"middle\">chunk 5</text><text class=\"t-s t-m\" x=\"514\" y=\"116\" text-anchor=\"middle\">skip</text><text class=\"t-s t-code\" x=\"514\" y=\"154\" text-anchor=\"middle\">min Oct 21</text><text class=\"t-s t-code\" x=\"514\" y=\"174\" text-anchor=\"middle\">max Oct 25</text><rect class=\"box-dim\" x=\"574\" y=\"68\" width=\"100\" height=\"64\" rx=\"8\"/><text class=\"t-s t-m\" x=\"624\" y=\"92\" text-anchor=\"middle\">chunk 6</text><text class=\"t-s t-m\" x=\"624\" y=\"116\" text-anchor=\"middle\">skip</text><text class=\"t-s t-code\" x=\"624\" y=\"154\" text-anchor=\"middle\">min Oct 26</text><text class=\"t-s t-code\" x=\"624\" y=\"174\" text-anchor=\"middle\">max Oct 31</text><text class=\"t-s\" x=\"24\" y=\"210\" text-anchor=\"start\">count(*) for Oct 6 to Oct 15: chunks 2 and 3 lie entirely inside</text><text class=\"t-s t-ok\" x=\"24\" y=\"232\" text-anchor=\"start\">every row matches, so add their row counts: nothing is decoded</text></svg>",
-            "say": "Zone maps also answer the opposite case. For `count(*)` over October 6 to 15, chunks 2 and 3 lie entirely inside the range, so every row in them matches. The scan adds their row counts and **decodes nothing**. Your lab's `countBetween` handles all three cases: skip, count whole, decode."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 262\" role=\"img\" aria-label=\"After shuffling, every chunk spans October 1 to 31 and all six chunks must be decoded.\"><text class=\"t\" x=\"24\" y=\"26\" text-anchor=\"start\">the same rows, shuffled</text><text class=\"t-s t-m\" x=\"24\" y=\"52\" text-anchor=\"start\">created_at: 6 chunks, each with its zone map (min, max)</text><rect class=\"box-bad\" x=\"24\" y=\"68\" width=\"100\" height=\"64\" rx=\"8\"/><text class=\"t-s t-bad\" x=\"74\" y=\"92\" text-anchor=\"middle\">chunk 1</text><text class=\"t-s t-bad\" x=\"74\" y=\"116\" text-anchor=\"middle\">decode</text><text class=\"t-s t-code\" x=\"74\" y=\"154\" text-anchor=\"middle\">min Oct 1</text><text class=\"t-s t-code\" x=\"74\" y=\"174\" text-anchor=\"middle\">max Oct 31</text><rect class=\"box-bad\" x=\"134\" y=\"68\" width=\"100\" height=\"64\" rx=\"8\"/><text class=\"t-s t-bad\" x=\"184\" y=\"92\" text-anchor=\"middle\">chunk 2</text><text class=\"t-s t-bad\" x=\"184\" y=\"116\" text-anchor=\"middle\">decode</text><text class=\"t-s t-code\" x=\"184\" y=\"154\" text-anchor=\"middle\">min Oct 1</text><text class=\"t-s t-code\" x=\"184\" y=\"174\" text-anchor=\"middle\">max Oct 31</text><rect class=\"box-bad\" x=\"244\" y=\"68\" width=\"100\" height=\"64\" rx=\"8\"/><text class=\"t-s t-bad\" x=\"294\" y=\"92\" text-anchor=\"middle\">chunk 3</text><text class=\"t-s t-bad\" x=\"294\" y=\"116\" text-anchor=\"middle\">decode</text><text class=\"t-s t-code\" x=\"294\" y=\"154\" text-anchor=\"middle\">min Oct 1</text><text class=\"t-s t-code\" x=\"294\" y=\"174\" text-anchor=\"middle\">max Oct 31</text><rect class=\"box-bad\" x=\"354\" y=\"68\" width=\"100\" height=\"64\" rx=\"8\"/><text class=\"t-s t-bad\" x=\"404\" y=\"92\" text-anchor=\"middle\">chunk 4</text><text class=\"t-s t-bad\" x=\"404\" y=\"116\" text-anchor=\"middle\">decode</text><text class=\"t-s t-code\" x=\"404\" y=\"154\" text-anchor=\"middle\">min Oct 1</text><text class=\"t-s t-code\" x=\"404\" y=\"174\" text-anchor=\"middle\">max Oct 31</text><rect class=\"box-bad\" x=\"464\" y=\"68\" width=\"100\" height=\"64\" rx=\"8\"/><text class=\"t-s t-bad\" x=\"514\" y=\"92\" text-anchor=\"middle\">chunk 5</text><text class=\"t-s t-bad\" x=\"514\" y=\"116\" text-anchor=\"middle\">decode</text><text class=\"t-s t-code\" x=\"514\" y=\"154\" text-anchor=\"middle\">min Oct 1</text><text class=\"t-s t-code\" x=\"514\" y=\"174\" text-anchor=\"middle\">max Oct 31</text><rect class=\"box-bad\" x=\"574\" y=\"68\" width=\"100\" height=\"64\" rx=\"8\"/><text class=\"t-s t-bad\" x=\"624\" y=\"92\" text-anchor=\"middle\">chunk 6</text><text class=\"t-s t-bad\" x=\"624\" y=\"116\" text-anchor=\"middle\">decode</text><text class=\"t-s t-code\" x=\"624\" y=\"154\" text-anchor=\"middle\">min Oct 1</text><text class=\"t-s t-code\" x=\"624\" y=\"174\" text-anchor=\"middle\">max Oct 31</text><text class=\"t-s\" x=\"24\" y=\"210\" text-anchor=\"start\">every chunk holds days from all of October: every zone map overlaps Oct 15</text><text class=\"t-s t-bad\" x=\"24\" y=\"232\" text-anchor=\"start\">all 6 chunks are decoded; the zone maps skip nothing</text></svg>",
-            "say": "Shuffle the same rows, and every chunk holds days from the whole month. Each zone map says October 1 to 31, which overlaps any day you ask for. **Nothing is skipped.** Zone maps help only on columns whose order follows the order of the rows on disk: the times and ids of data that only grows at the end, or columns the table is sorted by. `amount_cents` in random order gets no help at all."
-          }
-        ]
-      },
-      "try": {
-        "title": "Zone maps in PostgreSQL: a BRIN index",
-        "minutes": 5,
-        "steps": [
-          "Create a BRIN index on `payments.created_at` and read its size. Predict how many of the 8,404 pages a one-day query reads through it.",
-          "Run the one-day query. Then compare with the size of a B+tree index on the same column; the statements create one and drop it again.",
-          "Copy the table in random order, index the copy the same way, and run the same query. Predict `Heap Blocks`, the number of table pages read. When you're done with this lesson, stop and delete the database: `docker compose -f env/postgres.yml down -v`."
-        ],
-        "code": {
-          "lang": "postgresql",
-          "title": "psql",
-          "src": "SET max_parallel_workers_per_gather = 0;\nCREATE INDEX payments_created_brin ON payments USING brin (created_at);\nSELECT pg_size_pretty(pg_relation_size('payments_created_brin')) AS brin_size;\nEXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF, SUMMARY OFF)\n  SELECT count(*), sum(amount_cents) FROM payments\n  WHERE created_at >= '2026-10-15' AND created_at < '2026-10-16';\nCREATE INDEX payments_created_btree ON payments (created_at);\nSELECT pg_size_pretty(pg_relation_size('payments_created_btree')) AS btree_size;\nDROP INDEX payments_created_btree;\n\nCREATE TABLE shuffled AS SELECT * FROM payments ORDER BY md5(id::text);\nCREATE INDEX shuffled_created_brin ON shuffled USING brin (created_at);\nVACUUM ANALYZE shuffled;\nSET enable_seqscan = off;\nEXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF, SUMMARY OFF)\n  SELECT count(*), sum(amount_cents) FROM shuffled\n  WHERE created_at >= '2026-10-15' AND created_at < '2026-10-16';\nRESET ALL;"
-        },
-        "expect": "```text\n brin_size\n-----------\n 24 kB\n\n                                                                              QUERY PLAN\n----------------------------------------------------------------------------------------------------------------------------------------------------------------------\n Aggregate (actual rows=1.00 loops=1)\n   Buffers: shared hit=517\n   ->  Bitmap Heap Scan on payments (actual rows=43200.00 loops=1)\n         Rows Removed by Index Recheck: 17728\n         Heap Blocks: lossy=512\n         Buffers: shared hit=517\n         ->  Bitmap Index Scan on payments_created_brin (actual rows=5120.00 loops=1)\n               Buffers: shared hit=5\n\n btree_size\n------------\n 21 MB\n```\n\nOn the shuffled copy:\n\n```text\n                                                                              QUERY PLAN\n----------------------------------------------------------------------------------------------------------------------------------------------------------------------\n Aggregate (actual rows=1.00 loops=1)\n   Buffers: shared hit=446 read=7940 written=2052\n   ->  Bitmap Heap Scan on shuffled (actual rows=43200.00 loops=1)\n         Rows Removed by Index Recheck: 956800\n         Heap Blocks: lossy=8384\n         Buffers: shared hit=446 read=7940 written=2052\n         ->  Bitmap Index Scan on shuffled_created_brin (actual rows=83840.00 loops=1)\n               Buffers: shared hit=2\n```\n\n(output trimmed). The BRIN index is 24 kB: one min and max per 128 pages. For October 15, it marked 4 ranges of 128 pages, 512 pages in all, as possible matches. (`lossy` means it can point only at whole pages, not at rows.) The recheck then threw away the rows of the neighbouring days. On the shuffled table, every range spans the whole month, so the same query read all 8,384 pages and rechecked 1,000,000 rows to keep 43,200. `enable_seqscan = off` only forces the planner to use the index there, so you can see this. Left alone, it would rightly read the table straight through."
-      },
-      "refs": [
-        {
-          "title": "PostgreSQL 18: BRIN indexes",
-          "url": "https://www.postgresql.org/docs/18/brin.html",
-          "kind": "docs"
-        },
-        {
-          "title": "DuckDB 2.0: Indexing (zonemaps)",
-          "url": "https://duckdb.org/docs/2.0/guides/performance/indexing.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "The same trick at cloud scale: Snowflake and Redshift",
-      "body": "Big companies keep their analytics data in a data warehouse, a column store that holds years of a company's records for reports. Snowflake, Redshift (from Amazon) and BigQuery (from Google) are three that companies rent as cloud services. Their data lives in object storage, a cloud service that keeps files cheaply, and the last two sections decide most of what a query costs there.\n\nSnowflake cuts every table into **micro-partitions** of 50 to 500 MB of data before compression, stored compressed, each column separately. For every micro-partition, it keeps notes outside the data: each column's range of values and its number of distinct values. A query's WHERE condition is checked against those notes first, and a micro-partition that can't match is never fetched. That skipping is called pruning. Snowflake's own example of the ideal case: a year of hourly data, queried for one hour, reads 1/8,760 of the micro-partitions.\n\nIdeal is the catch, and it's the shuffled table from the last section again. Snowflake fills micro-partitions in the order rows are inserted or loaded. Payments loaded in time order prune well by date. A condition on the shop mostly doesn't, because every micro-partition holds hundreds of shops, and its range for `merchant_id` covers nearly all of them. Snowflake measures this as clustering depth: for a column, the average number of micro-partitions whose ranges overlap. It's at least 1 for a table with data, and lower is better. Declare a clustering key, the columns to keep the data sorted by, and Snowflake sorts the data again in the background to keep the depth down, and bills you for the computing time. Updates and deletes scatter new rows around, so the depth drifts back up.\n\nAmazon Redshift does the same with smaller pieces and more control. It stores each column in 1 MB blocks and keeps every block's min and max, its zone maps. You choose a sort key when you create a table (or let `SORTKEY AUTO` choose it), and rows are stored in that order. A range condition on the sort key skips blocks: AWS's example is five years of data sorted by date, where a one-month query skips up to 98% of the blocks. A compound sort key works like an index on several columns from Indexes and reading EXPLAIN (lesson 7 of this track): it helps conditions on its first column, or its first few. An interleaved sort key gives each column equal weight, and costs more to keep sorted.\n\nWrites are the weak spot. Changing one value inside a sorted, compressed file means writing a new file. So warehouses collect new rows and write them out in bulk as new files, the pattern of LSM trees, SSTables and Bloom filters (lesson 5 of this track) again. Some changes need no rewrite at all: in Snowflake, deleting every row of a table only changes the notes.\n\nThe open version of this design is Parquet files in object storage, with a min and max for every column chunk. DuckDB reads them, and so do Spark and Trino, programs that spread one big query over many computers. Next, we'll put all the pieces together, and see what a column store is bad at.",
-      "try": {
-        "title": "Predict what a warehouse skips",
-        "minutes": 4,
-        "steps": [
-          "No Docker here: work it out on paper, then check the answer. A Snowflake table holds two years of card payments in 2,000 micro-partitions, loaded in time order, so each micro-partition covers about 9 hours.",
-          "For each query, guess how many micro-partitions are read: (a) `WHERE created_at` on one day; (b) `WHERE merchant_id = 'M-0042'`, a shop that takes payments every day; (c) `WHERE currency = 'SEK'`, 5% of payments, spread evenly; (d) the same as (b), after adding the clustering key `(merchant_id, created_at)` and letting Snowflake sort the data again, for a table of 10,000 shops.",
-          "Then say which of the four you'd expect to get slower over a year of updates to old payments, and why."
-        ],
-        "expect": "(a) About 3 or 4. Two years is about 17,500 hours in 2,000 micro-partitions, so each covers about 9 hours, and one day overlaps 3 or 4 of them. The ranges on `created_at` are narrow because the load order is time order. (b) Almost all 2,000. The shop takes payments every day, so its id falls inside nearly every micro-partition's range for `merchant_id`. A range can only rule out a micro-partition when it misses the value. (c) Almost all 2,000. SEK is in every micro-partition, and a dictionary or a distinct count doesn't change that. A column store still wins here, by reading one or two columns of each micro-partition instead of all of them. (d) A handful. Sorted by shop first, each micro-partition holds a few of the 10,000 shops (about 5 each), so M-0042's rows sit in one or two of them, and their `merchant_id` ranges rule out the rest. The clustered table is the one that gets slower. Updates write rows into new micro-partitions in the order they arrive, the ranges start to overlap again, and the clustering depth rises. Snowflake's background sorting, billed as computing time, works to bring it back down. (a) stays good as long as loads stay in time order."
-      },
-      "refs": [
-        {
-          "title": "Snowflake: micro-partitions and data clustering",
-          "url": "https://docs.snowflake.com/en/user-guide/tables-clustering-micropartitions",
-          "kind": "docs"
-        },
-        {
-          "title": "Amazon Redshift: sort keys (1 MB blocks, min and max per block)",
-          "url": "https://docs.aws.amazon.com/redshift/latest/dg/t_Sorting_data.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "What column stores are bad at, and where each layout belongs",
-      "body": "Put the pieces together. An analytics scan in a column store touches only the columns the query names, reads them compressed, and skips chunks by their zone maps. It hands the rest to a vectorized executor, the part that runs the query, of the kind from Query execution: iterators, joins and vectors (lesson 9 of this track). It works through a batch of values from one column in one tight loop. DuckDB's batches, which it calls vectors, hold 2,048 values. Some engines go further and filter the compressed data directly. A condition on `currency` becomes a comparison of 2-bit codes, and only the row positions that pass are used to fetch values from the other columns. That's called late materialization: rows are put back together as late as possible.\n\nThe same design makes single-row work expensive. Changing one payment's status means finding the value inside a compressed chunk, and rewriting a whole chunk for one value is wasteful. So column stores usually record changes on the side, for example as a list of deleted row positions, and rewrite chunks later. And reading one whole payment reads one chunk from each of six columns, against one page in a heap.\n\nThat's where people go wrong with a column store. They feed it the way they'd feed PostgreSQL: one insert per payment as it happens, or an update every time a status changes. Many column stores write each small insert as its own little file, with its own zone map, and then spend their time merging what one batch would have written once. The code for one insert looks just like the code for a batch, so it's an easy trap. **A column store wants big batches. Collect rows and load thousands at a time.** Record a status change as a new row instead of an update, and sort each batch by the column you filter on most.\n\nSo the two layouts end up in different places in a payments company. The records the app handles one at a time, such as each payment as it happens and each account's balance, stay in a row store such as PostgreSQL. There, each request touches a few rows by key. Reports, fraud studies and checks that the company's totals match the bank's run on a column store. That can be DuckDB inside a program, a warehouse such as Snowflake, Redshift or BigQuery, or Parquet files in object storage. Data moves from one side to the other in batches, through a nightly export or a feed that copies every change as it happens. PostgreSQL itself stays a row store by default, though add-ons (extensions) can give it tables stored by column.\n\nEven a column store still adds up all 50 million amounts each time someone asks for the monthly total. The next lesson keeps the answer instead."
-    }
+  {
+   "id": "store-09",
+   "idea": "A vectorized executor passes a batch of values of one column in each call, and loops over it."
+  }
+ ],
+ "warmup": {
+  "q": "A `payments` table in PostgreSQL has six columns and 1,000,000 rows, and it takes 66 MB. `amount_cents` is an 8-byte number. How much of the table does `SELECT sum(amount_cents) FROM payments` read?",
+  "options": [
+   "About 8 MB: one 8-byte number for each row",
+   "All 66 MB: each page holds some amounts",
+   "About 33 MB: half of the table",
+   "Almost nothing: PostgreSQL keeps a total"
   ],
-  "compare": {
-    "title": "Three payments on disk, by row and by column",
-    "a": {
-      "label": "Row layout (NSM)",
-      "lang": "text",
-      "title": "one heap page",
-      "src": "[hdr] p1 m42 EUR settled 1250 10:00:02\n[hdr] p2 m7  EUR settled  300 10:00:04\n[hdr] p3 m42 GBP failed  8900 10:00:06\n\nsum(amount): read every row, use 8 bytes of each"
-    },
-    "b": {
-      "label": "Column layout (DSM)",
-      "lang": "text",
-      "title": "one chunk per column",
-      "src": "id:       p1 p2 p3             (bit-packed)\nmerchant: m42 m7 m42           (bit-packed)\ncurrency: 0 0 1   dict: EUR GBP (2-bit codes)\nstatus:   1 1 0   dict: failed settled\namount:   1250 300 8900        (14 bits each, min 300)\ncreated:  10:00:02 + 0, 2, 4   (frame of reference)\n\nsum(amount): read one chunk"
-    },
-    "note": "Both hold the same rows. What differs is which bytes sit next to each other. The row layout makes one row cheap to write and cheap to read whole. The column layout makes one column cheap to scan, and because equal or similar values now sit together, it squeezes well. Each layout is slow at the other's job."
-  },
-  "worked": {
-    "title": "Bit-pack eight currency codes by hand",
-    "steps": [
-      {
-        "say": "Eight payments' currencies. Build the sorted dictionary, and replace each value by its code, its position in the list.",
-        "code": "values:     EUR EUR GBP EUR USD EUR SEK EUR\ndictionary: 0 = EUR, 1 = GBP, 2 = SEK, 3 = USD\ncodes:      0   0   1   0   3   0   2   0",
-        "lang": "text"
-      },
-      {
-        "say": "The largest code is 3, so each code needs `bitsFor(3)` = 2 bits. Value `i` goes into bits `2i` and `2i + 1` of one 64-bit word, a `Long`. (`numberOfLeadingZeros` counts the zero bits in front of the first 1.)",
-        "code": "bitsFor(3) = 64 - numberOfLeadingZeros(3) = 64 - 62 = 2\nvalue i -> bits 2i .. 2i+1",
-        "lang": "text"
-      },
-      {
-        "say": "Put each code in place: shift it left to its position (`shl`) and combine it with the word (`or`, which keeps every bit that's set in either). Only three codes aren't zero.",
-        "code": "word = (1 shl 4) or (3 shl 8) or (2 shl 12)\n     = 16 + 768 + 8192 = 8976\n     = 0b10_00_11_00_01_00_00   (pairs from value 6 down to value 0)",
-        "lang": "text"
-      },
-      {
-        "say": "Read value 4 back: shift the word right by 8 bits (`ushr`) and keep the lowest 2 bits (`and 0b11`). Then look the code up in the dictionary.",
-        "code": "(8976 ushr 8) and 0b11 = 35 and 3 = 3   ->  dictionary[3] = USD",
-        "lang": "text"
-      },
-      {
-        "say": "With wider values, a code can be split across two words. The lab's `decode` takes the low part from one word and the high part from the next. For 17-bit amounts, value 3 starts at bit 51, and its top 4 bits are in word 1.",
-        "code": "val pos = i.toLong() * bits                 // 3 * 17 = 51\nval word = (pos / 64).toInt()               // 0\nval offset = (pos % 64).toInt()             // 51\nvar x = words[word] ushr offset             // 13 low bits\nif (offset + bits > 64) x = x or (words[word + 1] shl (64 - offset))  // 4 high bits\nval value = base + (x and ((1L shl bits) - 1))",
-        "lang": "kotlin"
-      },
-      {
-        "say": "Count the bytes. Plain, the eight strings take 8 x (4 + 3) = 56 bytes. Encoded, they take the dictionary (4 x 7 = 28 bytes) plus 16 bits of codes. The dictionary is paid once per chunk, so on a chunk of 2,048 values the codes cost 512 bytes against 14,336.",
-        "code": "plain:   8 x 7            = 56 bytes\nencoded: 28 + 2           = 30 bytes\n2,048 values: 28 + 512    = 540 bytes, against 14,336",
-        "lang": "text"
-      }
-    ]
-  },
-  "lab": {
-    "title": "Build a compressed column chunk with zone maps",
-    "minutes": 15,
-    "files": [
-      "labs/internals/src/main/kotlin/sfz/store/l11/Encodings.kt",
-      "labs/internals/src/main/kotlin/sfz/store/l11/Column.kt"
-    ],
-    "run": "./gradlew :internals:test --tests 'sfz.store.l11.*'",
-    "steps": [
-      "Read the top of `Encodings.kt`: the `Encoded` interface, `Plain`, `bitsFor()` and the size formula of each encoding. Then run the tests once with the command above. Tests are small programs that check your code, and all 11 fail for now.",
-      "Write `RunLength.encode()` and `RunLength.decode()`. The two run-length tests pass, including one where a sorted status column gets 13,000 times smaller.",
-      "Write `BitPacked.encode()` and `BitPacked.decode()`, frame of reference included. The round-trip test encodes values and checks that decoding gives them back, for every width from 1 to 64 bits, so it covers values that are split across two words.",
-      "Write `Dictionary.encode()`, then `ColumnChunk.of()` in `Column.kt`. It keeps the smallest of the three encodings and records the chunk's min and max.",
-      "Write `Column.countBetween()`: for each chunk, skip it, count it whole or decode it, as its zone map allows. Run the tests until all 11 pass."
-    ],
-    "hints": [
-      "In `BitPacked.encode`, compute positions with Longs: `val pos = i.toLong() * bits`. The word is `pos / 64` and the offset `pos % 64`. The part that spills into the next word exists only when `offset + bits > 64`, and it's `x ushr (64 - offset)`.",
-      "`values.max() - base` is right even when the range needs all 64 bits: the subtraction wraps around, and `bitsFor` reads the result as unsigned. Decoding adds `base` back with the same wrap.",
-      "For the mask in `decode`, `(1L shl bits) - 1` fails at 64 bits, because a shift by 64 is a shift by 0 on the JVM. Use `-1L` when `bits == 64`.",
-      "In `countBetween`, test the skip case first (`max < lo || min > hi`), then the whole-chunk case (`lo <= min && max <= hi`). Increase `chunksDecoded` only when you call `decode()`."
-    ],
-    "done_when": "All 11 tests in `ColumnChunkTest` pass."
-  },
-  "drill": {
-    "title": "Write run-length encoding from memory",
+  "answer": 1,
+  "why": "PostgreSQL stores whole rows together, so each 8 kB page holds some amounts. On the test Mac, the scan touched all 8,404 pages. Only a column layout keeps the 8 MB of amounts together."
+ },
+ "sections": [
+  {
+   "h": "A sum of one column reads all six",
+   "body": "Store each column in its own array, and a sum of one column reads one array. A row store keeps whole rows together, so the same sum reads every page of the table.\n\nPicture a shoebox of paper receipts, one for each card payment. Each receipt has every detail: the id, the shop, the currency, the status, the amount and the time. To add up the amounts, you read every receipt. That is a row store.\n\nThe `payments` table of the box has the same six columns and 1,000,000 rows. On the test Mac, PostgreSQL 18.7 stored it in 8,404 pages of 8 kB, 66 MB. One row took 64 bytes, and its amount took 8 of them. `SELECT sum(amount_cents) FROM payments` touched all 8,404 pages: `Buffers: shared hit=8404`. The query uses one column, and the scan pays for six.\n\nThe heap of PostgreSQL fills each page with whole rows. That layout is the row layout (NSM). It is correct for the work of an app:\n\n1. A new payment writes one row into one page.\n2. A read of payment 42 by its id reads one page and gets each column.\n\nA report is the other case: two columns of 50 million rows. For that work, turn the table on its side. Cut each receipt into strips, one strip for each detail, and keep one binder for each detail, with the strips in the same order. To add up the amounts, you open one binder. That is the column layout (DSM). Row 7 is the seventh value of each array, so the database can put a row back together from its position.\n\nFor the box data, the amount array is 1,000,000 times 8 bytes: 8 MB in place of 66 MB, before any compression.\n\nThe price is the single row. A new payment writes to six arrays, and a full payment reads from six places. So column stores load data in large batches, and they cut a table into row groups. Each column of a row group is a chunk. On the test Mac, DuckDB 2.0.0 put the 1,000,000 payments in 9 row groups of 122,880 rows. Parquet files use the same plan: row groups, with one column chunk for each column.\n\nNext action: run the box, and write how many pages you expect the sum to touch.",
+   "figure": {
+    "title": "A sum reads every row, or one column",
+    "lead": "The same three payments in a heap page (left) and in four column arrays (right).",
+    "svg": "<svg viewBox=\"0 0 700 158\" role=\"img\" aria-label=\"Three payments stored two ways. Row layout: each row holds id, shop, currency and amount together, so a sum of amounts reads each row. Column layout: one array for each column, so the sum reads only the amount array.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Row layout: read all</text><rect class=\"card lilac\" x=\"14\" y=\"32\" width=\"312\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"53.5\" text-anchor=\"middle\">row 1:  id  shop  cur  amount</text><rect class=\"card lilac\" x=\"14\" y=\"72\" width=\"312\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"93.5\" text-anchor=\"middle\">row 2:  id  shop  cur  amount</text><rect class=\"card lilac\" x=\"14\" y=\"112\" width=\"312\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"133.5\" text-anchor=\"middle\">row 3:  id  shop  cur  amount</text><text class=\"lbl\" x=\"530\" y=\"18\" text-anchor=\"middle\">Column layout: read one</text><rect class=\"card lilac\" x=\"374\" y=\"32\" width=\"74\" height=\"118\" rx=\"6\"/><text class=\"lbl\" x=\"411\" y=\"52\" text-anchor=\"middle\">id</text><text class=\"cap sm\" x=\"411\" y=\"80\" text-anchor=\"middle\">row 1</text><text class=\"cap sm\" x=\"411\" y=\"106\" text-anchor=\"middle\">row 2</text><text class=\"cap sm\" x=\"411\" y=\"132\" text-anchor=\"middle\">row 3</text><rect class=\"card lilac\" x=\"453\" y=\"32\" width=\"74\" height=\"118\" rx=\"6\"/><text class=\"lbl\" x=\"490\" y=\"52\" text-anchor=\"middle\">shop</text><text class=\"cap sm\" x=\"490\" y=\"80\" text-anchor=\"middle\">row 1</text><text class=\"cap sm\" x=\"490\" y=\"106\" text-anchor=\"middle\">row 2</text><text class=\"cap sm\" x=\"490\" y=\"132\" text-anchor=\"middle\">row 3</text><rect class=\"card lilac\" x=\"532\" y=\"32\" width=\"74\" height=\"118\" rx=\"6\"/><text class=\"lbl\" x=\"569\" y=\"52\" text-anchor=\"middle\">cur</text><text class=\"cap sm\" x=\"569\" y=\"80\" text-anchor=\"middle\">row 1</text><text class=\"cap sm\" x=\"569\" y=\"106\" text-anchor=\"middle\">row 2</text><text class=\"cap sm\" x=\"569\" y=\"132\" text-anchor=\"middle\">row 3</text><rect class=\"card acc\" x=\"611\" y=\"32\" width=\"74\" height=\"118\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"648\" y=\"52\" text-anchor=\"middle\">amount</text><text class=\"cap sm on-acc\" x=\"648\" y=\"80\" text-anchor=\"middle\">row 1</text><text class=\"cap sm on-acc\" x=\"648\" y=\"106\" text-anchor=\"middle\">row 2</text><text class=\"cap sm on-acc\" x=\"648\" y=\"132\" text-anchor=\"middle\">row 3</text><line class=\"axis\" x1=\"350\" y1=\"8\" x2=\"350\" y2=\"150\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 320\" role=\"img\" aria-label=\"Three payments stored two ways. Row layout: each row holds id, shop, currency and amount together, so a sum of amounts reads each row. Column layout: one array for each column, so the sum reads only the amount array.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Row layout: read all</text><rect class=\"card lilac\" x=\"14\" y=\"32\" width=\"312\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"53.5\" text-anchor=\"middle\">row 1:  id  shop  cur  amount</text><rect class=\"card lilac\" x=\"14\" y=\"72\" width=\"312\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"93.5\" text-anchor=\"middle\">row 2:  id  shop  cur  amount</text><rect class=\"card lilac\" x=\"14\" y=\"112\" width=\"312\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"133.5\" text-anchor=\"middle\">row 3:  id  shop  cur  amount</text><text class=\"lbl\" x=\"170\" y=\"180\" text-anchor=\"middle\">Column layout: read one</text><rect class=\"card lilac\" x=\"14\" y=\"194\" width=\"74\" height=\"118\" rx=\"6\"/><text class=\"lbl\" x=\"51\" y=\"214\" text-anchor=\"middle\">id</text><text class=\"cap sm\" x=\"51\" y=\"242\" text-anchor=\"middle\">row 1</text><text class=\"cap sm\" x=\"51\" y=\"268\" text-anchor=\"middle\">row 2</text><text class=\"cap sm\" x=\"51\" y=\"294\" text-anchor=\"middle\">row 3</text><rect class=\"card lilac\" x=\"93\" y=\"194\" width=\"74\" height=\"118\" rx=\"6\"/><text class=\"lbl\" x=\"130\" y=\"214\" text-anchor=\"middle\">shop</text><text class=\"cap sm\" x=\"130\" y=\"242\" text-anchor=\"middle\">row 1</text><text class=\"cap sm\" x=\"130\" y=\"268\" text-anchor=\"middle\">row 2</text><text class=\"cap sm\" x=\"130\" y=\"294\" text-anchor=\"middle\">row 3</text><rect class=\"card lilac\" x=\"172\" y=\"194\" width=\"74\" height=\"118\" rx=\"6\"/><text class=\"lbl\" x=\"209\" y=\"214\" text-anchor=\"middle\">cur</text><text class=\"cap sm\" x=\"209\" y=\"242\" text-anchor=\"middle\">row 1</text><text class=\"cap sm\" x=\"209\" y=\"268\" text-anchor=\"middle\">row 2</text><text class=\"cap sm\" x=\"209\" y=\"294\" text-anchor=\"middle\">row 3</text><rect class=\"card acc\" x=\"251\" y=\"194\" width=\"74\" height=\"118\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"288\" y=\"214\" text-anchor=\"middle\">amount</text><text class=\"cap sm on-acc\" x=\"288\" y=\"242\" text-anchor=\"middle\">row 1</text><text class=\"cap sm on-acc\" x=\"288\" y=\"268\" text-anchor=\"middle\">row 2</text><text class=\"cap sm on-acc\" x=\"288\" y=\"294\" text-anchor=\"middle\">row 3</text><line class=\"axis\" x1=\"10\" y1=\"156\" x2=\"330\" y2=\"156\"/></svg>",
+    "caption": "On the test Mac, the sum touched all 8,404 pages of the 66 MB heap. The amount array of the same rows is 8 MB."
+   },
+   "refs": [
+    {
+     "title": "Parquet: file format (row groups and column chunks)",
+     "url": "https://parquet.apache.org/docs/file-format/",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Count the pages of a one-column sum",
     "minutes": 4,
-    "prompt": "Close the lab. Write `encode(input: LongArray): RunLength` and `RunLength.decode()`, where a `RunLength` holds `values: LongArray` and `lengths: IntArray`, one entry per run. Then say how many bytes the lab's format uses for a sorted column of 1,000,000 values with 5 different statuses.",
-    "answer": {
-      "lang": "kotlin",
-      "src": "fun encode(input: LongArray): RunLength {\n    val values = ArrayList<Long>()\n    val lengths = ArrayList<Int>()\n    for (v in input) {\n        if (values.isNotEmpty() && values.last() == v) lengths[lengths.size - 1]++   // same as the left neighbour\n        else { values += v; lengths += 1 }                                      // a new run\n    }\n    return RunLength(values.toLongArray(), lengths.toIntArray())\n}\n\nfun RunLength.decode(): LongArray {\n    val out = LongArray(lengths.sum())\n    var pos = 0\n    for (r in values.indices) {\n        out.fill(values[r], pos, pos + lengths[r])\n        pos += lengths[r]\n    }\n    return out\n}\n\n// sorted, 5 statuses: 5 runs x (8 + 4) = 60 bytes, against 8,000,000 plain."
-    }
+    "steps": [
+     "From the `labs` folder, start PostgreSQL 18: `docker compose -f env/postgres.yml up -d --wait`.",
+     "Open psql: `docker compose -f env/postgres.yml exec db psql -U sfz`.",
+     "Run the box. It makes `payments` for each box of this lesson, and reads the sizes.",
+     "Write how many pages you expect the sum to touch. Then read `Buffers` in the plan."
+    ],
+    "code": {
+     "lang": "postgresql",
+     "title": "psql",
+     "src": "DROP TABLE IF EXISTS payments, shuffled CASCADE;\nCREATE TABLE payments (id bigint, merchant_id int, currency text, status text,\n                       amount_cents bigint, created_at timestamp);\nINSERT INTO payments\n  SELECT g, 1 + (g * 7919) % 10000,\n         (ARRAY['EUR','EUR','EUR','GBP','USD','SEK'])[1 + (g * 31) % 6],\n         CASE WHEN g % 50 = 0 THEN 'refunded' WHEN g % 20 = 0 THEN 'failed' ELSE 'settled' END,\n         (g * 104729) % 100000,\n         TIMESTAMP '2026-10-01' + g * interval '2 seconds'\n  FROM generate_series(1, 1000000::bigint) g;\nVACUUM ANALYZE payments;\n\nSELECT pg_size_pretty(pg_relation_size('payments')) AS heap, relpages FROM pg_class WHERE relname = 'payments';\nSELECT avg(pg_column_size(p.*))::int AS row_bytes, avg(pg_column_size(p.amount_cents))::int AS amount_bytes\nFROM payments p;\nSET max_parallel_workers_per_gather = 0;\nEXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF, SUMMARY OFF) SELECT sum(amount_cents) FROM payments;\n"
+    },
+    "expect": "Shortened:\n\n```text\n heap  | relpages\n-------+----------\n 66 MB |     8404\n\n row_bytes | amount_bytes\n-----------+--------------\n        64 |            8\n\n Aggregate (actual rows=1.00 loops=1)\n   Buffers: shared hit=8404\n   ->  Seq Scan on payments (actual rows=1000000.00 loops=1)\n         Buffers: shared hit=8404\n```\n\nThe scan touched each page of the table to add up one column. The page count is the same on each computer."
+   }
   },
-  "recap": [
-    "A row store keeps whole rows together, so a scan of one column reads every page: 66 MB to add up 8 MB of amounts in the Try it. A column store keeps each column's values together, in row order, and rebuilds a row from its position.",
-    "Column stores cut tables into row groups (122,880 rows in DuckDB; a Parquet file is a series of row groups) and store each column of a row group as its own chunk.",
-    "Dictionary encoding swaps values for small codes into a sorted list. Bit-packing stores numbers in the fewest bits, after subtracting the chunk's smallest value (frame of reference). Run-length encoding stores a run of equal values once. Engines try several per chunk and keep the smallest: DuckDB stored the 1,000,000 payments in 5.5 MB, against PostgreSQL's 66 MB.",
-    "A zone map is a chunk's min and max. A scan skips chunks whose range misses the condition and counts chunks that lie inside it, but only when the column follows the order of the rows on disk. PostgreSQL's BRIN index is a zone map for every 128 pages.",
-    "Cloud warehouses skip data the same way at a larger scale: Snowflake keeps value ranges for every 50 to 500 MB micro-partition, and Redshift a min and max for every 1 MB block. The load order, clustering keys and sort keys decide how much a query reads.",
-    "The limit: column stores are slow at single-row work. Changing or fetching one payment touches a chunk of every column, and rows added one at a time squeeze badly, so data is copied into them in batches."
-  ],
-  "closing": "We started with a shoebox of receipts, and an owner reading every one to add up the amounts. With one binder per detail, the amounts sit together and squeeze to a fraction of their size. Each binder carries its first and last value on the spine, so most stay shut.\n\nIf you ever meet a Parquet file, DuckDB's command-line program shows its zone maps: `SELECT row_group_id, path_in_schema, stats_min, stats_max FROM parquet_metadata('file.parquet');` lists the min and max of every column chunk.\n\nNext, we'll stop adding up 50 million amounts every time someone asks for the monthly total, and find out how a database can keep the answer, and keep it right.",
-  "quiz": [
+  {
+   "h": "Alike values squeeze small",
+   "body": "Values of one column look alike, so a column store squeezes each chunk with a cheap encoding: a dictionary, bit-packing or runs. On the test Mac, DuckDB stored the 1,000,000 payments in 5.5 MB, against the 66 MB heap of PostgreSQL.\n\nThe `currency` column of the box holds four different strings. `status` holds three. `amount_cents` holds numbers below 100,000 in 8-byte slots. `created_at` grows by 2 seconds from one row to the next.\n\nWhy not zip each column with gzip or zstd? The DuckDB team gave three reasons in 2022. Not measured here. Source: the DuckDB blog. A general compressor is slow to undo, and it needs blocks of 256 kB or more to compress well. It also hides the patterns of the data from the engine.\n\nSo column stores use lightweight encodings. Each one fits one pattern and is cheap to undo in a scan:\n\n1. Dictionary encoding stores each distinct value one time, in a sorted list, and replaces each value with its position: a code. Four currencies become codes 0 to 3.\n2. Bit-packing stores each number in the fewest bits that hold the largest one. Codes 0 to 3 need 2 bits, so 1,000,000 currencies take 250 kB. A frame of reference first subtracts the smallest value of the chunk.\n3. Run-length encoding (RLE) stores a value one time, with the number of times it repeats.\n\nHere the binders stop being a good picture: a paper strip with a 0 on it is as thick as a strip with EUR. Bits get smaller, and paper does not.\n\nThe lab tests measure each encoding. 1,000 amounts below 100,000 need 17 bits each: 2,144 bytes in place of 8,000. The times of one hour need 12 bits after the frame of reference. A sorted column of 100,000 statuses makes 5 runs: 60 bytes in place of 800,000.\n\nNo encoding wins each time. RLE on data with no runs makes it larger: 12 bytes for each run in the lab, against 8 for a plain value.\n\nSo an engine chooses for each chunk. DuckDB tries its methods on each segment and keeps the best. In the demo, it chose `BitPacking` for the four number columns and `DICT_FSST` for the two text columns. `DICT_FSST` is a dictionary whose strings FSST squeezes again. `ColumnChunk.of` in the lab makes the same choice between three encodings.\n\nNext action: run the demo, and guess the encoding of `currency` before you read it.",
+   "figure": {
+    "title": "Four currencies become 2-bit codes and one key",
+    "lead": "Six values of the `currency` column, plain (left) and dictionary encoded (right).",
+    "svg": "<svg viewBox=\"0 0 700 136\" role=\"img\" aria-label=\"The currency column two ways. Plain: EUR, EUR, GBP, EUR, USD, SEK, each a full string. Dictionary encoded: the codes 0, 0, 1, 0, 3, 2, with one sorted key, 0 EUR, 1 GBP, 2 SEK, 3 USD, and each code in 2 bits.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Plain strings</text><rect class=\"card lilac\" x=\"14\" y=\"32\" width=\"48\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"38\" y=\"53.5\" text-anchor=\"middle\">EUR</text><rect class=\"card lilac\" x=\"66\" y=\"32\" width=\"48\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"53.5\" text-anchor=\"middle\">EUR</text><rect class=\"card lilac\" x=\"118\" y=\"32\" width=\"48\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"142\" y=\"53.5\" text-anchor=\"middle\">GBP</text><rect class=\"card lilac\" x=\"170\" y=\"32\" width=\"48\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"194\" y=\"53.5\" text-anchor=\"middle\">EUR</text><rect class=\"card lilac\" x=\"222\" y=\"32\" width=\"48\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"246\" y=\"53.5\" text-anchor=\"middle\">USD</text><rect class=\"card lilac\" x=\"274\" y=\"32\" width=\"48\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"298\" y=\"53.5\" text-anchor=\"middle\">SEK</text><rect class=\"card stone\" x=\"14\" y=\"82\" width=\"312\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"101\" text-anchor=\"middle\">each value: the full string</text><text class=\"cap sm\" x=\"170\" y=\"119\" text-anchor=\"middle\">four values, repeated</text><text class=\"lbl\" x=\"530\" y=\"18\" text-anchor=\"middle\">Dictionary and 2-bit codes</text><rect class=\"card lilac\" x=\"374\" y=\"32\" width=\"48\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"398\" y=\"53.5\" text-anchor=\"middle\">0</text><rect class=\"card lilac\" x=\"426\" y=\"32\" width=\"48\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"450\" y=\"53.5\" text-anchor=\"middle\">0</text><rect class=\"card lilac\" x=\"478\" y=\"32\" width=\"48\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"502\" y=\"53.5\" text-anchor=\"middle\">1</text><rect class=\"card lilac\" x=\"530\" y=\"32\" width=\"48\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"554\" y=\"53.5\" text-anchor=\"middle\">0</text><rect class=\"card lilac\" x=\"582\" y=\"32\" width=\"48\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"606\" y=\"53.5\" text-anchor=\"middle\">3</text><rect class=\"card lilac\" x=\"634\" y=\"32\" width=\"48\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"658\" y=\"53.5\" text-anchor=\"middle\">2</text><rect class=\"card acc\" x=\"374\" y=\"82\" width=\"312\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"530\" y=\"101\" text-anchor=\"middle\">key: 0 EUR, 1 GBP, 2 SEK, 3 USD</text><text class=\"cap sm on-acc\" x=\"530\" y=\"119\" text-anchor=\"middle\">each code: 2 bits</text><line class=\"axis\" x1=\"350\" y1=\"8\" x2=\"350\" y2=\"128\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 276\" role=\"img\" aria-label=\"The currency column two ways. Plain: EUR, EUR, GBP, EUR, USD, SEK, each a full string. Dictionary encoded: the codes 0, 0, 1, 0, 3, 2, with one sorted key, 0 EUR, 1 GBP, 2 SEK, 3 USD, and each code in 2 bits.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Plain strings</text><rect class=\"card lilac\" x=\"14\" y=\"32\" width=\"48\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"38\" y=\"53.5\" text-anchor=\"middle\">EUR</text><rect class=\"card lilac\" x=\"66\" y=\"32\" width=\"48\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"53.5\" text-anchor=\"middle\">EUR</text><rect class=\"card lilac\" x=\"118\" y=\"32\" width=\"48\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"142\" y=\"53.5\" text-anchor=\"middle\">GBP</text><rect class=\"card lilac\" x=\"170\" y=\"32\" width=\"48\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"194\" y=\"53.5\" text-anchor=\"middle\">EUR</text><rect class=\"card lilac\" x=\"222\" y=\"32\" width=\"48\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"246\" y=\"53.5\" text-anchor=\"middle\">USD</text><rect class=\"card lilac\" x=\"274\" y=\"32\" width=\"48\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"298\" y=\"53.5\" text-anchor=\"middle\">SEK</text><rect class=\"card stone\" x=\"14\" y=\"82\" width=\"312\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"101\" text-anchor=\"middle\">each value: the full string</text><text class=\"cap sm\" x=\"170\" y=\"119\" text-anchor=\"middle\">four values, repeated</text><text class=\"lbl\" x=\"170\" y=\"158\" text-anchor=\"middle\">Dictionary and 2-bit codes</text><rect class=\"card lilac\" x=\"14\" y=\"172\" width=\"48\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"38\" y=\"193.5\" text-anchor=\"middle\">0</text><rect class=\"card lilac\" x=\"66\" y=\"172\" width=\"48\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"193.5\" text-anchor=\"middle\">0</text><rect class=\"card lilac\" x=\"118\" y=\"172\" width=\"48\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"142\" y=\"193.5\" text-anchor=\"middle\">1</text><rect class=\"card lilac\" x=\"170\" y=\"172\" width=\"48\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"194\" y=\"193.5\" text-anchor=\"middle\">0</text><rect class=\"card lilac\" x=\"222\" y=\"172\" width=\"48\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"246\" y=\"193.5\" text-anchor=\"middle\">3</text><rect class=\"card lilac\" x=\"274\" y=\"172\" width=\"48\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"298\" y=\"193.5\" text-anchor=\"middle\">2</text><rect class=\"card acc\" x=\"14\" y=\"222\" width=\"312\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"241\" text-anchor=\"middle\">key: 0 EUR, 1 GBP, 2 SEK, 3 USD</text><text class=\"cap sm on-acc\" x=\"170\" y=\"259\" text-anchor=\"middle\">each code: 2 bits</text><line class=\"axis\" x1=\"10\" y1=\"134\" x2=\"330\" y2=\"134\"/></svg>",
+    "caption": "The key is sorted, so `currency < 'GBP'` is `code < 1` on the codes. DuckDB chose `DICT_FSST` for this column on the test Mac."
+   },
+   "refs": [
     {
-      "q": "A table of 10 million payments is sorted by `status`, which has three values. Which encoding stores the `status` column, chunk by chunk, in the fewest bytes?",
-      "options": [
-        "A dictionary with bit-packed codes: 2 bits per row",
-        "Run-length encoding of the dictionary codes: one run per status per chunk",
-        "The plain strings, squeezed with gzip",
-        "Bit-packing the bytes of the strings"
-      ],
-      "answer": 1,
-      "why": "Sorted by status, almost every chunk holds one status, so it's a single run: a value and a count, however long the chunk is. Bit-packed codes still cost 2 bits per row, 2.5 MB for 10 million rows. Gzip would squeeze it well too, but every scan would pay to unzip it, which is why column stores prefer lightweight encodings."
-    },
-    {
-      "q": "A chunk holds 2,048 amounts between 1,000 and 66,535 cents. With a frame of reference and bit-packing, how many bits does each value take?",
-      "options": [
-        "17, because the largest value is above 65,535",
-        "16, because 66,535 - 1,000 = 65,535 fits in 16 bits",
-        "64, as a Long",
-        "8, because most payments are small"
-      ],
-      "answer": 1,
-      "why": "A frame of reference subtracts the chunk's smallest value first, so the numbers to store run from 0 to 65,535, which is exactly 16 bits. Without the subtraction, 66,535 needs 17 bits. Bit-packing uses one width for the whole chunk, set by its largest value, so many small payments don't lower it."
-    },
-    {
-      "q": "Payments are loaded in time order into a column store with zone maps. Which query can skip most chunks?",
-      "options": [
-        "`WHERE amount_cents > 99000`",
-        "`WHERE merchant_id = 42`",
-        "`WHERE created_at >= '2026-10-15' AND created_at < '2026-10-16'`",
-        "`WHERE currency = 'SEK'`"
-      ],
-      "answer": 2,
-      "why": "Only `created_at` follows the load order, so each chunk covers a narrow slice of time, and most zone maps rule out a one-day range. Amounts, shops and currencies are mixed in every chunk, so every chunk's min and max take in the value asked for, and nothing is skipped. Sorting the data by shop would let the shop query skip instead."
-    },
-    {
-      "q": "Which job belongs in a row store rather than a column store?",
-      "options": [
-        "Adding up amounts by currency over 50 million payments",
-        "Fetching one payment with all its columns by its id, 5,000 times a second",
-        "Counting payments per day for a year",
-        "Reading a month of payments to check them against the bank's statement"
-      ],
-      "answer": 1,
-      "why": "Fetching a whole row by its id reads one page in a row store, and one chunk per column, often compressed, in a column store. The other three read a few columns of many rows, which is exactly what a column store is built for."
-    },
-    {
-      "q": "From Pages, tuples and heap files: a heap row has a 24-byte header, and each row also needs a 4-byte pointer at the top of its page. In the first Try it, each `payments` row takes 64 bytes, and 119 rows fit in an 8 KB page. About what share of the bytes a `sum(amount_cents)` scan reads are amounts?",
-      "options": [
-        "About 12%",
-        "About 50%",
-        "About 100%",
-        "About 25%"
-      ],
-      "answer": 0,
-      "why": "119 rows x 8 bytes = 952 bytes of amounts in an 8,192-byte page, about 12%. The rest is headers, pointers and the other five columns, all read because a heap page stores whole rows. A column store reads only the 8-byte amounts, and fewer bytes still once they're bit-packed.",
-      "from": "store-02"
+     "title": "DuckDB: Lightweight compression in DuckDB (2022)",
+     "url": "https://duckdb.org/2022/10/28/lightweight-compression.html",
+     "kind": "read"
     }
-  ],
-  "flashcards": [
-    {
-      "front": "What's the difference between the row layout (NSM) and the column layout (DSM)?",
-      "back": "NSM stores whole rows together. DSM stores each column's values together, and rebuilds a row from its position."
+   ],
+   "try": {
+    "title": "Ask DuckDB how it stored each column",
+    "minutes": 4,
+    "steps": [
+     "Read `ColumnStoreDemo.kt`. It loads the same 1,000,000 payments into DuckDB inside the JVM, so it needs no Docker.",
+     "Write the encoding that you expect for `currency` and for `amount_cents`, and the file size.",
+     "Run it from the `labs` folder with the command of the box. The first run downloads the DuckDB driver."
+    ],
+    "code": {
+     "lang": "kotlin",
+     "title": "ColumnStoreDemo.kt",
+     "src": "package sfz.store.l11.demo\n\nimport java.nio.file.Files\nimport java.sql.DriverManager\nimport java.sql.Statement\n\n/**\n * Loads the same 1,000,000 payments as the lesson's PostgreSQL Try its into DuckDB, a column store that runs\n * inside this JVM, and prints what its storage did with them:\n *\n * 1. the size of the database file after CHECKPOINT (compare it with PostgreSQL's heap for the same rows),\n * 2. the encoding DuckDB chose for each column (it tries several per segment and keeps the smallest),\n * 3. the zone map (min and max) it keeps for created_at in each row group of 122,880 rows,\n * 4. how many row groups a one-day query scans, with the rows in insertion order and shuffled.\n *\n * The database is a temporary file, deleted at the end. The first run downloads the DuckDB driver (about 80 MB).\n */\nfun main() {\n    val dir = Files.createTempDirectory(\"sfz-duckdb\")\n    val file = dir.resolve(\"payments.duckdb\")\n    try {\n        DriverManager.getConnection(\"jdbc:duckdb:$file\").use { conn ->\n            conn.createStatement().use { st -> run(st, file) }\n        }\n    } finally {\n        dir.toFile().deleteRecursively()\n    }\n}\n\nprivate fun run(st: Statement, file: java.nio.file.Path) {\n    st.execute(\"SET threads = 1\")\n    st.execute(\n        \"\"\"\n        CREATE TABLE payments AS\n        SELECT g AS id,\n               1 + (g * 7919) % 10000 AS merchant_id,\n               (['EUR', 'EUR', 'EUR', 'GBP', 'USD', 'SEK'])[1 + (g * 31) % 6] AS currency,\n               CASE WHEN g % 50 = 0 THEN 'refunded' WHEN g % 20 = 0 THEN 'failed' ELSE 'settled' END AS status,\n               (g * 104729) % 100000 AS amount_cents,\n               TIMESTAMP '2026-10-01' + INTERVAL (g * 2) SECOND AS created_at\n        FROM range(1, 1000001) t(g)\n        \"\"\".trimIndent(),\n    )\n    st.execute(\"CHECKPOINT\")\n    val version = st.executeQuery(\"SELECT version()\").use { it.next(); it.getString(1) }\n    println(\"DuckDB %s: 1,000,000 payments, database file %.1f MB after CHECKPOINT\".format(version, Files.size(file) / 1e6))\n\n    println()\n    println(\"%-14s %-12s %s\".format(\"column\", \"encoding\", \"row groups\"))\n    st.executeQuery(\n        \"\"\"\n        SELECT column_name, string_agg(DISTINCT compression, ', ') AS encodings, count(DISTINCT row_group_id) AS row_groups\n        FROM pragma_storage_info('payments')\n        WHERE segment_type <> 'VALIDITY'\n        GROUP BY column_name, column_id ORDER BY column_id\n        \"\"\".trimIndent(),\n    ).use { rs -> while (rs.next()) println(\"%-14s %-12s %d\".format(rs.getString(1), rs.getString(2), rs.getLong(3))) }\n\n    println()\n    println(\"zone map of created_at, first 3 row groups:\")\n    st.executeQuery(\n        \"\"\"\n        SELECT row_group_id, count, stats.min::VARCHAR AS min, stats.max::VARCHAR AS max\n        FROM pragma_storage_info('payments')\n        WHERE column_name = 'created_at' AND segment_type <> 'VALIDITY'\n        ORDER BY row_group_id LIMIT 3\n        \"\"\".trimIndent(),\n    ).use { rs ->\n        while (rs.next()) println(\"  row group %d: %,d rows, min %s, max %s\".format(rs.getLong(1), rs.getLong(2), rs.getString(3), rs.getString(4)))\n    }\n\n    val oneDay = \"WHERE created_at >= TIMESTAMP '2026-10-15' AND created_at < TIMESTAMP '2026-10-16'\"\n    println()\n    println(\"SELECT count(*), sum(amount_cents) FROM ... $oneDay\")\n    println(\"  in insertion order: \" + scanned(st, \"SELECT count(*), sum(amount_cents) FROM payments $oneDay\"))\n    st.execute(\"CREATE TABLE shuffled AS SELECT * FROM payments ORDER BY hash(id)\")\n    st.execute(\"CHECKPOINT\")\n    println(\"  shuffled:           \" + scanned(st, \"SELECT count(*), sum(amount_cents) FROM shuffled $oneDay\"))\n}\n\n/** Runs EXPLAIN ANALYZE and pulls the scan's \"Row Groups Scanned\" line and the rows it returned. */\nprivate fun scanned(st: Statement, sql: String): String {\n    val plan = st.executeQuery(\"EXPLAIN ANALYZE $sql\").use { rs -> rs.next(); rs.getString(2) }\n    val lines = plan.lines().map { it.trim('│', ' ') }\n    val groups = lines.first { it.startsWith(\"Row Groups Scanned\") }\n    val scan = lines.indexOfFirst { \"Table Scan\" in it }\n    val rows = lines.drop(scan).first { it.matches(Regex(\"\"\"[\\d,]+ rows.*\"\"\")) }.substringBefore(\" rows\")\n    return \"$groups, $rows rows matched\"\n}\n",
+     "file": "labs/internals/src/demo/kotlin/sfz/store/l11/demo/ColumnStoreDemo.kt",
+     "run": "./gradlew :internals:demo -Pmain=sfz.store.l11.demo.ColumnStoreDemoKt --console=plain -q"
     },
-    {
-      "front": "What does dictionary encoding store?",
-      "back": "Each distinct value once, in a sorted list, and for each row a small number: the value's position in the list."
-    },
-    {
-      "front": "What is a frame of reference?",
-      "back": "Subtracting the chunk's smallest value from every value before bit-packing, so the numbers need fewer bits."
-    },
-    {
-      "front": "When does run-length encoding win?",
-      "back": "When equal values sit in long runs, as in sorted or slowly changing columns. On data without runs, it makes the chunk bigger."
-    },
-    {
-      "front": "What is a zone map?",
-      "back": "A chunk's min and max, kept outside it, so a scan can skip the chunk, or count it whole, without decoding it."
-    },
-    {
-      "front": "When do zone maps skip nothing?",
-      "back": "When the column's values don't follow the order of the rows on disk: then every chunk's range covers almost all values."
-    },
-    {
-      "front": "What do Snowflake micro-partitions and Redshift blocks keep, and when does it help?",
-      "back": "Snowflake: each column's range of values and number of distinct values, for every 50 to 500 MB micro-partition. Redshift: a min and max for every 1 MB block. It skips data only when the table is clustered or sorted on the column you filter on."
-    }
-  ],
-  "terms": [
-    {
-      "term": "Row layout (NSM)",
-      "plain": "Storing whole rows one after another, as PostgreSQL's heap does."
-    },
-    {
-      "term": "Column layout (DSM)",
-      "plain": "Storing each column's values together, in row order."
-    },
-    {
-      "term": "Row group",
-      "plain": "A slice of a table, such as 122,880 rows in DuckDB, whose columns are stored as separate chunks."
-    },
-    {
-      "term": "Dictionary encoding",
-      "plain": "Replacing values by small codes that point into a list of the distinct values."
-    },
-    {
-      "term": "Bit-packing",
-      "plain": "Storing each number in the fewest bits that hold the largest one in its chunk."
-    },
-    {
-      "term": "Run-length encoding",
-      "plain": "Storing a run of equal values once, with its length."
-    },
-    {
-      "term": "Zone map",
-      "plain": "A chunk's min and max, kept so a scan can skip chunks that can't match."
-    },
-    {
-      "term": "BRIN index",
-      "plain": "PostgreSQL's block range index: a min and max for each group of pages."
-    }
-  ],
-  "explain_back": {
-    "prompt": "Your team copies 50 million payments a month into Parquet files for its reports. Explain to a friend why a query for one day's EUR payments reads so little of the files, and what you'd change if it read everything.",
-    "answer": "Parquet stores the rows in row groups, and inside each row group every column is a separate chunk. The query reads only the columns it names, so the other columns cost nothing. Each chunk is encoded: the currency as a small dictionary with codes of a few bits, the amounts bit-packed after subtracting the chunk's smallest value, and the times the same way. So the bytes it reads are a small part of the raw size. Each column chunk also records its min and max. If the file was written in time order, most row groups cover other days, their min and max rule out the day asked for, and the reader skips them without reading their data. If the query reads everything, the likely cause is that the rows aren't in date order, so every row group spans the whole month and no zone map can rule anything out. I'd sort the export by payment date (and maybe by currency) before writing it, and keep the row groups big enough that each chunk squeezes well."
+    "expect": "```text\nDuckDB v2.0.0: 1,000,000 payments, database file 5.5 MB after CHECKPOINT\n\ncolumn         encoding     row groups\nid             BitPacking   9\nmerchant_id    BitPacking   9\ncurrency       DICT_FSST    9\nstatus         DICT_FSST    9\namount_cents   BitPacking   9\ncreated_at     BitPacking   9\n\nzone map of created_at, first 3 row groups:\n  row group 0: 122,880 rows, min 2026-10-01 00:00:02, max 2026-10-03 20:16:00\n  row group 1: 122,880 rows, min 2026-10-03 20:16:02, max 2026-10-06 16:32:00\n  row group 2: 122,880 rows, min 2026-10-06 16:32:02, max 2026-10-09 12:48:00\n\nSELECT count(*), sum(amount_cents) FROM ... WHERE created_at >= TIMESTAMP '2026-10-15' AND created_at < TIMESTAMP '2026-10-16'\n  in insertion order: Row Groups Scanned: 2 / 9, 43,200 rows matched\n  shuffled:           Row Groups Scanned: 9 / 9, 43,200 rows matched\n```\n\nTwo runs on the test Mac gave the same output. The zone maps at the end are the subject of the next part."
+   }
   },
-  "deeper": {
-    "minutes": 10,
-    "body": "**PAX and row groups.** Anastassia Ailamaki and colleagues proposed PAX (Partition Attributes Across) in 2001: one block still holds whole rows, but inside the block the values are grouped by column. Row groups in Parquet and DuckDB are the same idea at a larger scale. A row is never spread across files, yet a scan reads only the columns it needs.\n\n**More encodings.** Delta encoding stores the difference from the previous value, which suits times and ids that only go up. Numbers with fractions, called floating-point numbers, need their own methods; DuckDB has used Chimp, Patas and ALP for them. FSST squeezes strings by replacing common pieces of up to 8 bytes with one-byte codes, and keeps each string readable on its own. Parquet's own encodings include a dictionary, a mix of run-length and bit-packing, and delta encodings, with an optional general-purpose compressor such as zstd on top.\n\n**Scanning compressed data in batches.** Bit-packed and dictionary-coded chunks are arrays of small numbers. So a filter can compare codes with SIMD instructions, processor instructions that work on several values at once, and produce a selection vector, the list of positions that matched. It's the same structure the batch filter in Query execution: iterators, joins and vectors builds.\n\n**BigQuery.** Google's warehouse stores tables in Capacitor, a column format that grew out of the ideas in Google's Dremel paper for nested and repeated fields. You control how much it skips with partitioning and clustering columns, the same trade as a Snowflake clustering key.\n\n**Newer file formats.** Andy Pavlo's review of 2025 lists several new open column formats (FastLanes, Vortex and F3 among them) built to decode faster on modern hardware. It also notes that most Parquet files in use still rely only on features from 2013."
-  },
-  "sources": [
+  {
+   "h": "Zone maps let a scan skip chunks",
+   "body": "Write the smallest and the largest value of each chunk, and a scan skips each chunk whose range misses the condition. That pair is a zone map. It works only when the load order keeps similar values together.\n\nA query for one day, `created_at` on 15 October, still decodes each chunk of `created_at`, unless the scan can rule chunks out first. So the engine notes the min and the max of each chunk when it writes the chunk. In the binders, that is the first and the last date on the spine.\n\nBefore it decodes a chunk, the scan compares the range of the chunk with the condition:\n\n1. The day is outside the range: no row can match, so the scan skips the chunk.\n2. The full range is inside the condition: each row matches, so `count(*)` adds the row count of the chunk.\n3. Else the scan decodes the chunk and checks each row.\n\nOn the test Mac, each DuckDB row group covered about 2.8 days of payments, and the one-day query scanned 2 of the 9 row groups. The demo then shuffles the same rows into a second table, and the same query scanned 9 of 9. In the shuffled copy, each row group holds payments from the full month.\n\nSo a zone map skips only what the load order kept together. Payments arrive in time order, so `created_at` and `id` grow from chunk to chunk. `amount_cents` is in random order, and each chunk holds amounts from near 0 to near 100,000.\n\nPostgreSQL has zone maps as an index: BRIN (block range index). It keeps the min and the max of a column for each range of 128 pages by default. On the test Mac, a BRIN index on `created_at` took 24 kB, and a B+tree on the same column took 21 MB. The one-day query through BRIN read 512 of the 8,404 pages (`Heap Blocks: lossy=512`) and removed 17,728 rows of the neighbour days. On the shuffled copy, it read all 8,384 pages and removed 956,800 rows to keep 43,200.\n\nBRIN fits a table that grows only at its end and gets queries by time, such as a log of account changes. A B+tree finds rows in any order, at about 900 times the size here.\n\nNext action: run the box, and write how many pages you expect the one-day query to read through BRIN.",
+   "figure": {
+    "title": "Zone maps skip 7 of 9 row groups in time order",
+    "lead": "The 9 row groups of `created_at` for `WHERE created_at` on 15 October, in load order (left) and shuffled (right).",
+    "svg": "<svg viewBox=\"0 0 700 142\" role=\"img\" aria-label=\"Nine DuckDB row groups for one-day query. In time order: groups 0 to 3 and 6 to 8 are skipped, and groups 4 and 5 are read. Shuffled: each group spans the full month, so all 9 are read.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">In time order: 2 of 9</text><rect class=\"card lilac\" x=\"14\" y=\"32\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card lilac\" x=\"49\" y=\"32\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card lilac\" x=\"84\" y=\"32\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card lilac\" x=\"119\" y=\"32\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card lilac\" x=\"154\" y=\"32\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card lilac\" x=\"189\" y=\"32\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card lilac\" x=\"224\" y=\"32\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card lilac\" x=\"259\" y=\"32\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card lilac\" x=\"294\" y=\"32\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"14\" y=\"88\" width=\"132\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"80\" y=\"109\" text-anchor=\"middle\">groups 0 to 3</text><text class=\"cap sm\" x=\"80\" y=\"125\" text-anchor=\"middle\">skipped</text><rect class=\"card acc\" x=\"154\" y=\"88\" width=\"66\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"187\" y=\"109\" text-anchor=\"middle\">4, 5</text><text class=\"cap sm on-acc\" x=\"187\" y=\"125\" text-anchor=\"middle\">read</text><rect class=\"card stone\" x=\"228\" y=\"88\" width=\"98\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"277\" y=\"109\" text-anchor=\"middle\">6 to 8</text><text class=\"cap sm\" x=\"277\" y=\"125\" text-anchor=\"middle\">skipped</text><text class=\"lbl\" x=\"530\" y=\"18\" text-anchor=\"middle\">Shuffled: 9 of 9</text><rect class=\"card stone\" x=\"374\" y=\"32\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"409\" y=\"32\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"444\" y=\"32\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"479\" y=\"32\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"514\" y=\"32\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"549\" y=\"32\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"584\" y=\"32\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"619\" y=\"32\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"654\" y=\"32\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"374\" y=\"88\" width=\"312\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"530\" y=\"109\" text-anchor=\"middle\">groups 0 to 8: read</text><text class=\"cap sm\" x=\"530\" y=\"125\" text-anchor=\"middle\">each spans the full month</text><line class=\"axis\" x1=\"350\" y1=\"8\" x2=\"350\" y2=\"134\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 288\" role=\"img\" aria-label=\"Nine DuckDB row groups for one-day query. In time order: groups 0 to 3 and 6 to 8 are skipped, and groups 4 and 5 are read. Shuffled: each group spans the full month, so all 9 are read.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">In time order: 2 of 9</text><rect class=\"card lilac\" x=\"14\" y=\"32\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card lilac\" x=\"49\" y=\"32\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card lilac\" x=\"84\" y=\"32\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card lilac\" x=\"119\" y=\"32\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card lilac\" x=\"154\" y=\"32\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card lilac\" x=\"189\" y=\"32\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card lilac\" x=\"224\" y=\"32\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card lilac\" x=\"259\" y=\"32\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card lilac\" x=\"294\" y=\"32\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"14\" y=\"88\" width=\"132\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"80\" y=\"109\" text-anchor=\"middle\">groups 0 to 3</text><text class=\"cap sm\" x=\"80\" y=\"125\" text-anchor=\"middle\">skipped</text><rect class=\"card acc\" x=\"154\" y=\"88\" width=\"66\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"187\" y=\"109\" text-anchor=\"middle\">4, 5</text><text class=\"cap sm on-acc\" x=\"187\" y=\"125\" text-anchor=\"middle\">read</text><rect class=\"card stone\" x=\"228\" y=\"88\" width=\"98\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"277\" y=\"109\" text-anchor=\"middle\">6 to 8</text><text class=\"cap sm\" x=\"277\" y=\"125\" text-anchor=\"middle\">skipped</text><text class=\"lbl\" x=\"170\" y=\"164\" text-anchor=\"middle\">Shuffled: 9 of 9</text><rect class=\"card stone\" x=\"14\" y=\"178\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"49\" y=\"178\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"84\" y=\"178\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"119\" y=\"178\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"154\" y=\"178\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"189\" y=\"178\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"224\" y=\"178\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"259\" y=\"178\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"294\" y=\"178\" width=\"31\" height=\"40\" rx=\"6\"/><rect class=\"card stone\" x=\"14\" y=\"234\" width=\"312\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"255\" text-anchor=\"middle\">groups 0 to 8: read</text><text class=\"cap sm\" x=\"170\" y=\"271\" text-anchor=\"middle\">each spans the full month</text><line class=\"axis\" x1=\"10\" y1=\"140\" x2=\"330\" y2=\"140\"/></svg>",
+    "caption": "From the DuckDB demo on the test Mac: `Row Groups Scanned: 2 / 9`, then `9 / 9`, and 43,200 rows each time."
+   },
+   "refs": [
     {
-      "title": "DuckDB: Lightweight compression in DuckDB",
-      "url": "https://duckdb.org/2022/10/28/lightweight-compression.html"
+     "title": "PostgreSQL 18: BRIN indexes",
+     "url": "https://www.postgresql.org/docs/18/brin.html",
+     "kind": "docs"
     },
     {
-      "title": "DuckDB 2.0: Indexing (zonemaps)",
-      "url": "https://duckdb.org/docs/2.0/guides/performance/indexing.html"
-    },
-    {
-      "title": "PostgreSQL 18: BRIN indexes",
-      "url": "https://www.postgresql.org/docs/18/brin.html"
-    },
-    {
-      "title": "Snowflake: micro-partitions and data clustering",
-      "url": "https://docs.snowflake.com/en/user-guide/tables-clustering-micropartitions"
-    },
-    {
-      "title": "Designing Data-Intensive Applications, 2nd edition, chapter 4",
-      "url": "https://dataintensive.net/"
+     "title": "DuckDB 2.0: Indexing (zonemaps)",
+     "url": "https://duckdb.org/docs/2.0/guides/performance/indexing.html",
+     "kind": "docs"
     }
+   ],
+   "try": {
+    "title": "Zone maps in PostgreSQL: BRIN",
+    "minutes": 5,
+    "steps": [
+     "Run the first part of the box: a BRIN index, its size, and the one-day query.",
+     "Compare the size with the B+tree, which the box makes and drops again.",
+     "Write the `Heap Blocks` value that you expect on the shuffled copy. Then run the rest.",
+     "At the end of this lesson, stop and delete the database: `docker compose -f env/postgres.yml down -v`."
+    ],
+    "code": {
+     "lang": "postgresql",
+     "title": "psql",
+     "src": "SET max_parallel_workers_per_gather = 0;\nCREATE INDEX payments_created_brin ON payments USING brin (created_at);\nSELECT pg_size_pretty(pg_relation_size('payments_created_brin')) AS brin_size;\nEXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF, SUMMARY OFF)\n  SELECT count(*), sum(amount_cents) FROM payments\n  WHERE created_at >= '2026-10-15' AND created_at < '2026-10-16';\nCREATE INDEX payments_created_btree ON payments (created_at);\nSELECT pg_size_pretty(pg_relation_size('payments_created_btree')) AS btree_size;\nDROP INDEX payments_created_btree;\n\nCREATE TABLE shuffled AS SELECT * FROM payments ORDER BY md5(id::text);\nCREATE INDEX shuffled_created_brin ON shuffled USING brin (created_at);\nVACUUM ANALYZE shuffled;\nSET enable_seqscan = off;\nEXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF, SUMMARY OFF)\n  SELECT count(*), sum(amount_cents) FROM shuffled\n  WHERE created_at >= '2026-10-15' AND created_at < '2026-10-16';\nRESET ALL;\n"
+    },
+    "expect": "Shortened:\n\n```text\n brin_size\n-----------\n 24 kB\n\n Aggregate (actual rows=1.00 loops=1)\n   Buffers: shared hit=517\n   ->  Bitmap Heap Scan on payments (actual rows=43200.00 loops=1)\n         Rows Removed by Index Recheck: 17728\n         Heap Blocks: lossy=512\n\n btree_size\n------------\n 21 MB\n```\n\nOn the shuffled copy:\n\n```text\n   ->  Bitmap Heap Scan on shuffled (actual rows=43200.00 loops=1)\n         Rows Removed by Index Recheck: 956800\n         Heap Blocks: lossy=8384\n```\n\n`lossy` means that BRIN points at whole pages, not at rows. `enable_seqscan = off` forces the index on the shuffled copy so that you see it. Alone, the planner reads that table from start to end."
+   }
+  },
+  {
+   "h": "Snowflake and Redshift skip files",
+   "body": "Cloud warehouses keep a zone map for each file that they write, and they skip each file that cannot match. Snowflake and Redshift give the same lesson as the shuffled table: the load order decides what a query skips.\n\nThis part has no run, because the services need an account. Each fact comes from the documentation of the service. Not measured here.\n\nSnowflake cuts each table into micro-partitions of 50 to 500 MB of data before compression. For each micro-partition it keeps the range of values of each column and the number of distinct values. A query checks its `WHERE` against these notes first, and it does not read a micro-partition that cannot match. The docs call this pruning. The docs give the ideal case: one hour of a year of data reads 1/8760 of the micro-partitions.\n\nThe docs also say that the table is cut in the order of the data as it is inserted or loaded. Payments loaded in time order prune well by date. A condition on one shop does not, because each micro-partition holds payments of many shops.\n\nSnowflake measures this as the clustering depth: the average number of micro-partitions that overlap, 1 or more, and smaller is better. A clustering key tells Snowflake to sort the data again in the background.\n\nAmazon Redshift stores columns in 1 MB blocks, with the min and the max of each block. A sort key stores the rows in its order. The AWS docs give an example: five years of data sorted by date. A query for one month can remove up to 98% of the blocks.\n\nA compound sort key helps conditions on its first columns. An interleaved sort key gives each column equal weight. The docs recommend `SORTKEY AUTO`, where Redshift chooses the key.\n\nWrites are the weak point. A change of one value in a sorted, compressed file means a new file. So warehouses collect new rows and write them in bulk, as an LSM tree does.\n\nNext action: do the box on paper, and then read its answer.",
+   "no_figure": "The facts come from the docs of two services, with no run. The mechanism is the zone map of the figure above, at the size of a file.",
+   "refs": [
+    {
+     "title": "Snowflake: micro-partitions and data clustering",
+     "url": "https://docs.snowflake.com/en/user-guide/tables-clustering-micropartitions",
+     "kind": "docs"
+    },
+    {
+     "title": "Amazon Redshift: sort keys (1 MB blocks, min and max per block)",
+     "url": "https://docs.aws.amazon.com/redshift/latest/dg/t_Sorting_data.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Predict what a warehouse skips",
+    "minutes": 4,
+    "steps": [
+     "Take a Snowflake table with two years of payments in 2,000 micro-partitions, loaded in time order: about 9 hours each.",
+     "Guess the micro-partitions read for (a) one day of `created_at`, (b) one shop that sells each day, (c) `currency = 'SEK'`, 5% of rows.",
+     "Guess (d): query (b) after a clustering key `(merchant_id, created_at)`, for 10,000 shops. Then read the answer."
+    ],
+    "expect": "(a) 3 or 4: one day overlaps 3 or 4 ranges of about 9 hours. (b) Almost all 2,000: the shop sells each day, so its id is inside the `merchant_id` range of almost each micro-partition. (c) Almost all 2,000: SEK is in each micro-partition. A column store still reads only one or two columns of each. (d) A few: sorted by shop first, each micro-partition holds about 5 of the 10,000 shops, so the ranges rule out the rest. Updates of old rows write new micro-partitions, and the clustering depth of (d) grows again."
+   }
+  },
+  {
+   "h": "Where each layout belongs",
+   "body": "Keep the rows of the app in a row store, and send them to a column store in large batches for reports. A column store is slow at single-row work.\n\nA scan in a column store reads only the columns that the query names, reads them compressed, and skips chunks by their zone maps. It hands the values to a vectorized executor, which loops over a batch of one column, as in the lesson on query execution. Some engines filter the compressed data directly: a condition on `currency` becomes a test on 2-bit codes. This is late materialization: the engine puts rows back together as late as possible.\n\nThe same design makes one row expensive:\n\n1. A change of one status means a value inside a compressed chunk. Column stores record such changes on the side, for example as a list of deleted positions, and write new chunks later.\n2. A read of one full payment reads one chunk of each of the six columns. In a heap, it reads one page.\n\nThe usual mistake is to feed a column store as you feed PostgreSQL: one insert for each payment, and an update for each new status. The code for one insert looks like the code for a batch. Many column stores then write many small pieces, each with its own zone map, and spend time to merge them.\n\nSo the two layouts live in different places in a payments company:\n\n- The records that the app handles one at a time, such as each payment and each balance, stay in a row store such as PostgreSQL.\n- Reports, fraud studies and checks of totals against the bank run on a column store. That can be DuckDB in a program, a warehouse, or Parquet files.\n\nData moves from one side to the other in batches, through a nightly export or a feed of changes. Sort each batch by the column that you filter on most, so that its zone maps stay narrow.\n\nA column store still adds up all 50 million amounts each time somebody asks for the monthly total. The lesson on materialized views keeps the answer.\n\nNext action: name one report of your own work that reads two columns of millions of rows.",
+   "figure": {
+    "title": "Rows go to the column store in large batches",
+    "lead": "The path of a payment from the app to a report, from left to right.",
+    "svg": "<svg viewBox=\"0 0 700 72\" role=\"img\" aria-label=\"Flow: the payment API writes one row at a time into PostgreSQL, a row store. A nightly batch moves thousands of rows sorted by time into a column store, where reports read them.\"><rect class=\"card sky\" x=\"10\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"82.25\" y=\"34\" text-anchor=\"middle\">Payment API</text><text class=\"cap sm\" x=\"82.25\" y=\"50\" text-anchor=\"middle\">1 row at a time</text><rect class=\"card lilac\" x=\"188.5\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"260.75\" y=\"34\" text-anchor=\"middle\">PostgreSQL</text><text class=\"cap sm\" x=\"260.75\" y=\"50\" text-anchor=\"middle\">row store</text><line class=\"ln\" x1=\"158.5\" y1=\"36\" x2=\"182.5\" y2=\"36\"/><path class=\"ah\" d=\"M182.5 36L174.5 32.4L174.5 39.6Z\"/><rect class=\"card acc\" x=\"367\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"439.25\" y=\"34\" text-anchor=\"middle\">Nightly batch</text><text class=\"cap sm on-acc\" x=\"439.25\" y=\"50\" text-anchor=\"middle\">sorted, 1000s</text><line class=\"ln\" x1=\"337\" y1=\"36\" x2=\"361\" y2=\"36\"/><path class=\"ah\" d=\"M361 36L353.0 32.4L353.0 39.6Z\"/><rect class=\"card lilac\" x=\"545.5\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"617.75\" y=\"34\" text-anchor=\"middle\">Column store</text><text class=\"cap sm\" x=\"617.75\" y=\"50\" text-anchor=\"middle\">reports</text><line class=\"ln\" x1=\"515.5\" y1=\"36\" x2=\"539.5\" y2=\"36\"/><path class=\"ah\" d=\"M539.5 36L531.5 32.4L531.5 39.6Z\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 298\" role=\"img\" aria-label=\"Flow: the payment API writes one row at a time into PostgreSQL, a row store. A nightly batch moves thousands of rows sorted by time into a column store, where reports read them.\"><rect class=\"card sky\" x=\"10\" y=\"4\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"28\" text-anchor=\"middle\">Payment API</text><text class=\"cap sm\" x=\"170\" y=\"44\" text-anchor=\"middle\">one row at a time</text><rect class=\"card lilac\" x=\"10\" y=\"82\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"106\" text-anchor=\"middle\">PostgreSQL</text><text class=\"cap sm\" x=\"170\" y=\"122\" text-anchor=\"middle\">row store</text><line class=\"ln\" x1=\"170\" y1=\"60\" x2=\"170\" y2=\"77\"/><path class=\"ah\" d=\"M170 77L173.6 69.0L166.4 69.0Z\"/><rect class=\"card acc\" x=\"10\" y=\"160\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"184\" text-anchor=\"middle\">Nightly batch</text><text class=\"cap sm on-acc\" x=\"170\" y=\"200\" text-anchor=\"middle\">thousands of rows, sorted by time</text><line class=\"ln\" x1=\"170\" y1=\"138\" x2=\"170\" y2=\"155\"/><path class=\"ah\" d=\"M170 155L173.6 147.0L166.4 147.0Z\"/><rect class=\"card lilac\" x=\"10\" y=\"238\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"262\" text-anchor=\"middle\">Column store</text><text class=\"cap sm\" x=\"170\" y=\"278\" text-anchor=\"middle\">reports read 2 columns</text><line class=\"ln\" x1=\"170\" y1=\"216\" x2=\"170\" y2=\"233\"/><path class=\"ah\" d=\"M170 233L173.6 225.0L166.4 225.0Z\"/></svg>",
+    "caption": "A plan for a payments company, not a measured result. The batch keeps the zone maps of the column store narrow."
+   }
+  }
+ ],
+ "analogy": "Picture a shoebox of paper receipts, one for each card payment, with each detail on it: that is a row store. To add up the amounts, you read each receipt. Now cut each receipt into strips, one for each detail, and file the strips in six binders in the same order. To add up the amounts, you open one binder: that is a column store. Write the first and last date on the spine of each date binder, and you skip the binders of other days: a zone map. The picture breaks at compression: a strip with a code is as thick as a strip with a word, and bits get smaller.",
+ "in_your_world": "You meet column stores when a report on PostgreSQL scans a large table for two columns and takes minutes. The same data as Parquet files or in DuckDB answers in seconds, because the scan reads two compressed columns and skips chunks. A BRIN index is a cheap win on a large log table that only grows at its end and gets queries by time. If you load a warehouse, load batches sorted by time or by the key that you filter on.",
+ "mistake": "The usual mistake is to write to a column store one row at a time. Each payment is one insert, and each new status is an update. Many column stores then write many small pieces, and spend time to merge them. Collect rows and load thousands at a time. Record a change of status as a new row, and sort each batch by the column that you filter on most.",
+ "compare": {
+  "title": "Three payments on disk, by row and by column",
+  "a": {
+   "label": "Row layout (NSM)",
+   "lang": "text",
+   "title": "one heap page",
+   "src": "[hdr] p1 m42 EUR settled 1250 10:00:02\n[hdr] p2 m7  EUR settled  300 10:00:04\n[hdr] p3 m42 GBP failed  8900 10:00:06\n\nsum(amount): read each row, use 8 bytes of each"
+  },
+  "b": {
+   "label": "Column layout (DSM)",
+   "lang": "text",
+   "title": "one chunk for each column",
+   "src": "id:       p1 p2 p3              (bit-packed)\nmerchant: m42 m7 m42            (bit-packed)\ncurrency: 0 0 1    dict: EUR GBP (2-bit codes)\nstatus:   1 1 0    dict: failed settled\namount:   1250 300 8900         (frame of reference: 300)\ncreated:  10:00:02 + 0, 2, 4    (frame of reference)\n\nsum(amount): read one chunk"
+  },
+  "note": "The two hold the same rows. What changes is which bytes sit next to each other. The row layout makes one row cheap to write and to read. The column layout makes one column cheap to scan, and similar values side by side squeeze well."
+ },
+ "worked": {
+  "title": "Encode a chunk and use its zone map",
+  "steps": [
+   {
+    "say": "Take one chunk of 8 amounts in cents.",
+    "lang": "text",
+    "code": "1250  300  8900  300  4100  2200  300  7600"
+   },
+   {
+    "say": "Plain, each value takes 8 bytes: 64 bytes. With a frame of reference, subtract the smallest value, 300. The largest rest is 8,600, and 8,600 fits in 14 bits.",
+    "lang": "text",
+    "code": "base = 300\nrest = 950  0  8600  0  3800  1900  0  7300\nbits = 14   (2^13 = 8,192 < 8,600 < 16,384 = 2^14)"
+   },
+   {
+    "say": "In the lab format, bit-packing costs a header of 16 bytes, plus 8 bytes for each word. 8 values of 14 bits fill 2 words.",
+    "lang": "text",
+    "code": "bit-packed: 16 + 2 x 8 = 32 bytes\nplain:      8 x 8     = 64 bytes\nrun-length: 8 runs x 12 = 96 bytes   (no value repeats next to itself)"
+   },
+   {
+    "say": "`ColumnChunk.of` keeps the smallest, bit-packed, and the zone map min 300, max 8,900. Now a query asks for amounts from 10,000 to 20,000.",
+    "lang": "text",
+    "code": "zone map [300, 8900], query [10000, 20000]\n8900 < 10000  -> skip the chunk, decode nothing"
+   }
   ]
+ },
+ "lab": {
+  "title": "Build a compressed column chunk with zone maps",
+  "minutes": 15,
+  "needs": [
+   "JDK 21"
+  ],
+  "files": [
+   "labs/internals/src/main/kotlin/sfz/store/l11/Encodings.kt",
+   "labs/internals/src/main/kotlin/sfz/store/l11/Column.kt"
+  ],
+  "run": "./gradlew :internals:test --tests 'sfz.store.l11.*'",
+  "steps": [
+   "Run the tests from the `labs` folder. They need no Docker. On the test Mac, all 11 tests failed.",
+   "Read `Encoded`, `Plain` and `bitsFor()` in `Encodings.kt`. Write `RunLength.encode()` and `decode()`: the run-length tests pass.",
+   "Write `BitPacked.encode()` and `decode()` with the frame of reference. The round-trip test checks each width from 1 to 64 bits.",
+   "Write `Dictionary.encode()`, then `ColumnChunk.of()` in `Column.kt`: it keeps the smallest encoding and the min and max.",
+   "Write `Column.countBetween()`: skip, count or decode each chunk, as its zone map allows. Run the tests until all 11 pass."
+  ],
+  "hints": [
+   "In `BitPacked.encode`, compute positions as Long: `val pos = i.toLong() * bits`. A value spills into the next word only when `offset + bits > 64`.",
+   "For the mask in `decode`, `(1L shl bits) - 1` fails at 64 bits, because a shift by 64 is a shift by 0 on the JVM. Use `-1L` for 64 bits.",
+   "In `countBetween`, test the skip case first, then the full-chunk case. Count `chunksDecoded` only when you call `decode()`."
+  ],
+  "done_when": "All 11 tests in `ColumnChunkTest` pass."
+ },
+ "drill": {
+  "title": "Write the zone map scan from memory",
+  "minutes": 4,
+  "prompt": "Close the lab. Write `countBetween(lo, hi)` for a column of chunks, where each chunk has `min`, `max`, `count` and `encoded.decode()`. Skip a chunk that cannot match, count a chunk that matches in full, and decode only the rest. Then say what it decodes on shuffled data.",
+  "answer": {
+   "lang": "kotlin",
+   "src": "fun countBetween(lo: Long, hi: Long): Long {\n    var n = 0L\n    for (c in chunks) {\n        if (c.max < lo || c.min > hi) continue                       // zone map: no value can match\n        if (lo <= c.min && c.max <= hi) { n += c.count; continue }   // zone map: every value matches\n        chunksDecoded++                                              // only now touch the data\n        for (v in c.encoded.decode()) if (v in lo..hi) n++\n    }\n    return n\n}\n\n// shuffled data: each chunk spans almost the full range, so the scan decodes almost each chunk.\n"
+  }
+ },
+ "recap": [
+  "A row store keeps whole rows, so a sum of one column touched all 8,404 pages, while the column array is 8 MB.",
+  "Dictionary, bit-packing and runs squeeze alike values, and DuckDB stored the 66 MB table in 5.5 MB.",
+  "A zone map skips each chunk whose min and max miss the condition: 2 of 9 row groups in time order, 9 of 9 shuffled.",
+  "Snowflake and Redshift skip files and blocks by their ranges, and the load order decides what they skip.",
+  "Keep single rows in a row store, and load a column store in large sorted batches."
+ ],
+ "quiz": [
+  {
+   "q": "A column of 10,000,000 statuses with 3 values is sorted by status. Which encoding stores it smallest?",
+   "options": [
+    "Run-length: a few runs of one value each",
+    "Bit-packed codes: 2 bits for each row",
+    "A dictionary with plain codes",
+    "zstd over the full column"
+   ],
+   "answer": 0,
+   "why": "Sorted, the column has 3 runs, and each run is one value and one count. Bit-packed codes still cost 2 bits for each row, about 2.5 MB. In the lab, 100,000 sorted statuses took 60 bytes."
+  },
+  {
+   "q": "A log table of 2 billion account changes grows only at its end, and most queries ask for one hour. A B+tree on `changed_at` takes 40 GB. What do you try?",
+   "options": [
+    "A hash index on `changed_at`",
+    "A BRIN index on `changed_at`",
+    "A second B+tree with more columns",
+    "No index: a scan is faster"
+   ],
+   "answer": 1,
+   "why": "Rows arrive in time order, so each range of 128 pages covers a narrow span of time, and BRIN skips the rest. On the box data, BRIN took 24 kB and the B+tree 21 MB."
+  },
+  {
+   "q": "A team streams each payment into a warehouse as one INSERT, and queries get slower each week. What is the usual cause?",
+   "options": [
+    "The warehouse needs a B+tree on each column",
+    "Each small insert makes a small piece that must be merged",
+    "Column stores cannot store timestamps",
+    "The dictionary of each column grows without a limit"
+   ],
+   "answer": 1,
+   "why": "A column store writes each small load as its own piece with its own zone map, and then spends time to merge the pieces. Collect rows and load thousands at a time, sorted by the column that you filter on."
+  },
+  {
+   "q": "A Snowflake table is loaded in time order. A query filters on one shop that sells each day. Why does pruning skip almost nothing?",
+   "options": [
+    "Snowflake does not keep ranges for numbers",
+    "The shop id is inside the range of almost each micro-partition",
+    "Pruning works only on the first column",
+    "A micro-partition holds only one day"
+   ],
+   "answer": 1,
+   "why": "Each micro-partition holds payments of many shops, so its `merchant_id` range covers almost all ids. A range rules a micro-partition out only when the value is outside it. A clustering key on the shop fixes it."
+  },
+  {
+   "q": "A DuckDB report filters `currency = 'SEK'` and sums amounts. The engine compares 2-bit codes and fetches amounts only at the positions that pass. Which idea from the lesson on query execution makes this fast?",
+   "options": [
+    "The iterator model with one row for each call",
+    "A hash join on the currency",
+    "A batch of one column in one loop, with no calls inside",
+    "JIT compilation of each query"
+   ],
+   "answer": 2,
+   "why": "A vectorized executor loops over an array of one column. The codes are such an array, and the positions that pass form a selection vector, as `BatchFilter` in that lesson builds.",
+   "from": "store-09"
+  }
+ ],
+ "terms": [
+  {
+   "term": "Row layout (NSM)",
+   "plain": "Each page holds whole rows: cheap to write and read one row."
+  },
+  {
+   "term": "Column layout (DSM)",
+   "plain": "Each column is its own array in row order: cheap to scan one column."
+  },
+  {
+   "term": "Row group and column chunk",
+   "plain": "A slice of rows, and the values of one column in that slice."
+  },
+  {
+   "term": "Dictionary encoding",
+   "plain": "Each distinct value is stored one time, and each row keeps a small code."
+  },
+  {
+   "term": "Bit-packing (frame of reference)",
+   "plain": "Each number takes the fewest bits for the largest one, after the smallest is subtracted."
+  },
+  {
+   "term": "Run-length encoding",
+   "plain": "A value that repeats is stored one time, with its count."
+  },
+  {
+   "term": "Zone map",
+   "plain": "The min and the max of a chunk, so a scan skips a chunk that cannot match."
+  },
+  {
+   "term": "BRIN index",
+   "plain": "The zone maps of PostgreSQL: a min and a max for each range of pages."
+  }
+ ],
+ "explain_back": {
+  "prompt": "A teammate asks why the monthly report is slow on PostgreSQL and fast on DuckDB with the same data. Explain it in three or four sentences.",
+  "answer": "PostgreSQL keeps whole rows in each page, so the sum of one column read all 8,404 pages, 66 MB. DuckDB keeps each column in its own chunks and squeezes them: the same table took 5.5 MB, and the sum reads only the amount chunks. It also keeps the min and max of each chunk, so a query for one day skipped 7 of 9 row groups. PostgreSQL stays better for single payments, so we send rows to DuckDB in batches."
+ },
+ "deeper": {
+  "minutes": 10,
+  "body": "The DuckDB blog of 2022 also names Frame of Reference, FSST for strings, and Chimp and Patas for numbers with fractions.\n\nSnowflake can change some tables with no new file: the docs say that a delete of all rows of a table changes only the metadata.\n\nBit-packed codes are arrays of small numbers. A filter can compare them with SIMD instructions and make a selection vector, the structure of `BatchFilter` in the lesson on query execution."
+ },
+ "sources": [
+  {
+   "title": "DuckDB: Lightweight compression in DuckDB",
+   "url": "https://duckdb.org/2022/10/28/lightweight-compression.html"
+  },
+  {
+   "title": "PostgreSQL 18: BRIN indexes",
+   "url": "https://www.postgresql.org/docs/18/brin.html"
+  },
+  {
+   "title": "Snowflake: micro-partitions and data clustering",
+   "url": "https://docs.snowflake.com/en/user-guide/tables-clustering-micropartitions"
+  },
+  {
+   "title": "Amazon Redshift: sort keys",
+   "url": "https://docs.aws.amazon.com/redshift/latest/dg/t_Sorting_data.html"
+  },
+  {
+   "title": "Parquet: file format",
+   "url": "https://parquet.apache.org/docs/file-format/"
+  }
+ ]
 }
