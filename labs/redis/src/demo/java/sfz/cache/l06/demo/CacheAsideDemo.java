@@ -24,7 +24,7 @@ public class CacheAsideDemo {
     }
 
     public static void main(String[] args) throws InterruptedException {
-        try (RedisClient redis = RedisClient.builder().hostAndPort("localhost", 6379).build()) {
+        try (RedisClient redis = RedisClient.builder().hostAndPort("localhost", Integer.parseInt(System.getenv().getOrDefault("REDIS_PORT", "6379"))).build()) {
             redis.del("merchant:m-17");
             redis.get("warm-up");                                        // open a pooled connection first
             for (int i = 1; i <= 4; i++) {

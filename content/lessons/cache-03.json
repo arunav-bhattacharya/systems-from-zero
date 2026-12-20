@@ -1,448 +1,416 @@
 {
-  "id": "cache-03",
-  "title": "Core data types and their encodings",
-  "minutes": 40,
-  "goal": "By the end, you can pick the right Redis type for a job, explain why the fixed cost of every key decides how much fits in memory, predict when a key switches to a bigger layout, and rank shops with a sorted set.",
-  "opening": "Picture a café owner who keeps her regulars on one notebook page. With a hundred names, the page is perfect: one sheet, and a finger finds anyone in seconds. At a few thousand, she switches to a box of index cards and a ranked list on the wall. Lookups are quick again, but the paper has grown far faster than the names.\n\nRedis, a program that keeps data in memory and answers requests over the network, makes the same switch inside a key. A sorted set of 128 shops takes about 1 KB, and the 129th shop makes it about 11 KB. It's natural to expect a few bytes more per item. In memory, though, the bookkeeping around small items often weighs more than the items.\n\nInside an in-memory store showed one thread running every command, so each command's cost is everyone's. In this lesson, we'll pick a type for each job in the payments app, watch a key change shape, weigh what a key costs, and rank shops. Before we start, make a guess, and keep it in mind.",
-  "warmup": {
-    "q": "A Redis sorted set (a type that keeps its items in order by a number) holds 128 shops with short names. Redis's `MEMORY USAGE` command says the key takes about 1 KB. You add one more shop with a short name. What happens to its memory?",
-    "options": [
-      "It grows by a few bytes, the size of one more entry",
-      "It grows about tenfold, to around 11 KB",
-      "Nothing changes until the set reaches 512 members",
-      "Redis refuses to add it until you raise a memory setting"
-    ],
-    "answer": 1,
-    "why": "Up to 128 members, Redis packs a sorted set into one compact block of memory called a listpack. The 129th member crosses the default limit, `zset-max-listpack-entries` (128), and Redis rebuilds the key as a hash table plus a skip list, with links and a separate piece of memory for every member. On the lab server, `MEMORY USAGE` went from 1,076 to 10,888 bytes. The first option is the trap, because it's how a list in your own program seems to grow. 512 is the limit for hashes and for sets of whole numbers, not for sorted sets. This lesson builds up why: in a store that lives in memory, the bookkeeping around small items decides how much fits."
+ "id": "cache-03",
+ "format": 2,
+ "title": "Core data types and their encodings",
+ "minutes": 60,
+ "goal": "By the end, you can pick the Redis type for a job and predict when a key switches to a bigger encoding. You can also estimate what a key costs, and rank shops with a sorted set.",
+ "before": [
+  {
+   "id": "cache-02",
+   "idea": "Redis runs each command on one thread, so a slow command makes each other client wait."
   },
-  "sections": [
-    {
-      "h": "Five types for five jobs in the payments app",
-      "body": "Let's start with the jobs. The payments app keeps five kinds of data in Redis, and each kind fits one of its types. Inside an in-memory store named them; here's what each one is for.\n\nA count of today's payments is a number you add to. Redis keeps it in a string, its basic value: any bytes, up to 512 MB. When the bytes are a whole number, `INCR` and `DECRBY` do the arithmetic on the server.\n\nA payment record has fields: status, amount, currency. With only strings, you'd store it as one JSON string (text in a common format for structured data) and rewrite all of it to change the status. That's read, change, write back: the race from Inside an in-memory store. Or you'd keep one key per field and pay a round trip, a message to Redis and its answer back, for each. A hash is a small map of fields inside one key. `HSET payment:43 status settled` changes one field on the server, and `HGETALL` reads them all in one round trip.\n\nEvery night, the company pays each shop what it took, in batches that wait in line for a worker program. They need order: first in, first out. A list keeps items in the order they were added, and it's cheap at both ends. `RPUSH` adds at the tail, and `LPOP` takes from the head. The lab calls this queue `settlement:queue`, after the trade's word for paying the shops. (A lighter log: Redis pub/sub and Streams, in the Messaging and logs track, shows why Streams make a better queue.)\n\nThe cards the fraud team flagged today need membership: is this card in the group or not? A set holds unique members, so adding a member twice changes nothing. `SADD` adds, and `SISMEMBER` checks.\n\nShops ranked by approved payments need order by a number that keeps changing. A sorted set holds unique members, each with a number called its score, and keeps them sorted by score. `ZINCRBY` raises a score, and `ZRANGE` reads the top ten.\n\nCost matters as much as shape, because every command runs on that one thread. Redis writes costs in Big-O notation, where N is the number of items in the key. O(1) means the work doesn't grow with the key. O(N) means it grows in step with it: twice the items, twice the work. O(log N) grows very slowly, since doubling N adds only one step. M is the number of items a command returns.\n\n| Type | Example key | Main commands | Cost |\n|---|---|---|---|\n| string | `card:7:status`, `auths:today` | `GET`, `SET`, `INCR` | O(1) |\n| hash | `payment:43` | `HGET`, `HSET`, `HINCRBY` | O(1) per field, `HGETALL` O(N) |\n| list | `settlement:queue` | `RPUSH`, `LPOP`, `LRANGE` | O(1) at either end |\n| set | `fraud:flagged` | `SADD`, `SISMEMBER`, `SINTER` | O(1) add and check, `SMEMBERS` O(N) |\n| sorted set | `merchants:approved` | `ZADD`, `ZINCRBY`, `ZRANGE` | O(log N), ranges O(log N + M) |\n\nKey names are plain strings. The habit is `type:id` with colons, such as `payment:43` or `merchant:m-17:approved`. Redis doesn't care, but a shared start lets the command `SCAN MATCH payment:*` find a whole family of keys, and your teammates can read it.\n\nThat's the outside of each type. Next, we'll see how Redis lays them out in memory, and why a small key looks different inside.",
-      "try": {
-        "title": "Use each type once",
-        "minutes": 4,
-        "steps": [
-          "Start the server if it isn't running (`docker compose -f env/redis.yml up -d` from the `labs` folder; Docker runs it in a container). Then open Redis's prompt with `docker compose -f env/redis.yml exec redis redis-cli`.",
-          "Type the commands below, one at a time. Before each one, say what it will print.",
-          "Predict the last one: what happens when you `GET` a hash?"
-        ],
-        "code": {
-          "lang": "text",
-          "title": "at the redis-cli prompt",
-          "src": "SET card:7:status active\nHSET payment:43 status approved amount 1250 currency EUR\nRPUSH settlement:queue batch-1 batch-2 batch-3\nLPOP settlement:queue\nSADD fraud:flagged card:7 card:9 card:7\nSCARD fraud:flagged\nSISMEMBER fraud:flagged card:9\nZADD merchants:approved 42 m-17 40 m-03 12 m-88\nZRANGE merchants:approved 0 -1 REV WITHSCORES\nTYPE settlement:queue\nGET payment:43"
-        },
-        "expect": "`RPUSH` returns the new length, `(integer) 3`, and `LPOP` hands back `\"batch-1\"`, the oldest entry. `SADD` returns `(integer) 2`: the second `card:7` was already there, so `SCARD`, the count of members, says 2. `SISMEMBER` returns `(integer) 1`, meaning yes. `ZRANGE ... REV WITHSCORES` lists `m-17` 42, `m-03` 40, `m-88` 12, highest first. `TYPE settlement:queue` says `list`. `GET payment:43` fails with `(error) WRONGTYPE Operation against a key holding the wrong kind of value`: `GET` is a command for strings, and the key holds a hash."
-      },
-      "refs": [
-        {
-          "title": "Redis data types",
-          "url": "https://redis.io/docs/latest/develop/data-types/",
-          "kind": "docs"
-        },
-        {
-          "title": "Compare data types",
-          "url": "https://redis.io/docs/latest/develop/data-types/compare-data-types/",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Small keys are packed into one block, big ones become a hash table or a skip list",
-      "body": "Picture a hash with three fields, stored the way Java's `HashMap`, a hash table, stores its entries. There's a table of slots, one entry object per field, and a separate piece of memory for each field and each value. They're joined by pointers, 8-byte memory addresses that say where the next piece lives. Every piece of memory a program asks for also carries a small header. For `status approved amount 1250 currency EUR`, 35 bytes of real data, the bookkeeping weighs more than the data. Multiply by ten million payment records, and much of your RAM holds pointers.\n\nThe simplest fix is to drop the structure. Write the entries one after another into a single block of memory, each with its length in front, and find a field by reading from the start. That's a **listpack**, and it's the owner's notebook page from the opening. On the lab server, the three-field hash took 77 bytes as a listpack and 215 bytes as a hash table. The price is the search: finding a field means walking the block, which is O(N). For a hundred short entries in about a kilobyte, the walk is cheap, because the CPU reads bytes that sit side by side very fast.\n\nWhere does it break? At size. Walking 10,000 entries on every `HGET` (a read of one field), on the one thread every client shares, is too slow. And adding an entry in the middle of a big block means moving every byte after it. So Redis uses both layouts: a listpack while the key is small, and the general structure once it grows. `TYPE` still says `hash`. What changes is the **encoding**, the layout behind the type, which the command `OBJECT ENCODING` reports.\n\nFor a big hash or set, the general structure is a hash table. A big sorted set needs two things at once: find a member's score fast, and keep the members in score order. A sorted array would find positions fast, but adding a member would shift everything after it. A linked list, where each item points to the next, adds members cheaply, but finding the right place means walking it. So Redis keeps two structures holding the same members. A hash table maps each member to its score. A **skip list** keeps the members in score order: it's a linked list where some items carry extra links that jump far ahead, like express lanes. A search rides the top lane and drops down a lane whenever it would overshoot, so finding a position takes O(log N). That pair is the owner's box of cards and her ranked list on the wall.\n\nTwo more layouts complete the set. A set of plain whole numbers has its own compact form, the intset: a sorted array, searched by halving the range at each step. And a big list becomes a quicklist, a linked list of listpacks of up to 8 KB each.\n\nThese are the 8.10 defaults:\n\n| Setting | Default | Becomes |\n|---|---|---|\n| `hash-max-listpack-entries` and `-value` | 512 fields, 64 bytes | hashtable |\n| `set-max-intset-entries` | 512 integers | hashtable |\n| `set-max-listpack-entries` and `-value` | 128 members, 64 bytes | hashtable |\n| `zset-max-listpack-entries` and `-value` | 128 members, 64 bytes | skiplist |\n| `list-max-listpack-size` | -2, meaning 8 KB | quicklist |\n\nEither limit triggers the switch: too many entries, or one entry longer than the value limit. A single 65-byte member turns a two-member sorted set into a skip list. The switch goes one way only. Remove members until the key is tiny again, and it keeps the big encoding. That's where the notebook picture breaks: the owner can go back to one page when her list shrinks, and Redis never does. The switch costs memory, too. On the lab server, a sorted set of 128 short members took 1,076 bytes, and the 129th member made it 10,888.\n\nStrings have encodings too: `int` for a whole number that fits in 64 bits, `embstr` for a short string kept in one piece of memory with its header, and `raw` for longer ones.\n\nEncodings shrink what's inside a key. Every key also has a cost of its own, whatever it holds. Next, we'll weigh it.",
-      "stepper": {
-        "title": "A sorted set outgrows its listpack",
-        "intro": "Follow one key from three members to 129.",
-        "frames": [
-          {
-            "svg": "<svg viewBox=\"0 0 680 300\" role=\"img\" aria-label=\"A three-member sorted set stored as one listpack block, entries sorted by score\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t t-code\" x=\"20\" y=\"30\" text-anchor=\"start\">&gt; ZADD merchants:approved 42 m-17 40 m-03 12 m-88</text><line class=\"ln-d\" x1=\"20\" y1=\"46\" x2=\"660\" y2=\"46\"/><text class=\"t-s\" x=\"20\" y=\"284\" text-anchor=\"start\">OBJECT ENCODING: listpack</text><text class=\"t-s\" x=\"660\" y=\"284\" text-anchor=\"end\">MEMORY USAGE: 68 bytes</text><rect class=\"box\" x=\"20\" y=\"96\" width=\"640\" height=\"70\" rx=\"8\"/><text class=\"t-s t-m\" x=\"50\" y=\"136\" text-anchor=\"middle\">hdr</text><rect class=\"box\" x=\"80\" y=\"104\" width=\"94\" height=\"54\" rx=\"8\"/><text class=\"t-s t-code\" x=\"127\" y=\"126\" text-anchor=\"middle\">m-88</text><text class=\"t-s\" x=\"127\" y=\"147\" text-anchor=\"middle\">12</text><rect class=\"box\" x=\"180\" y=\"104\" width=\"94\" height=\"54\" rx=\"8\"/><text class=\"t-s t-code\" x=\"227\" y=\"126\" text-anchor=\"middle\">m-03</text><text class=\"t-s\" x=\"227\" y=\"147\" text-anchor=\"middle\">40</text><rect class=\"box\" x=\"280\" y=\"104\" width=\"94\" height=\"54\" rx=\"8\"/><text class=\"t-s t-code\" x=\"327\" y=\"126\" text-anchor=\"middle\">m-17</text><text class=\"t-s\" x=\"327\" y=\"147\" text-anchor=\"middle\">42</text><text class=\"t-s t-m\" x=\"396\" y=\"136\" text-anchor=\"middle\">end</text><text class=\"t-s t-m\" x=\"20\" y=\"206\" text-anchor=\"start\">one allocation: entries back to back, sorted by score, each with its length</text></svg>",
-            "say": "Three shops, one key. Redis stores the small sorted set as a **listpack**: one block of memory, with the entries packed back to back in score order, each carrying its own length. There are no pointers, and no separate pieces of memory. `MEMORY USAGE` says 68 bytes."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 300\" role=\"img\" aria-label=\"ZADD inserts m-51 with score 41 by walking the block from the start and shifting the tail\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t t-code\" x=\"20\" y=\"30\" text-anchor=\"start\">&gt; ZADD merchants:approved 41 m-51</text><line class=\"ln-d\" x1=\"20\" y1=\"46\" x2=\"660\" y2=\"46\"/><text class=\"t-s\" x=\"20\" y=\"284\" text-anchor=\"start\">OBJECT ENCODING: listpack</text><text class=\"t-s\" x=\"660\" y=\"284\" text-anchor=\"end\">MEMORY USAGE: 76 bytes</text><rect class=\"box\" x=\"20\" y=\"96\" width=\"640\" height=\"70\" rx=\"8\"/><text class=\"t-s t-m\" x=\"50\" y=\"136\" text-anchor=\"middle\">hdr</text><rect class=\"box\" x=\"80\" y=\"104\" width=\"94\" height=\"54\" rx=\"8\"/><text class=\"t-s t-code\" x=\"127\" y=\"126\" text-anchor=\"middle\">m-88</text><text class=\"t-s\" x=\"127\" y=\"147\" text-anchor=\"middle\">12</text><rect class=\"box\" x=\"180\" y=\"104\" width=\"94\" height=\"54\" rx=\"8\"/><text class=\"t-s t-code\" x=\"227\" y=\"126\" text-anchor=\"middle\">m-03</text><text class=\"t-s\" x=\"227\" y=\"147\" text-anchor=\"middle\">40</text><rect class=\"box-a\" x=\"280\" y=\"104\" width=\"94\" height=\"54\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"327\" y=\"126\" text-anchor=\"middle\">m-51</text><text class=\"t-s t-a\" x=\"327\" y=\"147\" text-anchor=\"middle\">41</text><rect class=\"box\" x=\"380\" y=\"104\" width=\"94\" height=\"54\" rx=\"8\"/><text class=\"t-s t-code\" x=\"427\" y=\"126\" text-anchor=\"middle\">m-17</text><text class=\"t-s\" x=\"427\" y=\"147\" text-anchor=\"middle\">42</text><text class=\"t-s t-m\" x=\"496\" y=\"136\" text-anchor=\"middle\">end</text><line class=\"ln-a\" x1=\"40\" y1=\"84\" x2=\"276\" y2=\"84\" marker-end=\"url(#arr)\"/><text class=\"t-s t-a\" x=\"40\" y=\"74\" text-anchor=\"start\">walk from the start</text><text class=\"t-s t-m\" x=\"20\" y=\"206\" text-anchor=\"start\">insert = walk to the spot, then move the bytes after it: O(N), with N at most 128</text></svg>",
-            "say": "`ZADD` walks the block from the start until it passes score 40. Then it moves the bytes after that point to make room for `m-51`. That's O(N) work, and for N up to 128 it's still fast: the bytes sit side by side, so the CPU streams through them."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 300\" role=\"img\" aria-label=\"At 128 members the sorted set is still a single listpack block\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t t-code\" x=\"20\" y=\"30\" text-anchor=\"start\">&gt; ZCARD merchants:approved   (integer) 128</text><line class=\"ln-d\" x1=\"20\" y1=\"46\" x2=\"660\" y2=\"46\"/><text class=\"t-s\" x=\"20\" y=\"284\" text-anchor=\"start\">OBJECT ENCODING: listpack</text><text class=\"t-s\" x=\"660\" y=\"284\" text-anchor=\"end\">MEMORY USAGE: 1,305 bytes</text><rect class=\"box\" x=\"20\" y=\"96\" width=\"640\" height=\"70\" rx=\"8\"/><text class=\"t-s t-m\" x=\"50\" y=\"136\" text-anchor=\"middle\">hdr</text><rect class=\"box\" x=\"80\" y=\"104\" width=\"94\" height=\"54\" rx=\"8\"/><text class=\"t-s t-code\" x=\"127\" y=\"126\" text-anchor=\"middle\">m-88</text><text class=\"t-s\" x=\"127\" y=\"147\" text-anchor=\"middle\">12</text><rect class=\"box\" x=\"180\" y=\"104\" width=\"94\" height=\"54\" rx=\"8\"/><text class=\"t-s t-code\" x=\"227\" y=\"126\" text-anchor=\"middle\">m-03</text><text class=\"t-s\" x=\"227\" y=\"147\" text-anchor=\"middle\">40</text><rect class=\"box\" x=\"280\" y=\"104\" width=\"144\" height=\"54\" rx=\"8\"/><text class=\"t-s t-m\" x=\"352.0\" y=\"136\" text-anchor=\"middle\">125 more entries</text><rect class=\"box\" x=\"430\" y=\"104\" width=\"94\" height=\"54\" rx=\"8\"/><text class=\"t-s t-code\" x=\"477\" y=\"126\" text-anchor=\"middle\">m-x124</text><text class=\"t-s\" x=\"477\" y=\"147\" text-anchor=\"middle\">224</text><text class=\"t-s t-m\" x=\"546\" y=\"136\" text-anchor=\"middle\">end</text><text class=\"t-s t-m\" x=\"20\" y=\"206\" text-anchor=\"start\">ZSCORE and ZRANK also walk the block: fine while it stays small</text></svg>",
-            "say": "After 124 more shops, the key holds 128 members, the default `zset-max-listpack-entries`. It's still one block, 1,305 bytes. `ZSCORE` and `ZRANK` walk it too."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 300\" role=\"img\" aria-label=\"The 129th member exceeds zset-max-listpack-entries and Redis converts the key\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t t-code\" x=\"20\" y=\"30\" text-anchor=\"start\">&gt; ZADD merchants:approved 2 m-129</text><line class=\"ln-d\" x1=\"20\" y1=\"46\" x2=\"660\" y2=\"46\"/><text class=\"t-s t-bad\" x=\"20\" y=\"284\" text-anchor=\"start\">OBJECT ENCODING: listpack → skiplist</text><text class=\"t-s\" x=\"660\" y=\"284\" text-anchor=\"end\">MEMORY USAGE: converting</text><rect class=\"box-dim\" x=\"20\" y=\"96\" width=\"640\" height=\"70\" rx=\"8\"/><text class=\"t-s t-m\" x=\"50\" y=\"136\" text-anchor=\"middle\">hdr</text><rect class=\"box\" x=\"80\" y=\"104\" width=\"94\" height=\"54\" rx=\"8\"/><text class=\"t-s t-code\" x=\"127\" y=\"126\" text-anchor=\"middle\">m-129</text><text class=\"t-s\" x=\"127\" y=\"147\" text-anchor=\"middle\">2</text><rect class=\"box\" x=\"180\" y=\"104\" width=\"94\" height=\"54\" rx=\"8\"/><text class=\"t-s t-code\" x=\"227\" y=\"126\" text-anchor=\"middle\">m-88</text><text class=\"t-s\" x=\"227\" y=\"147\" text-anchor=\"middle\">12</text><rect class=\"box\" x=\"280\" y=\"104\" width=\"144\" height=\"54\" rx=\"8\"/><text class=\"t-s t-m\" x=\"352.0\" y=\"136\" text-anchor=\"middle\">126 more entries</text><rect class=\"box\" x=\"430\" y=\"104\" width=\"94\" height=\"54\" rx=\"8\"/><text class=\"t-s t-code\" x=\"477\" y=\"126\" text-anchor=\"middle\">m-x124</text><text class=\"t-s\" x=\"477\" y=\"147\" text-anchor=\"middle\">224</text><text class=\"t-s t-m\" x=\"546\" y=\"136\" text-anchor=\"middle\">end</text><rect class=\"box-a\" x=\"150\" y=\"196\" width=\"380\" height=\"40\" rx=\"8\"/><text class=\"t-s t-a\" x=\"340\" y=\"221\" text-anchor=\"middle\">copy every member into a dict and a skip list</text><line class=\"ln-a\" x1=\"340\" y1=\"168\" x2=\"340\" y2=\"194\" marker-end=\"url(#arr)\"/><text class=\"t-s t-bad\" x=\"560\" y=\"221\" text-anchor=\"start\">129 &gt; 128</text></svg>",
-            "say": "The 129th member crosses the limit. Inside this one `ZADD`, Redis builds the big encoding: it copies all 129 members into a hash table and a skip list, and frees the block. The client sees nothing except a slightly slower `ZADD`."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 300\" role=\"img\" aria-label=\"The skiplist encoding: a dict from member to score plus a skip list with express lanes\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t t-code\" x=\"20\" y=\"30\" text-anchor=\"start\">&gt; ZREVRANK merchants:approved m-51</text><line class=\"ln-d\" x1=\"20\" y1=\"46\" x2=\"660\" y2=\"46\"/><text class=\"t-s\" x=\"20\" y=\"284\" text-anchor=\"start\">OBJECT ENCODING: skiplist</text><text class=\"t-s\" x=\"660\" y=\"284\" text-anchor=\"end\">MEMORY USAGE: 10,813 bytes</text><rect class=\"box\" x=\"20\" y=\"56\" width=\"640\" height=\"40\" rx=\"8\"/><text class=\"t-s t-m\" x=\"36\" y=\"81\" text-anchor=\"start\">dict</text><text class=\"t-s t-code\" x=\"80\" y=\"81\" text-anchor=\"start\">m-17→42  m-03→40  m-51→41  m-88→12  ...</text><text class=\"t-s t-m\" x=\"644\" y=\"81\" text-anchor=\"end\">(129 entries)</text><rect class=\"box\" x=\"40\" y=\"214\" width=\"60\" height=\"24\" rx=\"8\"/><rect class=\"box\" x=\"40\" y=\"180\" width=\"60\" height=\"24\" rx=\"8\"/><rect class=\"box\" x=\"40\" y=\"146\" width=\"60\" height=\"24\" rx=\"8\"/><text class=\"t-s t-m\" x=\"70\" y=\"258\" text-anchor=\"middle\">head</text><rect class=\"box\" x=\"150\" y=\"214\" width=\"60\" height=\"24\" rx=\"8\"/><text class=\"t-s\" x=\"180\" y=\"231\" text-anchor=\"middle\">12</text><text class=\"t-s t-code\" x=\"180\" y=\"258\" text-anchor=\"middle\">m-88</text><rect class=\"box\" x=\"260\" y=\"214\" width=\"60\" height=\"24\" rx=\"8\"/><rect class=\"box\" x=\"260\" y=\"180\" width=\"60\" height=\"24\" rx=\"8\"/><text class=\"t-s\" x=\"290\" y=\"231\" text-anchor=\"middle\">40</text><text class=\"t-s t-code\" x=\"290\" y=\"258\" text-anchor=\"middle\">m-03</text><rect class=\"box-a\" x=\"370\" y=\"214\" width=\"60\" height=\"24\" rx=\"8\"/><text class=\"t-s t-a\" x=\"400\" y=\"231\" text-anchor=\"middle\">41</text><text class=\"t-s t-code\" x=\"400\" y=\"258\" text-anchor=\"middle\">m-51</text><rect class=\"box\" x=\"480\" y=\"214\" width=\"60\" height=\"24\" rx=\"8\"/><rect class=\"box\" x=\"480\" y=\"180\" width=\"60\" height=\"24\" rx=\"8\"/><rect class=\"box\" x=\"480\" y=\"146\" width=\"60\" height=\"24\" rx=\"8\"/><text class=\"t-s\" x=\"510\" y=\"231\" text-anchor=\"middle\">42</text><text class=\"t-s t-code\" x=\"510\" y=\"258\" text-anchor=\"middle\">m-17</text><rect class=\"box\" x=\"590\" y=\"214\" width=\"60\" height=\"24\" rx=\"8\"/><rect class=\"box\" x=\"590\" y=\"180\" width=\"60\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"620\" y=\"258\" text-anchor=\"middle\">...</text><line class=\"ln\" x1=\"100\" y1=\"226\" x2=\"148\" y2=\"226\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"210\" y1=\"226\" x2=\"258\" y2=\"226\" marker-end=\"url(#arr)\"/><line class=\"ln-a\" x1=\"320\" y1=\"226\" x2=\"368\" y2=\"226\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"430\" y1=\"226\" x2=\"478\" y2=\"226\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"540\" y1=\"226\" x2=\"588\" y2=\"226\" marker-end=\"url(#arr)\"/><line class=\"ln-a\" x1=\"100\" y1=\"192\" x2=\"258\" y2=\"192\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"320\" y1=\"192\" x2=\"478\" y2=\"192\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"540\" y1=\"192\" x2=\"588\" y2=\"192\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"100\" y1=\"158\" x2=\"478\" y2=\"158\" marker-end=\"url(#arr)\"/><text class=\"t-s t-m\" x=\"20\" y=\"128\" text-anchor=\"start\">express lanes</text></svg>",
-            "say": "Now the key is two structures holding the same members. The **dict** (Redis's name for its hash table) maps each member to its score, so `ZSCORE` is O(1). The **skip list** keeps the members in score order, and some items carry express links that jump ahead. A search starts in the top lane, moves right while the next score is smaller, and drops a lane when it would overshoot: O(log N). Each link also stores how many items it skips, so the rank comes out of the same walk. The price is 10,813 bytes, eight times more than at 128 members."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 300\" role=\"img\" aria-label=\"After removing a member the key stays a skiplist; conversion only goes one way\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t t-code\" x=\"20\" y=\"30\" text-anchor=\"start\">&gt; ZREM merchants:approved m-129</text><line class=\"ln-d\" x1=\"20\" y1=\"46\" x2=\"660\" y2=\"46\"/><text class=\"t-s\" x=\"20\" y=\"284\" text-anchor=\"start\">OBJECT ENCODING: skiplist (stays)</text><text class=\"t-s\" x=\"660\" y=\"284\" text-anchor=\"end\">MEMORY USAGE: 10,741 bytes</text><rect class=\"box\" x=\"20\" y=\"56\" width=\"640\" height=\"40\" rx=\"8\"/><text class=\"t-s t-m\" x=\"36\" y=\"81\" text-anchor=\"start\">dict</text><text class=\"t-s t-code\" x=\"80\" y=\"81\" text-anchor=\"start\">m-17→42  m-03→40  m-51→41  m-88→12  ...</text><text class=\"t-s t-m\" x=\"644\" y=\"81\" text-anchor=\"end\">(128 entries)</text><rect class=\"box\" x=\"40\" y=\"214\" width=\"60\" height=\"24\" rx=\"8\"/><rect class=\"box\" x=\"40\" y=\"180\" width=\"60\" height=\"24\" rx=\"8\"/><rect class=\"box\" x=\"40\" y=\"146\" width=\"60\" height=\"24\" rx=\"8\"/><text class=\"t-s t-m\" x=\"70\" y=\"258\" text-anchor=\"middle\">head</text><rect class=\"box\" x=\"150\" y=\"214\" width=\"60\" height=\"24\" rx=\"8\"/><text class=\"t-s\" x=\"180\" y=\"231\" text-anchor=\"middle\">12</text><text class=\"t-s t-code\" x=\"180\" y=\"258\" text-anchor=\"middle\">m-88</text><rect class=\"box\" x=\"260\" y=\"214\" width=\"60\" height=\"24\" rx=\"8\"/><rect class=\"box\" x=\"260\" y=\"180\" width=\"60\" height=\"24\" rx=\"8\"/><text class=\"t-s\" x=\"290\" y=\"231\" text-anchor=\"middle\">40</text><text class=\"t-s t-code\" x=\"290\" y=\"258\" text-anchor=\"middle\">m-03</text><rect class=\"box\" x=\"370\" y=\"214\" width=\"60\" height=\"24\" rx=\"8\"/><text class=\"t-s\" x=\"400\" y=\"231\" text-anchor=\"middle\">41</text><text class=\"t-s t-code\" x=\"400\" y=\"258\" text-anchor=\"middle\">m-51</text><rect class=\"box\" x=\"480\" y=\"214\" width=\"60\" height=\"24\" rx=\"8\"/><rect class=\"box\" x=\"480\" y=\"180\" width=\"60\" height=\"24\" rx=\"8\"/><rect class=\"box\" x=\"480\" y=\"146\" width=\"60\" height=\"24\" rx=\"8\"/><text class=\"t-s\" x=\"510\" y=\"231\" text-anchor=\"middle\">42</text><text class=\"t-s t-code\" x=\"510\" y=\"258\" text-anchor=\"middle\">m-17</text><rect class=\"box\" x=\"590\" y=\"214\" width=\"60\" height=\"24\" rx=\"8\"/><rect class=\"box\" x=\"590\" y=\"180\" width=\"60\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"620\" y=\"258\" text-anchor=\"middle\">...</text><line class=\"ln\" x1=\"100\" y1=\"226\" x2=\"148\" y2=\"226\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"210\" y1=\"226\" x2=\"258\" y2=\"226\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"320\" y1=\"226\" x2=\"368\" y2=\"226\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"430\" y1=\"226\" x2=\"478\" y2=\"226\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"540\" y1=\"226\" x2=\"588\" y2=\"226\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"100\" y1=\"192\" x2=\"258\" y2=\"192\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"320\" y1=\"192\" x2=\"478\" y2=\"192\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"540\" y1=\"192\" x2=\"588\" y2=\"192\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"100\" y1=\"158\" x2=\"478\" y2=\"158\" marker-end=\"url(#arr)\"/></svg>",
-            "say": "Remove the 129th member and the set is back to 128, but it stays a skip list, at 10,741 bytes. Redis converts up, never down. To get the compact form back, you'd rebuild the key, for example by copying the members into a new key that starts small."
-          }
-        ]
-      },
-      "try": {
-        "title": "Watch a sorted set change shape",
-        "minutes": 5,
-        "steps": [
-          "At the `redis-cli` prompt, run the commands below one at a time. The first four ask how keys from the previous Try it are stored. The `EVAL` runs a tiny Lua script that adds 128 members in one go.",
-          "Before `ZADD board 129 m-129`, predict the encoding and the memory after it.",
-          "Before the last `OBJECT ENCODING small`, predict what one 65-character member does to a two-member set. (Paste 65 x's, or any 65-character string.)"
-        ],
-        "code": {
-          "lang": "text",
-          "title": "at the redis-cli prompt",
-          "src": "SET auths:today 41\nOBJECT ENCODING auths:today\nOBJECT ENCODING card:7:status\nOBJECT ENCODING payment:43\nEVAL \"for i = 1, 128 do redis.call('ZADD', KEYS[1], i, 'm-' .. i) end\" 1 board\nOBJECT ENCODING board\nMEMORY USAGE board\nZADD board 129 m-129\nOBJECT ENCODING board\nMEMORY USAGE board\nZREM board m-129\nOBJECT ENCODING board\nZADD small 1 m-1\nOBJECT ENCODING small\nZADD small 2 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nOBJECT ENCODING small\nCONFIG GET zset-max-listpack-*"
-        },
-        "expect": "`auths:today` is `\"int\"` (the value is a number, so Redis stores it as one), `card:7:status` is `\"embstr\"`, and the three-field `payment:43` is `\"listpack\"`. With 128 members, `board` is `\"listpack\"` at `(integer) 1076` bytes. After the 129th, it's `\"skiplist\"` at `(integer) 10888`, about ten times more. After `ZREM`, it's back to 128 members and still `\"skiplist\"`. `small` starts as `\"listpack\"` and becomes `\"skiplist\"` with only two members, because one member is longer than 64 bytes. `CONFIG GET` shows the two limits: `zset-max-listpack-entries` `128` and `zset-max-listpack-value` `64`. Byte counts can differ by a few percent between Redis builds."
-      },
-      "refs": [
-        {
-          "title": "redis.conf for Redis 8.10 (ADVANCED CONFIG)",
-          "url": "https://raw.githubusercontent.com/redis/redis/8.10/redis.conf",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Every key pays a fixed cost in Redis's table of keys",
-      "body": "Write 100,000 tiny keys into Redis 8.10, each a 10-byte name with the 4-byte value `done`, and its memory grows by about 55 bytes per key. Only about 14 of those bytes are your data. The rest is a cost every key pays, whatever it holds, because all the keys on a server live in one big hash table, the keyspace, from each key's name to its value. Caches mostly hold small items. In Twitter's study of 153 cache clusters, from Why caches work, the typical cluster's average key was under 38 bytes and its average value about 230 bytes. Memcached, an older cache program, spends 56 bytes of bookkeeping on every item. At those sizes, the fixed cost per key decides how many keys fit in RAM.\n\nHere Redis and Valkey, a free copy of Redis that has gone its own way since 2024, differ. Redis 7.2, the version Valkey started from, keeps the keyspace in a chained hash table. That's an array of buckets (slots), each pointing to a separate entry, which points to the key and to the value. A lookup follows about four pointers, and each one can be a trip to RAM, the 100 ns rung from Why caches work. Valkey 8.1 replaced it with buckets of 64 bytes, the size of the piece the CPU loads from RAM at a time. A bucket holds up to seven entries, plus one byte of each entry's hash, a number worked out from the key's name. That one byte rules out almost every wrong entry without following its pointer, and the key is stored inside the value's own object. A lookup touches about two places in memory instead of four.\n\nRedis 8 cut its own cost per key by a different route. On the lab machine, the same 100,000 keys cost 75 bytes each on Redis 7.2.4, 55 on Redis 8.10.3 and 46 on Valkey 9.1.3. A TTL, the time to live after which Redis deletes the key, added 20 to 35 bytes more.\n\nThe table also has to grow as keys arrive. Doubling a table of 10 million buckets in one go would hold the only thread for a long time. So both servers rehash, moving the entries into a bigger table, a little at a time. They keep the old and the new table side by side. Every command that touches the table moves a few buckets across, a short step on the server's background timer moves more, and lookups check both tables until the old one is empty. Redis also avoids resizing while it saves a snapshot of its data in the background, because moving memory then makes the operating system copy pages (lesson 9).\n\nValkey's developers kept that incremental rehashing in their new table. They also kept `SCAN`'s cursor, a bookmark for reading the keys in pages, and the random sampling of keys that eviction, throwing keys out when memory is full, depends on (lesson 5). Those needs are why they wrote their own table instead of taking a ready-made one.\n\nSo far we've weighed keys. Next, we'll put one type to work: a ranking of shops that stays sorted as payments arrive.",
-      "try": {
-        "title": "Weigh a key on Redis 8.10 and on Valkey 9.1",
-        "minutes": 4,
-        "steps": [
-          "Run the script below in a terminal. It starts a throwaway Redis 8.10.3 and a throwaway Valkey 9.1.3 (the first run downloads the Valkey image, the package Docker starts it from). It writes 100,000 tiny keys into each, without and then with a TTL, prints the memory per key from `used_memory`, and removes both containers.",
-          "Before it prints, predict which server stores a key in fewer bytes, and how much a TTL adds.",
-          "Notice that one script talks to both servers: the Valkey image also ships `redis-cli`, as another name for `valkey-cli`."
-        ],
-        "code": {
-          "lang": "bash",
-          "title": "terminal",
-          "src": "# one throwaway server of each, then 100,000 tiny keys in each, with and without a TTL\ndocker run --rm -d --name sfz-redis-mem -m 256m redis:8.10.3 > /dev/null\ndocker run --rm -d --name sfz-valkey-mem -m 256m valkey/valkey:9.1.3 > /dev/null\nsleep 2\nused() { docker exec \"$1\" redis-cli INFO memory | grep '^used_memory:' | tr -dc '0-9'; }\nfor c in sfz-redis-mem sfz-valkey-mem; do\n  for args in \"\" \", 'EX', 3600\"; do\n    docker exec \"$c\" redis-cli FLUSHALL > /dev/null\n    before=$(used \"$c\")\n    docker exec \"$c\" redis-cli EVAL \"for i = 1, 100000 do redis.call('SET', 'idem:' .. i, 'done'$args) end return 1\" 0 > /dev/null\n    echo \"$c${args:+ with TTL}: $(( ($(used \"$c\") - before) / 100000 )) bytes per key\"\n  done\ndone\ndocker rm -f sfz-redis-mem sfz-valkey-mem > /dev/null\n"
-        },
-        "expect": "On the lab machine: `sfz-redis-mem: 55 bytes per key`, `sfz-redis-mem with TTL: 79 bytes per key` (84 in a second run, depending on how far Redis's table of deadlines had grown), `sfz-valkey-mem: 46 bytes per key` and `sfz-valkey-mem with TTL: 66 bytes per key`. Each key name is about 10 bytes and each value the 4-byte string `done`, so most of what you pay for is bookkeeping. The same script against `redis:7.2.4`, the version Valkey forked from, printed 75 and 108. Both servers have cut the cost per key since they split, and Valkey a little further."
-      },
-      "refs": [
-        {
-          "title": "Valkey blog: A new hash table (Valkey 8.1)",
-          "url": "https://valkey.io/blog/new-hash-table/",
-          "kind": "read"
-        },
-        {
-          "title": "Yang et al., A large scale analysis of hundreds of in-memory cache clusters at Twitter (OSDI 2020)",
-          "url": "https://www.usenix.org/system/files/osdi20-yang.pdf",
-          "kind": "read"
-        }
-      ],
-      "aside": {
-        "title": "Why fuss over 20 bytes a key?",
-        "body": "Because a store in memory has to fit all of its data in RAM, and RAM costs far more per byte than disk. Twenty bytes times 40 million keys is 800 MB, a good share of a server's memory, and it holds nothing you asked to store. When the memory runs out, Redis either refuses new writes or throws keys away, and lesson 5 covers both. So in a store that lives in memory, the bookkeeping per key is a large part of the bill."
-      }
-    },
-    {
-      "h": "Ranking shops with a sorted set: scores, ties and ranks that start at 0",
-      "body": "Rank 20,000 shops by approved payments, and refresh the ranking on a screen every second. In SQL, the language most databases understand, you'd ask for `ORDER BY approvals DESC LIMIT 10` each time. The database would sort, or walk an index (a lookup table kept in order), on every refresh. A sorted set does the ordering when you write instead. Every `ZINCRBY` moves the member to its new place, so reading the top ten is reading the first ten entries.\n\n`ZINCRBY merchants:approved 1 m-17` adds one approval to shop `m-17`, and creates the member if it's new. `ZRANGE merchants:approved 0 9 REV WITHSCORES` returns the top ten with their scores, highest first (`REV` reverses the usual low-to-high order). `ZREVRANK merchants:approved m-17` returns the shop's place, counted from the top.\n\nThree details cause most ranking bugs.\n\nRanks start at 0. `ZREVRANK` returns 0 for the leader, so add one before a person sees it.\n\nTies are ordered by member, byte by byte. In ascending order, `m-anna` comes before `m-bert` when both have 5. `REV` flips the whole order, ties included, so `m-bert` comes first. If the product wants \"whoever got there first wins the tie\", the member name can't give you that. You have to fold the time into the score (see Go deeper).\n\nScores are doubles, 64-bit numbers with a decimal point. Whole numbers are exact up to 2^53 (2 to the power 53), about 9 × 10^15, which is plenty for counts and for amounts in cents. Fractions aren't always exact, so store cents, never euros with decimals.\n\nSince Redis 6.2, `ZRANGE` takes `REV`, `BYSCORE`, `BYLEX` and `LIMIT`, and the docs mark the older `ZREVRANGE` and `ZRANGEBYSCORE` as deprecated: still there, but on the way out. Since 7.2, `ZRANK` and `ZREVRANK` accept `WITHSCORE` and return the rank and the score in one round trip. Under the hood, with the encodings from earlier, `ZSCORE` asks the hash table, which is O(1). `ZADD`, `ZREVRANK` and `ZRANGE` walk the skip list: O(log N), plus M for the members a range returns. In Jedis, a `Tuple` holds one member and its score, and a `KeyValue` holds a rank and a score:\n\n```java\nList<Tuple> top = redis.zrangeWithScores(\"merchants:approved\", ZRangeParams.zrangeParams(0, 9).rev());\nKeyValue<Long, Double> me = redis.zrevrankWithScore(\"merchants:approved\", \"m-17\");   // null if absent\n```\n\n```kotlin\nval top: List<Tuple> = redis.zrangeWithScores(\"merchants:approved\", ZRangeParams.zrangeParams(0, 9).rev())\nval me: KeyValue<Long, Double>? = redis.zrevrankWithScore(\"merchants:approved\", \"m-17\")   // null if absent\n```\n\nA ranking like this stays cheap while each key is small. Next, we'll see what happens when a key keeps growing.",
-      "try": {
-        "title": "Rank four shops, two of them tied",
-        "minutes": 4,
-        "steps": [
-          "Add four shops with the first command. `m-anna` and `m-bert` both have 5.",
-          "Predict the order of the two `ZRANGE` calls before you run them, ties included.",
-          "Run the rest. What rank does `m-anna` have, and does it count from 0 or 1?"
-        ],
-        "code": {
-          "lang": "text",
-          "title": "at the redis-cli prompt",
-          "src": "ZADD merchants:today 5 m-anna 5 m-bert 7 m-cora 3 m-dave\nZRANGE merchants:today 0 -1 WITHSCORES\nZRANGE merchants:today 0 -1 REV WITHSCORES\nZREVRANK merchants:today m-anna WITHSCORE\nZINCRBY merchants:today 1 m-anna\nZRANGE merchants:today 0 2 REV WITHSCORES\nZREVRANK merchants:today m-zed"
-        },
-        "expect": "Ascending, the order is `m-dave` 3, `m-anna` 5, `m-bert` 5, `m-cora` 7: the tie goes to the smaller member name. With `REV` it's `m-cora`, `m-bert`, `m-anna`, `m-dave`, so the tie flips too. `ZREVRANK ... WITHSCORE` returns `1) (integer) 2` and `2) \"5\"`, so `m-anna` is third, counted from 0. After `ZINCRBY`, it has `\"6\"`, and the top three are `m-cora` 7, `m-anna` 6, `m-bert` 5. A member that doesn't exist gets `(nil)`, Redis's word for no value."
-      },
-      "refs": [
-        {
-          "title": "Redis sorted sets",
-          "url": "https://redis.io/docs/latest/develop/data-types/sorted-sets/",
-          "kind": "docs"
-        },
-        {
-          "title": "t_zset.c in Redis 8.10 (the two structures)",
-          "url": "https://github.com/redis/redis/blob/8.10/src/t_zset.c",
-          "kind": "read"
-        }
-      ]
-    },
-    {
-      "h": "One big key can make every client wait",
-      "body": "Put the one thread from Inside an in-memory store next to this lesson's Big-O table, and you get the most common way a Redis server stops answering. An O(N) command on a key with a big N holds the only thread for as long as it runs. Nobody writes a slow `SMEMBERS` on purpose. A set of flagged cards starts with 50 members, grows for two years, and one day holds a million. The code that reads it in one call never changed.\n\nOn the lab server, a set of a million card ids took about 30 MB. Reading it whole with `SMEMBERS` held the one thread for about 54 ms, and freeing it with `DEL` took about 40 ms. For those milliseconds, every other client of that Redis waited. Run the same read from a few copies of the program at once, and the waits add up. A key that large is called a **big key**, and the cure is to stop it growing, or to touch it only in small pieces.\n\nFour habits keep you out of trouble:\n\n- Read big collections in pages, with a cursor: `SSCAN`, `HSCAN`, `ZSCAN`, and `SCAN` for the whole keyspace. Each call returns a small batch plus a cursor to continue from. So each call does a limited amount of work, and other clients get their turn in between. For sorted sets, `ZRANGE` with small ranges does the same.\n- Delete big keys with `UNLINK`. It removes the key at once, and a background thread, `bio_lazy_free`, frees the memory while commands keep running.\n- Split by something natural: one set per day, one hash per shop, one sorted set per region. Ten keys of 100,000 members are kinder to everyone than one key of a million.\n- Find big keys before they find you, with `MEMORY USAGE key` and `redis-cli --bigkeys`, which walks the keyspace with `SCAN`.\n\nThe encoding limits give you a second reason to keep keys small: below them, the same data takes a fraction of the memory. **A key you can't read in one go is too big. Split it before it grows.**\n\nSmall keys still hold exact data, though, and some questions don't need exact answers. The next lesson trades exactness for memory on purpose.",
-      "try": {
-        "title": "Build a big key and time it",
-        "minutes": 5,
-        "steps": [
-          "At the `redis-cli` prompt, run the first three commands. The `EVAL` builds a set of a million card ids. It takes most of a second, and blocks the server the whole time.",
-          "In a second terminal, read the whole set once and throw the output away: `docker compose -f env/redis.yml exec redis redis-cli SMEMBERS flagged:cards > /dev/null`.",
-          "Back at the prompt, run the rest: build a copy, delete one set with `DEL` and the other with `UNLINK`, then read the slow log, Redis's list of slow commands. Predict which commands it lists.",
-          "Clean up afterwards with `FLUSHALL`, which deletes every key, if you like. This is your own lab server."
-        ],
-        "code": {
-          "lang": "text",
-          "title": "at the redis-cli prompt",
-          "src": "SLOWLOG RESET\nEVAL \"for i = 1, 1000000 do redis.call('SADD', KEYS[1], 'card:' .. i) end return redis.call('SCARD', KEYS[1])\" 1 flagged:cards\nMEMORY USAGE flagged:cards\nEVAL \"for i = 1, 1000000 do redis.call('SADD', KEYS[1], 'card:' .. i) end return 1\" 1 flagged:copy\nDEL flagged:cards\nUNLINK flagged:copy\nSLOWLOG GET 5"
-        },
-        "expect": "The slow log lists commands that ran longer than 10 ms. Each entry starts with an id, a Unix timestamp (seconds since 1970), the duration in microseconds and the command. On the lab server: both `EVAL`s about 640,000 µs, `SMEMBERS` about 54,000 µs, and `DEL` about 40,000 µs. `UNLINK` is missing, because it returned in well under 10 ms and left the freeing to the background thread. Your numbers depend on your CPU. `MEMORY USAGE` printed about 37 MB: it samples a few members and multiplies up, so treat it as a rough size."
-      },
-      "refs": [
-        {
-          "title": "Diagnosing latency issues (big keys and slow commands)",
-          "url": "https://redis.io/docs/latest/operate/oss_and_stack/management/optimization/latency/",
-          "kind": "docs"
-        },
-        {
-          "title": "SCAN and its cursor guarantees",
-          "url": "https://redis.io/docs/latest/commands/scan/",
-          "kind": "docs"
-        }
-      ]
-    }
+  {
+   "id": "cache-01",
+   "idea": "A cache in memory holds many small values, and the RAM decides how many fit."
+  }
+ ],
+ "warmup": {
+  "q": "A Redis sorted set holds 128 shops with short names, and `MEMORY USAGE` says about 1 KB. You add one more shop. What happens to its memory?",
+  "options": [
+   "It grows by a few bytes, the size of one entry",
+   "It grows about ten times, to near 11 KB",
+   "Nothing changes until the set has 512 members",
+   "Redis refuses the add until you raise a limit"
   ],
-  "compare": {
-    "title": "The ranking's top N in Java and Kotlin",
-    "java": {
-      "title": "Leaderboard.java",
-      "src": "public record Standing(String merchant, long approvals, long rank) {}\n\npublic List<Standing> top(int n) {\n    List<Tuple> rows = redis.zrangeWithScores(key, ZRangeParams.zrangeParams(0, n - 1).rev());\n    List<Standing> out = new ArrayList<>(rows.size());\n    for (int i = 0; i < rows.size(); i++) {\n        Tuple t = rows.get(i);\n        out.add(new Standing(t.getElement(), (long) t.getScore(), i + 1));   // ranks start at 1 for people\n    }\n    return out;\n}"
-    },
-    "kotlin": {
-      "title": "Leaderboard.kt",
-      "src": "data class Standing(val merchant: String, val approvals: Long, val rank: Long)\n\nfun top(n: Int): List<Standing> =\n    redis.zrangeWithScores(key, ZRangeParams.zrangeParams(0, n - 1).rev())\n        .mapIndexed { i, t -> Standing(t.element, t.score.toLong(), i + 1L) }   // ranks start at 1 for people"
-    },
-    "note": "The Redis call is the same in both: one `ZRANGE ... REV WITHSCORES`. Kotlin reads Jedis's getters as properties (`t.element`, `t.score`), and a data class replaces the Java record, a small class that only holds values. Watch for missing values where the two languages meet. `zrevrank` returns a Java `Long` that is null when the shop has no entry, and Kotlin can't tell from Java code whether a value may be null (it calls such a value a platform type). Declare it `Long?`, so the compiler makes you handle the null. Pass it unchecked to code that wants a `Long`, and you get a `NullPointerException` the first time a shop has no entry."
-  },
-  "worked": {
-    "title": "Keep a sorted set per shop small on purpose",
-    "steps": [
-      {
-        "say": "The fraud team wants a screen that shows, for each shop, the card BINs with the most declined payments this hour. A BIN is the first six digits of a card number, and it names the bank that gave out the card. A sorted set per shop and hour fits: the member is the BIN, and the score counts the declines. About 20,000 shops are active in an hour, and a busy one sees declines from 300 different BINs.",
-        "code": "String key = \"declines:\" + merchant + \":h\" + hour;    // declines:m-17:h14\nredis.zincrby(key, 1, bin);",
-        "lang": "java",
-        "alt_lang": "kotlin",
-        "alt_code": "val key = \"declines:$merchant:h$hour\"                  // declines:m-17:h14\nredis.zincrby(key, 1.0, bin)"
-      },
-      {
-        "say": "Size it before you ship it. 300 members is past `zset-max-listpack-entries`, so a busy shop's key is a skip list. On the lab server, a 300-BIN set took 25,223 bytes, and a 100-BIN set took 730 bytes as a listpack (short members made of digits pack tightly). Across 20,000 shops, that's about 500 MB against about 15 MB.",
-        "code": "",
-        "lang": ""
-      },
-      {
-        "say": "The screen shows the top 20. So keep the 100 highest and drop the rest after every increment. The key never passes 101 members, and stays a listpack. A BIN that falls off and comes back starts again from 1, which is fine for a \"most declines\" view. Trimming a key that's already a skip list wouldn't help: it stays a skip list.",
-        "code": "redis.zincrby(key, 1, bin);\nredis.zremrangeByRank(key, 0, -101);      // keep the 100 highest; the key never passes 101 members",
-        "lang": "java",
-        "alt_lang": "kotlin",
-        "alt_code": "redis.zincrby(key, 1.0, bin)\nredis.zremrangeByRank(key, 0, -101)       // keep the 100 highest; the key never passes 101 members"
-      },
-      {
-        "say": "Read the top 20 with one `ZRANGE`, and give the key a lifetime so that old hours clean themselves up (Expiry, eviction and memory, lesson 5). These are two separate commands per decline, so another client can run between them. Here that only means the trim runs a moment late. Serial execution, in the Transactions track, shows how to make increment-and-trim one atomic step with a script.",
-        "code": "List<Tuple> top20 = redis.zrangeWithScores(key, ZRangeParams.zrangeParams(0, 19).rev());\nredis.expire(key, 7_200);                 // two hours, then Redis deletes the key",
-        "lang": "java",
-        "alt_lang": "kotlin",
-        "alt_code": "val top20 = redis.zrangeWithScores(key, ZRangeParams.zrangeParams(0, 19).rev())\nredis.expire(key, 7_200)                  // two hours, then Redis deletes the key"
-      }
-    ]
-  },
-  "lab": {
-    "title": "Catch the encoding switch, then build a ranking of shops",
-    "minutes": 15,
-    "needs": [
-      "Docker"
-    ],
-    "files": [
-      "labs/redis/src/main/java/sfz/cache/l03/EncodingProbe.java",
-      "labs/redis/src/main/kotlin/sfz/cache/l03/Leaderboard.kt"
-    ],
-    "run": "./gradlew :redis:test --tests 'sfz.cache.l03.*'",
-    "steps": [
-      "Run the tests from the `labs` folder with the command above. All 14 fail. They run against a shared Redis 8.10 container, which Testcontainers, a library for tests, starts for you. Each test gets its own key prefix, a start for its key names, so the tests don't collide.",
-      "In `EncodingProbe.java`, write `describe` with `objectEncoding` and `memoryUsage`, Jedis's names for `OBJECT ENCODING` and `MEMORY USAGE`.",
-      "Write `growUntilConverted`. Add element 1 and describe the key, then loop from 2 to `maxSize`: add, describe, and return a `Transition` as soon as the encoding changes. Run `./gradlew :redis:test --tests 'sfz.cache.l03.EncodingProbeTest'`. Its tests pin the 8.10 defaults: 129 for sorted sets and sets of strings, 513 for hashes and sets of whole numbers, and one long member converting at once.",
-      "In `Leaderboard.kt`, write `record` with `zincrby`, and `top` with one `zrangeWithScores` call using `ZRangeParams.zrangeParams(0, n - 1).rev()`. Turn positions counted from 0 into ranks that start at 1.",
-      "Write `standingOf` with `zrevrankWithScore`, and `around` with `zrevrank` and one range around that rank. Run all the tests."
-    ],
-    "hints": [
-      "`OBJECT ENCODING` comes back as a lowercase `String`. Compare encodings with `equals`, not `==`.",
-      "`zrevrankWithScore` returns a `KeyValue<Long, Double>`: `key` is the rank counted from 0, and `value` is the score. It's null when the shop has no entry.",
-      "In `around`, the range starts at `max(0, rank - radius)`. You don't need to limit the end: `ZRANGE` stops at the last member.",
-      "Scores are doubles. `toLong()` is safe here, because the totals are whole numbers far below 2^53."
-    ],
-    "done_when": "All 14 tests in `sfz.cache.l03` pass."
-  },
-  "drill": {
-    "title": "Top five and a rank, from memory",
+  "answer": 1,
+  "why": "On the test Mac, the key went from 1,076 to between 10,720 and 11,096 bytes. Up to 128 members, Redis packs a sorted set into one block, a listpack. The 129th member passes `zset-max-listpack-entries` (128). Redis then rebuilds the key as a hash table and a skip list. 512 is the limit for hashes and for sets of integers."
+ },
+ "sections": [
+  {
+   "h": "Pick the type by the operation",
+   "body": "Choose the type by the operation that your code does most. Redis has five core types, and each one has commands that change a value on the server.\n\nThe payments app keeps five kinds of data in Redis:\n\n| Job | Type | Example key | Main commands |\n|---|---|---|---|\n| A counter of today's approvals | string | `auths:today` | `INCRBY`, `GET` |\n| One payment with its fields | hash | `payment:43` | `HSET`, `HGETALL` |\n| Settlement batches, first in, first out | list | `settlement:queue` | `RPUSH`, `LPOP` |\n| Cards that the fraud team flagged | set | `fraud:flagged` | `SADD`, `SISMEMBER` |\n| Shops ranked by approvals | sorted set | `merchants:approved` | `ZINCRBY`, `ZRANGE` |\n\nWhy does the type matter? Take the payment. As a JSON string, a status change is a GET, a change in your code, and a SET of the full value. Between the two commands, another client can write, and its change is lost. As a hash, `HSET payment:43 status settled` changes one field in one command. The other fields stay as they are.\n\nThe cost of a command matters too, because one thread runs each command. The Redis docs give it in Big-O: N is the number of items in the key. `HGET`, `SADD`, `RPUSH` and `LPOP` are O(1): the work does not grow with the key. `HGETALL` and `SMEMBERS` are O(N). `ZADD` and `ZINCRBY` are O(log N).\n\nName keys `type:id`, as in `payment:43`. Redis does not care, but `SCAN MATCH payment:*` then finds the full family.\n\nIn the box, a GET on the hash failed with `WRONGTYPE Operation against a key holding the wrong kind of value`. Each command works on one type only.\n\nNext action: open redis-cli, and run the box line by line.",
+   "figure": {
+    "title": "A hash changes one field in one command",
+    "lead": "The same status change on `payment:43`, stored two ways.",
+    "svg": "<svg viewBox=\"0 0 700 200\" role=\"img\" aria-label=\"Two panels. With one JSON string, your code sends GET for the full value and then SET for the full value: two commands, and another client can write between them. With a hash, your code sends one HSET that changes one field.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">One JSON string: two commands</text><rect class=\"card sky\" x=\"100\" y=\"32\" width=\"140\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"53.5\" text-anchor=\"middle\">your code</text><rect class=\"card lilac\" x=\"70\" y=\"144\" width=\"200\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"165\" text-anchor=\"middle\">payment:43</text><text class=\"cap sm\" x=\"170\" y=\"181\" text-anchor=\"middle\">one JSON string</text><line class=\"ln-r\" x1=\"130\" y1=\"140\" x2=\"130\" y2=\"72\"/><path class=\"ah\" d=\"M130 72L126.4 80.0L133.6 80.0Z\"/><text class=\"cap\" x=\"122\" y=\"110\" text-anchor=\"end\">GET all</text><line class=\"ln\" x1=\"210\" y1=\"72\" x2=\"210\" y2=\"140\"/><path class=\"ah\" d=\"M210 140L213.6 132.0L206.4 132.0Z\"/><text class=\"cap\" x=\"218\" y=\"110\">SET all</text><text class=\"lbl\" x=\"530\" y=\"18\" text-anchor=\"middle\">A hash: one command</text><rect class=\"card sky\" x=\"460\" y=\"32\" width=\"140\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"530\" y=\"53.5\" text-anchor=\"middle\">your code</text><rect class=\"card lilac\" x=\"430\" y=\"144\" width=\"200\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"530\" y=\"165\" text-anchor=\"middle\">payment:43</text><text class=\"cap sm\" x=\"530\" y=\"181\" text-anchor=\"middle\">hash, 3 fields</text><line class=\"ln\" x1=\"474\" y1=\"72\" x2=\"474\" y2=\"140\"/><path class=\"ah\" d=\"M474 140L477.6 132.0L470.4 132.0Z\"/><rect class=\"card acc\" x=\"486\" y=\"93\" width=\"140\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"556\" y=\"111.5\" text-anchor=\"middle\">HSET 1 field</text><line class=\"axis\" x1=\"350\" y1=\"8\" x2=\"350\" y2=\"192\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 404\" role=\"img\" aria-label=\"Two panels. With one JSON string, your code sends GET for the full value and then SET for the full value: two commands, and another client can write between them. With a hash, your code sends one HSET that changes one field.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">One JSON string: two commands</text><rect class=\"card sky\" x=\"100\" y=\"32\" width=\"140\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"53.5\" text-anchor=\"middle\">your code</text><rect class=\"card lilac\" x=\"70\" y=\"144\" width=\"200\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"165\" text-anchor=\"middle\">payment:43</text><text class=\"cap sm\" x=\"170\" y=\"181\" text-anchor=\"middle\">one JSON string</text><line class=\"ln-r\" x1=\"130\" y1=\"140\" x2=\"130\" y2=\"72\"/><path class=\"ah\" d=\"M130 72L126.4 80.0L133.6 80.0Z\"/><text class=\"cap\" x=\"122\" y=\"110\" text-anchor=\"end\">GET all</text><line class=\"ln\" x1=\"210\" y1=\"72\" x2=\"210\" y2=\"140\"/><path class=\"ah\" d=\"M210 140L213.6 132.0L206.4 132.0Z\"/><text class=\"cap\" x=\"218\" y=\"110\">SET all</text><text class=\"lbl\" x=\"170\" y=\"222\" text-anchor=\"middle\">A hash: one command</text><rect class=\"card sky\" x=\"100\" y=\"236\" width=\"140\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"257.5\" text-anchor=\"middle\">your code</text><rect class=\"card lilac\" x=\"70\" y=\"348\" width=\"200\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"369\" text-anchor=\"middle\">payment:43</text><text class=\"cap sm\" x=\"170\" y=\"385\" text-anchor=\"middle\">hash, 3 fields</text><line class=\"ln\" x1=\"114\" y1=\"276\" x2=\"114\" y2=\"344\"/><path class=\"ah\" d=\"M114 344L117.6 336.0L110.4 336.0Z\"/><rect class=\"card acc\" x=\"126\" y=\"297\" width=\"140\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"196\" y=\"315.5\" text-anchor=\"middle\">HSET 1 field</text><line class=\"axis\" x1=\"10\" y1=\"198\" x2=\"330\" y2=\"198\"/></svg>",
+    "caption": "With the JSON string, a write of another client between the GET and the SET is lost."
+   },
+   "refs": [
+    {
+     "title": "Redis data types (Redis docs)",
+     "url": "https://redis.io/docs/latest/develop/data-types/",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Use each type one time",
     "minutes": 4,
-    "prompt": "Without looking, write the Jedis calls for two questions about `merchants:approved`. First, print the top 5 shops with their totals, highest first, numbered from 1. Second, get the rank of `m-17` counted from 1, or null if it has no entry. Then compare. Did you remember that ranks start at 0?",
-    "answer": {
-      "lang": "java",
-      "src": "List<Tuple> top5 = redis.zrangeWithScores(\"merchants:approved\", ZRangeParams.zrangeParams(0, 4).rev());\nfor (int i = 0; i < top5.size(); i++) {\n    System.out.printf(\"%d. %s %d%n\", i + 1, top5.get(i).getElement(), (long) top5.get(i).getScore());\n}\nLong rank = redis.zrevrank(\"merchants:approved\", \"m-17\");      // 0-based, null if absent\nLong shown = rank == null ? null : rank + 1;",
-      "alt": {
-        "lang": "kotlin",
-        "src": "val top5 = redis.zrangeWithScores(\"merchants:approved\", ZRangeParams.zrangeParams(0, 4).rev())\ntop5.forEachIndexed { i, t -> println(\"${i + 1}. ${t.element} ${t.score.toLong()}\") }\nval rank: Long? = redis.zrevrank(\"merchants:approved\", \"m-17\")   // 0-based, null if absent\nval shown = rank?.plus(1)"
-      }
-    }
+    "steps": [
+     "From the `labs` folder, start Redis with `docker compose -f env/redis.yml up -d --wait`. Open the prompt: `docker compose -f env/redis.yml exec redis redis-cli`.",
+     "Type the lines of the box one at a time. Before each line, say what it prints.",
+     "Before the last line, predict what a GET on a hash does."
+    ],
+    "code": {
+     "lang": "text",
+     "title": "at the redis-cli prompt",
+     "src": "SET card:7:status active\nINCRBY auths:today 41\nHSET payment:43 status approved amount 1250 currency EUR\nHSET payment:43 status settled\nHGETALL payment:43\nRPUSH settlement:queue batch-1 batch-2 batch-3\nLPOP settlement:queue\nSADD fraud:flagged card:7 card:9 card:7\nSISMEMBER fraud:flagged card:9\nZADD merchants:approved 42 m-17 40 m-03 12 m-88\nZRANGE merchants:approved 0 -1 REV WITHSCORES\nGET payment:43\n"
+    },
+    "expect": "On the test Mac:\n\n```text\nOK\n(integer) 41\n(integer) 3\n(integer) 0\n1) \"status\"\n2) \"settled\"\n3) \"amount\"\n4) \"1250\"\n5) \"currency\"\n6) \"EUR\"\n(integer) 3\n\"batch-1\"\n(integer) 2\n(integer) 1\n(integer) 3\n1) \"m-17\"\n2) \"42\"\n3) \"m-03\"\n4) \"40\"\n5) \"m-88\"\n6) \"12\"\n(error) WRONGTYPE Operation against a key holding the wrong kind of value\n```\n\nThe second HSET answers 0: it added no new field, and it changed `status`. SADD answers 2, because the second `card:7` was already there."
+   }
   },
-  "recap": [
-    "Five types cover most jobs: strings, hashes, lists, sets and sorted sets. Choose by the operation you need, then check its cost in Big-O.",
-    "Small hashes, sets and sorted sets are listpacks, and small sets of whole numbers are intsets. Past 128 or 512 entries, or one value over 64 bytes, Redis converts them to hash tables or skip lists, and never converts back.",
-    "The conversion costs memory: on the lab server, a 128-member sorted set took about 1 KB, and the 129-member one about 11 KB.",
-    "All the keys live in one big hash table, so every key carries fixed bookkeeping. A tiny key cost about 75 bytes on Redis 7.2.4, 55 on Redis 8.10 and 46 on Valkey 9.1, whose 8.1 release moved to buckets the size of one CPU load.",
-    "Sorted sets order by score, then by member bytes, and `REV` flips both. Ranks start at 0. Scores are doubles, exact for whole numbers up to 2^53.",
-    "The limit: a big key makes O(N) commands block everyone. Read it in pages with the `SCAN` family, delete it with `UNLINK`, and split keys by day, shop or region."
-  ],
-  "closing": "We started with a café owner whose notebook page turned into a box of cards. Redis makes that switch inside a key, at 128 or 512 items, and the same data can then take ten times the memory. A key that keeps growing can also hold up every client.\n\nWith the lab server running, try `docker compose -f env/redis.yml exec redis redis-cli --bigkeys` from the `labs` folder. Then look at each key name in this lesson and ask: can it grow without limit?\n\nNext, we'll meet structures that answer one narrow question, such as how many different cards paid today, in a small, fixed amount of memory. Some of them give up exactness to do it.",
-  "quiz": [
+  {
+   "h": "Small keys pack into one block",
+   "body": "A small hash, set or sorted set is one block of memory, a listpack. Past a limit, Redis rebuilds the key as a hash table, and the key gets about ten times bigger.\n\nA listpack writes the entries one after another, each with its length in front. Redis finds an entry by a read from the start. That walk is O(N), but for 128 short entries it is cheap: the bytes sit side by side, and the CPU reads them fast.\n\nA hash table gives each entry its own piece of memory, joined by pointers of 8 bytes. On the test Mac, the hash `payment:43` with 3 fields took 80 bytes as a listpack and 218 bytes as a hash table.\n\nA big sorted set needs two things: the score of a member, and the order by score. The Redis docs say that it keeps two structures. A hash table maps each member to its score. A skip list keeps the members in score order, so `ZADD` and `ZRANK` are O(log N).\n\n`TYPE` still says `zset`. The layout behind the type is the encoding, and `OBJECT ENCODING` shows it. These were the limits on the test Mac (`CONFIG GET`):\n\n| Type | Small encoding | Limit | Big encoding |\n|---|---|---|---|\n| hash | listpack | 512 fields, 64 bytes a value | hashtable |\n| set of integers | intset | 512 members | hashtable |\n| set of strings | listpack | 128 members, 64 bytes | hashtable |\n| sorted set | listpack | 128 members, 64 bytes | skiplist |\n\nOne limit is enough. In the box, a sorted set with two members became a skip list, because one member had 65 bytes.\n\nThe switch goes one way. After `ZREM` took the key back to 128 members, it stayed a skip list. To get the small form back, write the key again from the start.\n\nNext action: run the box, and write the memory before and after the 129th member.",
+   "figure": {
+    "title": "The 129th member makes the key ten times bigger",
+    "lead": "`MEMORY USAGE` of one sorted set as it grows, in bytes. The members are `m-1`, `m-2`, up to the size.",
+    "svg": "<svg viewBox=\"0 0 700 224\" role=\"img\" aria-label=\"Bars of MEMORY USAGE of one sorted set with short members: 64 members 530 bytes, 96 members 786, 128 members 1,072, 129 members 10,956, 192 members 14,892, 256 members 18,388. The jump is at the 129th member.\"><line class=\"axis\" x1=\"110.875\" y1=\"12\" x2=\"110.875\" y2=\"216\"/><text class=\"lbl\" x=\"10\" y=\"33\">64 members</text><rect class=\"bar lilac\" x=\"110.875\" y=\"17\" width=\"13.8951\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"33\" text-anchor=\"end\">530 B</text><text class=\"lbl\" x=\"10\" y=\"67\">96 members</text><rect class=\"bar lilac\" x=\"110.875\" y=\"51\" width=\"20.6066\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"67\" text-anchor=\"end\">786 B</text><text class=\"lbl\" x=\"10\" y=\"101\">128 members</text><rect class=\"bar lilac\" x=\"110.875\" y=\"85\" width=\"28.1047\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"101\" text-anchor=\"end\">1,072 B</text><text class=\"lbl\" x=\"10\" y=\"135\">129 members</text><rect class=\"bar acc\" x=\"110.875\" y=\"119\" width=\"287.235\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"135\" text-anchor=\"end\">10,956 B</text><text class=\"lbl\" x=\"10\" y=\"169\">192 members</text><rect class=\"bar lilac\" x=\"110.875\" y=\"153\" width=\"390.425\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"169\" text-anchor=\"end\">14,892 B</text><text class=\"lbl\" x=\"10\" y=\"203\">256 members</text><rect class=\"bar lilac\" x=\"110.875\" y=\"187\" width=\"482.08\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"203\" text-anchor=\"end\">18,388 B</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 286\" role=\"img\" aria-label=\"Bars of MEMORY USAGE of one sorted set with short members: 64 members 530 bytes, 96 members 786, 128 members 1,072, 129 members 10,956, 192 members 14,892, 256 members 18,388. The jump is at the 129th member.\"><text class=\"lbl\" x=\"10\" y=\"21\">64 members</text><rect class=\"bar lilac\" x=\"10\" y=\"26\" width=\"6.66684\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"40\" text-anchor=\"end\">530 B</text><text class=\"lbl\" x=\"10\" y=\"67\">96 members</text><rect class=\"bar lilac\" x=\"10\" y=\"72\" width=\"9.88705\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"86\" text-anchor=\"end\">786 B</text><text class=\"lbl\" x=\"10\" y=\"113\">128 members</text><rect class=\"bar lilac\" x=\"10\" y=\"118\" width=\"13.4846\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"132\" text-anchor=\"end\">1,072 B</text><text class=\"lbl\" x=\"10\" y=\"159\">129 members</text><rect class=\"bar acc\" x=\"10\" y=\"164\" width=\"137.815\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"178\" text-anchor=\"end\">10,956 B</text><text class=\"lbl\" x=\"10\" y=\"205\">192 members</text><rect class=\"bar lilac\" x=\"10\" y=\"210\" width=\"187.326\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"224\" text-anchor=\"end\">14,892 B</text><text class=\"lbl\" x=\"10\" y=\"251\">256 members</text><rect class=\"bar lilac\" x=\"10\" y=\"256\" width=\"231.302\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"270\" text-anchor=\"end\">18,388 B</text></svg>",
+    "caption": "Measured on the test Mac, Redis 8.10.3. At 129 members, three runs gave 10,720 to 11,096 bytes: the allocator varies."
+   },
+   "refs": [
     {
-      "q": "A Redis 7.2 server remembers who is logged in to a website: 40 million keys, each name about 16 bytes and each value about 8. About how much memory do the keys take?",
-      "options": [
-        "About 3 GB: roughly 75 bytes per key, most of it bookkeeping such as table entries, pointers and headers",
-        "About 1 GB: the 24 bytes of data per key",
-        "About 40 GB: Redis stores each key in its own 1 KB page",
-        "It depends only on which keys Redis throws away when it's full"
-      ],
-      "answer": 0,
-      "why": "On the lab machine, 100,000 tiny keys cost about 75 bytes each on Redis 7.2.4, and the key and value were only about 14 of them. The rest is the keyspace table's bucket and entry, the pointers between them, and the headers on every piece of memory. So 40 million keys need about 3 GB, not 1. Redis 8.10 and Valkey 9.1 cut that to about 55 and 46 bytes. Redis has no pages: that's the layout of a database built for disks."
+     "title": "redis.conf for Redis 8.10 (ADVANCED CONFIG)",
+     "url": "https://raw.githubusercontent.com/redis/redis/8.10/redis.conf",
+     "kind": "docs"
     },
     {
-      "q": "A sorted set grew to 200 card BINs (the first digits of a card number) and was then trimmed to 50 with `ZREMRANGEBYRANK`. What does `OBJECT ENCODING` say now?",
-      "options": [
-        "`listpack`, because it's under 128 members again",
-        "`skiplist`",
-        "`intset`, because the BINs are numbers",
-        "It depends on the scores"
-      ],
-      "answer": 1,
-      "why": "The conversion goes one way. Once a sorted set becomes a skip list, removing members never turns it back into a listpack. To keep a key compact, keep it under the limit from the start, as the worked example does. The first option is the trap, because it assumes Redis checks the limit in both directions. Intset is only for sets, never for sorted sets."
-    },
-    {
-      "q": "Shops `m-a`, `m-b` and `m-c` all have score 10 in `board`. What does `ZRANGE board 0 -1 REV` return?",
-      "options": [
-        "`m-a`, `m-b`, `m-c`",
-        "The order in which they were added",
-        "`m-c`, `m-b`, `m-a`",
-        "A different order each time"
-      ],
-      "answer": 2,
-      "why": "Equal scores are ordered by member, comparing bytes, so ascending is `m-a`, `m-b`, `m-c`. `REV` reverses the whole order, ties included. The order they were added in is never used, and the order is the same on every call."
-    },
-    {
-      "q": "A nightly report runs `SMEMBERS fraud:flagged` on a set that has grown to 2 million members. What's the risk?",
-      "options": [
-        "None: `SMEMBERS` only reads, and reads never hold anyone up",
-        "Redis cuts the reply off at 1 million members",
-        "The set converts back to a listpack",
-        "Every other client of that Redis waits while the reply is built, for tens of milliseconds or more"
-      ],
-      "answer": 3,
-      "why": "`SMEMBERS` is O(N) and runs on the one thread that runs every command, so it holds everyone up for as long as it takes. On the lab server, one million members took about 54 ms. Read with `SSCAN` in pages instead, or split the set by day. The first option is the trap: a read is still a command, and commands take turns."
-    },
-    {
-      "q": "From Inside an in-memory store: a thousand copies of the payments program run `ZINCRBY merchants:approved 1 m-17` at the same moment. Why is no approval lost?",
-      "options": [
-        "Redis locks the key during each `ZINCRBY`",
-        "Each `ZINCRBY` runs to the end on the one thread that runs commands, before the next command starts",
-        "Jedis queues the calls from all the copies",
-        "Sorted sets update scores with special CPU instructions that can't be interrupted"
-      ],
-      "answer": 1,
-      "why": "The event loop never runs two commands at once, so each `ZINCRBY` reads the score, adds and writes it with nobody in between. There's no lock to take. Jedis can't line up calls from different copies either, because each copy has its own client.",
-      "from": "cache-02"
+     "title": "Sorted sets (Redis docs)",
+     "url": "https://redis.io/docs/latest/develop/data-types/sorted-sets/",
+     "kind": "docs"
     }
-  ],
-  "flashcards": [
-    {
-      "front": "Which command shows how Redis lays out a key in memory?",
-      "back": "`OBJECT ENCODING key`. Answers include `listpack`, `intset`, `skiplist`, `hashtable`, `quicklist`, `int`, `embstr` and `raw`."
+   ],
+   "try": {
+    "title": "Watch a sorted set change shape",
+    "minutes": 5,
+    "steps": [
+     "At the redis-cli prompt, run the first three lines. They show the encodings of the keys of part 1.",
+     "Run the EVAL. It adds 128 members in one call. Read the encoding and the memory.",
+     "Before `ZADD board 129 m-129`, predict the encoding and the memory after it.",
+     "Run the rest. The long member has 65 bytes."
+    ],
+    "code": {
+     "lang": "text",
+     "title": "at the redis-cli prompt",
+     "src": "OBJECT ENCODING auths:today\nOBJECT ENCODING card:7:status\nOBJECT ENCODING payment:43\nEVAL \"for i = 1, 128 do redis.call('ZADD', KEYS[1], i, 'm-' .. i) end\" 1 board\nOBJECT ENCODING board\nMEMORY USAGE board\nZADD board 129 m-129\nOBJECT ENCODING board\nMEMORY USAGE board\nZREM board m-129\nOBJECT ENCODING board\nZADD small 1 m-1 2 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nOBJECT ENCODING small\nCONFIG GET zset-max-listpack-*\n"
     },
-    {
-      "front": "When does a sorted set stop being a listpack (8.10 defaults)?",
-      "back": "At its 129th member (`zset-max-listpack-entries 128`), or as soon as one member is longer than 64 bytes. It becomes a skip list and never converts back."
-    },
-    {
-      "front": "What are the default compact limits for hashes and for sets of whole numbers?",
-      "back": "Hashes stay a listpack up to 512 fields, with values up to 64 bytes. Sets of whole numbers stay an intset up to 512 members."
-    },
-    {
-      "front": "How does Redis order members with equal scores?",
-      "back": "By member, comparing bytes: ascending with `ZRANGE`, descending with `ZRANGE ... REV`."
-    },
-    {
-      "front": "Which two structures hold a big sorted set?",
-      "back": "A hash table from member to score (`ZSCORE` in O(1)) and a skip list in score order (`ZADD`, `ZRANK`, `ZRANGE` in O(log N))."
-    },
-    {
-      "front": "Why use `UNLINK` rather than `DEL` for a big key?",
-      "back": "`UNLINK` removes the key at once and frees the memory on a background thread. `DEL` frees it on the main thread, and every client waits."
-    },
-    {
-      "front": "How many bytes does a tiny key cost on Redis 8.10 and on Valkey 9.1?",
-      "back": "About 55 and 46 on the lab machine (100,000 keys with 4-byte values), against 75 on Redis 7.2.4. Most of it is bookkeeping."
-    }
-  ],
-  "terms": [
-    {
-      "term": "Encoding",
-      "plain": "How Redis lays a value out in memory, separate from its type. `OBJECT ENCODING` shows it."
-    },
-    {
-      "term": "Listpack",
-      "plain": "One block of memory holding entries back to back, each with its length in front. Compact, searched from the start, and used for small hashes, sets, sorted sets and lists."
-    },
-    {
-      "term": "Intset",
-      "plain": "A sorted array of whole numbers, used for small sets that hold only whole numbers."
-    },
-    {
-      "term": "Skip list",
-      "plain": "A sorted linked list where some items have extra links that jump ahead, so a search, an insert or a rank takes O(log N)."
-    },
-    {
-      "term": "Big-O notation",
-      "plain": "A way to say how a command's work grows with the size of the key: O(1) stays the same, O(N) grows in step, O(log N) grows very slowly."
-    },
-    {
-      "term": "Keyspace",
-      "plain": "The one big hash table that holds every key on a Redis server, from each name to its value."
-    },
-    {
-      "term": "Big key",
-      "plain": "A key so large that O(N) commands on it take milliseconds and make every other client wait."
-    },
-    {
-      "term": "Incremental rehashing",
-      "plain": "Growing a hash table a few buckets at a time, with the old and new tables side by side, so no single command pays for the whole move."
-    }
-  ],
-  "explain_back": {
-    "prompt": "A teammate asks why `MEMORY USAGE` of their sorted set jumped from about 1 KB to about 11 KB when it went from 128 to 129 members, and whether deleting members will bring it back down. Explain.",
-    "answer": "Up to 128 members, the default `zset-max-listpack-entries`, Redis stores a sorted set as a listpack. That's one block of memory with the entries packed back to back, no pointers, searched from the start, which is cheap for a small set. The 129th member makes Redis convert the key to the general form: a hash table from member to score, plus a skip list in score order. Every member now has its own pieces of memory, pointers and a slot in the hash table, so the same data takes about ten times the memory. In exchange, finding a score takes O(1) and finding a rank O(log N), instead of a walk through the block. Deleting members won't bring it back, because Redis only converts upward. If we want the compact form, we have to keep the key under 128 members from the start, for example by trimming after each insert, or rebuild it into a new key."
+    "expect": "On the test Mac:\n\n```text\n\"int\"\n\"embstr\"\n\"listpack\"\n(nil)\n\"listpack\"\n(integer) 1076\n(integer) 1\n\"skiplist\"\n(integer) 10872\n(integer) 1\n\"skiplist\"\n(integer) 2\n\"skiplist\"\n1) \"zset-max-listpack-entries\"\n2) \"128\"\n3) \"zset-max-listpack-value\"\n4) \"64\"\n```\n\nIn three more runs, the memory after the 129th member was 10,720 to 11,096 bytes. Your byte counts can be different."
+   }
   },
-  "deeper": {
-    "minutes": 10,
-    "body": "Two pieces of old advice are out of date. Old posts put the `embstr` cut-off at 44 bytes. In Redis 8.10, a 44-byte value under a 1-character key came out `raw`, and so did a 35-byte value under a 41-character key, because the cut-off now depends on the key's length as well. Old posts also say ziplist. Redis 7.0 replaced ziplist with listpack, and the old `*-ziplist-*` setting names still work as other names for the new ones.\n\nTo break ties by time, fold the time into the score. Say the product wants the shop that reached a total first to rank higher. Use `score = approvals × 100,000 + (99,999 − second of the day)`. A day has 86,400 seconds, so the time part fits in five digits, and a higher total always wins. Between equal totals, the earlier second gives the bigger score. Doubles stay exact up to 2^53, so totals up to about 90 billion are safe. The catch: every new approval must rewrite the time part too, which is read, compute and write. Two clients can interleave that, so do it in a Lua script (Serial execution, in the Transactions track), or accept small errors.\n\nThe value limits count bytes, not characters. In UTF-8, the usual way to store text as bytes, an accented letter such as é takes two bytes. So a 40-character shop name full of them can cross the 64-byte `zset-max-listpack-value`.\n\nThe limits decide how much a whole server holds, too. A million payment hashes of 12 fields each stay listpacks, and take a fraction of the memory that a million 600-field hashes would.\n\nRaising the limits is allowed. `CONFIG SET zset-max-listpack-entries 256` keeps bigger sets compact, at the cost of O(N) inserts and lookups on longer blocks. The defaults are a sensible trade, so measure before you change them. Existing keys aren't converted when you change the setting; it applies the next time a key would grow.\n\nRedis keeps squeezing the big encodings too. The 8.6 release notes list a large memory cut for hashes in a hash table and sorted sets in a skip list. Redis 8.10 added a new layout for many hashes that share the same field names, loaded with `HIMPORT`. Plain `HSET` keys, like the ones in this lesson's lab, still show `listpack` and `hashtable`.\n\nValkey's write-up of its new table explains why it didn't adopt a ready-made design such as a Swiss table, a fast hash table design from Google. The keyspace has to support incremental rehashing, a `SCAN` cursor that survives a resize, and picking random keys for eviction and for expiry, and ready-made tables offer none of that. The developers report that speed changed very little either way. The win was memory: roughly 20 bytes per key, and 30 per key with a TTL, against the old layout, plus 10 to 20 bytes per item inside big hashes, sets and sorted sets."
-  },
-  "sources": [
+  {
+   "h": "Each key pays a fixed cost",
+   "body": "Each key costs about 55 bytes before it holds anything useful. On the test Mac, 100,000 tiny keys with the value `done` cost 55 bytes each in Redis 8.10.3. The key name and the value were about 14 of them.\n\nRedis spends the rest on bookkeeping. All keys of a server live in one big hash table, the keyspace. Each key has an entry in it, an object for the value, pointers between them, and a header on each piece of memory.\n\nTwo more numbers from the box, three runs each:\n\n- A key with a TTL cost 78 bytes. Redis keeps a second table of the keys that have a deadline.\n- The same 100,000 values as fields of 1,000 small hashes cost 9 bytes each. Each hash had 100 fields, so it stayed a listpack.\n\nWhy does this matter? A store in memory must fit its data in RAM. 40 million session keys at 55 bytes is about 2.2 GB of bookkeeping alone. Caches mostly hold small values, so the fixed cost per key decides how many fit.\n\nThe hash trick has a price. A TTL belongs to the full hash, so you cannot give one field its own deadline with `EXPIRE`. Use it for many small values that live and die together.\n\nValkey, a fork of Redis, rebuilt its keyspace in release 8.1. Its blog says that the table now has buckets of 64 bytes, one cache line, with up to seven entries each. A lookup reads memory two times in place of four, and a key saves about 20 bytes. Not measured here: the source is the Valkey blog.\n\nNext action: run the script of the box, and compare the first and the last line.",
+   "figure": {
+    "title": "A tiny key costs 55 bytes, a hash field 9",
+    "lead": "Bytes of `used_memory` for each of 100,000 values of 4 bytes.",
+    "svg": "<svg viewBox=\"0 0 700 122\" role=\"img\" aria-label=\"Bars of the memory for one tiny value in Redis 8.10.3: a key with a TTL 78 bytes, a plain key 55 bytes, a field of a small hash 9 bytes.\"><line class=\"axis\" x1=\"197.125\" y1=\"12\" x2=\"197.125\" y2=\"114\"/><text class=\"lbl\" x=\"10\" y=\"33\">key with a TTL</text><rect class=\"bar lilac\" x=\"197.125\" y=\"17\" width=\"386.858\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"33\" text-anchor=\"end\">78 B</text><text class=\"lbl\" x=\"10\" y=\"67\">plain key</text><rect class=\"bar lilac\" x=\"197.125\" y=\"51\" width=\"272.785\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"67\" text-anchor=\"end\">55 B</text><text class=\"lbl\" x=\"10\" y=\"101\">field of a small hash</text><rect class=\"bar acc\" x=\"197.125\" y=\"85\" width=\"44.6375\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"101\" text-anchor=\"end\">9 B</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 148\" role=\"img\" aria-label=\"Bars of the memory for one tiny value in Redis 8.10.3: a key with a TTL 78 bytes, a plain key 55 bytes, a field of a small hash 9 bytes.\"><text class=\"lbl\" x=\"10\" y=\"21\">key with a TTL</text><rect class=\"bar lilac\" x=\"10\" y=\"26\" width=\"237.033\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"40\" text-anchor=\"end\">78 B</text><text class=\"lbl\" x=\"10\" y=\"67\">plain key</text><rect class=\"bar lilac\" x=\"10\" y=\"72\" width=\"167.139\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"86\" text-anchor=\"end\">55 B</text><text class=\"lbl\" x=\"10\" y=\"113\">field of a small hash</text><rect class=\"bar acc\" x=\"10\" y=\"118\" width=\"27.35\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"132\" text-anchor=\"end\">9 B</text></svg>",
+    "caption": "Measured on the test Mac, three runs of the box, the same result each time. Your numbers can differ by a few bytes."
+   },
+   "refs": [
     {
-      "title": "Redis data types (Redis docs)",
-      "url": "https://redis.io/docs/latest/develop/data-types/"
-    },
-    {
-      "title": "Redis sorted sets (Redis docs)",
-      "url": "https://redis.io/docs/latest/develop/data-types/sorted-sets/"
-    },
-    {
-      "title": "redis.conf for Redis 8.10",
-      "url": "https://raw.githubusercontent.com/redis/redis/8.10/redis.conf"
-    },
-    {
-      "title": "Redis 7.0 release notes (listpack replaces ziplist)",
-      "url": "https://raw.githubusercontent.com/redis/redis/7.0/00-RELEASENOTES"
-    },
-    {
-      "title": "Valkey blog: A new hash table",
-      "url": "https://valkey.io/blog/new-hash-table/"
+     "title": "Valkey blog: A new hash table",
+     "url": "https://valkey.io/blog/new-hash-table/",
+     "kind": "read"
     }
+   ],
+   "try": {
+    "title": "Weigh 100,000 tiny values",
+    "minutes": 4,
+    "steps": [
+     "Save the box as `keycost.sh`, and run `bash keycost.sh`. It starts a throwaway Redis and removes it at the end.",
+     "Before it prints, predict how much a TTL adds to a key.",
+     "Compare the line of the plain key with the line of the hash field."
+    ],
+    "code": {
+     "lang": "bash",
+     "title": "terminal",
+     "src": "# a throwaway Redis 8.10.3, and 100,000 tiny values stored three ways\ndocker run --rm -d --name sfz-redis-mem -m 256m redis:8.10.3 > /dev/null\nsleep 2\ncli() { docker exec sfz-redis-mem redis-cli \"$@\"; }\nused() { cli INFO memory | grep '^used_memory:' | tr -dc '0-9'; }\nfor way in key key-with-ttl hash-field; do\n  case $way in\n    key)          cmd=\"'SET', 'idem:' .. i, 'done'\" ;;\n    key-with-ttl) cmd=\"'SET', 'idem:' .. i, 'done', 'EX', 3600\" ;;\n    hash-field)   cmd=\"'HSET', 'idem:' .. math.floor(i / 100), i % 100, 'done'\" ;;\n  esac\n  cli FLUSHALL > /dev/null\n  before=$(used)\n  cli EVAL \"for i = 1, 100000 do redis.call($cmd) end return 1\" 0 > /dev/null\n  echo \"$way: $(( ($(used) - before) / 100000 )) bytes per value\"\ndone\ndocker rm -f sfz-redis-mem > /dev/null\n"
+    },
+    "expect": "On the test Mac, the same in three runs:\n\n```text\nkey: 55 bytes per value\nkey-with-ttl: 78 bytes per value\nhash-field: 9 bytes per value\n```\n\nEach value is the 4 bytes `done`, and each key name has about 10 bytes. Your numbers can differ by a few bytes."
+   }
+  },
+  {
+   "h": "Ranks start at 0, ties sort by name",
+   "body": "A sorted set keeps the ranking sorted on each write, so the top ten is a read of the first ten entries. Three details cause most ranking bugs.\n\n`ZINCRBY merchants:approved 1 m-17` adds one approval, and creates the member if it is new. `ZRANGE merchants:approved 0 9 REV WITHSCORES` gives the top ten, highest first. `ZREVRANK merchants:approved m-17` gives the place of the shop, counted from the top.\n\nThe three details:\n\n1. Ranks start at 0. In the box, `m-anna` was third, and `ZREVRANK` answered 2. Add one before a person sees it.\n2. Equal scores sort by member, byte by byte. Low to high, `m-anna` comes before `m-bert`. `REV` flips the full order, ties too. The Redis docs give this rule.\n3. Scores are doubles. In the box, `ZADD` of 9007199254740993 stored 9007199254740992, and 0.1 plus 0.2 gave `0.30000000000000004`. Store cents as whole numbers below 2^53.\n\nTo break a tie by time, fold the time into the score. Go deeper shows how.\n\nIn Jedis, a `Tuple` holds a member and its score, and `zrevrankWithScore` returns the rank and the score in one round trip:\n\n```java\nList<Tuple> top = redis.zrangeWithScores(\"merchants:approved\", ZRangeParams.zrangeParams(0, 9).rev());\nKeyValue<Long, Double> me = redis.zrevrankWithScore(\"merchants:approved\", \"m-17\");   // null if absent\n```\n\n```kotlin\nval top: List<Tuple> = redis.zrangeWithScores(\"merchants:approved\", ZRangeParams.zrangeParams(0, 9).rev())\nval me: KeyValue<Long, Double>? = redis.zrevrankWithScore(\"merchants:approved\", \"m-17\")   // null if absent\n```\n\nOn the test Mac, `zrevrankWithScore` for a shop with no entry returned null. In Kotlin, declare the type with `?`, so that the compiler makes you handle it.\n\nNext action: run the box, and predict the order of the two ZRANGE lines first.",
+   "figure": {
+    "title": "REV flips the tie, and the third place is rank 2",
+    "lead": "Rank, member and score of `merchants:today` from the box.",
+    "svg": "<svg viewBox=\"0 0 700 172\" role=\"img\" aria-label=\"Two panels with the rank, the member and the score. Low to high: m-dave 3, m-anna 5, m-bert 5, m-cora 7. With REV: m-cora 7, m-bert 5, m-anna 5, m-dave 3. The tie between m-anna and m-bert flips, and m-anna has rank 2.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">ZRANGE, low to high</text><rect class=\"card lilac\" x=\"60\" y=\"32\" width=\"220\" height=\"28\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"50.5\" text-anchor=\"middle\">rank 0: m-dave, 3</text><rect class=\"card lilac\" x=\"60\" y=\"66\" width=\"220\" height=\"28\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"84.5\" text-anchor=\"middle\">rank 1: m-anna, 5</text><rect class=\"card lilac\" x=\"60\" y=\"100\" width=\"220\" height=\"28\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"118.5\" text-anchor=\"middle\">rank 2: m-bert, 5</text><rect class=\"card lilac\" x=\"60\" y=\"134\" width=\"220\" height=\"28\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"152.5\" text-anchor=\"middle\">rank 3: m-cora, 7</text><text class=\"lbl\" x=\"530\" y=\"18\" text-anchor=\"middle\">ZRANGE ... REV</text><rect class=\"card lilac\" x=\"420\" y=\"32\" width=\"220\" height=\"28\" rx=\"6\"/><text class=\"lbl\" x=\"530\" y=\"50.5\" text-anchor=\"middle\">rank 0: m-cora, 7</text><rect class=\"card lilac\" x=\"420\" y=\"66\" width=\"220\" height=\"28\" rx=\"6\"/><text class=\"lbl\" x=\"530\" y=\"84.5\" text-anchor=\"middle\">rank 1: m-bert, 5</text><rect class=\"card acc\" x=\"420\" y=\"100\" width=\"220\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"530\" y=\"118.5\" text-anchor=\"middle\">rank 2: m-anna, 5</text><rect class=\"card lilac\" x=\"420\" y=\"134\" width=\"220\" height=\"28\" rx=\"6\"/><text class=\"lbl\" x=\"530\" y=\"152.5\" text-anchor=\"middle\">rank 3: m-dave, 3</text><line class=\"axis\" x1=\"350\" y1=\"8\" x2=\"350\" y2=\"164\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 348\" role=\"img\" aria-label=\"Two panels with the rank, the member and the score. Low to high: m-dave 3, m-anna 5, m-bert 5, m-cora 7. With REV: m-cora 7, m-bert 5, m-anna 5, m-dave 3. The tie between m-anna and m-bert flips, and m-anna has rank 2.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">ZRANGE, low to high</text><rect class=\"card lilac\" x=\"60\" y=\"32\" width=\"220\" height=\"28\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"50.5\" text-anchor=\"middle\">rank 0: m-dave, 3</text><rect class=\"card lilac\" x=\"60\" y=\"66\" width=\"220\" height=\"28\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"84.5\" text-anchor=\"middle\">rank 1: m-anna, 5</text><rect class=\"card lilac\" x=\"60\" y=\"100\" width=\"220\" height=\"28\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"118.5\" text-anchor=\"middle\">rank 2: m-bert, 5</text><rect class=\"card lilac\" x=\"60\" y=\"134\" width=\"220\" height=\"28\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"152.5\" text-anchor=\"middle\">rank 3: m-cora, 7</text><text class=\"lbl\" x=\"170\" y=\"194\" text-anchor=\"middle\">ZRANGE ... REV</text><rect class=\"card lilac\" x=\"60\" y=\"208\" width=\"220\" height=\"28\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"226.5\" text-anchor=\"middle\">rank 0: m-cora, 7</text><rect class=\"card lilac\" x=\"60\" y=\"242\" width=\"220\" height=\"28\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"260.5\" text-anchor=\"middle\">rank 1: m-bert, 5</text><rect class=\"card acc\" x=\"60\" y=\"276\" width=\"220\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"294.5\" text-anchor=\"middle\">rank 2: m-anna, 5</text><rect class=\"card lilac\" x=\"60\" y=\"310\" width=\"220\" height=\"28\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"328.5\" text-anchor=\"middle\">rank 3: m-dave, 3</text><line class=\"axis\" x1=\"10\" y1=\"170\" x2=\"330\" y2=\"170\"/></svg>",
+    "caption": "Run of the box on the test Mac. `ZREVRANK merchants:today m-anna WITHSCORE` answered 2 and 5."
+   },
+   "refs": [
+    {
+     "title": "Sorted sets (Redis docs)",
+     "url": "https://redis.io/docs/latest/develop/data-types/sorted-sets/",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Rank four shops, two of them tied",
+    "minutes": 4,
+    "steps": [
+     "At the redis-cli prompt, run the ZADD. `m-anna` and `m-bert` both have 5.",
+     "Predict the order of the two ZRANGE lines, ties too. Then run them.",
+     "Run the rest. Write the rank of `m-anna`, and say if it counts from 0 or 1."
+    ],
+    "code": {
+     "lang": "text",
+     "title": "at the redis-cli prompt",
+     "src": "ZADD merchants:today 5 m-anna 5 m-bert 7 m-cora 3 m-dave\nZRANGE merchants:today 0 -1 WITHSCORES\nZRANGE merchants:today 0 -1 REV WITHSCORES\nZREVRANK merchants:today m-anna WITHSCORE\nZINCRBY merchants:today 1 m-anna\nZRANGE merchants:today 0 2 REV WITHSCORES\nZREVRANK merchants:today m-zed\n"
+    },
+    "expect": "On the test Mac:\n\n```text\n(integer) 4\n1) \"m-dave\"\n2) \"3\"\n3) \"m-anna\"\n4) \"5\"\n5) \"m-bert\"\n6) \"5\"\n7) \"m-cora\"\n8) \"7\"\n1) \"m-cora\"\n2) \"7\"\n3) \"m-bert\"\n4) \"5\"\n5) \"m-anna\"\n6) \"5\"\n7) \"m-dave\"\n8) \"3\"\n1) (integer) 2\n2) \"5\"\n\"6\"\n1) \"m-cora\"\n2) \"7\"\n3) \"m-anna\"\n4) \"6\"\n5) \"m-bert\"\n6) \"5\"\n(nil)\n```\n\n`m-anna` is third and has rank 2. A shop with no entry gets `(nil)`."
+   }
+  },
+  {
+   "h": "One big key makes each client wait",
+   "body": "An O(N) command on a big key holds the one thread, and each other client waits. Read big keys in pages, delete them with `UNLINK`, and split them before they grow.\n\nNobody writes a slow `SMEMBERS` on purpose. A set of flagged cards starts with 50 members and, two years later, holds a million. The code that reads it in one call never changed.\n\nThe box builds that set. On the test Mac, in three runs:\n\n- `MEMORY USAGE` said 37,277,592 bytes, about 37 MB.\n- `SMEMBERS` ran 50 to 62 ms, by the slow log.\n- `DEL` ran 42 to 50 ms.\n- `UNLINK` of a copy was not in the slow log, so it ran under 10 ms.\n\nDuring one `SMEMBERS`, a second client sent `PING`. It waited 48 to 56 ms, against 0.3 ms with nothing else to do. A checkout that calls Redis five times per request pays that wait each time it meets the read.\n\nThe Redis docs explain `UNLINK`: it removes the key at once, and another thread frees the memory. `DEL` frees the memory on the main thread.\n\nFour habits:\n\n1. Read big collections in pages: `SSCAN`, `HSCAN`, `ZSCAN`, and `SCAN` for the keyspace. Each call returns a batch and a cursor.\n2. Delete big keys with `UNLINK`.\n3. Split by something natural: one set per day, one hash per shop.\n4. Find big keys with `MEMORY USAGE key` and `redis-cli --bigkeys`.\n\nThe encodings of part 2 give a second reason: under the limits, the same data takes a fraction of the memory.\n\nNext action: build the big set of the box, and read the slow log.",
+   "figure": {
+    "title": "A PING waited 51 ms behind one SMEMBERS",
+    "lead": "Two clients of one Redis, from the top to the bottom.",
+    "svg": "<svg viewBox=\"0 0 700 251\" role=\"img\" aria-label=\"Sequence with three parties: the report job sends SMEMBERS flagged:cards to Redis. The one thread of Redis is busy for about 50 ms. The checkout pod sends PING. Redis sends the 1,000,000 members, and only then PONG, after 51 ms.\"><line class=\"axis\" x1=\"116.667\" y1=\"46\" x2=\"116.667\" y2=\"247\"/><line class=\"axis\" x1=\"350\" y1=\"46\" x2=\"350\" y2=\"92\"/><line class=\"axis\" x1=\"350\" y1=\"122\" x2=\"350\" y2=\"247\"/><line class=\"axis\" x1=\"583.333\" y1=\"46\" x2=\"583.333\" y2=\"247\"/><rect class=\"card sky\" x=\"12\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"116.667\" y=\"31.5\" text-anchor=\"middle\">Report job</text><rect class=\"card lilac\" x=\"245.333\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"350\" y=\"31.5\" text-anchor=\"middle\">Redis</text><rect class=\"card sky\" x=\"478.667\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"583.333\" y=\"31.5\" text-anchor=\"middle\">Checkout pod</text><text class=\"cap\" x=\"233.333\" y=\"71\" text-anchor=\"middle\">SMEMBERS flagged:cards</text><line class=\"ln\" x1=\"119.667\" y1=\"79\" x2=\"346\" y2=\"79\"/><path class=\"ah\" d=\"M346 79L338.0 75.4L338.0 82.6Z\"/><rect class=\"card butter\" x=\"272\" y=\"92\" width=\"156\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"350\" y=\"111.5\" text-anchor=\"middle\">one thread, busy</text><text class=\"cap\" x=\"466.667\" y=\"147\" text-anchor=\"middle\">PING</text><line class=\"ln\" x1=\"580.333\" y1=\"155\" x2=\"354\" y2=\"155\"/><path class=\"ah\" d=\"M354 155L362.0 158.6L362.0 151.4Z\"/><text class=\"cap\" x=\"233.333\" y=\"179\" text-anchor=\"middle\">1,000,000 members</text><line class=\"ln-r\" x1=\"347\" y1=\"187\" x2=\"120.667\" y2=\"187\"/><path class=\"ah\" d=\"M120.667 187L128.7 190.6L128.7 183.4Z\"/><rect class=\"card acc\" x=\"388.667\" y=\"198\" width=\"156\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"466.667\" y=\"216.5\" text-anchor=\"middle\">PONG after 51 ms</text><line class=\"ln-r\" x1=\"353\" y1=\"234\" x2=\"579.333\" y2=\"234\"/><path class=\"ah\" d=\"M579.333 234L571.3 230.4L571.3 237.6Z\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 251\" role=\"img\" aria-label=\"Sequence with three parties: the report job sends SMEMBERS flagged:cards to Redis. The one thread of Redis is busy for about 50 ms. The checkout pod sends PING. Redis sends the 1,000,000 members, and only then PONG, after 51 ms.\"><line class=\"axis\" x1=\"56.6667\" y1=\"46\" x2=\"56.6667\" y2=\"247\"/><line class=\"axis\" x1=\"170\" y1=\"46\" x2=\"170\" y2=\"92\"/><line class=\"axis\" x1=\"170\" y1=\"122\" x2=\"170\" y2=\"197\"/><line class=\"axis\" x1=\"170\" y1=\"232\" x2=\"170\" y2=\"247\"/><line class=\"axis\" x1=\"283.333\" y1=\"46\" x2=\"283.333\" y2=\"197\"/><line class=\"axis\" x1=\"283.333\" y1=\"232\" x2=\"283.333\" y2=\"247\"/><rect class=\"card sky\" x=\"3.5\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"56.6667\" y=\"31.5\" text-anchor=\"middle\">Report</text><rect class=\"card lilac\" x=\"116.833\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"170\" y=\"31.5\" text-anchor=\"middle\">Redis</text><rect class=\"card sky\" x=\"230.167\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"283.333\" y=\"31.5\" text-anchor=\"middle\">Checkout</text><text class=\"cap\" x=\"113.333\" y=\"71\" text-anchor=\"middle\">SMEMBERS</text><line class=\"ln\" x1=\"59.6667\" y1=\"79\" x2=\"166\" y2=\"79\"/><path class=\"ah\" d=\"M166 79L158.0 75.4L158.0 82.6Z\"/><rect class=\"card butter\" x=\"143.75\" y=\"92\" width=\"52.5\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"111.5\" text-anchor=\"middle\">busy</text><text class=\"cap\" x=\"226.667\" y=\"147\" text-anchor=\"middle\">PING</text><line class=\"ln\" x1=\"280.333\" y1=\"155\" x2=\"174\" y2=\"155\"/><path class=\"ah\" d=\"M174 155L182.0 158.6L182.0 151.4Z\"/><text class=\"cap\" x=\"113.333\" y=\"179\" text-anchor=\"middle\">1M members</text><line class=\"ln-r\" x1=\"167\" y1=\"187\" x2=\"60.6667\" y2=\"187\"/><path class=\"ah\" d=\"M60.6667 187L68.7 190.6L68.7 183.4Z\"/><rect class=\"card acc\" x=\"170.229\" y=\"198\" width=\"112.875\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"226.667\" y=\"216.5\" text-anchor=\"middle\">PONG, 51 ms</text><line class=\"ln-r\" x1=\"173\" y1=\"234\" x2=\"279.333\" y2=\"234\"/><path class=\"ah\" d=\"M279.333 234L271.3 230.4L271.3 237.6Z\"/></svg>",
+    "caption": "Measured on the test Mac with a script that sent PING 3 ms after SMEMBERS: 47.6, 51.0 and 55.5 ms in three runs."
+   },
+   "refs": [
+    {
+     "title": "UNLINK (Redis docs)",
+     "url": "https://redis.io/docs/latest/commands/unlink/",
+     "kind": "docs"
+    },
+    {
+     "title": "SCAN and its cursor (Redis docs)",
+     "url": "https://redis.io/docs/latest/commands/scan/",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Build a big key and time it",
+    "minutes": 5,
+    "steps": [
+     "At the redis-cli prompt, run the first four lines. Each EVAL adds a million members and blocks the server for under a second.",
+     "In a second terminal in `labs`, read the full set one time: `docker compose -f env/redis.yml exec redis redis-cli SMEMBERS flagged:cards > /dev/null`.",
+     "Back at the prompt, run the last three lines. Predict which commands the slow log lists.",
+     "When you are done, run `FLUSHALL` to delete each key of your lab server."
+    ],
+    "code": {
+     "lang": "text",
+     "title": "at the redis-cli prompt",
+     "src": "SLOWLOG RESET\nEVAL \"for i = 1, 1000000 do redis.call('SADD', KEYS[1], 'card:' .. i) end return redis.call('SCARD', KEYS[1])\" 1 flagged:cards\nMEMORY USAGE flagged:cards\nEVAL \"for i = 1, 1000000 do redis.call('SADD', KEYS[1], 'card:' .. i) end return 1\" 1 flagged:copy\nDEL flagged:cards\nUNLINK flagged:copy\nSLOWLOG GET 5\n"
+    },
+    "expect": "The slow log lists commands over 10 ms: an id, a Unix time, the time in microseconds, and the command. One run on the test Mac:\n\n```text\nDEL flagged:cards                 49963\nSMEMBERS flagged:cards            57374\nEVAL ... flagged:copy            716573\nEVAL ... flagged:cards           834474\n```\n\nThe lines are cut here. `UNLINK` is not in the list. `MEMORY USAGE` printed 37277592. It samples some members and multiplies, so read it as a rough size. Your times depend on your CPU."
+   }
+  }
+ ],
+ "analogy": "Picture the cloakroom of a small party. With a few coats, the clerk lays them on one chair and looks through the pile from the top: that is a listpack. At the 129th coat, the clerk moves each coat to the rail sorted by the last digit of the ticket. That rail is the hash table of the lesson on joins. The hangers and tickets take more room than the coats, and the coats stay on the rail when most guests leave. The picture breaks for a sorted set: Redis also keeps a list in score order, the skip list, and a cloakroom has no such list.",
+ "in_your_world": "You meet this when a Redis bill or an out-of-memory alert surprises you. Run `redis-cli --bigkeys` and `MEMORY USAGE` on the biggest keys. Look for keys that grow without a limit, such as a set per merchant with no TTL. Look for millions of tiny keys that can be fields of small hashes. In a leaderboard, check that the code adds one to each rank.",
+ "mistake": "The usual mistake is a read of a full collection in one call: `SMEMBERS`, `HGETALL` or `LRANGE 0 -1` on a key that grows. It is fast in the test with 50 members and holds each client in production with a million. Read big keys with `SSCAN`, `HSCAN` or `ZSCAN`, delete them with `UNLINK`, and split them by day or by shop.",
+ "compare": {
+  "title": "The top N of the ranking in Java and Kotlin",
+  "java": {
+   "title": "Leaderboard.java",
+   "src": "public record Standing(String merchant, long approvals, long rank) {}\n\npublic List<Standing> top(int n) {\n    List<Tuple> rows = redis.zrangeWithScores(key, ZRangeParams.zrangeParams(0, n - 1).rev());\n    List<Standing> out = new ArrayList<>(rows.size());\n    for (int i = 0; i < rows.size(); i++) {\n        Tuple t = rows.get(i);\n        out.add(new Standing(t.getElement(), (long) t.getScore(), i + 1));   // ranks start at 1 for people\n    }\n    return out;\n}"
+  },
+  "kotlin": {
+   "title": "Leaderboard.kt",
+   "src": "data class Standing(val merchant: String, val approvals: Long, val rank: Long)\n\nfun top(n: Int): List<Standing> =\n    redis.zrangeWithScores(key, ZRangeParams.zrangeParams(0, n - 1).rev())\n        .mapIndexed { i, t -> Standing(t.element, t.score.toLong(), i + 1L) }   // ranks start at 1 for people"
+  },
+  "note": "Both send one `ZRANGE ... REV WITHSCORES`. On the test Mac, both printed `m-cora` 7, `m-bert` 5 and `m-anna` 5 for the four shops of part 4. Kotlin reads the Jedis getters as properties (`t.element`, `t.score`), and a data class replaces the Java record. `zrevrank` returns a Java `Long` that is null for a shop with no entry, so declare it `Long?` in Kotlin."
+ },
+ "worked": {
+  "title": "Keep a sorted set per shop small on purpose",
+  "steps": [
+   {
+    "say": "The fraud team wants, for each shop, the card BINs with the most declined payments this hour. A BIN is the first six digits of a card number. Use one sorted set per shop and hour: the member is the BIN, and the score counts declines.",
+    "lang": "java",
+    "code": "String key = \"declines:\" + merchant + \":h\" + hour;    // declines:m-17:h14\nredis.zincrby(key, 1, bin);",
+    "alt_lang": "kotlin",
+    "alt_code": "val key = \"declines:$merchant:h$hour\"                  // declines:m-17:h14\nredis.zincrby(key, 1.0, bin)"
+   },
+   {
+    "say": "Size it before you ship it. On the test Mac, a set of 300 BINs was a skip list of 25,844 bytes. A set of 100 BINs was a listpack of 727 bytes. Across 20,000 shops, that is about 517 MB against about 15 MB.",
+    "lang": "",
+    "code": ""
+   },
+   {
+    "say": "The screen shows the top 20. So keep the 100 highest, and drop the rest after each increment. On the test Mac, 300 different BINs went in, and the key ended with 100 members, still a listpack of 727 bytes.",
+    "lang": "java",
+    "code": "redis.zincrby(key, 1, bin);\nredis.zremrangeByRank(key, 0, -101);      // keep the 100 highest",
+    "alt_lang": "kotlin",
+    "alt_code": "redis.zincrby(key, 1.0, bin)\nredis.zremrangeByRank(key, 0, -101)       // keep the 100 highest"
+   },
+   {
+    "say": "Read the top 20 with one ZRANGE, and give the key a TTL, so that old hours delete themselves. These are two commands for each decline, so another client can run between them. Here that only makes the trim run a little late.",
+    "lang": "java",
+    "code": "List<Tuple> top20 = redis.zrangeWithScores(key, ZRangeParams.zrangeParams(0, 19).rev());\nredis.expire(key, 7_200);                 // two hours, then Redis deletes the key",
+    "alt_lang": "kotlin",
+    "alt_code": "val top20 = redis.zrangeWithScores(key, ZRangeParams.zrangeParams(0, 19).rev())\nredis.expire(key, 7_200)                  // two hours, then Redis deletes the key"
+   }
   ]
+ },
+ "lab": {
+  "title": "Catch the encoding switch, then build a ranking of shops",
+  "minutes": 15,
+  "needs": [
+   "Docker"
+  ],
+  "files": [
+   "labs/redis/src/main/java/sfz/cache/l03/EncodingProbe.java",
+   "labs/redis/src/main/kotlin/sfz/cache/l03/Leaderboard.kt"
+  ],
+  "run": "./gradlew :redis:test --tests 'sfz.cache.l03.*'",
+  "steps": [
+   "Run the tests from the `labs` folder. On the test Mac, all 14 failed: 8 in `EncodingProbeTest` and 6 in `LeaderboardTest`. Testcontainers starts Redis 8.10 for them.",
+   "In `EncodingProbe.java`, write `describe` with `objectEncoding` and `memoryUsage`.",
+   "Write `growUntilConverted`: add one element at a time, describe the key, and return a `Transition` when the encoding changes.",
+   "In `Leaderboard.kt`, write `record` with `zincrby` and `top` with one `zrangeWithScores` call. Turn positions from 0 into ranks from 1.",
+   "Write `standingOf` with `zrevrankWithScore`, and `around` with `zrevrank` and one range. Run all 14 tests."
+  ],
+  "hints": [
+   "`OBJECT ENCODING` comes back as a lowercase `String`. Compare encodings with `equals`, not `==`.",
+   "`zrevrankWithScore` returns a `KeyValue<Long, Double>`: `key` is the rank from 0, and `value` is the score. It is null for a shop with no entry.",
+   "In `around`, the range starts at `max(0, rank - radius)`. ZRANGE stops at the last member, so the end needs no limit."
+  ],
+  "done_when": "All 14 tests in `sfz.cache.l03` pass."
+ },
+ "drill": {
+  "title": "Top five and a rank, from memory",
+  "minutes": 4,
+  "prompt": "Without a look at the lab, write the Jedis calls for `merchants:approved`. First, print the top 5 shops with their totals, highest first, numbered from 1. Second, get the rank of `m-17` counted from 1, or null. Then compare. Did you add one to the rank?",
+  "answer": {
+   "lang": "java",
+   "src": "List<Tuple> top5 = redis.zrangeWithScores(\"merchants:approved\", ZRangeParams.zrangeParams(0, 4).rev());\nfor (int i = 0; i < top5.size(); i++) {\n    System.out.printf(\"%d. %s %d%n\", i + 1, top5.get(i).getElement(), (long) top5.get(i).getScore());\n}\nLong rank = redis.zrevrank(\"merchants:approved\", \"m-17\");      // counted from 0, null if absent\nLong shown = rank == null ? null : rank + 1;\n",
+   "alt": {
+    "lang": "kotlin",
+    "src": "val top5 = redis.zrangeWithScores(\"merchants:approved\", ZRangeParams.zrangeParams(0, 4).rev())\ntop5.forEachIndexed { i, t -> println(\"${i + 1}. ${t.element} ${t.score.toLong()}\") }\nval rank: Long? = redis.zrevrank(\"merchants:approved\", \"m-17\")   // counted from 0, null if absent\nval shown = rank?.plus(1)\n"
+   }
+  }
+ },
+ "recap": [
+  "Choose the type by the operation: a hash changes one field in one command, where a JSON string needs a read and a write.",
+  "A small hash, set or sorted set is a listpack. Past 128 or 512 entries, or one value over 64 bytes, it becomes about ten times bigger, and it never goes back.",
+  "Each key costs about 55 bytes of bookkeeping in Redis 8.10. Many small values as fields of small hashes cost about 9 bytes each.",
+  "Sorted sets order by score, then by member bytes, and REV flips both. Ranks start at 0. Scores are doubles.",
+  "An O(N) command on a big key makes each client wait: read in pages, delete with UNLINK, and split keys by day or shop."
+ ],
+ "quiz": [
+  {
+   "q": "A session store keeps 40 million tiny keys in Redis 8.10, each with a name of about 10 bytes and a value of 4. About how much memory do the keys take?",
+   "options": [
+    "About 560 MB: 14 bytes of data for each key",
+    "About 2.2 GB: about 55 bytes for each key, mostly bookkeeping",
+    "About 40 GB: each key gets its own 1 KB page",
+    "It depends only on the eviction policy"
+   ],
+   "answer": 1,
+   "why": "On the test Mac, 100,000 such keys cost 55 bytes each, and the data was about 14 of them. The rest is the entry in the keyspace, the pointers and the headers. Redis has no pages: that is a layout of databases built for disks."
+  },
+  {
+   "q": "A sorted set grew to 200 BINs and was then trimmed to 50 with `ZREMRANGEBYRANK`. What does `OBJECT ENCODING` say now?",
+   "options": [
+    "`listpack`, because it is under 128 members",
+    "`intset`, because the BINs are numbers",
+    "`skiplist`",
+    "It depends on the scores"
+   ],
+   "answer": 2,
+   "why": "The switch goes one way. In the box of part 2, `ZREM` took the key back to 128 members, and it stayed a skip list. Intset is for sets only, never for sorted sets."
+  },
+  {
+   "q": "Shops `m-a`, `m-b` and `m-c` all have score 10 in `board`. What does `ZRANGE board 0 -1 REV` return?",
+   "options": [
+    "`m-c`, `m-b`, `m-a`",
+    "`m-a`, `m-b`, `m-c`",
+    "The order in which they were added",
+    "A different order on each call"
+   ],
+   "answer": 0,
+   "why": "Equal scores sort by member, byte by byte, so low to high is `m-a`, `m-b`, `m-c`. REV reverses the full order, ties too. In the box of part 4, `m-bert` came before `m-anna` with REV."
+  },
+  {
+   "q": "A nightly report runs `SMEMBERS fraud:flagged` on a set of 2 million members. What is the risk?",
+   "options": [
+    "None: a read never holds up other clients",
+    "Redis cuts the reply at 1 million members",
+    "Each other client waits while Redis builds the reply",
+    "The set changes back to a listpack"
+   ],
+   "answer": 2,
+   "why": "SMEMBERS is O(N) and runs on the one thread. On the test Mac, a set of one million took 50 to 62 ms, and a PING from another client waited 48 to 56 ms. Read with SSCAN in pages."
+  },
+  {
+   "q": "A thousand pods run `ZINCRBY merchants:approved 1 m-17` at the same moment. Why is no approval lost?",
+   "options": [
+    "Redis locks the key for each pod",
+    "Each pod retries until its write sticks",
+    "Jedis groups the calls into one transaction",
+    "One thread runs each ZINCRBY to its end before the next"
+   ],
+   "answer": 3,
+   "why": "The read, the add and the write are inside one command, and the one thread runs one command at a time. A GET and a SET from your code are two commands, and an update can be lost between them.",
+   "from": "cache-02"
+  }
+ ],
+ "terms": [
+  {
+   "term": "Encoding",
+   "plain": "How Redis lays out a value in memory, apart from its type. `OBJECT ENCODING` shows it."
+  },
+  {
+   "term": "Listpack",
+   "plain": "One block of memory with the entries back to back, each with its length in front. Used for small hashes, sets, sorted sets and lists."
+  },
+  {
+   "term": "Intset",
+   "plain": "A sorted array of integers, used for small sets that hold only integers."
+  },
+  {
+   "term": "Skip list",
+   "plain": "A sorted linked list where some items have extra links that jump ahead, so a search or a rank takes O(log N)."
+  },
+  {
+   "term": "Keyspace",
+   "plain": "The one big hash table that holds each key of a Redis server, from the name to the value."
+  },
+  {
+   "term": "Big key",
+   "plain": "A key so large that an O(N) command on it takes milliseconds and makes each other client wait."
+  },
+  {
+   "term": "Big-O",
+   "plain": "How the work of a command grows with the size of the key. O(1) stays the same, O(N) grows with it, O(log N) grows slowly."
+  }
+ ],
+ "explain_back": {
+  "prompt": "A teammate asks why `MEMORY USAGE` of a sorted set jumped from about 1 KB to about 11 KB at 129 members. Will a delete of members bring it back down? Explain.",
+  "answer": "Up to 128 members, Redis keeps a sorted set as a listpack: one block with the entries back to back and no pointers. The 129th member makes Redis rebuild the key as a hash table and a skip list, with a piece of memory and pointers for each member. That costs about ten times the memory, and gives O(log N) adds and ranks. The switch goes one way, so a delete of members does not bring it back. To keep the small form, keep the key under 128 members from the start, for example with a trim after each add."
+ },
+ "deeper": {
+  "minutes": 10,
+  "body": "To break ties by time, fold the time into the score. Use `score = approvals × 100000 + (99999 − second of the day)`. A day has 86,400 seconds, so the time fits in five digits, and a higher total always wins. Between equal totals, the earlier second gives the bigger score. Each new approval must also rewrite the time part. That is a read and a write, so do it in a Lua script (the lesson \"Serial execution: Redis MULTI, WATCH and Lua\").\n\nThe value limits count bytes, not characters. In UTF-8, a letter such as é takes two bytes, so a name of 40 such letters passes the 64 bytes of `zset-max-listpack-value`.\n\nYou can raise the limits: `CONFIG SET zset-max-listpack-entries 256` keeps bigger sets compact, at the cost of O(N) adds on longer blocks. Measure before you change them.\n\nThe Valkey blog explains why Valkey did not take a ready-made hash table. Its keyspace needs incremental rehashing, a `SCAN` cursor that survives a resize, and random keys for eviction."
+ },
+ "sources": [
+  {
+   "title": "Redis data types (Redis docs)",
+   "url": "https://redis.io/docs/latest/develop/data-types/"
+  },
+  {
+   "title": "Sorted sets (Redis docs)",
+   "url": "https://redis.io/docs/latest/develop/data-types/sorted-sets/"
+  },
+  {
+   "title": "redis.conf for Redis 8.10",
+   "url": "https://raw.githubusercontent.com/redis/redis/8.10/redis.conf"
+  },
+  {
+   "title": "UNLINK (Redis docs)",
+   "url": "https://redis.io/docs/latest/commands/unlink/"
+  },
+  {
+   "title": "Valkey blog: A new hash table",
+   "url": "https://valkey.io/blog/new-hash-table/"
+  }
+ ]
 }

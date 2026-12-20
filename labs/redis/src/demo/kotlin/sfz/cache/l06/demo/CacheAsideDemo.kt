@@ -22,7 +22,7 @@ private fun RedisClient.getMerchant(id: String): String {
 }
 
 fun main() {
-    RedisClient.builder().hostAndPort("localhost", 6379).build().use { redis ->
+    RedisClient.builder().hostAndPort("localhost", System.getenv("REDIS_PORT")?.toInt() ?: 6379).build().use { redis ->
         redis.del("merchant:m-17")
         redis.get("warm-up")                                          // open a pooled connection first
         for (i in 1..4) {

@@ -15,7 +15,7 @@ public class EvictionDemo {
     public static void main(String[] args) throws InterruptedException {
         String policy = args.length > 0 ? args[0] : "allkeys-lru";
         String value = "x".repeat(1_000);
-        try (RedisClient redis = RedisClient.builder().hostAndPort("localhost", 6380).build()) {
+        try (RedisClient redis = RedisClient.builder().hostAndPort("localhost", Integer.parseInt(System.getenv().getOrDefault("REDIS_PORT", "6380"))).build()) {
             redis.flushAll();
             redis.configSet("maxmemory-policy", policy);
             long evictedBefore = stat(redis, "stats", "evicted_keys");

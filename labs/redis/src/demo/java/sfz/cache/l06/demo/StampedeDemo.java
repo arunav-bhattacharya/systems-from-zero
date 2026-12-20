@@ -27,7 +27,7 @@ public class StampedeDemo {
 
     /** One service instance: its own Redis client and its own in-process single-flight map. */
     static final class Pod {
-        final RedisClient redis = RedisClient.builder().hostAndPort("localhost", 6379).build();
+        final RedisClient redis = RedisClient.builder().hostAndPort("localhost", Integer.parseInt(System.getenv().getOrDefault("REDIS_PORT", "6379"))).build();
         final ConcurrentHashMap<String, CompletableFuture<String>> flights = new ConcurrentHashMap<>();
 
         String plain() {                                       // cache-aside, no protection

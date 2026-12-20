@@ -22,7 +22,7 @@ private fun loadFromDatabase(): String {
 
 /** One service instance: its own Redis client and its own in-process single-flight map. */
 private class Pod {
-    val redis: RedisClient = RedisClient.builder().hostAndPort("localhost", 6379).build()
+    val redis: RedisClient = RedisClient.builder().hostAndPort("localhost", System.getenv("REDIS_PORT")?.toInt() ?: 6379).build()
     private val flights = ConcurrentHashMap<String, CompletableFuture<String>>()
 
     fun plain(): String {                                    // cache-aside, no protection

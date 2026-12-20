@@ -15,7 +15,7 @@ public class ExpiryDemo {
             """;
 
     public static void main(String[] args) throws InterruptedException {
-        try (RedisClient redis = RedisClient.builder().hostAndPort("localhost", 6379).build()) {
+        try (RedisClient redis = RedisClient.builder().hostAndPort("localhost", Integer.parseInt(System.getenv().getOrDefault("REDIS_PORT", "6379"))).build()) {
             long expiredBefore = stat(redis, "expired_keys");
             long start = System.nanoTime();
             // one script, so every key gets the same deadline: the script's start time plus 3,000 ms

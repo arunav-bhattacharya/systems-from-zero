@@ -11,7 +11,7 @@ import redis.clients.jedis.exceptions.JedisDataException
 fun main(args: Array<String>) {
     val policy = args.firstOrNull() ?: "allkeys-lru"
     val value = "x".repeat(1_000)
-    RedisClient.builder().hostAndPort("localhost", 6380).build().use { redis ->
+    RedisClient.builder().hostAndPort("localhost", System.getenv("REDIS_PORT")?.toInt() ?: 6380).build().use { redis ->
         redis.flushAll()
         redis.configSet("maxmemory-policy", policy)
         val evictedBefore = redis.stat("stats", "evicted_keys")

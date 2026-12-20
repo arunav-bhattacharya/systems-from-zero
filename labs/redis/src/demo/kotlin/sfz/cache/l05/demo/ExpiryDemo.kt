@@ -14,7 +14,7 @@ private val CREATE = """
 """.trimIndent()
 
 fun main() {
-    RedisClient.builder().hostAndPort("localhost", 6379).build().use { redis ->
+    RedisClient.builder().hostAndPort("localhost", System.getenv("REDIS_PORT")?.toInt() ?: 6379).build().use { redis ->
         val expiredBefore = redis.stat("expired_keys")
         val start = System.nanoTime()
         fun elapsed() = (System.nanoTime() - start) / 1_000_000
