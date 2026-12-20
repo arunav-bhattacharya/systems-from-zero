@@ -206,7 +206,7 @@ STAGE = {
             "set": {"east": east("2"), "west": west("1")},
             "beats": [
                 {"say": "etcd publishes the price. With 1 client, a linearizable read takes 0.7 ms, a serializable read 0.3 ms.",
-                 "voice": "E T C D publishes the price. With one client, a linearizable read takes zero point seven milliseconds, a serializable read zero point three.",
+                 "voice": "The cluster tool E T C D publishes the price. With one client, a linearizable read takes zero point seven milliseconds, a serializable read zero point three.",
                  "mark": ["anna"], "move": [[A_W, "ping", 0, "back"], [A_W, "ping", 900]],
                  "notes": [["top", "1 client: 0.7 ms against 0.3 ms", "plain"]]},
                 {"say": "Cut off, a branch cannot confirm the latest value, so it must refuse or wait.",
