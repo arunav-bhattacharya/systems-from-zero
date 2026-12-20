@@ -447,6 +447,9 @@ L = {
   {"title": "Apache Kafka documentation: topic configuration", "url": KCONF}
  ]
 }
+# the stage: the lesson in five steps, at the top of the page (brief/gen/derive01_stage.py), added by another agent
+from derive01_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/derive-01.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

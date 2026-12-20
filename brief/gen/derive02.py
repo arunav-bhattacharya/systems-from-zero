@@ -441,6 +441,9 @@ L = {
   {"title": "Budiu et al.: DBSP (PVLDB 16(7), 2023)", "url": DBSP}
  ]
 }
+# the stage: the lesson in five steps, at the top of the page (brief/gen/derive02_stage.py), added by another agent
+from derive02_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/derive-02.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

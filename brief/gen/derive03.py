@@ -437,6 +437,9 @@ L = {
   {"title": "PostgreSQL 18: INSERT, the ON CONFLICT clause", "url": ONCONF}
  ]
 }
+# the stage: the lesson in five steps, at the top of the page (brief/gen/derive03_stage.py), added by another agent
+from derive03_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/derive-03.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)
