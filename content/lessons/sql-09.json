@@ -1,439 +1,483 @@
 {
-  "id": "sql-09",
-  "title": "JSONB, upserts and MERGE",
-  "minutes": 40,
-  "goal": "By the end, you can store a JSON document in a table and look inside it safely, find documents fast by what they contain, store a message that arrives twice exactly once, and bring a table of totals up to date in one statement.",
-  "opening": "Picture a café on a busy morning. You tap your card, and the card reader sends a message about the payment to the company that records it. The reader hears nothing back, so it sends the same message again. Both copies arrive a millisecond apart, and two copies of the company's program pick up one each. Each asks the database, \"do we have this payment yet?\" Each hears no, and each stores it. You've paid for one coffee twice.\n\nLooking before you write feels like the careful thing to do. It's what you'd do with a paper order book, and it passes every test, because a test sends one message at a time.\n\nThe last lesson, LATERAL joins, top-N per group and keyset pagination, only read rows; this one writes them. We'll store the loose notes that come with each payment as a JSON document and search inside it, store a message that arrives twice exactly once, and update a table of monthly totals in one statement. Before we start, make a guess, and keep it in mind.",
-  "warmup": {
-    "q": "Two copies of the payments program receive the same payment message at the same moment. Each one asks the database whether it already has a payment with the message's code (`SELECT ... WHERE payment_uid = ?`), and if it finds nothing, adds the payment (`INSERT`). The code column is marked UNIQUE, a rule that no two rows may share a code. What happens?",
-    "options": [
-      "The second program's question waits for the first program's insert, so it sees the payment and skips it",
-      "Both questions find nothing. The second insert waits for the first program to finish, then fails with an error: that code already exists",
-      "Both inserts succeed, because each check passed",
-      "The database combines the two inserts into one row"
-    ],
-    "answer": 1,
-    "why": "A question (a `SELECT`) never waits for another program's unfinished insert. It sees only changes that have been saved for good, so both programs find nothing. The UNIQUE rule is what notices. The second insert finds the first one's new entry, not yet saved, and waits to see whether it will be. Once it is, the second insert fails with a duplicate key error, code 23505. So the data stays right, but one program got an error instead of an answer. Without the UNIQUE rule, the third option is what you'd get: one coffee stored twice. The third section plays this race frame by frame."
+ "id": "sql-09",
+ "format": 2,
+ "title": "JSONB, upserts and MERGE",
+ "minutes": 75,
+ "goal": "By the end, you can query a JSON document with the right types and find it fast with a GIN index. You can also store a message that arrives twice exactly once, and sync a table of totals with one MERGE.",
+ "before": [
+  {
+   "id": "found-03",
+   "idea": "A client that gets no reply sends the request again, so the server can get one request two times."
   },
-  "sections": [
-    {
-      "h": "Storing a document whose shape keeps changing: jsonb",
-      "body": "Let's set up the app first. A small company runs the program that records card payments for cafés, bookshops and grocers. It keeps its data in PostgreSQL, a free database program. A database keeps data in tables, like the sheets of a spreadsheet: named columns, and one row per record. SQL is the language for asking tables questions and changing them: a `SELECT` statement asks a question and returns rows, and an `INSERT` adds a row.\n\nThe `payments` table has one row per payment. Its columns say which card paid (`card_id`), which shop was paid (`merchant_id`: the labs call a shop a merchant, and keep the shops in `merchants`), how much in cents (`amount_minor`), whether the money has moved (`status`) and when (`created_at`).\n\nEvery payment is also checked for fraud. A fraud check is a program that scores each payment from 0 to 100 for how suspicious it looks, and lists the rules that fired. The rule `velocity`, for example, fires when one card pays many times in a few minutes. The fraud team adds a field every month or so, and a column for each would mean changing the table every month. So the column `metadata` holds the fraud check's answer as it arrived, as JSON:\n\n```json\n{\"channel\": \"web\", \"risk\": {\"score\": 91, \"rules\": [\"velocity\"]}}\n```\n\nJSON is a common way to write structured data as text. Curly braces hold an object: named values, each written as a key and its value (`\"channel\"` is a key, `\"web\"` its value). Square brackets hold a list, called an array. So this payment was made on a website and scored 91, because the velocity rule fired.\n\nStored as plain `text`, the document means nothing to PostgreSQL. A document cut off halfway is stored without complaint. Every question becomes a search for letters: `metadata LIKE '%velocity%'` (`LIKE` matches a pattern, and `%` stands for any characters) also matches a rule called `velocity_hourly`, or a note that mentions the word.\n\nThe `jsonb` type parses the text when you store it: it reads the text once, works out its structure, and refuses anything that isn't valid JSON. It keeps the result as a tree of keys and values, so a query can go straight to `risk`, then to `score`. An older type, `json`, keeps the exact text, with its spaces, its key order and any key written twice. `jsonb` tidies it: keys come back in its own order, and of two equal keys only the last survives. Use `jsonb` unless you must hand back the exact text you were sent.\n\nOn paper, plain text is a handwritten note stapled to a line of the café's order book: to find the score, you read the whole note. `jsonb` is the same note on a printed form with a box labelled \"score\".\n\nTwo operators, symbols that act on values, take you inside a document. `->` takes a key, or a position in an array, and returns jsonb: still a piece of document. `->>` does the same and returns text. So `metadata -> 'risk' -> 'score'` is the JSON number 91, and `metadata -> 'risk' ->> 'score'` is the text `'91'`.\n\nThe difference bites when you compare. Text is compared letter by letter, the way a dictionary sorts words, so `'8' > '50'` is true: `'8'` comes after `'5'`. The lab database starts with a small seed data set, 37 payments you can check by hand, and 8 of them score above 50. `metadata -> 'risk' ->> 'score' > '50'` finds 14, because six of them score from 6 to 9. Turn the text into a number before you compare: `(metadata -> 'risk' ->> 'score')::int > 50`, where `::int` means \"read this as a whole number\", finds the right 8.\n\nThe operator to know best is containment, `@>`. `metadata @> '{\"risk\": {\"rules\": [\"velocity\"]}}'` asks whether the document contains that smaller document: a `risk` object whose `rules` array holds `\"velocity\"`, whatever else is around it. It finds payments 3, 15 and 18, and never a rule that merely starts with the same letters. Its cousin `?` asks whether a key, or a text item in an array, exists: `metadata -> 'risk' -> 'rules' ? 'velocity'`.\n\nOn a million payments, though, containment still reads every one. Next, we'll make it fast.",
-      "aside": {
-        "title": "Why not keep the whole payment in one JSON document?",
-        "body": "It's tempting: the table would never need to change. But a column gets a type and rules that PostgreSQL checks on every write. `amount_minor` must be a whole number above zero, `status` must be one of three words, and `card_id` must name a card that exists. Inside a document, nothing checks any of that, so a misspelled status goes in without a word. Keep the facts every payment has in real columns, and use jsonb for the part whose shape keeps changing. The Data models track asks this question properly, starting with what tables make hard."
-      },
-      "try": {
-        "title": "Inside a document, and the text trap",
-        "minutes": 4,
-        "steps": [
-          "Start the database if it isn't running. From the `labs` folder, run `docker compose -f env/postgres.yml up -d --wait`. Docker is a program that runs the database inside a small, separate Linux system on your laptop, called a container. Then open psql, PostgreSQL's command-line program, where you type SQL and read the answers: `docker compose -f env/postgres.yml exec db psql -U sfz -d course`.",
-          "Run the block. Compare the types the two arrows return, then the two counts. Why do they differ?",
-          "The last statement fails on purpose. Read the error."
-        ],
-        "code": {
-          "lang": "postgresql",
-          "title": "psql, database course",
-          "src": "SELECT payment_id, metadata FROM payments WHERE payment_id IN (3, 8, 18);\n\nSELECT metadata -> 'risk' -> 'score'  AS arrow,\n       metadata -> 'risk' ->> 'score' AS double_arrow,\n       pg_typeof(metadata -> 'risk' -> 'score')  AS arrow_type,\n       pg_typeof(metadata -> 'risk' ->> 'score') AS double_arrow_type\nFROM payments WHERE payment_id = 3;\n\nSELECT count(*) FILTER (WHERE metadata -> 'risk' ->> 'score' > '50')      AS compared_as_text,\n       count(*) FILTER (WHERE (metadata -> 'risk' ->> 'score')::int > 50) AS compared_as_int\nFROM payments;\n\nSELECT payment_id, metadata -> 'risk' ->> 'score' AS score\nFROM payments\nWHERE metadata -> 'risk' ->> 'score' > '50' AND (metadata -> 'risk' ->> 'score')::int <= 50\nORDER BY payment_id;\n\nSELECT payment_id FROM payments\nWHERE metadata @> '{\"risk\": {\"rules\": [\"velocity\"]}}'\nORDER BY payment_id;\n\nSELECT '{\"b\": 1, \"a\": 2, \"a\": 3}'::json AS as_json, '{\"b\": 1, \"a\": 2, \"a\": 3}'::jsonb AS as_jsonb;\nSELECT '{\"channel\": \"web\", \"risk\": {\"score\": 91'::jsonb;"
-        },
-        "expect": "```postgresql\n arrow | double_arrow | arrow_type | double_arrow_type\n-------+--------------+------------+-------------------\n 91    | 91           | jsonb      | text\n\n compared_as_text | compared_as_int\n------------------+-----------------\n               14 |               8\n\n payment_id | score\n------------+-------\n          2 | 8\n         12 | 7\n         14 | 6\n         21 | 9\n         25 | 6\n         34 | 7\n(6 rows)\n```\n\nThe two arrows print the same characters but return different types. Compared as text, six single-digit scores count as more than 50. The containment query returns payments 3, 15 and 18. `json` gives back the text exactly as written, `{\"b\": 1, \"a\": 2, \"a\": 3}`, while `jsonb` returns `{\"a\": 3, \"b\": 1}`: reordered, with only the last `a` kept. The document that was cut off fails with `invalid input syntax for type json` and `The input string ended unexpectedly.`"
-      },
-      "refs": [
-        {
-          "title": "PostgreSQL 18: JSON types",
-          "url": "https://www.postgresql.org/docs/18/datatype-json.html",
-          "kind": "docs"
-        },
-        {
-          "title": "PostgreSQL 18: JSON functions and operators",
-          "url": "https://www.postgresql.org/docs/18/functions-json.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Finding 478 documents out of a million with a GIN index",
-      "body": "Let's try containment on a bigger table. The lab's large data set holds a million made-up payments in a schema called `big`, a named group of tables inside the database. Among them the lab planted 478 near-copies of other payments, each marked in its document with `\"injected_dup\": true`. Finding them with `metadata @> '{\"injected_dup\": true}'` takes from half a second to a few seconds, depending on how busy your laptop is.\n\nWhere does the time go? PostgreSQL stores a table on disk in blocks of 8 KB, called pages. With no better way to find the rows, it reads every page, first to last, and tests every row: a sequential scan. This table has 23,818 pages, 186 MB, and the query reads all of them to return 478 rows. `EXPLAIN (ANALYZE)` shows it: it runs the query and reports the plan, the steps PostgreSQL chose to answer it, with the time of each step and the pages it touched (the `Buffers` line).\n\nThe usual fix is an index, a separate structure that finds rows without reading the whole table. The kind the last lesson used for paging, called a B-tree, keeps values sorted like the names in a phone book, so it finds one value or a range quickly. It can't help here: \"contains this key somewhere inside\" isn't a value or a range in a sorted list of whole documents.\n\nWhat helps is the index at the back of a book: every word, with the pages it appears on. Look up two words, and read only the pages listed under both. A **GIN index** (generalized inverted index) is exactly that. For every key and every value that occurs in any document, it keeps a sorted list of the rows that contain it. For `@>`, PostgreSQL looks up each key and value of the smaller document, keeps the rows that appear in every list, and reads only those. The figure shows three documents and some of their entries.\n\n`CREATE INDEX payments_metadata_gin ON payments USING gin (metadata)` takes a few seconds to build, and the index is under 9 MB, against 186 MB for the table. Now the same query reads 17 pages: 3 of the index, and the 14 table pages where the 478 rows live. It takes under a millisecond. EXPLAIN calls this a Bitmap Index Scan: PostgreSQL first collects the matching rows from the index, then fetches them from the table.\n\nThe book picture also explains the plan's `Recheck Cond` line. A book's index says page 40 has both \"risk\" and \"velocity\", not whether they share a sentence. The default GIN index, too, records keys and values but not how they nest, so PostgreSQL checks each row it fetches against the full condition.\n\nThe index has two limits. First, it serves only the jsonb operators: `@>`, `?` and four relatives (`?|`, `?&`, `@?`, `@@`). `metadata ->> 'injected_dup' = 'true'` asks the same question as the containment query and still reads every page, because the index holds keys and values, not the text that `->>` makes from them. Write containment.\n\nSecond, an index helps only when it lets PostgreSQL read less. The velocity rule fired on 5% of the payments: 50,188 rows spread over 21,036 of the 23,818 pages. Counting them through the GIN index was slower than the sequential scan, because it visited almost every page anyway, after a trip through the index.\n\nNext, we'll start writing rows, and meet a bug that no index can find.",
-      "figure": {
-        "svg": "<svg viewBox=\"0 0 680 300\" role=\"img\" aria-label=\"A GIN index lists, for every key and value, the payments that contain it; containment intersects the lists for risk, rules and velocity\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"20\" y=\"22\" text-anchor=\"start\">three documents (payments.metadata)</text><rect class=\"box\" x=\"20\" y=\"34\" width=\"250\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"34\" y=\"55\" text-anchor=\"start\">payment 3</text><text class=\"t-s t-m\" x=\"34\" y=\"73\" text-anchor=\"start\">web, score 91, rules: velocity</text><rect class=\"box\" x=\"20\" y=\"96\" width=\"250\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"34\" y=\"117\" text-anchor=\"start\">payment 8</text><text class=\"t-s t-m\" x=\"34\" y=\"135\" text-anchor=\"start\">web, score 67, rules: geo_mismatch</text><rect class=\"box\" x=\"20\" y=\"158\" width=\"250\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"34\" y=\"179\" text-anchor=\"start\">payment 18</text><text class=\"t-s t-m\" x=\"34\" y=\"197\" text-anchor=\"start\">android, score 79, rules: velocity</text><text class=\"t-s t-m\" x=\"310\" y=\"22\" text-anchor=\"start\">GIN entries: key or value, then the rows</text><rect class=\"box-a\" x=\"310\" y=\"32\" width=\"350\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"324\" y=\"48.5\" text-anchor=\"start\">key   risk</text><text class=\"t-s t-code\" x=\"646\" y=\"48.5\" text-anchor=\"end\">3, 8, 18</text><rect class=\"box-a\" x=\"310\" y=\"61\" width=\"350\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"324\" y=\"77.5\" text-anchor=\"start\">key   rules</text><text class=\"t-s t-code\" x=\"646\" y=\"77.5\" text-anchor=\"end\">3, 8, 18</text><rect class=\"box-a\" x=\"310\" y=\"90\" width=\"350\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"324\" y=\"106.5\" text-anchor=\"start\">value velocity</text><text class=\"t-s t-code\" x=\"646\" y=\"106.5\" text-anchor=\"end\">3, 18</text><rect class=\"box\" x=\"310\" y=\"119\" width=\"350\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"324\" y=\"135.5\" text-anchor=\"start\">value geo_mismatch</text><text class=\"t-s t-code\" x=\"646\" y=\"135.5\" text-anchor=\"end\">8</text><rect class=\"box\" x=\"310\" y=\"148\" width=\"350\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"324\" y=\"164.5\" text-anchor=\"start\">value web</text><text class=\"t-s t-code\" x=\"646\" y=\"164.5\" text-anchor=\"end\">3, 8</text><rect class=\"box\" x=\"310\" y=\"177\" width=\"350\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"324\" y=\"193.5\" text-anchor=\"start\">value android</text><text class=\"t-s t-code\" x=\"646\" y=\"193.5\" text-anchor=\"end\">18</text><line class=\"ln-d\" x1=\"270\" y1=\"80\" x2=\"306\" y2=\"80\" marker-end=\"url(#arr)\"/><rect class=\"box-b\" x=\"20\" y=\"222\" width=\"400\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"32\" y=\"241.5\" text-anchor=\"start\">metadata @&gt; '{\"risk\": {\"rules\": [\"velocity\"]}}'</text><rect class=\"box-ok\" x=\"440\" y=\"222\" width=\"220\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"550\" y=\"241.5\" text-anchor=\"middle\">intersect: rows 3, 18</text><line class=\"ln-a\" x1=\"420\" y1=\"237\" x2=\"436\" y2=\"237\" marker-end=\"url(#arr)\"/><text class=\"t-s t-a\" x=\"20\" y=\"284\" text-anchor=\"start\">The default GIN index keeps keys and values, not how they nest, so PostgreSQL rechecks rows 3 and 18.</text></svg>",
-        "caption": "Three documents from the seed and some of their index entries. For the containment query, PostgreSQL looks up risk, rules and velocity, keeps the rows that appear in all three lists, then rechecks those rows."
-      },
-      "try": {
-        "title": "478 rows out of a million",
-        "minutes": 5,
-        "steps": [
-          "This Try it uses the large data set. If an earlier lesson didn't load it, load it now from the `labs` folder (`docker compose -f env/postgres.yml exec db psql -U sfz -d course -f /seed/load-big.sql`, about a minute). Then open psql: `docker compose -f env/postgres.yml exec db psql -U sfz -d course`. The block's first line, `SET search_path = big, public`, points the queries at the big tables.",
-          "Run the block. Building the index takes a few seconds. Compare the `Buffers` lines of the three plans: each one counts the pages that query touched.",
-          "The third query asks the same question as the second. Why doesn't it use the index?"
-        ],
-        "code": {
-          "lang": "postgresql",
-          "title": "psql, database course",
-          "src": "SET search_path = big, public;\nEXPLAIN (ANALYZE, COSTS OFF)\nSELECT payment_id, card_id, amount_minor FROM payments\nWHERE metadata @> '{\"injected_dup\": true}';\n\nCREATE INDEX payments_metadata_gin ON payments USING gin (metadata);\n\nEXPLAIN (ANALYZE, COSTS OFF)\nSELECT payment_id, card_id, amount_minor FROM payments\nWHERE metadata @> '{\"injected_dup\": true}';\n\nEXPLAIN (ANALYZE, COSTS OFF)\nSELECT payment_id, card_id, amount_minor FROM payments\nWHERE metadata ->> 'injected_dup' = 'true';\n\nSELECT pg_size_pretty(pg_relation_size('payments_metadata_gin')) AS gin_index,\n       pg_size_pretty(pg_relation_size('payments')) AS payments_table;\nDROP INDEX payments_metadata_gin;\nRESET search_path;"
-        },
-        "expect": "Trimmed, from one run. The times depend on your machine and on how busy Docker is; the page counts don't:\n\n```postgresql\n Gather (actual time=2809.428..2860.989 rows=478.00 loops=1)\n   Buffers: shared hit=13166 read=10652\n   ->  Parallel Seq Scan on payments (actual time=2798.341..2806.396 rows=159.33 loops=3)\n         Filter: (metadata @> '{\"injected_dup\": true}'::jsonb)\n         Rows Removed by Filter: 333333\n\n Bitmap Heap Scan on payments (actual time=0.159..0.561 rows=478.00 loops=1)\n   Recheck Cond: (metadata @> '{\"injected_dup\": true}'::jsonb)\n   Heap Blocks: exact=14\n   Buffers: shared hit=17\n   ->  Bitmap Index Scan on payments_metadata_gin (actual time=0.075..0.075 rows=478.00 loops=1)\n         Index Cond: (metadata @> '{\"injected_dup\": true}'::jsonb)\n\n Gather (actual time=579.725..591.767 rows=478.00 loops=1)\n   Buffers: shared hit=13114 read=10704\n   ->  Parallel Seq Scan on payments (actual time=541.899..542.006 rows=159.33 loops=3)\n         Filter: ((metadata ->> 'injected_dup'::text) = 'true'::text)\n```\n\nAll 23,818 pages, then 17, then all 23,818 again for the `->>` version, though the index exists. `Parallel Seq Scan` with `loops=3` means three processes shared the sequential scan, and `Gather` joined their results. In each `Buffers` line, `hit` counts pages PostgreSQL found in its memory and `read` pages it had to fetch from disk. The sizes are `8856 kB` for the index and `186 MB` for the table. The block drops the index at the end."
-      },
-      "refs": [
-        {
-          "title": "PostgreSQL 18: jsonb indexing",
-          "url": "https://www.postgresql.org/docs/18/datatype-json.html#JSON-INDEXING",
-          "kind": "docs"
-        },
-        {
-          "title": "PostgreSQL 18: GIN indexes",
-          "url": "https://www.postgresql.org/docs/18/gin.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Check first, then insert: how one message gets stored twice",
-      "body": "Back to the opening's café. Each payment reaches the company as a message, and a sender that hears no answer sends the message again. That rule is called at-least-once delivery: every message arrives, and some arrive twice. The company runs two copies of its program, called workers, so that one can carry on if the other crashes. A copy sent again can reach the second worker while the first is still storing the original.\n\nTo tell a repeat from a new payment, the card reader gives every payment a long unique code, `payment_uid`, and a copy sent again carries the same code. A code like that is an idempotency key: it lets the receiver spot a repeat. (Idempotent means that doing something twice has the same effect as doing it once.) The obvious code looks first:\n\n```kotlin\nif (payments.findByUid(msg.uid) == null) {     // both workers: not found\n    payments.insert(msg)                       // both workers: insert\n}\n```\n\nTwo workers can both run the check before either inserts. Both find nothing, and both insert. With nothing else in the way, one payment would be stored twice, and the shop paid twice.\n\nSomething does stop it here. The `payment_uid` column is marked `UNIQUE`, a rule that no two rows may share a value. PostgreSQL keeps that rule with a unique index: a sorted list of every code in the column, which every insert must pass through.\n\nA transaction is a group of changes that the database applies all together or not at all. `BEGIN` starts one, `COMMIT` saves its changes for good and shows them to everyone else, and `ROLLBACK` throws them away. Until a worker commits, no other worker can see its new row.\n\nNow replay the race. Worker A inserts, and its new code goes into the unique index at once, marked as belonging to A's unfinished transaction. Worker B's insert reaches the index and finds an entry for the same code. B can't know yet whether A will commit, so it waits. If A commits, B's insert fails with `duplicate key value violates unique constraint`. Every PostgreSQL error carries a five-character code called a SQLSTATE, and this one's is 23505. If A rolls back, B's insert goes through. Either way, one row. The stepper below plays it frame by frame.\n\nCatching that error is clumsy. An error spoils the whole transaction it happens in, until it's rolled back. A worker that stores 500 messages in one transaction loses all 500 to a single repeat.\n\n`INSERT ... ON CONFLICT (payment_uid) DO NOTHING` moves the decision into the statement itself. The insert asks the unique index in the same step as the write. If the code is already there, or is being inserted by a transaction that hasn't finished (it waits for that one first), the insert skips the row instead of failing. Add `RETURNING payment_id`, which hands back columns of the rows the statement wrote, and you learn which happened: one row back means the payment was new, none means it was a repeat. The stepper shows it holding up in every order of events.\n\nOn paper, two waiters who each check the order book, find nothing and then write make our workers' mistake. A unique index is a book where checking and writing are one movement of one pen. The picture breaks on speed: a pen serves one writer at a time, while PostgreSQL lets thousands of inserts with different codes through at once.\n\n**A check in a separate statement can be out of date before you act on it. Let the unique index decide.**\n\nBut some second messages carry news, and should change the row. Next, we'll handle those.",
-      "stepper": {
-        "title": "The same message on two workers",
-        "intro": "Click Next. The middle column is the unique index on payment_uid; each side is one worker's transaction.",
-        "frames": [
-          {
-            "svg": "<svg viewBox=\"0 0 680 330\" role=\"img\" aria-label=\"The same payment message reaches two workers\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"20\" y=\"22\" text-anchor=\"start\">One payment message, uid ...a001, sent to two workers</text><rect class=\"box-b\" x=\"440\" y=\"8\" width=\"220\" height=\"22\" rx=\"8\"/><text class=\"t-s\" x=\"550\" y=\"23.5\" text-anchor=\"middle\">the message arrives twice</text><text class=\"t-s\" x=\"115\" y=\"54\" text-anchor=\"middle\">Worker A</text><rect class=\"box\" x=\"20\" y=\"62\" width=\"190\" height=\"156\" rx=\"8\"/><text class=\"t-s\" x=\"32\" y=\"82\" text-anchor=\"start\">message ...a001</text><text class=\"t-s\" x=\"565\" y=\"54\" text-anchor=\"middle\">Worker B</text><rect class=\"box\" x=\"470\" y=\"62\" width=\"190\" height=\"156\" rx=\"8\"/><text class=\"t-s\" x=\"482\" y=\"82\" text-anchor=\"start\">message ...a001 again</text><text class=\"t-s t-m\" x=\"340\" y=\"54\" text-anchor=\"middle\">unique index on payment_uid</text><rect class=\"box\" x=\"230\" y=\"66\" width=\"220\" height=\"34\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"87.5\" text-anchor=\"middle\">no entry for ...a001</text><text class=\"t-s t-m\" x=\"340\" y=\"140\" text-anchor=\"middle\">payments with this uid</text><rect class=\"box\" x=\"290\" y=\"150\" width=\"100\" height=\"34\" rx=\"8\"/><text class=\"t\" x=\"340\" y=\"171.5\" text-anchor=\"middle\">0</text><text class=\"t-s t-a\" x=\"20\" y=\"252\" text-anchor=\"start\">A copy sent again reached B while A is still storing the first.</text></svg>",
-            "say": "The card reader sent one payment message, code `...a001`, and then sent it again. The copy reached worker B while worker A was still storing the first. Both are about to store it. The unique index on payment_uid has no entry for that code yet."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 330\" role=\"img\" aria-label=\"Both workers check first and find nothing\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"20\" y=\"22\" text-anchor=\"start\">One payment message, uid ...a001, sent to two workers</text><rect class=\"box-b\" x=\"440\" y=\"8\" width=\"220\" height=\"22\" rx=\"8\"/><text class=\"t-s\" x=\"550\" y=\"23.5\" text-anchor=\"middle\">check, then insert</text><text class=\"t-s\" x=\"115\" y=\"54\" text-anchor=\"middle\">Worker A</text><rect class=\"box\" x=\"20\" y=\"62\" width=\"190\" height=\"156\" rx=\"8\"/><text class=\"t-s t-a\" x=\"32\" y=\"82\" text-anchor=\"start\">SELECT count(*): 0</text><text class=\"t-s t-a\" x=\"32\" y=\"108\" text-anchor=\"start\">not found: insert it</text><text class=\"t-s\" x=\"565\" y=\"54\" text-anchor=\"middle\">Worker B</text><rect class=\"box\" x=\"470\" y=\"62\" width=\"190\" height=\"156\" rx=\"8\"/><text class=\"t-s t-a\" x=\"482\" y=\"82\" text-anchor=\"start\">SELECT count(*): 0</text><text class=\"t-s t-a\" x=\"482\" y=\"108\" text-anchor=\"start\">not found: insert it</text><text class=\"t-s t-m\" x=\"340\" y=\"54\" text-anchor=\"middle\">unique index on payment_uid</text><rect class=\"box\" x=\"230\" y=\"66\" width=\"220\" height=\"34\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"87.5\" text-anchor=\"middle\">no entry for ...a001</text><text class=\"t-s t-m\" x=\"340\" y=\"140\" text-anchor=\"middle\">payments with this uid</text><rect class=\"box\" x=\"290\" y=\"150\" width=\"100\" height=\"34\" rx=\"8\"/><text class=\"t\" x=\"340\" y=\"171.5\" text-anchor=\"middle\">0</text><text class=\"t-s t-a\" x=\"20\" y=\"252\" text-anchor=\"start\">Both checks run before either insert: both find nothing.</text></svg>",
-            "say": "Check, then insert. Each worker runs `SELECT count(*) ... WHERE payment_uid = ...` in its own transaction. Neither has inserted yet, so both see 0 and both decide to insert. Whatever happens next, the check has already given its answer."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 330\" role=\"img\" aria-label=\"A inserts; B's insert waits on the unique index\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"20\" y=\"22\" text-anchor=\"start\">One payment message, uid ...a001, sent to two workers</text><rect class=\"box-b\" x=\"440\" y=\"8\" width=\"220\" height=\"22\" rx=\"8\"/><text class=\"t-s\" x=\"550\" y=\"23.5\" text-anchor=\"middle\">check, then insert</text><text class=\"t-s\" x=\"115\" y=\"54\" text-anchor=\"middle\">Worker A</text><rect class=\"box\" x=\"20\" y=\"62\" width=\"190\" height=\"156\" rx=\"8\"/><text class=\"t-s\" x=\"32\" y=\"82\" text-anchor=\"start\">SELECT count(*): 0</text><text class=\"t-s\" x=\"32\" y=\"108\" text-anchor=\"start\">not found: insert it</text><rect class=\"box-a\" x=\"28\" y=\"119\" width=\"174\" height=\"22\" rx=\"8\"/><text class=\"t-s\" x=\"115\" y=\"134.5\" text-anchor=\"middle\">INSERT: 1 row</text><text class=\"t-s\" x=\"565\" y=\"54\" text-anchor=\"middle\">Worker B</text><rect class=\"box\" x=\"470\" y=\"62\" width=\"190\" height=\"156\" rx=\"8\"/><text class=\"t-s\" x=\"482\" y=\"82\" text-anchor=\"start\">SELECT count(*): 0</text><text class=\"t-s\" x=\"482\" y=\"108\" text-anchor=\"start\">not found: insert it</text><text class=\"t-s t-m\" x=\"482\" y=\"134\" text-anchor=\"start\">INSERT: waits for A</text><text class=\"t-s t-m\" x=\"340\" y=\"54\" text-anchor=\"middle\">unique index on payment_uid</text><rect class=\"box-a\" x=\"230\" y=\"66\" width=\"220\" height=\"34\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"87.5\" text-anchor=\"middle\">...a001: A's, not committed</text><text class=\"t-s t-m\" x=\"340\" y=\"140\" text-anchor=\"middle\">payments with this uid</text><rect class=\"box\" x=\"290\" y=\"150\" width=\"100\" height=\"34\" rx=\"8\"/><text class=\"t\" x=\"340\" y=\"171.5\" text-anchor=\"middle\">0</text><text class=\"t-s t-a\" x=\"20\" y=\"252\" text-anchor=\"start\">B's INSERT finds A's uncommitted entry for the same key and waits.</text></svg>",
-            "say": "A inserts. The new entry is in the unique index already, marked as belonging to A's unfinished transaction. B's INSERT reaches the index, finds an entry for the same code from a transaction that hasn't finished, and waits: PostgreSQL can't know yet whether A will commit."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 330\" role=\"img\" aria-label=\"A commits, B fails with a duplicate key error\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"20\" y=\"22\" text-anchor=\"start\">One payment message, uid ...a001, sent to two workers</text><rect class=\"box-b\" x=\"440\" y=\"8\" width=\"220\" height=\"22\" rx=\"8\"/><text class=\"t-s\" x=\"550\" y=\"23.5\" text-anchor=\"middle\">check, then insert</text><text class=\"t-s\" x=\"115\" y=\"54\" text-anchor=\"middle\">Worker A</text><rect class=\"box\" x=\"20\" y=\"62\" width=\"190\" height=\"156\" rx=\"8\"/><text class=\"t-s\" x=\"32\" y=\"82\" text-anchor=\"start\">SELECT count(*): 0</text><text class=\"t-s\" x=\"32\" y=\"108\" text-anchor=\"start\">not found: insert it</text><rect class=\"box\" x=\"28\" y=\"119\" width=\"174\" height=\"22\" rx=\"8\"/><text class=\"t-s\" x=\"115\" y=\"134.5\" text-anchor=\"middle\">INSERT: 1 row</text><text class=\"t-s t-ok\" x=\"32\" y=\"160\" text-anchor=\"start\">COMMIT: ok</text><text class=\"t-s\" x=\"565\" y=\"54\" text-anchor=\"middle\">Worker B</text><rect class=\"box\" x=\"470\" y=\"62\" width=\"190\" height=\"156\" rx=\"8\"/><text class=\"t-s\" x=\"482\" y=\"82\" text-anchor=\"start\">SELECT count(*): 0</text><text class=\"t-s\" x=\"482\" y=\"108\" text-anchor=\"start\">not found: insert it</text><rect class=\"box-bad\" x=\"478\" y=\"119\" width=\"174\" height=\"22\" rx=\"8\"/><text class=\"t-s\" x=\"565\" y=\"134.5\" text-anchor=\"middle\">INSERT: ERROR 23505</text><text class=\"t-s t-m\" x=\"340\" y=\"54\" text-anchor=\"middle\">unique index on payment_uid</text><rect class=\"box-ok\" x=\"230\" y=\"66\" width=\"220\" height=\"34\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"87.5\" text-anchor=\"middle\">...a001: committed</text><text class=\"t-s t-m\" x=\"340\" y=\"140\" text-anchor=\"middle\">payments with this uid</text><rect class=\"box-ok\" x=\"290\" y=\"150\" width=\"100\" height=\"34\" rx=\"8\"/><text class=\"t\" x=\"340\" y=\"171.5\" text-anchor=\"middle\">1</text><text class=\"t-s t-bad\" x=\"20\" y=\"252\" text-anchor=\"start\">A commits and B fails: duplicate key. Without the unique index</text><text class=\"t-s t-bad\" x=\"20\" y=\"274\" text-anchor=\"start\">B would have committed too: one payment stored twice.</text></svg>",
-            "say": "A commits, and B's INSERT fails with `duplicate key value violates unique constraint`, SQLSTATE 23505. The unique index kept the data right, but B's transaction is now spoiled, along with everything else it did. Without the index, both inserts would have committed, and the shop would be paid twice."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 330\" role=\"img\" aria-label=\"With ON CONFLICT, both workers insert directly; B waits on the index\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"20\" y=\"22\" text-anchor=\"start\">One payment message, uid ...a001, sent to two workers</text><rect class=\"box-b\" x=\"440\" y=\"8\" width=\"220\" height=\"22\" rx=\"8\"/><text class=\"t-s\" x=\"550\" y=\"23.5\" text-anchor=\"middle\">ON CONFLICT DO NOTHING</text><text class=\"t-s\" x=\"115\" y=\"54\" text-anchor=\"middle\">Worker A</text><rect class=\"box\" x=\"20\" y=\"62\" width=\"190\" height=\"156\" rx=\"8\"/><text class=\"t-s\" x=\"32\" y=\"82\" text-anchor=\"start\">INSERT ... ON CONFLICT</text><rect class=\"box-a\" x=\"28\" y=\"93\" width=\"174\" height=\"22\" rx=\"8\"/><text class=\"t-s\" x=\"115\" y=\"108.5\" text-anchor=\"middle\">DO NOTHING: 1 row (40)</text><text class=\"t-s\" x=\"565\" y=\"54\" text-anchor=\"middle\">Worker B</text><rect class=\"box\" x=\"470\" y=\"62\" width=\"190\" height=\"156\" rx=\"8\"/><text class=\"t-s\" x=\"482\" y=\"82\" text-anchor=\"start\">INSERT ... ON CONFLICT</text><text class=\"t-s t-m\" x=\"482\" y=\"108\" text-anchor=\"start\">DO NOTHING: waits for A</text><text class=\"t-s t-m\" x=\"340\" y=\"54\" text-anchor=\"middle\">unique index on payment_uid</text><rect class=\"box-a\" x=\"230\" y=\"66\" width=\"220\" height=\"34\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"87.5\" text-anchor=\"middle\">...a001: A's, not committed</text><text class=\"t-s t-m\" x=\"340\" y=\"140\" text-anchor=\"middle\">payments with this uid</text><rect class=\"box\" x=\"290\" y=\"150\" width=\"100\" height=\"34\" rx=\"8\"/><text class=\"t\" x=\"340\" y=\"171.5\" text-anchor=\"middle\">0</text><text class=\"t-s t-a\" x=\"20\" y=\"252\" text-anchor=\"start\">No separate check. Each INSERT asks the unique index itself.</text></svg>",
-            "say": "Now each worker sends one statement: `INSERT ... ON CONFLICT (payment_uid) DO NOTHING RETURNING payment_id`. A's goes in and returns payment 40. B's reaches the same unsaved entry and waits for A, exactly as before. The difference is what happens after the wait."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 330\" role=\"img\" aria-label=\"A commits and B's insert does nothing, without an error\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"20\" y=\"22\" text-anchor=\"start\">One payment message, uid ...a001, sent to two workers</text><rect class=\"box-b\" x=\"440\" y=\"8\" width=\"220\" height=\"22\" rx=\"8\"/><text class=\"t-s\" x=\"550\" y=\"23.5\" text-anchor=\"middle\">ON CONFLICT DO NOTHING</text><text class=\"t-s\" x=\"115\" y=\"54\" text-anchor=\"middle\">Worker A</text><rect class=\"box\" x=\"20\" y=\"62\" width=\"190\" height=\"156\" rx=\"8\"/><text class=\"t-s\" x=\"32\" y=\"82\" text-anchor=\"start\">INSERT ... ON CONFLICT</text><rect class=\"box\" x=\"28\" y=\"93\" width=\"174\" height=\"22\" rx=\"8\"/><text class=\"t-s\" x=\"115\" y=\"108.5\" text-anchor=\"middle\">DO NOTHING: 1 row (40)</text><text class=\"t-s t-ok\" x=\"32\" y=\"134\" text-anchor=\"start\">COMMIT: ok</text><text class=\"t-s\" x=\"565\" y=\"54\" text-anchor=\"middle\">Worker B</text><rect class=\"box\" x=\"470\" y=\"62\" width=\"190\" height=\"156\" rx=\"8\"/><text class=\"t-s\" x=\"482\" y=\"82\" text-anchor=\"start\">INSERT ... ON CONFLICT</text><rect class=\"box-ok\" x=\"478\" y=\"93\" width=\"174\" height=\"22\" rx=\"8\"/><text class=\"t-s\" x=\"565\" y=\"108.5\" text-anchor=\"middle\">DO NOTHING: 0 rows</text><text class=\"t-s t-m\" x=\"340\" y=\"54\" text-anchor=\"middle\">unique index on payment_uid</text><rect class=\"box-ok\" x=\"230\" y=\"66\" width=\"220\" height=\"34\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"87.5\" text-anchor=\"middle\">...a001: committed</text><text class=\"t-s t-m\" x=\"340\" y=\"140\" text-anchor=\"middle\">payments with this uid</text><rect class=\"box-ok\" x=\"290\" y=\"150\" width=\"100\" height=\"34\" rx=\"8\"/><text class=\"t\" x=\"340\" y=\"171.5\" text-anchor=\"middle\">1</text><text class=\"t-s t-ok\" x=\"20\" y=\"252\" text-anchor=\"start\">A commits. B's INSERT sees the committed key and skips the row:</text><text class=\"t-s t-ok\" x=\"20\" y=\"274\" text-anchor=\"start\">INSERT 0 0, no error, and RETURNING says it was a repeat.</text></svg>",
-            "say": "A commits. B's INSERT sees that the code now exists and skips the row: `INSERT 0 0`, no error, no spoiled transaction. RETURNING gave B zero rows, which is how its code knows the message was a repeat. One payment."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 330\" role=\"img\" aria-label=\"If A rolls back instead, B's insert succeeds\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"20\" y=\"22\" text-anchor=\"start\">One payment message, uid ...a001, sent to two workers</text><rect class=\"box-b\" x=\"440\" y=\"8\" width=\"220\" height=\"22\" rx=\"8\"/><text class=\"t-s\" x=\"550\" y=\"23.5\" text-anchor=\"middle\">ON CONFLICT DO NOTHING</text><text class=\"t-s\" x=\"115\" y=\"54\" text-anchor=\"middle\">Worker A</text><rect class=\"box\" x=\"20\" y=\"62\" width=\"190\" height=\"156\" rx=\"8\"/><text class=\"t-s\" x=\"32\" y=\"82\" text-anchor=\"start\">INSERT ... ON CONFLICT</text><rect class=\"box\" x=\"28\" y=\"93\" width=\"174\" height=\"22\" rx=\"8\"/><text class=\"t-s\" x=\"115\" y=\"108.5\" text-anchor=\"middle\">DO NOTHING: 1 row (40)</text><text class=\"t-s t-bad\" x=\"32\" y=\"134\" text-anchor=\"start\">ROLLBACK</text><text class=\"t-s\" x=\"565\" y=\"54\" text-anchor=\"middle\">Worker B</text><rect class=\"box\" x=\"470\" y=\"62\" width=\"190\" height=\"156\" rx=\"8\"/><text class=\"t-s\" x=\"482\" y=\"82\" text-anchor=\"start\">INSERT ... ON CONFLICT</text><rect class=\"box-ok\" x=\"478\" y=\"93\" width=\"174\" height=\"22\" rx=\"8\"/><text class=\"t-s\" x=\"565\" y=\"108.5\" text-anchor=\"middle\">DO NOTHING: 1 row</text><text class=\"t-s t-m\" x=\"340\" y=\"54\" text-anchor=\"middle\">unique index on payment_uid</text><rect class=\"box-a\" x=\"230\" y=\"66\" width=\"220\" height=\"34\" rx=\"8\"/><text class=\"t-s\" x=\"340\" y=\"87.5\" text-anchor=\"middle\">...a001: B's</text><text class=\"t-s t-m\" x=\"340\" y=\"140\" text-anchor=\"middle\">payments with this uid</text><rect class=\"box-ok\" x=\"290\" y=\"150\" width=\"100\" height=\"34\" rx=\"8\"/><text class=\"t\" x=\"340\" y=\"171.5\" text-anchor=\"middle\">1</text><text class=\"t-s t-ok\" x=\"20\" y=\"252\" text-anchor=\"start\">Had A rolled back, B's INSERT would have gone ahead.</text><text class=\"t-s t-ok\" x=\"20\" y=\"274\" text-anchor=\"start\">Either way, exactly one payment: the unique index is the referee.</text></svg>",
-            "say": "Had A crashed or rolled back instead, its entry would vanish and B's INSERT would store the payment itself. Every order of events ends with exactly one row, because the unique index decides at the moment of the write, not a check that ran earlier."
-          }
-        ]
-      },
-      "try": {
-        "title": "Race two inserts",
-        "minutes": 5,
-        "steps": [
-          "Open two terminals in the `labs` folder and run psql in both: `docker compose -f env/postgres.yml exec db psql -U sfz -d course`. Call them A and B. Each is one session, an open connection to the database, like one of our two workers. Start the database first if it isn't running (`docker compose -f env/postgres.yml up -d --wait`).",
-          "Run part 1, switching terminals at each comment (`-- A` or `-- B`). B's INSERT hangs until A commits. What does it print then?",
-          "Run part 2 the same way. What does B's INSERT return after A's COMMIT?"
-        ],
-        "code": {
-          "lang": "postgresql",
-          "title": "psql, two sessions on database course",
-          "src": "-- part 1: check, then insert\n-- A\nBEGIN;\nSELECT count(*) FROM payments WHERE payment_uid = '019f1d1f-0500-7000-8000-0000000a0001';\n-- B\nBEGIN;\nSELECT count(*) FROM payments WHERE payment_uid = '019f1d1f-0500-7000-8000-0000000a0001';\n-- A\nINSERT INTO payments (payment_uid, card_id, merchant_id, amount_minor, status, created_at)\nVALUES ('019f1d1f-0500-7000-8000-0000000a0001', 1, 1, 4200, 'pending', '2026-07-01 10:00+00');\n-- B (waits)\nINSERT INTO payments (payment_uid, card_id, merchant_id, amount_minor, status, created_at)\nVALUES ('019f1d1f-0500-7000-8000-0000000a0001', 1, 1, 4200, 'pending', '2026-07-01 10:00+00');\n-- A\nCOMMIT;\n-- B\n\\echo :SQLSTATE\nROLLBACK;\n-- A: remove it again\nDELETE FROM payments WHERE payment_uid = '019f1d1f-0500-7000-8000-0000000a0001';\n\n-- part 2: let the unique index decide\n-- A\nBEGIN;\nINSERT INTO payments (payment_uid, card_id, merchant_id, amount_minor, status, created_at)\nVALUES ('019f1d1f-0500-7000-8000-0000000a0001', 1, 1, 4200, 'pending', '2026-07-01 10:00+00')\nON CONFLICT (payment_uid) DO NOTHING\nRETURNING payment_id;\n-- B (waits)\nINSERT INTO payments (payment_uid, card_id, merchant_id, amount_minor, status, created_at)\nVALUES ('019f1d1f-0500-7000-8000-0000000a0001', 1, 1, 4200, 'pending', '2026-07-01 10:00+00')\nON CONFLICT (payment_uid) DO NOTHING\nRETURNING payment_id;\n-- A\nCOMMIT;\nSELECT payment_id, status FROM payments WHERE payment_uid = '019f1d1f-0500-7000-8000-0000000a0001';\nDELETE FROM payments WHERE payment_uid = '019f1d1f-0500-7000-8000-0000000a0001';"
-        },
-        "expect": "In part 1 both counts are 0, and B's INSERT prints nothing until A commits. Then:\n\n```postgresql\n-- B\nERROR:  duplicate key value violates unique constraint \"payments_payment_uid_key\"\nDETAIL:  Key (payment_uid)=(019f1d1f-0500-7000-8000-0000000a0001) already exists.\n23505\n```\n\nIn part 2, A's INSERT returns one row, and B's waits again. When A commits, B's finishes without an error:\n\n```postgresql\n-- B\n payment_id\n------------\n(0 rows)\n\nINSERT 0 0\n```\n\nThe final SELECT shows a single pending payment. Its payment_id was 40 on a fresh database: part 1 used up 38 and 39, though only one of those inserts survived, and B's skipped insert in part 2 took 41 (the next section explains why skipped inserts use up numbers). Each part deletes the payment again, so the seed data stays as it was."
-      },
-      "refs": [
-        {
-          "title": "PostgreSQL 18: INSERT, the ON CONFLICT clause",
-          "url": "https://www.postgresql.org/docs/18/sql-insert.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "When the second message should change the row: ON CONFLICT DO UPDATE",
-      "body": "Not every repeat is a copy. A card payment happens in two steps. First the card's bank says yes and sets the money aside, and the payment is stored as `pending`. Later the money really moves, and a second message arrives with the same code and the status `succeeded`, or `failed` if it never moved. Payment 20 in the seed is still pending. When its second message arrives, the conflict should update the row, not skip it:\n\n```sql\nINSERT INTO payments AS p (payment_uid, card_id, merchant_id, amount_minor, status, created_at)\nVALUES ('019d0ab9-28c0-7014-8000-000000000014', 3, 1, 7425, 'succeeded', '2026-03-20 10:10+00')\nON CONFLICT (payment_uid) DO UPDATE\nSET status = EXCLUDED.status\nWHERE p.status = 'pending' AND EXCLUDED.status <> 'pending'\nRETURNING p.payment_id, old.status AS old_status, new.status AS new_status;\n```\n\n`AS p` gives the table a short name. `EXCLUDED` is the row the INSERT proposed and couldn't insert, so `SET status = EXCLUDED.status` copies the new message's status onto the stored row. The `WHERE` decides whether the stored row changes at all. An insert that turns into an update when the row already exists is called an upsert.\n\nWhy the `WHERE`? Messages can arrive late and out of order. Without it, a late `pending` message, one that arrives after the `succeeded` one, would set a finished payment back to pending. With it, only a pending payment moves (`p.status = 'pending'`), and only to a final status (`<>` means \"is not\"). Any other repeat leaves the row alone and returns nothing.\n\n`RETURNING old.status, new.status` is new in PostgreSQL 18: `old` is the row before the statement and `new` the row after. For a fresh insert, `old` is all NULL, the value SQL uses for \"nothing here\". For an update, both are filled. So one statement tells the worker what it did: inserted, updated, or nothing. The PostgreSQL manual promises an insert or an update here \"even under high concurrency\", with many writers at once.\n\nThree rules decide whether the statement works at all:\n\n- The conflict target, `(payment_uid)`, must name a column with a unique index or a UNIQUE rule. A clash on any other unique index, such as the one on `payment_id`, still raises an error.\n- One statement may not change the same row twice. A batch that carries one code twice fails with `ON CONFLICT DO UPDATE command cannot affect row a second time`, so remove the repeats from the batch first.\n- `payment_id` comes from a sequence, a counter inside the database that hands out the next number. Every insert that is tried takes a number, including the ones that end in a conflict. So the ids get gaps, and you can't use them as a count.\n\n`DO UPDATE` has one more cost. PostgreSQL never changes a row in place: an UPDATE writes a new copy of the row and marks the old one dead, even when the values are the same. The `WHERE` saves those writes too. (The Transactions track's lesson MVCC: versions, snapshots and VACUUM explains why.)\n\nON CONFLICT handles messages as they arrive. A nightly job that corrects a whole table needs one more tool. Next, we'll meet it.",
-      "try": {
-        "title": "Capture, repeat, late message, new payment",
-        "minutes": 4,
-        "steps": [
-          "Start the database if it isn't running (`docker compose -f env/postgres.yml up -d --wait`, from the `labs` folder) and open psql: `docker compose -f env/postgres.yml exec db psql -U sfz -d course`. The block's first line, `\\pset null '∅'`, makes psql print NULL as ∅, so you can see it.",
-          "Run the block one statement at a time, and predict each result before you run it. The comments call the second message the capture: the one that says the money has moved.",
-          "Statement 5 fails on purpose. The ROLLBACK at the end undoes everything, so the seed data stays as it was."
-        ],
-        "code": {
-          "lang": "postgresql",
-          "title": "psql, database course",
-          "src": "\\pset null '∅'\nBEGIN;\n-- 1. the capture for payment 20, which is pending\nINSERT INTO payments AS p (payment_uid, card_id, merchant_id, amount_minor, status, created_at)\nVALUES ('019d0ab9-28c0-7014-8000-000000000014', 3, 1, 7425, 'succeeded', '2026-03-20 10:10+00')\nON CONFLICT (payment_uid) DO UPDATE\nSET status = EXCLUDED.status\nWHERE p.status = 'pending' AND EXCLUDED.status <> 'pending'\nRETURNING p.payment_id, old.status AS old_status, new.status AS new_status;\n\n-- 2. the same capture again\nINSERT INTO payments AS p (payment_uid, card_id, merchant_id, amount_minor, status, created_at)\nVALUES ('019d0ab9-28c0-7014-8000-000000000014', 3, 1, 7425, 'succeeded', '2026-03-20 10:10+00')\nON CONFLICT (payment_uid) DO UPDATE\nSET status = EXCLUDED.status\nWHERE p.status = 'pending' AND EXCLUDED.status <> 'pending'\nRETURNING p.payment_id, old.status AS old_status, new.status AS new_status;\n\n-- 3. a late 'pending' for the same payment, without the WHERE guard\nINSERT INTO payments AS p (payment_uid, card_id, merchant_id, amount_minor, status, created_at)\nVALUES ('019d0ab9-28c0-7014-8000-000000000014', 3, 1, 7425, 'pending', '2026-03-20 10:10+00')\nON CONFLICT (payment_uid) DO UPDATE\nSET status = EXCLUDED.status\nRETURNING p.payment_id, old.status AS old_status, new.status AS new_status;\n\n-- 4. a payment nobody has seen\nINSERT INTO payments AS p (payment_uid, card_id, merchant_id, amount_minor, status, created_at)\nVALUES ('019f1d1f-0500-7000-8000-0000000a0001', 1, 1, 4200, 'pending', '2026-07-01 10:00+00')\nON CONFLICT (payment_uid) DO UPDATE\nSET status = EXCLUDED.status\nWHERE p.status = 'pending' AND EXCLUDED.status <> 'pending'\nRETURNING p.payment_id, old.status AS old_status, new.status AS new_status;\n\n-- 5. one batch that carries payment 20 twice\nINSERT INTO payments AS p (payment_uid, card_id, merchant_id, amount_minor, status, created_at)\nVALUES ('019d0ab9-28c0-7014-8000-000000000014', 3, 1, 7425, 'succeeded', '2026-03-20 10:10+00'),\n       ('019d0ab9-28c0-7014-8000-000000000014', 3, 1, 7425, 'failed',    '2026-03-20 10:10+00')\nON CONFLICT (payment_uid) DO UPDATE\nSET status = EXCLUDED.status;\nROLLBACK;"
-        },
-        "expect": "```postgresql\n payment_id | old_status | new_status\n------------+------------+------------\n         20 | pending    | succeeded\n(1 row)\n\n payment_id | old_status | new_status\n------------+------------+------------\n(0 rows)\n\n payment_id | old_status | new_status\n------------+------------+------------\n         20 | succeeded  | pending\n(1 row)\n\n payment_id | old_status | new_status\n------------+------------+------------\n         45 | ∅          | pending\n(1 row)\n\nERROR:  ON CONFLICT DO UPDATE command cannot affect row a second time\nHINT:  Ensure that no rows proposed for insertion within the same command have duplicate constrained values.\n```\n\nStatement 2 changed nothing, so it returned nothing. Statement 3, without the guard, moved a succeeded payment back to pending: that's the bug the WHERE prevents. The new payment got id 45 on a fresh database after the previous Try it, because statements 1 to 3 each used up a number from the sequence though none of them inserted a row. The ROLLBACK undoes all of it."
-      },
-      "refs": [
-        {
-          "title": "PostgreSQL 18 release notes: OLD and NEW in RETURNING",
-          "url": "https://www.postgresql.org/docs/18/release-18.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Bringing a table of totals up to date in one statement: MERGE",
-      "body": "Shop owners want to see what they've taken each month. Adding up every payment on every visit would be slow, so the app keeps a summary table, `merchant_month_totals`, with one row per shop per month: the shop, the month, the total of its succeeded payments in cents (`gross_minor`) and how many there were (`payment_count`). Every night, a job works the totals out again from the payments and brings the table up to date.\n\nSince the last run, three things can have happened to a month. A shop's first payment came in: a row to insert. A late payment arrived: a row to correct. A payment turned out to have failed, and the shop has no sales left that month: a row to delete. ON CONFLICT can insert and update, but it can't delete. `MERGE` does all three in one statement:\n\n```sql\nMERGE INTO merchant_month_totals AS t\nUSING (SELECT merchant_id, date '2026-02-01' AS month,\n              sum(amount_minor) AS gross_minor, count(*) AS payment_count\n       FROM payments\n       WHERE status = 'succeeded' AND created_at >= '2026-02-01' AND created_at < '2026-03-01'\n       GROUP BY merchant_id) AS s\nON t.merchant_id = s.merchant_id AND t.month = s.month\nWHEN MATCHED AND (t.gross_minor, t.payment_count) IS DISTINCT FROM (s.gross_minor, s.payment_count) THEN\n    UPDATE SET gross_minor = s.gross_minor, payment_count = s.payment_count\nWHEN NOT MATCHED THEN\n    INSERT VALUES (s.merchant_id, s.month, s.gross_minor, s.payment_count)\nWHEN NOT MATCHED BY SOURCE AND t.month = date '2026-02-01' THEN\n    DELETE\nRETURNING merge_action(), t.merchant_id, old.gross_minor, new.gross_minor;\n```\n\nThe part after `USING` is the source: a query that works out February's totals from the payments. `GROUP BY merchant_id` makes one row per shop, and `sum` and `count` add up that shop's payments. MERGE lines up the target table with the source on the `ON` condition, here the same shop and month, and puts every row into one of three classes. MATCHED rows are on both sides. NOT MATCHED rows are only in the source. NOT MATCHED BY SOURCE rows are only in the target; that class came in PostgreSQL 17.\n\nFor each row, the first WHEN clause whose class and extra condition fit decides what happens. The extra condition on MATCHED uses `IS DISTINCT FROM`, which means \"differs\", with NULL treated as an ordinary value. So a matched row whose numbers already agree fits no clause and is left alone. On paper, this is someone at closing time with the totals page and the day's receipts: write in the shop that's missing, correct the wrong total, cross out the month with no sales left.\n\nMind the condition on the DELETE. The source holds February only, so every January row is \"not matched by source\" too. Leave out `AND t.month = ...` and the MERGE deletes all of January, which nobody asked for, as the Try it shows. `RETURNING` on MERGE, with `merge_action()` to say which branch produced each row, came in PostgreSQL 17, and PostgreSQL 18 added `old` and `new`. If two source rows match the same target row, MERGE fails with `MERGE command cannot affect row a second time`.\n\nMERGE has one weakness, and it's the opening's problem again. It sorts rows into MATCHED and NOT MATCHED from the data it sees when it starts, and nothing makes it wait for another session's unfinished insert of the same key. When two sessions (open connections to the database, like our two workers) merge the same new shop and month at once, both choose INSERT, and the second fails with 23505. The PostgreSQL manual points to ON CONFLICT for that case.\n\n**MERGE syncs a table from a source, one job at a time. Messages that can arrive twice at once go through ON CONFLICT.**\n\nThat's the limit of today's tools: each is safe only for the writer it was built for. And we typed every statement into psql by hand. A real program sends its own SQL, and that has costs of its own.",
-      "try": {
-        "title": "Sync February's totals",
-        "minutes": 5,
-        "steps": [
-          "Start the database if it isn't running (`docker compose -f env/postgres.yml up -d --wait`, from the `labs` folder) and open psql: `docker compose -f env/postgres.yml exec db psql -U sfz -d course`.",
-          "Run the block. Inside a transaction, it creates a totals table, fills it with last night's numbers for January and February, and merges February's payments into it. The comments in the INSERT say what has changed since last night.",
-          "Before the second MERGE, predict which rows it will delete."
-        ],
-        "code": {
-          "lang": "postgresql",
-          "title": "psql, database course",
-          "src": "\\pset null '∅'\nBEGIN;\nCREATE TABLE merchant_month_totals (\n    merchant_id    bigint NOT NULL REFERENCES merchants,\n    month          date   NOT NULL,\n    gross_minor    bigint NOT NULL,\n    payment_count  int    NOT NULL,\n    PRIMARY KEY (merchant_id, month)\n);\nINSERT INTO merchant_month_totals VALUES\n    (1, '2026-01-01',   4250, 1), (4, '2026-01-01', 129900, 1),\n    (1, '2026-02-01',   6120, 1),     -- payment 11 arrived after last night's run\n    (2, '2026-02-01',   3400, 1),     -- payment 10 was later reported failed\n    (4, '2026-02-01',  54999, 1),\n    (7, '2026-02-01',   1450, 1);     -- merchant 3 has no February row yet\n\nMERGE INTO merchant_month_totals AS t\nUSING (SELECT merchant_id, date '2026-02-01' AS month,\n              sum(amount_minor) AS gross_minor, count(*) AS payment_count\n       FROM payments\n       WHERE status = 'succeeded'\n         AND created_at >= '2026-02-01' AND created_at < '2026-03-01'\n       GROUP BY merchant_id) AS s\nON t.merchant_id = s.merchant_id AND t.month = s.month\nWHEN MATCHED AND (t.gross_minor, t.payment_count) IS DISTINCT FROM (s.gross_minor, s.payment_count) THEN\n    UPDATE SET gross_minor = s.gross_minor, payment_count = s.payment_count\nWHEN NOT MATCHED THEN\n    INSERT (merchant_id, month, gross_minor, payment_count)\n    VALUES (s.merchant_id, s.month, s.gross_minor, s.payment_count)\nWHEN NOT MATCHED BY SOURCE AND t.month = date '2026-02-01' THEN\n    DELETE\nRETURNING merge_action() AS action, t.merchant_id, t.month,\n          old.gross_minor AS old_gross, new.gross_minor AS new_gross;\n\nSELECT * FROM merchant_month_totals ORDER BY month, merchant_id;\n\n-- the same MERGE without \"AND t.month = ...\" on the DELETE branch\nMERGE INTO merchant_month_totals AS t\nUSING (SELECT merchant_id, date '2026-02-01' AS month,\n              sum(amount_minor) AS gross_minor, count(*) AS payment_count\n       FROM payments\n       WHERE status = 'succeeded'\n         AND created_at >= '2026-02-01' AND created_at < '2026-03-01'\n       GROUP BY merchant_id) AS s\nON t.merchant_id = s.merchant_id AND t.month = s.month\nWHEN NOT MATCHED BY SOURCE THEN\n    DELETE\nRETURNING merge_action() AS action, t.merchant_id, t.month;\nROLLBACK;"
-        },
-        "expect": "```postgresql\n action | merchant_id |   month    | old_gross | new_gross\n--------+-------------+------------+-----------+-----------\n UPDATE |           1 | 2026-02-01 |      6120 |      8620\n DELETE |           2 | 2026-02-01 |      3400 |         ∅\n INSERT |           3 | 2026-02-01 |         ∅ |       275\n(3 rows)\n\nMERGE 3\n```\n\nShops 4 and 7 were already right, so they aren't in the output: the `IS DISTINCT FROM` test left them alone. The SELECT shows the two January rows untouched and four February rows. The second MERGE, without the month test, returns `DELETE | 1 | 2026-01-01` and `DELETE | 4 | 2026-01-01`: it deleted January, because January isn't in February's source. The ROLLBACK removes the table again."
-      },
-      "refs": [
-        {
-          "title": "PostgreSQL 18: MERGE",
-          "url": "https://www.postgresql.org/docs/18/sql-merge.html",
-          "kind": "docs"
-        }
-      ]
-    }
+  {
+   "id": "sql-01",
+   "idea": "A `UNIQUE` constraint on an idempotency key lets the database reject a second copy of a payment."
+  }
+ ],
+ "warmup": {
+  "q": "Two sessions get the same payment message. Each runs `SELECT count(*) ... WHERE payment_uid = ?` in an open transaction, gets 0, and then runs a plain INSERT. `payment_uid` is `UNIQUE`. What occurs?",
+  "options": [
+   "The second SELECT waits for the first INSERT to commit, then sees the new row and skips its own insert",
+   "The second INSERT waits for the first session, then fails with SQLSTATE 23505",
+   "The two inserts succeed, because each check found 0",
+   "PostgreSQL joins the two inserts into one row"
   ],
-  "compare": {
-    "title": "Storing one payment message safely: Oracle and PostgreSQL",
-    "a": {
-      "label": "Oracle",
-      "lang": "sql",
-      "title": "Oracle: MERGE is the upsert",
-      "src": "MERGE INTO payments p\nUSING (SELECT :uid AS payment_uid, :card AS card_id,\n              :merchant AS merchant_id, :amount AS amount_minor,\n              :status AS status, :created AS created_at\n       FROM dual) m\nON (p.payment_uid = m.payment_uid)\nWHEN MATCHED THEN\n    UPDATE SET p.status = m.status\n    WHERE p.status = 'pending' AND m.status <> 'pending'\nWHEN NOT MATCHED THEN\n    INSERT (payment_uid, card_id, merchant_id,\n            amount_minor, status, created_at)\n    VALUES (m.payment_uid, m.card_id, m.merchant_id,\n            m.amount_minor, m.status, m.created_at);\n-- two sessions inserting the same new uid at once:\n-- the second can fail with ORA-00001; catch and retry"
+  "answer": 1,
+  "why": "On the test Mac, the two SELECTs counted 0, because a SELECT does not see an uncommitted row and does not wait for it. The unique index sees it. B's INSERT waited about 1.5 seconds, until A committed, and then failed with `duplicate key value violates unique constraint`, SQLSTATE 23505. Part 3 plays the race."
+ },
+ "sections": [
+  {
+   "h": "jsonb: a document with types inside",
+   "body": "Store the fraud result in a `jsonb` column, read a field with `->` or `->>`, and cast a number before you compare it.\n\nEach payment of the lab gets a fraud check. The check gives a score from 0 to 100 and the names of the rules that fired, and the fraud team adds new fields often. So the column `metadata` keeps the answer as one JSON document:\n\n```json\n{\"channel\": \"web\", \"risk\": {\"score\": 91, \"rules\": [\"velocity\"]}}\n```\n\nThe type `jsonb` parses the text when you store it. It refuses text that is not valid JSON, and it keeps a tree of keys and values. The older type `json` keeps the exact text, with each space and each repeated key. On the test Mac, `jsonb` gave back `{\"a\": 3, \"b\": 1}` for the input `{\"b\": 1, \"a\": 2, \"a\": 3}`: the keys in its own order, and the last `a` only.\n\nTwo operators go into the tree:\n\n- `->` takes a key and returns `jsonb`. `metadata -> 'risk' -> 'score'` is the JSON number 91.\n- `->>` takes a key and returns `text`. `metadata -> 'risk' ->> 'score'` is the text `'91'`.\n\nThe difference shows when you compare. Text compares character by character, so `'8' > '50'` is true. The lab data has 37 payments, and 8 of them score more than 50. On the test Mac, the text comparison counted 14: six scores from 6 to 9 came in too. With a cast, `(metadata -> 'risk' ->> 'score')::int > 50`, the count was 8. No error came in either case.\n\nTo ask what a document holds, use containment, `@>`. `metadata @> '{\"risk\": {\"rules\": [\"velocity\"]}}'` is true when the document has a `risk` object whose `rules` array holds `\"velocity\"`. It returned payments 3, 15 and 18. A search with `LIKE '%velocity%'` gives the same 3 rows today, and it also matches a rule named `velocity_hourly` tomorrow.\n\nNext action: run the box, and compare the two counts.",
+   "figure": {
+    "title": "The last arrow decides the type, and ->> gives text",
+    "lead": "The parts of one expression on payment 3, from left to right.",
+    "svg": "<svg viewBox=\"0 0 700 150\" role=\"img\" aria-label=\"The expression metadata -&gt; &#x27;risk&#x27; -&gt;&gt; &#x27;score&#x27; in three parts: the jsonb column metadata, the operator -&gt; &#x27;risk&#x27; that returns the risk object as jsonb, and the operator -&gt;&gt; &#x27;score&#x27; that returns the score as the text &#x27;91&#x27;.\"><text class=\"cap mute\" x=\"350\" y=\"18\" text-anchor=\"middle\">metadata -&gt; &#x27;risk&#x27; -&gt;&gt; &#x27;score&#x27;</text><rect class=\"card lilac\" x=\"60\" y=\"34\" width=\"150\" height=\"44\" rx=\"6\"/><text class=\"code\" x=\"135\" y=\"60.5\" text-anchor=\"middle\">metadata</text><text class=\"lbl\" x=\"135\" y=\"104\" text-anchor=\"middle\">the column</text><text class=\"cap sm mute\" x=\"135\" y=\"124\" text-anchor=\"middle\">jsonb: the document</text><rect class=\"card stone\" x=\"250\" y=\"34\" width=\"160\" height=\"44\" rx=\"6\"/><text class=\"code\" x=\"330\" y=\"60.5\" text-anchor=\"middle\">-&gt; &#x27;risk&#x27;</text><text class=\"lbl\" x=\"330\" y=\"104\" text-anchor=\"middle\">one step in</text><text class=\"cap sm mute\" x=\"330\" y=\"124\" text-anchor=\"middle\">jsonb: the risk object</text><rect class=\"card acc\" x=\"450\" y=\"34\" width=\"170\" height=\"44\" rx=\"6\"/><text class=\"code on-acc\" x=\"535\" y=\"60.5\" text-anchor=\"middle\">-&gt;&gt; &#x27;score&#x27;</text><text class=\"lbl\" x=\"535\" y=\"104\" text-anchor=\"middle\">the last step</text><text class=\"cap sm mute\" x=\"535\" y=\"124\" text-anchor=\"middle\">text: &#x27;91&#x27;</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 196\" role=\"img\" aria-label=\"The expression metadata -&gt; &#x27;risk&#x27; -&gt;&gt; &#x27;score&#x27; in three parts: the jsonb column, the step that returns the risk object as jsonb, and the last step that returns the text &#x27;91&#x27;.\"><text class=\"cap mute\" x=\"170\" y=\"16\" text-anchor=\"middle\">metadata -&gt; &#x27;risk&#x27; -&gt;&gt; &#x27;score&#x27;</text><rect class=\"card lilac\" x=\"32\" y=\"28\" width=\"140\" height=\"44\" rx=\"6\"/><text class=\"code\" x=\"102\" y=\"54.5\" text-anchor=\"middle\">metadata</text><text class=\"lbl\" x=\"186\" y=\"47\">the column</text><text class=\"cap sm mute\" x=\"186\" y=\"64\">jsonb: the document</text><rect class=\"card stone\" x=\"32\" y=\"84\" width=\"140\" height=\"44\" rx=\"6\"/><text class=\"code\" x=\"102\" y=\"110.5\" text-anchor=\"middle\">-&gt; &#x27;risk&#x27;</text><text class=\"lbl\" x=\"186\" y=\"103\">one step in</text><text class=\"cap sm mute\" x=\"186\" y=\"120\">jsonb: risk object</text><rect class=\"card acc\" x=\"32\" y=\"140\" width=\"140\" height=\"44\" rx=\"6\"/><text class=\"code on-acc\" x=\"102\" y=\"166.5\" text-anchor=\"middle\">-&gt;&gt; &#x27;score&#x27;</text><text class=\"lbl\" x=\"186\" y=\"159\">the last step</text><text class=\"cap sm mute\" x=\"186\" y=\"176\">text: &#x27;91&#x27;</text></svg>",
+    "caption": "`pg_typeof` on the test Mac printed `jsonb` for `-> 'score'` and `text` for `->> 'score'`. Compare the text form only after a cast."
+   },
+   "refs": [
+    {
+     "title": "PostgreSQL 18: JSON types",
+     "url": "https://www.postgresql.org/docs/18/datatype-json.html",
+     "kind": "docs"
     },
-    "b": {
-      "label": "PostgreSQL 18",
-      "lang": "sql",
-      "title": "PostgreSQL: INSERT ... ON CONFLICT",
-      "src": "INSERT INTO payments AS p\n       (payment_uid, card_id, merchant_id,\n        amount_minor, status, created_at)\nVALUES (:uid, :card, :merchant,\n        :amount, :status, :created)\nON CONFLICT (payment_uid) DO UPDATE\nSET status = EXCLUDED.status\nWHERE p.status = 'pending'\n  AND EXCLUDED.status <> 'pending'\nRETURNING p.payment_id,\n          old.status, new.status;\n-- a concurrent insert of the same uid makes this\n-- one wait, then take the DO UPDATE branch:\n-- no error to catch"
-    },
-    "note": "Oracle Database is a commercial database program that many banks run. It has no ON CONFLICT clause, so Oracle code writes the upsert as a MERGE whose source is a single row, often taken from `dual`, Oracle's built-in table of one row. PostgreSQL has MERGE too, since version 15, and with the same race: MERGE decides MATCHED or NOT MATCHED before it writes, so two MERGEs of the same new key at once can both choose INSERT, and the unique index rejects the second (ORA-00001 is Oracle's duplicate key error). INSERT ... ON CONFLICT is different, because the unique index decides inside the write: the second session waits for the first, then takes the DO UPDATE or DO NOTHING branch, with no error to catch. The WHERE on the update branch exists in both and does the same job: a late message never moves a payment backward. PostgreSQL 18 adds RETURNING old and new to both statements, and Oracle 23ai added them for UPDATE and MERGE."
-  },
-  "worked": {
-    "title": "Storing a batch of 500 messages in one statement",
-    "steps": [
-      {
-        "say": "Real workers don't take messages one at a time. Say the messages come from Kafka, a program that keeps a long list of messages and lets other programs read them in order, and our worker reads 500 at a time (`records`). Some may repeat each other, because the card reader sent them again. Some may repeat payments already stored, and some bring the final status of a pending payment. First, keep one message per code, preferring a final status over `pending`, because one statement may not touch the same row twice:",
-        "code": "// 1. one message per uid; a final status beats 'pending'\nval batch = records.map { it.value() }                        // List<PaymentMessage>\n    .sortedByDescending { it.status != \"pending\" }             // final statuses first\n    .distinctBy { it.uid }                                     // keeps the first of each uid",
-        "lang": "kotlin"
-      },
-      {
-        "say": "Send the whole batch as six arrays, one per column, and let `unnest` turn them back into rows inside the database. An array here is a list of values sent as one parameter, one `?`. That's one statement and one trip across the network for 500 messages, instead of 500. The ON CONFLICT clause is the one from this lesson.",
-        "code": "-- 2. the statement: unnest turns six arrays into rows\nINSERT INTO payments AS p (payment_uid, card_id, merchant_id, amount_minor, status, created_at)\nSELECT * FROM unnest(?::uuid[], ?::bigint[], ?::bigint[], ?::bigint[], ?::text[], ?::timestamptz[])\nON CONFLICT (payment_uid) DO UPDATE\nSET status = EXCLUDED.status\nWHERE p.status = 'pending' AND EXCLUDED.status <> 'pending'\nRETURNING p.payment_id, old.status, new.status",
-        "lang": "sql"
-      },
-      {
-        "say": "Bind each column as an array through JDBC, the standard library that Java and Kotlin programs use to talk to a database (the next lesson opens it up). The rows that come back are exactly the changes: an insert has a NULL old status, a payment that moved on has `pending`, and repeats return nothing.",
-        "code": "// 3. bind the arrays and read what changed\nval changes = conn.prepareStatement(UPSERT_BATCH).use { ps ->\n    ps.setArray(1, conn.createArrayOf(\"uuid\", batch.map { it.uid }.toTypedArray()))\n    ps.setArray(2, conn.createArrayOf(\"bigint\", batch.map { it.cardId }.toTypedArray()))\n    ps.setArray(3, conn.createArrayOf(\"bigint\", batch.map { it.merchantId }.toTypedArray()))\n    ps.setArray(4, conn.createArrayOf(\"bigint\", batch.map { it.amountMinor }.toTypedArray()))\n    ps.setArray(5, conn.createArrayOf(\"text\", batch.map { it.status }.toTypedArray()))\n    ps.setArray(6, conn.createArrayOf(\"timestamptz\", batch.map { Timestamp.from(it.createdAt) }.toTypedArray()))\n    ps.executeQuery().use { rs ->\n        buildList { while (rs.next()) add(Change(rs.getLong(1), rs.getString(2), rs.getString(3))) }\n    }\n}",
-        "lang": "kotlin"
-      },
-      {
-        "say": "Save the payments first, and tell Kafka the batch is done second (`consumer` is the worker's link to Kafka). If the worker dies between the two lines, Kafka hands it the same batch again, and the upsert turns every message in it into a no-op, a statement that changes nothing. Messages that arrive at least once, plus a write that's safe to repeat, store each payment exactly once.",
-        "code": "// 4. order of the two commits\nconn.commit()                      // the payments are durable\nconsumer.commitSync()              // only now tell Kafka the batch is done\n// a crash between the two lines: the batch comes back, and every row in it\n// hits ON CONFLICT and changes nothing",
-        "lang": "kotlin"
-      }
-    ]
-  },
-  "lab": {
-    "title": "The fraud list, a safe ingest and the monthly MERGE",
-    "minutes": 15,
-    "needs": [
-      "Docker"
-    ],
-    "files": [
-      "labs/sql/src/main/resources/sfz/sql/l09/risky_payments.sql",
-      "labs/sql/src/main/resources/sfz/sql/l09/ingest_payment.sql",
-      "labs/sql/src/main/resources/sfz/sql/l09/settle_month.sql"
-    ],
-    "run": "./gradlew :sql:test --tests 'sfz.sql.l09.*'",
-    "steps": [
-      "With Docker running, run the tests from the `labs` folder with the command above. Tests are small programs that check your answers against a real PostgreSQL loaded with the seed data. Seven of the eight fail for now. The one that passes inserts a new message twice, one delivery after the other, which the placeholder query handles. Its trouble starts when two deliveries overlap.",
-      "`risky_payments.sql` compares the score as text and searches the document for letters. Make it return the payments with a score of 50 or more, or with the velocity rule, comparing numbers and using containment.",
-      "`ingest_payment.sql` reads messages from a temporary table, `inbound`, and checks before it inserts. Make it one INSERT ... ON CONFLICT statement that inserts new payments, moves a pending payment to its final status, ignores everything else, and returns one row per change. One test runs it in two sessions at the same moment.",
-      "`settle_month.sql` is a MERGE that rewrites every March row, even the correct ones, and deletes every month that March's source doesn't mention. Make it change only the March rows that are wrong, missing or gone.",
-      "Run the tests until all eight pass. The second test of each exercise adds rows first: a high score of 100 and a rule named `velocity_hourly`; a batch mixing new, repeated, late and final messages; and new March payments next to a February one."
-    ],
-    "hints": [
-      "`WHERE (metadata -> 'risk' ->> 'score')::int >= 50 OR metadata @> '{\"risk\": {\"rules\": [\"velocity\"]}}'`. A document without a score gives NULL for the cast, which is neither >= 50 nor an error.",
-      "`INSERT INTO payments AS p (...) SELECT ... FROM inbound ON CONFLICT (payment_uid) DO UPDATE SET status = EXCLUDED.status WHERE p.status = 'pending' AND EXCLUDED.status <> 'pending' RETURNING p.payment_id, old.status AS old_status, new.status AS new_status`.",
-      "Add `AND (t.gross_minor, t.payment_count) IS DISTINCT FROM (s.gross_minor, s.payment_count)` to WHEN MATCHED, and `AND t.month = date '2026-03-01'` to WHEN NOT MATCHED BY SOURCE."
-    ],
-    "done_when": "All eight tests in `JsonbUpsertMergeTest` pass."
-  },
-  "drill": {
-    "title": "The ingest statement, from memory",
+    {
+     "title": "PostgreSQL 18: JSON functions and operators",
+     "url": "https://www.postgresql.org/docs/18/functions-json.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Inside a document, and the text trap",
     "minutes": 4,
-    "prompt": "Without looking, write the statement that stores one payment message (code, card, shop, amount, status, created_at) so that a repeat changes nothing, a final status moves a pending payment, a late 'pending' never moves a payment backward, and the statement reports whether it inserted, updated or did nothing. Then write the query for the payments whose fraud rules include \"geo_mismatch\" (a card used far from where it usually is), in a form a GIN index on metadata can serve.",
-    "answer": {
-      "lang": "sql",
-      "src": "INSERT INTO payments AS p (payment_uid, card_id, merchant_id, amount_minor, status, created_at)\nVALUES ($1, $2, $3, $4, $5, $6)\nON CONFLICT (payment_uid) DO UPDATE          -- the unique index decides, even mid-race\nSET status = EXCLUDED.status                 -- EXCLUDED: the row the INSERT proposed\nWHERE p.status = 'pending'                   -- only pending payments move,\n  AND EXCLUDED.status <> 'pending'           -- and only forward\nRETURNING p.payment_id,\n          old.status AS old_status,          -- NULL: inserted\n          new.status AS new_status;          -- no row at all: a repeat\n\nSELECT payment_id\nFROM payments\nWHERE metadata @> '{\"risk\": {\"rules\": [\"geo_mismatch\"]}}';   -- containment: GIN can answer it\n-- payments 8 and 31 on the seed"
-    }
+    "steps": [
+     "From the `labs` folder, start PostgreSQL 18: `docker compose -f env/postgres.yml up -d --wait`.",
+     "Open psql on the database `course`: `docker compose -f env/postgres.yml exec db psql -U sfz -d course`.",
+     "Run the box. Compare the two types, then the two counts.",
+     "Read the error of the last statement: the document is cut off."
+    ],
+    "code": {
+     "lang": "postgresql",
+     "title": "psql, database course",
+     "src": "SELECT payment_id, metadata FROM payments WHERE payment_id IN (3, 8, 18);\n\nSELECT metadata -> 'risk' -> 'score'  AS arrow,\n       metadata -> 'risk' ->> 'score' AS double_arrow,\n       pg_typeof(metadata -> 'risk' -> 'score')  AS arrow_type,\n       pg_typeof(metadata -> 'risk' ->> 'score') AS double_arrow_type\nFROM payments WHERE payment_id = 3;\n\nSELECT count(*) FILTER (WHERE metadata -> 'risk' ->> 'score' > '50')      AS compared_as_text,\n       count(*) FILTER (WHERE (metadata -> 'risk' ->> 'score')::int > 50) AS compared_as_int\nFROM payments;\n\nSELECT payment_id FROM payments\nWHERE metadata @> '{\"risk\": {\"rules\": [\"velocity\"]}}'\nORDER BY payment_id;\n\nSELECT '{\"b\": 1, \"a\": 2, \"a\": 3}'::json AS as_json, '{\"b\": 1, \"a\": 2, \"a\": 3}'::jsonb AS as_jsonb;\nSELECT '{\"channel\": \"web\", \"risk\": {\"score\": 91'::jsonb;\n"
+    },
+    "expect": "```text\n arrow | double_arrow | arrow_type | double_arrow_type\n-------+--------------+------------+-------------------\n 91    | 91           | jsonb      | text\n\n compared_as_text | compared_as_int\n------------------+-----------------\n               14 |               8\n```\n\nThe containment query returns payments 3, 15 and 18. `json` gives back `{\"b\": 1, \"a\": 2, \"a\": 3}`, and `jsonb` gives `{\"a\": 3, \"b\": 1}`. The last statement fails:\n\n```text\nERROR:  invalid input syntax for type json\nDETAIL:  The input string ended unexpectedly.\n```"
+   }
   },
-  "recap": [
-    "A `jsonb` column parses a JSON document once, when it's stored, refuses broken ones, and lets SQL look inside: `->` returns jsonb, `->>` returns text. Text compares letter by letter, so turn a number back into a number (`::int`) before you compare it.",
-    "`@>` asks whether a document contains a smaller one. A GIN index lists every key and value with the rows that hold it, like the index at the back of a book, so containment reads only the matching rows. Conditions written with `->>` can't use it.",
-    "Check, then insert, is a race: two workers can both find nothing and both insert. The unique index is the referee, and `INSERT ... ON CONFLICT` asks it in the same step as the write, so a repeat waits, then does nothing instead of failing.",
-    "`ON CONFLICT DO UPDATE SET status = EXCLUDED.status WHERE ...` turns a second message with news into an update, and the WHERE stops a late message from moving a payment backward. PostgreSQL 18's `RETURNING old` and `new` says what happened. One statement can't touch the same row twice.",
-    "`MERGE` inserts, updates and deletes against a source in one statement. Guard its DELETE, or it removes every row the source doesn't mention.",
-    "The limit: MERGE isn't safe when two sessions write the same new key at once, and ON CONFLICT can't delete. Use ON CONFLICT for messages that may arrive twice, and MERGE for one nightly job."
-  ],
-  "closing": "We started with a café customer charged twice for one coffee, because two workers each looked before they wrote. Looking first can't work when the answer changes between the look and the write. The unique index decides at the moment of the write, so with `ON CONFLICT` the repeat is stored as nothing.\n\nNext time a checkout page warns you not to press Pay twice, you've found a system without that referee. A careful one would let you press it ten times and charge you once.\n\nNext, we'll leave psql and send SQL from a program, and find out why storing 2,000 payments one at a time is slow while the database sits idle.",
-  "quiz": [
+  {
+   "h": "A GIN index finds 478 documents out of a million",
+   "body": "Put a GIN index on the `jsonb` column, and ask with `@>`. Then PostgreSQL reads only the pages that hold a match.\n\nThe large data set has 1,000,000 payments in the schema `big`. The loader planted 478 near-copies, each with `\"injected_dup\": true` in its document. With no index, `metadata @> '{\"injected_dup\": true}'` is a sequential scan: PostgreSQL reads each 8 KB page of the table and tests each row. On the test Mac, that was 23,818 pages (186 MB) for 478 rows, in 35 to 41 ms over three runs.\n\nA B-tree index keeps whole values in order. It cannot answer \"contains this key somewhere inside\". A GIN index (generalized inverted index) works like the index at the back of a book. For each key and each value in any document, it keeps the list of rows that contain it. For `@>`, PostgreSQL looks up each key and value of the small document, keeps the rows that are on each list, and reads only those.\n\nWith `CREATE INDEX ... USING gin (metadata)`, the same query read 17 pages: 3 of the index and the 14 table pages of the 478 rows. It took 0.14 to 0.16 ms. The index was 8856 kB. The plan says `Bitmap Index Scan`, then `Bitmap Heap Scan` with a `Recheck Cond`, because the index does not keep how the keys nest.\n\nThe index has two limits:\n\n1. It serves the `jsonb` operators, such as `@>`, `?` and `@?`. The question `metadata ->> 'injected_dup' = 'true'` means the same thing, and it still read all 23,818 pages, because `->>` makes text that the index does not hold.\n2. It helps when it lets PostgreSQL read less. The rule `velocity` fired on 50,188 payments, spread over 21,036 of the 23,818 pages. Through the index, the count took 46 to 49 ms. With bitmap scans off, the sequential scan took 62 to 66 ms. The gain was small, because the index path still read 88% of the pages.\n\nThe times change with the load of the computer. The page counts stay the same.\n\nNext action: run the box, and read the `Buffers` line of each plan.",
+   "figure": {
+    "title": "With a GIN index, the same question reads 17 pages, not 23,818",
+    "lead": "Pages that each plan read to find the 478 planted payments, one bar for each query.",
+    "svg": "<svg viewBox=\"0 0 700 122\" role=\"img\" aria-label=\"Bar chart: the containment query without an index read 23,818 pages, with the GIN index 17 pages, and the same question written with -&gt;&gt; read 23,818 pages although the index existed.\"><line class=\"axis\" x1=\"128.125\" y1=\"12\" x2=\"128.125\" y2=\"114\"/><text class=\"lbl\" x=\"10\" y=\"33\">Seq Scan, @&gt;</text><rect class=\"bar stone\" x=\"128.125\" y=\"17\" width=\"498.125\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"33\" text-anchor=\"end\">23,818</text><text class=\"lbl\" x=\"10\" y=\"67\">GIN index, @&gt;</text><rect class=\"bar acc\" x=\"128.125\" y=\"51\" width=\"2\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"67\" text-anchor=\"end\">17</text><text class=\"lbl\" x=\"10\" y=\"101\">Seq Scan, -&gt;&gt;</text><rect class=\"bar stone\" x=\"128.125\" y=\"85\" width=\"498.125\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"101\" text-anchor=\"end\">23,818</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 148\" role=\"img\" aria-label=\"Bar chart: 23,818 pages without the index, 17 with it, and 23,818 for the -&gt;&gt; form.\"><text class=\"lbl\" x=\"10\" y=\"21\">Seq Scan, @&gt;</text><rect class=\"bar stone\" x=\"10\" y=\"26\" width=\"256.25\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"40\" text-anchor=\"end\">23,818</text><text class=\"lbl\" x=\"10\" y=\"67\">GIN index, @&gt;</text><rect class=\"bar acc\" x=\"10\" y=\"72\" width=\"2\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"86\" text-anchor=\"end\">17</text><text class=\"lbl\" x=\"10\" y=\"113\">Seq Scan, -&gt;&gt;</text><rect class=\"bar stone\" x=\"10\" y=\"118\" width=\"256.25\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"132\" text-anchor=\"end\">23,818</text></svg>",
+    "caption": "From the `Buffers` lines of `EXPLAIN (ANALYZE)` on the test Mac, PostgreSQL 18.7, three runs with the same counts."
+   },
+   "refs": [
     {
-      "q": "A fraud report uses `WHERE metadata -> 'risk' ->> 'score' >= '70'`. Which scores does it let through?",
-      "options": [
-        "Only scores of 70 and above",
-        "70 to 99, and also 8 and 9, but not 100",
-        "Every score, because text sorts after numbers",
-        "None: comparing text with a number raises an error"
-      ],
-      "answer": 1,
-      "why": "`->>` returns text, and `'70'` is text too, so PostgreSQL compares letter by letter, like words in a dictionary. `'8'` and `'9'` sort after `'7'`, and `'100'` sorts before it, because `'1'` comes before `'7'`. Turn the text into a number first, `(metadata -> 'risk' ->> 'score')::int >= 70`, or compare jsonb with jsonb, `metadata -> 'risk' -> 'score' >= '70'`, which compares the numbers. There's no error either, which is what makes the bug easy to miss."
+     "title": "PostgreSQL 18: jsonb indexing",
+     "url": "https://www.postgresql.org/docs/18/datatype-json.html#JSON-INDEXING",
+     "kind": "docs"
     },
     {
-      "q": "The payments table has a GIN index on its documents (`CREATE INDEX ... USING gin (metadata)`). Which condition can the index serve?",
-      "options": [
-        "`metadata ->> 'channel' = 'pos'`",
-        "`(metadata -> 'risk' ->> 'score')::int > 90`",
-        "`metadata::text LIKE '%pos%'`",
-        "`metadata @> '{\"channel\": \"pos\"}'`"
-      ],
-      "answer": 3,
-      "why": "A GIN index on a jsonb column serves the jsonb operators, such as `@>`, `?` and `@?`. The other three first turn the column into something else, text or a number, and the index holds no entries for those, so PostgreSQL reads the whole table. The first option is the tempting one. It asks the same question as the containment query, but only the containment form can use the index."
-    },
-    {
-      "q": "Session A runs `INSERT ... ON CONFLICT (payment_uid) DO NOTHING RETURNING payment_id` for a new code and hasn't committed yet. Session B runs the same statement for the same code. What does B see?",
-      "options": [
-        "B waits; when A commits, B's statement returns no rows and no error",
-        "B returns no rows at once, because A's row is already in the index",
-        "B inserts a second row, because A hasn't committed",
-        "B fails with a duplicate key error when A commits"
-      ],
-      "answer": 0,
-      "why": "B finds A's unsaved entry in the unique index. It can't know yet whether A will commit, so it waits. When A commits, B takes the DO NOTHING branch: no rows, no error. Had A rolled back, B would have stored the payment itself. The duplicate key error is what a plain INSERT, without ON CONFLICT, gets in the same race."
-    },
-    {
-      "q": "A nightly MERGE brings March's totals up to date with `WHEN NOT MATCHED BY SOURCE THEN DELETE` and no extra condition. The target table holds rows for January, February and March. What does it delete?",
-      "options": [
-        "Only March rows whose shop had no March payments",
-        "Nothing, because NOT MATCHED BY SOURCE needs a condition to run",
-        "Every January and February row, plus the March rows with no March payments",
-        "Only the rows of shops with no payments at all"
-      ],
-      "answer": 2,
-      "why": "The source holds only March, so every January and February row has no partner in the source and falls into NOT MATCHED BY SOURCE. Without a condition such as `AND t.month = date '2026-03-01'`, the DELETE applies to all of them. The clause needs no condition to run, and that's exactly the danger."
-    },
-    {
-      "q": "A batch of messages carries some payment codes more than once, because the card reader sent them again, and the upsert fails with \"cannot affect row a second time\". Which query keeps one row per code, the one received last?",
-      "options": [
-        "`SELECT DISTINCT payment_uid, status, received_at FROM batch`",
-        "`SELECT DISTINCT ON (payment_uid) * FROM batch ORDER BY payment_uid, received_at DESC`",
-        "`SELECT payment_uid, max(status), max(received_at) FROM batch GROUP BY payment_uid`",
-        "`SELECT * FROM batch ORDER BY received_at DESC LIMIT 1`"
-      ],
-      "answer": 1,
-      "why": "`DISTINCT ON (payment_uid)` keeps the first row of each code in the ORDER BY order, here the latest, the way LATERAL joins, top-N per group and keyset pagination used it for the latest row per group. Plain DISTINCT over all columns keeps all three rows, because their statuses differ. `max()` of each column mixes values from different rows, the trap of that lesson's latest-login exercise. And `LIMIT 1` keeps one row for the whole batch.",
-      "from": "sql-08"
+     "title": "PostgreSQL 18: GIN indexes",
+     "url": "https://www.postgresql.org/docs/18/gin.html",
+     "kind": "docs"
     }
-  ],
-  "flashcards": [
-    {
-      "front": "json or jsonb: which should a column use?",
-      "back": "jsonb: parsed once when stored, checked, kept as a tree, and indexable. json keeps the exact text, including keys written twice."
+   ],
+   "try": {
+    "title": "478 rows out of a million",
+    "minutes": 5,
+    "steps": [
+     "Load the large data set, if it is not there: `docker compose -f env/postgres.yml exec db psql -U sfz -d course -f /seed/load-big.sql`. It takes under a minute.",
+     "Open psql: `docker compose -f env/postgres.yml exec db psql -U sfz -d course`. Run the box. The index build takes about half a second.",
+     "Compare the `Buffers` line of the three plans.",
+     "The third query asks the same question as the second. Find why it reads each page."
+    ],
+    "code": {
+     "lang": "postgresql",
+     "title": "psql, database course",
+     "src": "SET search_path = big, public;\nEXPLAIN (ANALYZE, COSTS OFF)\nSELECT payment_id, card_id, amount_minor FROM payments\nWHERE metadata @> '{\"injected_dup\": true}';\n\nCREATE INDEX payments_metadata_gin ON payments USING gin (metadata);\n\nEXPLAIN (ANALYZE, COSTS OFF)\nSELECT payment_id, card_id, amount_minor FROM payments\nWHERE metadata @> '{\"injected_dup\": true}';\n\nEXPLAIN (ANALYZE, COSTS OFF)\nSELECT payment_id, card_id, amount_minor FROM payments\nWHERE metadata ->> 'injected_dup' = 'true';\n\nSELECT pg_size_pretty(pg_relation_size('payments_metadata_gin')) AS gin_index,\n       pg_size_pretty(pg_relation_size('payments')) AS payments_table;\nDROP INDEX payments_metadata_gin;\nRESET search_path;\n"
     },
-    {
-      "front": "What do `->` and `->>` return?",
-      "back": "`->` returns jsonb, still a piece of document. `->>` returns text. Turn `->>` results into numbers before comparing numbers."
-    },
-    {
-      "front": "What does `doc @> '{\"risk\": {\"rules\": [\"velocity\"]}}'` ask?",
-      "back": "Whether doc contains that smaller document: a risk object whose rules array includes \"velocity\"."
-    },
-    {
-      "front": "Which conditions can a GIN index on a jsonb column serve?",
-      "back": "The jsonb operators: `@>`, `?`, `?|`, `?&`, and the path ones `@?` and `@@`. Not comparisons on `->>` results."
-    },
-    {
-      "front": "Why is check-then-insert unsafe, and what replaces it?",
-      "back": "Two workers can both find nothing before either inserts. INSERT ... ON CONFLICT lets the unique index decide inside the write."
-    },
-    {
-      "front": "In ON CONFLICT DO UPDATE, what is EXCLUDED?",
-      "back": "The row the INSERT proposed and couldn't insert, so `SET status = EXCLUDED.status` takes the new message's value."
-    },
-    {
-      "front": "Why use ON CONFLICT instead of MERGE when two sessions may insert the same new key at once?",
-      "back": "MERGE doesn't wait for the other session's insert, so both can choose INSERT and one fails with 23505. ON CONFLICT waits, then takes its conflict branch."
-    }
-  ],
-  "terms": [
-    {
-      "term": "jsonb",
-      "plain": "PostgreSQL's type for JSON documents: parsed and checked when stored, and kept as a tree of keys and values."
-    },
-    {
-      "term": "Containment (@>)",
-      "plain": "The test of whether one JSON document holds another, nesting included."
-    },
-    {
-      "term": "GIN index",
-      "plain": "Generalized inverted index: for every key and value, the sorted list of rows that contain it, like the index at the back of a book."
-    },
-    {
-      "term": "Transaction",
-      "plain": "A group of changes the database applies all together or not at all; COMMIT saves them for good, ROLLBACK throws them away."
-    },
-    {
-      "term": "Idempotency key",
-      "plain": "A unique code the sender attaches to a request, so the receiver can tell a repeat from a new one."
-    },
-    {
-      "term": "Upsert",
-      "plain": "Insert a row, or update it if a row with the same key already exists, in one step."
-    },
-    {
-      "term": "EXCLUDED",
-      "plain": "In ON CONFLICT DO UPDATE, the row that was proposed for insertion."
-    },
-    {
-      "term": "MERGE",
-      "plain": "A statement that lines up a table with a source and inserts, updates or deletes rows by class: matched, not matched, or not matched by source."
-    }
-  ],
-  "explain_back": {
-    "prompt": "A teammate's worker stores payments with `if (repo.findByUid(uid) == null) repo.insert(msg)`, inside one transaction per batch of messages. It passes every test, but about once a week a batch fails with a duplicate key error and has to be run again. Explain what's happening and what you'd change.",
-    "answer": "The weekly failure is two deliveries of the same message overlapping. The card reader or the network sent a message again, and the copy reached a second worker while the first was still storing it. Each worker's transaction runs its findByUid before the other has committed, so both see nothing and both insert. The UNIQUE rule on payment_uid catches it: the second insert waits for the first transaction, then fails with 23505. The error spoils that worker's whole transaction, so it loses the whole batch and has to run it again. Without the UNIQUE rule, the payment would quietly be stored twice. Tests never show this, because they send one message at a time. I'd remove the check and let the insert ask the unique index itself: INSERT ... ON CONFLICT (payment_uid) DO NOTHING, or DO UPDATE SET status = EXCLUDED.status WHERE the stored payment is still pending and the message carries a final status, with RETURNING to learn whether it inserted, updated or did nothing. The second worker then waits and takes the conflict branch instead of failing. I'd also remove repeated codes from each batch before sending it, since one statement may not touch the same row twice, and mark the batch as done only after the database commit, so a crash in between means the batch is harmlessly sent again."
+    "expect": "Trimmed, from one run on the test Mac:\n\n```text\n Gather (actual time=38.4..41.1 rows=478.00 loops=1)\n   Buffers: shared read=23818\n   ->  Parallel Seq Scan on payments\n         Filter: (metadata @> '{\"injected_dup\": true}'::jsonb)\n\n Bitmap Heap Scan on payments (actual time=0.032..0.115 rows=478.00 loops=1)\n   Recheck Cond: (metadata @> '{\"injected_dup\": true}'::jsonb)\n   Heap Blocks: exact=14\n   Buffers: shared hit=17\n   ->  Bitmap Index Scan on payments_metadata_gin\n\n Gather (actual time=27.0..29.5 rows=478.00 loops=1)\n   Buffers: shared hit=470 read=23348\n   ->  Parallel Seq Scan on payments\n         Filter: ((metadata ->> 'injected_dup'::text) = 'true'::text)\n```\n\nThe sizes are `8856 kB` for the index and `186 MB` for the table. Your times and the split of `hit` and `read` can be different. The page totals are the same."
+   }
   },
-  "deeper": {
-    "minutes": 10,
-    "body": "`DO NOTHING` doesn't return the existing row, so a caller that needs the id of a repeat has to ask again: `SELECT payment_id FROM payments WHERE payment_uid = $1`. A common workaround is `DO UPDATE SET status = p.status`, an update that changes nothing so that RETURNING has a row, but it writes a new copy of the row on every repeat. PostgreSQL 19, at release candidate as this lesson is written, is set to add `ON CONFLICT DO SELECT`, which hands the existing row to RETURNING without writing a new copy. Check the final release notes before you rely on it.\n\n`ON CONFLICT DO UPDATE` locks the conflicting row while it updates it, so upserts of one key from many sessions queue up one behind the other. That's what you want for a final status racing its own repeat. It also means that a very busy key, such as a single counter row that every request upserts, becomes a queue. The Transactions track's lesson Lost updates: row locks, SKIP LOCKED and job queues covers those waits.\n\nBefore PostgreSQL 18 there was no `old` in RETURNING, and people told inserts from updates with `RETURNING (xmax = 0) AS inserted`. `xmax` is a hidden column on every row that records the transaction that deleted or replaced it, so a freshly inserted row has none. It works, but it leans on an internal detail. Use `old` on 18.\n\nPostgreSQL 17 brought the SQL standard's JSON functions. `JSON_TABLE` turns a document into rows and typed columns inside FROM, the standard spelling of what the last lesson did with `jsonb_array_elements_text`:\n\n```sql\nSELECT p.payment_id, r.rule\nFROM payments p,\n     JSON_TABLE(p.metadata, '$.risk.rules[*]' COLUMNS (rule text PATH '$')) AS r\nORDER BY p.payment_id;\n-- 3 velocity, 8 geo_mismatch, 15 velocity, 18 velocity, 31 geo_mismatch\n```\n\njsonpath, the small query language inside that `'$.risk.rules[*]'`, also works with the `@?` operator: `metadata @? '$.risk.score ? (@ > 50)'` finds the same 8 payments as the cast, and a GIN index can serve it.\n\nA GIN index comes in a second, smaller flavour. If you only ever ask with `@>`, `USING gin (metadata jsonb_path_ops)` builds an index of 4.5 MB on the big table, about half the default. It serves `@>`, `@?` and `@@`, but not the operators that ask whether a key exists.\n\nA unique index on an expression works as a conflict target too. For email addresses compared without regard to capital letters, `CREATE UNIQUE INDEX ON customers (lower(email))` and then `ON CONFLICT ((lower(email))) DO NOTHING`."
-  },
-  "sources": [
+  {
+   "h": "Check, then insert: one message stored twice",
+   "body": "Let the unique index decide if a message is new: write `INSERT ... ON CONFLICT (payment_uid) DO NOTHING`, not a SELECT and then an INSERT.\n\nA card network delivers each payment message at least once. A sender that gets no reply sends the message again, so the same message can arrive two times, on two workers, at the same moment. Each message carries `payment_uid`, an idempotency key: the same payment always has the same uid.\n\nThe plain plan checks first:\n\n```kotlin\nif (payments.findByUid(msg.uid) == null) {     // both workers: not found\n    payments.insert(msg)                       // both workers: insert\n}\n```\n\nThe box runs this plan in two psql sessions, A and B. On the test Mac, the two SELECTs each counted 0, because A had not committed yet. Then the two sessions inserted. A's row went into the unique index on `payment_uid` at once, marked as A's row, which is not committed yet. B's insert found that entry, and it waited for A. When A committed, B failed:\n\n```text\nERROR:  duplicate key value violates unique constraint \"payments_payment_uid_key\"\n```\n\nThe SQLSTATE was 23505. So the data stayed correct, and only because the column is `UNIQUE`. With no unique index, the table holds the payment two times.\n\nThe error is still a problem. An error ends the transaction, so a worker that stores 500 messages in one transaction loses all 500 to one repeat.\n\n`ON CONFLICT (payment_uid) DO NOTHING` puts the decision in the insert. The insert asks the unique index and writes in one step. In the second half of the box, B again waited for A, about 1.5 seconds. Then B returned 0 rows and `INSERT 0 0`, with no error. With `RETURNING payment_id`, one row back means a new payment, and no row means a repeat.\n\nA check in a separate statement can be out of date when you act on it. The unique index sees the uncommitted row too.\n\nNext action: run the box in two terminals, and watch B wait.",
+   "figure": {
+    "title": "Both checks find 0, and the unique index stops the second insert",
+    "lead": "The statements of part 1 of the box, from the top to the bottom.",
+    "svg": "<svg viewBox=\"0 0 700 379\" role=\"img\" aria-label=\"Sequence with three parties: worker A and worker B each count the payments with the uid and get 0. A inserts. B inserts, and the unique index makes B wait for A. A commits, and B gets the error 23505.\"><line class=\"axis\" x1=\"116.667\" y1=\"46\" x2=\"116.667\" y2=\"375\"/><line class=\"axis\" x1=\"350\" y1=\"46\" x2=\"350\" y2=\"252\"/><line class=\"axis\" x1=\"350\" y1=\"282\" x2=\"350\" y2=\"375\"/><line class=\"axis\" x1=\"583.333\" y1=\"46\" x2=\"583.333\" y2=\"375\"/><rect class=\"card sky\" x=\"12\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"116.667\" y=\"31.5\" text-anchor=\"middle\">Worker A</text><rect class=\"card lilac\" x=\"245.333\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"350\" y=\"31.5\" text-anchor=\"middle\">payments, unique uid</text><rect class=\"card sky\" x=\"478.667\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"583.333\" y=\"31.5\" text-anchor=\"middle\">Worker B</text><text class=\"cap\" x=\"233.333\" y=\"71\" text-anchor=\"middle\">SELECT count</text><line class=\"ln\" x1=\"119.667\" y1=\"79\" x2=\"346\" y2=\"79\"/><path class=\"ah\" d=\"M346 79L338.0 75.4L338.0 82.6Z\"/><text class=\"cap\" x=\"233.333\" y=\"103\" text-anchor=\"middle\">0</text><line class=\"ln-r\" x1=\"347\" y1=\"111\" x2=\"120.667\" y2=\"111\"/><path class=\"ah\" d=\"M120.667 111L128.7 114.6L128.7 107.4Z\"/><text class=\"cap\" x=\"466.667\" y=\"135\" text-anchor=\"middle\">SELECT count</text><line class=\"ln\" x1=\"580.333\" y1=\"143\" x2=\"354\" y2=\"143\"/><path class=\"ah\" d=\"M354 143L362.0 146.6L362.0 139.4Z\"/><text class=\"cap\" x=\"466.667\" y=\"167\" text-anchor=\"middle\">0</text><line class=\"ln-r\" x1=\"353\" y1=\"175\" x2=\"579.333\" y2=\"175\"/><path class=\"ah\" d=\"M579.333 175L571.3 171.4L571.3 178.6Z\"/><text class=\"cap\" x=\"233.333\" y=\"199\" text-anchor=\"middle\">INSERT</text><line class=\"ln\" x1=\"119.667\" y1=\"207\" x2=\"346\" y2=\"207\"/><path class=\"ah\" d=\"M346 207L338.0 203.4L338.0 210.6Z\"/><text class=\"cap\" x=\"466.667\" y=\"231\" text-anchor=\"middle\">INSERT</text><line class=\"ln\" x1=\"580.333\" y1=\"239\" x2=\"354\" y2=\"239\"/><path class=\"ah\" d=\"M354 239L362.0 242.6L362.0 235.4Z\"/><rect class=\"card butter\" x=\"284.938\" y=\"252\" width=\"130.125\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"350\" y=\"271.5\" text-anchor=\"middle\">B waits for A</text><text class=\"cap\" x=\"233.333\" y=\"307\" text-anchor=\"middle\">COMMIT</text><line class=\"ln\" x1=\"119.667\" y1=\"315\" x2=\"346\" y2=\"315\"/><path class=\"ah\" d=\"M346 315L338.0 311.4L338.0 318.6Z\"/><rect class=\"card acc\" x=\"410.229\" y=\"326\" width=\"112.875\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"466.667\" y=\"344.5\" text-anchor=\"middle\">ERROR 23505</text><line class=\"ln-r\" x1=\"353\" y1=\"362\" x2=\"579.333\" y2=\"362\"/><path class=\"ah\" d=\"M579.333 362L571.3 358.4L571.3 365.6Z\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 379\" role=\"img\" aria-label=\"Sequence with three parties: worker A and worker B each count the payments with the uid and get 0. A inserts. B inserts, and the unique index makes B wait for A. A commits, and B gets the error 23505.\"><line class=\"axis\" x1=\"56.6667\" y1=\"46\" x2=\"56.6667\" y2=\"375\"/><line class=\"axis\" x1=\"170\" y1=\"46\" x2=\"170\" y2=\"252\"/><line class=\"axis\" x1=\"170\" y1=\"282\" x2=\"170\" y2=\"375\"/><line class=\"axis\" x1=\"283.333\" y1=\"46\" x2=\"283.333\" y2=\"375\"/><rect class=\"card sky\" x=\"3.5\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"56.6667\" y=\"31.5\" text-anchor=\"middle\">A</text><rect class=\"card lilac\" x=\"116.833\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"170\" y=\"31.5\" text-anchor=\"middle\">payments</text><rect class=\"card sky\" x=\"230.167\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"283.333\" y=\"31.5\" text-anchor=\"middle\">B</text><text class=\"cap\" x=\"113.333\" y=\"71\" text-anchor=\"middle\">SELECT count</text><line class=\"ln\" x1=\"59.6667\" y1=\"79\" x2=\"166\" y2=\"79\"/><path class=\"ah\" d=\"M166 79L158.0 75.4L158.0 82.6Z\"/><text class=\"cap\" x=\"113.333\" y=\"103\" text-anchor=\"middle\">0</text><line class=\"ln-r\" x1=\"167\" y1=\"111\" x2=\"60.6667\" y2=\"111\"/><path class=\"ah\" d=\"M60.6667 111L68.7 114.6L68.7 107.4Z\"/><text class=\"cap\" x=\"226.667\" y=\"135\" text-anchor=\"middle\">SELECT count</text><line class=\"ln\" x1=\"280.333\" y1=\"143\" x2=\"174\" y2=\"143\"/><path class=\"ah\" d=\"M174 143L182.0 146.6L182.0 139.4Z\"/><text class=\"cap\" x=\"226.667\" y=\"167\" text-anchor=\"middle\">0</text><line class=\"ln-r\" x1=\"173\" y1=\"175\" x2=\"279.333\" y2=\"175\"/><path class=\"ah\" d=\"M279.333 175L271.3 171.4L271.3 178.6Z\"/><text class=\"cap\" x=\"113.333\" y=\"199\" text-anchor=\"middle\">INSERT</text><line class=\"ln\" x1=\"59.6667\" y1=\"207\" x2=\"166\" y2=\"207\"/><path class=\"ah\" d=\"M166 207L158.0 203.4L158.0 210.6Z\"/><text class=\"cap\" x=\"226.667\" y=\"231\" text-anchor=\"middle\">INSERT</text><line class=\"ln\" x1=\"280.333\" y1=\"239\" x2=\"174\" y2=\"239\"/><path class=\"ah\" d=\"M174 239L182.0 242.6L182.0 235.4Z\"/><rect class=\"card butter\" x=\"130.812\" y=\"252\" width=\"78.375\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"271.5\" text-anchor=\"middle\">B waits</text><text class=\"cap\" x=\"113.333\" y=\"307\" text-anchor=\"middle\">COMMIT</text><line class=\"ln\" x1=\"59.6667\" y1=\"315\" x2=\"166\" y2=\"315\"/><path class=\"ah\" d=\"M166 315L158.0 311.4L158.0 318.6Z\"/><rect class=\"card acc\" x=\"196.104\" y=\"326\" width=\"61.125\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"226.667\" y=\"344.5\" text-anchor=\"middle\">23505</text><line class=\"ln-r\" x1=\"173\" y1=\"362\" x2=\"279.333\" y2=\"362\"/><path class=\"ah\" d=\"M279.333 362L271.3 358.4L271.3 365.6Z\"/></svg>",
+    "caption": "Run of the box on the test Mac. With `ON CONFLICT DO NOTHING`, the last line is `INSERT 0 0` and no error."
+   },
+   "refs": [
     {
-      "title": "PostgreSQL 18 documentation: INSERT (ON CONFLICT)",
-      "url": "https://www.postgresql.org/docs/18/sql-insert.html"
-    },
-    {
-      "title": "PostgreSQL 18 documentation: MERGE",
-      "url": "https://www.postgresql.org/docs/18/sql-merge.html"
-    },
-    {
-      "title": "PostgreSQL 18 documentation: JSON types and jsonb indexing",
-      "url": "https://www.postgresql.org/docs/18/datatype-json.html"
-    },
-    {
-      "title": "PostgreSQL 18 documentation: GIN indexes",
-      "url": "https://www.postgresql.org/docs/18/gin.html"
-    },
-    {
-      "title": "PostgreSQL 18 release notes",
-      "url": "https://www.postgresql.org/docs/18/release-18.html"
+     "title": "PostgreSQL 18: INSERT, the ON CONFLICT clause",
+     "url": "https://www.postgresql.org/docs/18/sql-insert.html#SQL-ON-CONFLICT",
+     "kind": "docs"
     }
+   ],
+   "try": {
+    "title": "Race two inserts",
+    "minutes": 5,
+    "steps": [
+     "From the `labs` folder, open psql in two terminals: `docker compose -f env/postgres.yml exec db psql -U sfz -d course`. Call them A and B.",
+     "Run part 1, and change terminals at each comment. B's INSERT waits until A commits. Read what B prints.",
+     "Run part 2 in the same way. Read what B's INSERT returns after A's COMMIT."
+    ],
+    "code": {
+     "lang": "postgresql",
+     "title": "psql, two sessions on database course",
+     "src": "-- part 1: check, then insert\n-- A\nBEGIN;\nSELECT count(*) FROM payments WHERE payment_uid = '019f1d1f-0500-7000-8000-0000000a0001';\n-- B\nBEGIN;\nSELECT count(*) FROM payments WHERE payment_uid = '019f1d1f-0500-7000-8000-0000000a0001';\n-- A\nINSERT INTO payments (payment_uid, card_id, merchant_id, amount_minor, status, created_at)\nVALUES ('019f1d1f-0500-7000-8000-0000000a0001', 1, 1, 4200, 'pending', '2026-07-01 10:00+00');\n-- B (it waits)\nINSERT INTO payments (payment_uid, card_id, merchant_id, amount_minor, status, created_at)\nVALUES ('019f1d1f-0500-7000-8000-0000000a0001', 1, 1, 4200, 'pending', '2026-07-01 10:00+00');\n-- A\nCOMMIT;\n-- B\n\\echo :SQLSTATE\nROLLBACK;\n-- A: remove the payment again\nDELETE FROM payments WHERE payment_uid = '019f1d1f-0500-7000-8000-0000000a0001';\n\n-- part 2: let the unique index decide\n-- A\nBEGIN;\nINSERT INTO payments (payment_uid, card_id, merchant_id, amount_minor, status, created_at)\nVALUES ('019f1d1f-0500-7000-8000-0000000a0001', 1, 1, 4200, 'pending', '2026-07-01 10:00+00')\nON CONFLICT (payment_uid) DO NOTHING\nRETURNING payment_id;\n-- B (it waits)\nINSERT INTO payments (payment_uid, card_id, merchant_id, amount_minor, status, created_at)\nVALUES ('019f1d1f-0500-7000-8000-0000000a0001', 1, 1, 4200, 'pending', '2026-07-01 10:00+00')\nON CONFLICT (payment_uid) DO NOTHING\nRETURNING payment_id;\n-- A\nCOMMIT;\nSELECT payment_id, status FROM payments WHERE payment_uid = '019f1d1f-0500-7000-8000-0000000a0001';\nDELETE FROM payments WHERE payment_uid = '019f1d1f-0500-7000-8000-0000000a0001';\n"
+    },
+    "expect": "In part 1, the two counts are 0, and B's INSERT waits. After A's COMMIT:\n\n```text\nERROR:  duplicate key value violates unique constraint \"payments_payment_uid_key\"\nDETAIL:  Key (payment_uid)=(019f1d1f-0500-7000-8000-0000000a0001) already exists.\n23505\n```\n\nIn part 2, A's INSERT returns one row, and B's INSERT waits. After A's COMMIT, B prints:\n\n```text\n payment_id\n------------\n(0 rows)\n\nINSERT 0 0\n```\n\nThe last SELECT shows one pending payment. On a new database, its `payment_id` was 40: part 1 took 38 and 39 from the sequence. Each part deletes the payment again."
+   }
+  },
+  {
+   "h": "ON CONFLICT DO UPDATE: a guard for late messages",
+   "body": "When the second message carries news, write `ON CONFLICT ... DO UPDATE` with a `WHERE` that lets the row move forward only.\n\nA card payment comes in two messages with the same uid. The first one says `pending`: the bank holds the money. The second one says `succeeded` or `failed`. Payment 20 of the lab data has the status `pending`. Its second message must update the row:\n\n```sql\nINSERT INTO payments AS p (payment_uid, card_id, merchant_id, amount_minor, status, created_at)\nVALUES ('019d0ab9-28c0-7014-8000-000000000014', 3, 1, 7425, 'succeeded', '2026-03-20 10:10+00')\nON CONFLICT (payment_uid) DO UPDATE\nSET status = EXCLUDED.status\nWHERE p.status = 'pending' AND EXCLUDED.status <> 'pending'\nRETURNING p.payment_id, old.status AS old_status, new.status AS new_status;\n```\n\n`EXCLUDED` is the row that the INSERT proposed. An insert that becomes an update is an upsert.\n\nThe `WHERE` is the guard. Messages can arrive late and out of order. In the box, a late `pending` with no guard moved payment 20 from `succeeded` back to `pending`. With the guard, only a pending row moves, and only to a final status. A repeat of the capture returned 0 rows.\n\n`RETURNING old.status, new.status` is new in PostgreSQL 18. For an insert, `old` is NULL. For an update, the two have values. For a skipped row, no row comes back. So one statement tells the worker what it did.\n\nThree rules from the box:\n\n1. The conflict target `(payment_uid)` needs a unique index or a `UNIQUE` constraint on that column.\n2. One statement cannot change one row two times. A batch with the uid of payment 20 two times failed with `ON CONFLICT DO UPDATE command cannot affect row a second time`.\n3. Each insert that PostgreSQL tries takes a number from the sequence of `payment_id`, also when it ends in a conflict. On the test Mac, the new payment of the box got id 45, not 38. So ids have gaps.\n\nThe PostgreSQL docs promise an insert or an update \"even under high concurrency\". The next part shows what MERGE promises.\n\nNext action: run the box one statement at a time, and predict each result first.",
+   "figure": {
+    "title": "The guard lets payment 20 move forward only",
+    "lead": "Three messages with the uid of payment 20, from left to right, and what the upsert with the WHERE did.",
+    "svg": "<svg viewBox=\"0 0 700 72\" role=\"img\" aria-label=\"Flow in three stages: the pending row of payment 20; the capture message with succeeded, where the WHERE is true and the row is updated; a late pending message, where the WHERE is false and nothing changes.\"><rect class=\"card lilac\" x=\"10\" y=\"8\" width=\"204\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"112\" y=\"34\" text-anchor=\"middle\">pending</text><text class=\"cap sm\" x=\"112\" y=\"50\" text-anchor=\"middle\">the stored row</text><rect class=\"card acc\" x=\"248\" y=\"8\" width=\"204\" height=\"56\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"350\" y=\"34\" text-anchor=\"middle\">capture: succeeded</text><text class=\"cap sm on-acc\" x=\"350\" y=\"50\" text-anchor=\"middle\">WHERE true: updated</text><line class=\"ln\" x1=\"218\" y1=\"36\" x2=\"242\" y2=\"36\"/><path class=\"ah\" d=\"M242 36L234.0 32.4L234.0 39.6Z\"/><rect class=\"card stone\" x=\"486\" y=\"8\" width=\"204\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"588\" y=\"34\" text-anchor=\"middle\">late: pending</text><text class=\"cap sm\" x=\"588\" y=\"50\" text-anchor=\"middle\">WHERE false: no change</text><line class=\"ln\" x1=\"456\" y1=\"36\" x2=\"480\" y2=\"36\"/><path class=\"ah\" d=\"M480 36L472.0 32.4L472.0 39.6Z\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 220\" role=\"img\" aria-label=\"Flow in three stages: pending, then the capture updates the row, then a late pending changes nothing.\"><rect class=\"card lilac\" x=\"10\" y=\"4\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"28\" text-anchor=\"middle\">pending</text><text class=\"cap sm\" x=\"170\" y=\"44\" text-anchor=\"middle\">the stored row</text><rect class=\"card acc\" x=\"10\" y=\"82\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"106\" text-anchor=\"middle\">capture: succeeded</text><text class=\"cap sm on-acc\" x=\"170\" y=\"122\" text-anchor=\"middle\">WHERE true: updated</text><line class=\"ln\" x1=\"170\" y1=\"60\" x2=\"170\" y2=\"77\"/><path class=\"ah\" d=\"M170 77L173.6 69.0L166.4 69.0Z\"/><rect class=\"card stone\" x=\"10\" y=\"160\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"184\" text-anchor=\"middle\">late: pending</text><text class=\"cap sm\" x=\"170\" y=\"200\" text-anchor=\"middle\">WHERE false: no change</text><line class=\"ln\" x1=\"170\" y1=\"138\" x2=\"170\" y2=\"155\"/><path class=\"ah\" d=\"M170 155L173.6 147.0L166.4 147.0Z\"/></svg>",
+    "caption": "Statements 1 and 2 of the box on the test Mac. Without the WHERE, statement 3 moved the row back to `pending`."
+   },
+   "refs": [
+    {
+     "title": "PostgreSQL 18: INSERT, the ON CONFLICT clause",
+     "url": "https://www.postgresql.org/docs/18/sql-insert.html#SQL-ON-CONFLICT",
+     "kind": "docs"
+    },
+    {
+     "title": "PostgreSQL 18 release notes: RETURNING old and new",
+     "url": "https://www.postgresql.org/docs/18/release-18.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Capture, repeat, late message, new payment",
+    "minutes": 4,
+    "steps": [
+     "Open psql: `docker compose -f env/postgres.yml exec db psql -U sfz -d course`. The first line makes psql print NULL as ∅.",
+     "Run the box one statement at a time. Predict each result first.",
+     "Statement 5 fails on purpose. The ROLLBACK at the end undoes the full box."
+    ],
+    "code": {
+     "lang": "postgresql",
+     "title": "psql, database course",
+     "src": "\\pset null '∅'\nBEGIN;\n-- 1. the capture for payment 20, which is pending\nINSERT INTO payments AS p (payment_uid, card_id, merchant_id, amount_minor, status, created_at)\nVALUES ('019d0ab9-28c0-7014-8000-000000000014', 3, 1, 7425, 'succeeded', '2026-03-20 10:10+00')\nON CONFLICT (payment_uid) DO UPDATE\nSET status = EXCLUDED.status\nWHERE p.status = 'pending' AND EXCLUDED.status <> 'pending'\nRETURNING p.payment_id, old.status AS old_status, new.status AS new_status;\n\n-- 2. the same capture again\nINSERT INTO payments AS p (payment_uid, card_id, merchant_id, amount_minor, status, created_at)\nVALUES ('019d0ab9-28c0-7014-8000-000000000014', 3, 1, 7425, 'succeeded', '2026-03-20 10:10+00')\nON CONFLICT (payment_uid) DO UPDATE\nSET status = EXCLUDED.status\nWHERE p.status = 'pending' AND EXCLUDED.status <> 'pending'\nRETURNING p.payment_id, old.status AS old_status, new.status AS new_status;\n\n-- 3. a late 'pending' for the same payment, without the WHERE guard\nINSERT INTO payments AS p (payment_uid, card_id, merchant_id, amount_minor, status, created_at)\nVALUES ('019d0ab9-28c0-7014-8000-000000000014', 3, 1, 7425, 'pending', '2026-03-20 10:10+00')\nON CONFLICT (payment_uid) DO UPDATE\nSET status = EXCLUDED.status\nRETURNING p.payment_id, old.status AS old_status, new.status AS new_status;\n\n-- 4. a payment that nobody saw before\nINSERT INTO payments AS p (payment_uid, card_id, merchant_id, amount_minor, status, created_at)\nVALUES ('019f1d1f-0500-7000-8000-0000000a0001', 1, 1, 4200, 'pending', '2026-07-01 10:00+00')\nON CONFLICT (payment_uid) DO UPDATE\nSET status = EXCLUDED.status\nWHERE p.status = 'pending' AND EXCLUDED.status <> 'pending'\nRETURNING p.payment_id, old.status AS old_status, new.status AS new_status;\n\n-- 5. one batch with payment 20 two times\nINSERT INTO payments AS p (payment_uid, card_id, merchant_id, amount_minor, status, created_at)\nVALUES ('019d0ab9-28c0-7014-8000-000000000014', 3, 1, 7425, 'succeeded', '2026-03-20 10:10+00'),\n       ('019d0ab9-28c0-7014-8000-000000000014', 3, 1, 7425, 'failed',    '2026-03-20 10:10+00')\nON CONFLICT (payment_uid) DO UPDATE\nSET status = EXCLUDED.status;\nROLLBACK;\n"
+    },
+    "expect": "```text\n payment_id | old_status | new_status\n------------+------------+------------\n         20 | pending    | succeeded\n(1 row)\n\n payment_id | old_status | new_status\n------------+------------+------------\n(0 rows)\n\n payment_id | old_status | new_status\n------------+------------+------------\n         20 | succeeded  | pending\n(1 row)\n\n payment_id | old_status | new_status\n------------+------------+------------\n         45 | ∅          | pending\n(1 row)\n\nERROR:  ON CONFLICT DO UPDATE command cannot affect row a second time\n```\n\nStatement 3 has no guard, so a late message moved a finished payment back. The id 45 is from a new database after the box of part 3: statements 1 to 3 also took numbers from the sequence. Your id can be different."
+   }
+  },
+  {
+   "h": "MERGE: insert, update and delete in one statement",
+   "body": "Sync a summary table from a query with one `MERGE`. It inserts the missing rows, updates the wrong rows and deletes the rows that are gone.\n\nThe app keeps `merchant_month_totals`: one row for each shop and month, with the sum of its succeeded payments in cents (`gross_minor`) and their count. A nightly job computes the totals again and corrects the table. ON CONFLICT can insert and update, but it cannot delete. MERGE can do all three:\n\n```sql\nMERGE INTO merchant_month_totals AS t\nUSING (SELECT merchant_id, date '2026-02-01' AS month,\n              sum(amount_minor) AS gross_minor, count(*) AS payment_count\n       FROM payments\n       WHERE status = 'succeeded' AND created_at >= '2026-02-01' AND created_at < '2026-03-01'\n       GROUP BY merchant_id) AS s\nON t.merchant_id = s.merchant_id AND t.month = s.month\nWHEN MATCHED AND (t.gross_minor, t.payment_count) IS DISTINCT FROM (s.gross_minor, s.payment_count) THEN\n    UPDATE SET gross_minor = s.gross_minor, payment_count = s.payment_count\nWHEN NOT MATCHED THEN\n    INSERT VALUES (s.merchant_id, s.month, s.gross_minor, s.payment_count)\nWHEN NOT MATCHED BY SOURCE AND t.month = date '2026-02-01' THEN\n    DELETE;\n```\n\nThe query after `USING` is the source: the February totals, one row for each shop. MERGE joins the target to the source on the `ON` condition and puts each row in one class:\n\n- MATCHED: in the target and in the source.\n- NOT MATCHED: in the source only.\n- NOT MATCHED BY SOURCE: in the target only. This class came in PostgreSQL 17.\n\nThe first `WHEN` whose class and condition fit decides the action. A matched row whose numbers are already right fits no clause, so MERGE leaves it alone.\n\nIn the box, the MERGE updated shop 1 from 6120 to 8620, deleted shop 2 (its payment failed later) and inserted shop 3 with 275. Shops 4 and 7 were right, so they did not change.\n\nLook at the condition on the DELETE. The source holds February only, so each January row is also NOT MATCHED BY SOURCE. Without `AND t.month = ...`, the second MERGE of the box deleted the two January rows. `RETURNING merge_action()` shows the action of each row.\n\nNext action: run the box, and predict the rows that the second MERGE deletes.",
+   "figure": {
+    "title": "MERGE puts each row in a class, and January is in the third class too",
+    "lead": "The rows of the first MERGE of the box. A dotted line joins a target row to its source row.",
+    "svg": "<svg viewBox=\"0 0 700 300\" role=\"img\" aria-label=\"Target rows on the left, source rows in the middle, and the action on the right. Shop 1 is in both and different: UPDATE. Shops 4 and 7 are in both and equal: no change. Shop 3 is in the source only: INSERT. Shop 2 is in the target only: DELETE. The January rows of shops 1 and 4 are in the target only too: DELETE, if the month test is missing.\"><text class=\"cap mute\" x=\"120\" y=\"20\" text-anchor=\"middle\">target: the table</text><text class=\"cap mute\" x=\"390\" y=\"20\" text-anchor=\"middle\">source: February</text><text class=\"cap mute\" x=\"600\" y=\"20\" text-anchor=\"middle\">action</text><rect class=\"card lilac\" x=\"20\" y=\"34\" width=\"200\" height=\"40\" rx=\"6\"/><text class=\"lbl\" x=\"120\" y=\"58.5\" text-anchor=\"middle\">shop 1, Feb: 6120</text><rect class=\"card peach\" x=\"290\" y=\"34\" width=\"200\" height=\"40\" rx=\"6\"/><text class=\"lbl\" x=\"390\" y=\"58.5\" text-anchor=\"middle\">shop 1, Feb: 8620</text><line class=\"ln-b\" x1=\"224\" y1=\"54\" x2=\"286\" y2=\"54\"/><text class=\"cap\" x=\"598\" y=\"59\" text-anchor=\"middle\">UPDATE</text><rect class=\"card lilac\" x=\"20\" y=\"86\" width=\"200\" height=\"40\" rx=\"6\"/><text class=\"lbl\" x=\"120\" y=\"110.5\" text-anchor=\"middle\">shops 4, 7, Feb</text><rect class=\"card peach\" x=\"290\" y=\"86\" width=\"200\" height=\"40\" rx=\"6\"/><text class=\"lbl\" x=\"390\" y=\"110.5\" text-anchor=\"middle\">shops 4, 7, Feb</text><line class=\"ln-b\" x1=\"224\" y1=\"106\" x2=\"286\" y2=\"106\"/><text class=\"cap\" x=\"598\" y=\"111\" text-anchor=\"middle\">equal: no change</text><rect class=\"card peach\" x=\"290\" y=\"138\" width=\"200\" height=\"40\" rx=\"6\"/><text class=\"lbl\" x=\"390\" y=\"162.5\" text-anchor=\"middle\">shop 3, Feb: 275</text><text class=\"cap\" x=\"598\" y=\"163\" text-anchor=\"middle\">INSERT</text><rect class=\"card lilac\" x=\"20\" y=\"190\" width=\"200\" height=\"40\" rx=\"6\"/><text class=\"lbl\" x=\"120\" y=\"214.5\" text-anchor=\"middle\">shop 2, Feb: 3400</text><text class=\"cap\" x=\"598\" y=\"215\" text-anchor=\"middle\">DELETE</text><rect class=\"card acc\" x=\"20\" y=\"242\" width=\"200\" height=\"40\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"120\" y=\"266.5\" text-anchor=\"middle\">shops 1, 4, Jan</text><text class=\"cap\" x=\"598\" y=\"267\" text-anchor=\"middle\">DELETE if no month test</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 420\" role=\"img\" aria-label=\"Five rows of the MERGE. Shop 1 in both and different: UPDATE. Shops 4 and 7 equal: no change. Shop 3 in the source only: INSERT. Shop 2 in the target only: DELETE. The January rows in the target only: DELETE, if the month test is missing.\"><text class=\"cap mute\" x=\"90\" y=\"16\" text-anchor=\"middle\">target</text><text class=\"cap mute\" x=\"255\" y=\"16\" text-anchor=\"middle\">source</text><rect class=\"card lilac\" x=\"6\" y=\"26\" width=\"168\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"49.5\" text-anchor=\"middle\">shop 1, Feb: 6120</text><rect class=\"card peach\" x=\"194\" y=\"26\" width=\"140\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"264\" y=\"49.5\" text-anchor=\"middle\">shop 1: 8620</text><line class=\"ln-b\" x1=\"176\" y1=\"45\" x2=\"192\" y2=\"45\"/><text class=\"cap\" x=\"170\" y=\"86\" text-anchor=\"middle\">UPDATE</text><rect class=\"card lilac\" x=\"6\" y=\"104\" width=\"168\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"127.5\" text-anchor=\"middle\">shops 4, 7, Feb</text><rect class=\"card peach\" x=\"194\" y=\"104\" width=\"140\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"264\" y=\"127.5\" text-anchor=\"middle\">shops 4, 7</text><line class=\"ln-b\" x1=\"176\" y1=\"123\" x2=\"192\" y2=\"123\"/><text class=\"cap\" x=\"170\" y=\"164\" text-anchor=\"middle\">equal: no change</text><rect class=\"card peach\" x=\"194\" y=\"182\" width=\"140\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"264\" y=\"205.5\" text-anchor=\"middle\">shop 3: 275</text><text class=\"cap\" x=\"170\" y=\"242\" text-anchor=\"middle\">INSERT</text><rect class=\"card lilac\" x=\"6\" y=\"260\" width=\"168\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"283.5\" text-anchor=\"middle\">shop 2, Feb: 3400</text><text class=\"cap\" x=\"170\" y=\"320\" text-anchor=\"middle\">DELETE</text><rect class=\"card acc\" x=\"6\" y=\"338\" width=\"168\" height=\"38\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"90\" y=\"361.5\" text-anchor=\"middle\">shops 1, 4, Jan</text><text class=\"cap\" x=\"170\" y=\"398\" text-anchor=\"middle\">DELETE if no month test</text></svg>",
+    "caption": "The first MERGE of the box on the test Mac returned UPDATE 1, DELETE 2 and INSERT 3. The second MERGE, with no month test, deleted the two January rows."
+   },
+   "refs": [
+    {
+     "title": "PostgreSQL 18: MERGE",
+     "url": "https://www.postgresql.org/docs/18/sql-merge.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Sync the February totals",
+    "minutes": 5,
+    "steps": [
+     "Open psql: `docker compose -f env/postgres.yml exec db psql -U sfz -d course`.",
+     "Run the box up to the SELECT. Read the three actions and the six rows.",
+     "Write the rows that you expect the second MERGE to delete. Then run it."
+    ],
+    "code": {
+     "lang": "postgresql",
+     "title": "psql, database course",
+     "src": "\\pset null '∅'\nBEGIN;\nCREATE TABLE merchant_month_totals (\n    merchant_id    bigint NOT NULL REFERENCES merchants,\n    month          date   NOT NULL,\n    gross_minor    bigint NOT NULL,\n    payment_count  int    NOT NULL,\n    PRIMARY KEY (merchant_id, month)\n);\nINSERT INTO merchant_month_totals VALUES\n    (1, '2026-01-01',   4250, 1), (4, '2026-01-01', 129900, 1),\n    (1, '2026-02-01',   6120, 1),     -- payment 11 came after the last run\n    (2, '2026-02-01',   3400, 1),     -- payment 10 failed later\n    (4, '2026-02-01',  54999, 1),\n    (7, '2026-02-01',   1450, 1);     -- merchant 3 has no February row yet\n\nMERGE INTO merchant_month_totals AS t\nUSING (SELECT merchant_id, date '2026-02-01' AS month,\n              sum(amount_minor) AS gross_minor, count(*) AS payment_count\n       FROM payments\n       WHERE status = 'succeeded'\n         AND created_at >= '2026-02-01' AND created_at < '2026-03-01'\n       GROUP BY merchant_id) AS s\nON t.merchant_id = s.merchant_id AND t.month = s.month\nWHEN MATCHED AND (t.gross_minor, t.payment_count) IS DISTINCT FROM (s.gross_minor, s.payment_count) THEN\n    UPDATE SET gross_minor = s.gross_minor, payment_count = s.payment_count\nWHEN NOT MATCHED THEN\n    INSERT (merchant_id, month, gross_minor, payment_count)\n    VALUES (s.merchant_id, s.month, s.gross_minor, s.payment_count)\nWHEN NOT MATCHED BY SOURCE AND t.month = date '2026-02-01' THEN\n    DELETE\nRETURNING merge_action() AS action, t.merchant_id, t.month,\n          old.gross_minor AS old_gross, new.gross_minor AS new_gross;\n\nSELECT * FROM merchant_month_totals ORDER BY month, merchant_id;\n\n-- the same MERGE without \"AND t.month = ...\" on the DELETE branch\nMERGE INTO merchant_month_totals AS t\nUSING (SELECT merchant_id, date '2026-02-01' AS month,\n              sum(amount_minor) AS gross_minor, count(*) AS payment_count\n       FROM payments\n       WHERE status = 'succeeded'\n         AND created_at >= '2026-02-01' AND created_at < '2026-03-01'\n       GROUP BY merchant_id) AS s\nON t.merchant_id = s.merchant_id AND t.month = s.month\nWHEN NOT MATCHED BY SOURCE THEN\n    DELETE\nRETURNING merge_action() AS action, t.merchant_id, t.month;\nROLLBACK;\n"
+    },
+    "expect": "```text\n action | merchant_id |   month    | old_gross | new_gross\n--------+-------------+------------+-----------+-----------\n UPDATE |           1 | 2026-02-01 |      6120 |      8620\n DELETE |           2 | 2026-02-01 |      3400 |         ∅\n INSERT |           3 | 2026-02-01 |         ∅ |       275\n(3 rows)\n\nMERGE 3\n```\n\nThe SELECT shows the two January rows and four February rows. The second MERGE returns `DELETE | 1 | 2026-01-01` and `DELETE | 4 | 2026-01-01`, then `MERGE 2`. The ROLLBACK removes the table again."
+   }
+  },
+  {
+   "h": "MERGE in a race, and where ON CONFLICT wins",
+   "body": "Use MERGE for one job at a time, and use ON CONFLICT for messages that can arrive together. Two MERGEs of the same new key can fail with 23505.\n\nMERGE puts each row in its class from the data that it can see when it starts. An uncommitted insert of another session is not visible, so the row is NOT MATCHED, and MERGE chooses INSERT. Nothing in MERGE then waits and looks again.\n\nThe box shows it with two sessions and the totals table. Each session merges the row of shop 3 for February, which is not in the table yet:\n\n1. Session A runs the MERGE in an open transaction. It inserts the row: `MERGE 1`.\n2. Session B runs the same MERGE. It also chooses INSERT, and its insert waits on the primary key for A.\n3. A commits. On the test Mac, B then failed after 1.5 seconds with `duplicate key value violates unique constraint \"merchant_month_totals_pkey\"`, SQLSTATE 23505.\n\nThe second half of the box runs the same race with `INSERT ... ON CONFLICT (merchant_id, month) DO UPDATE`. B waited again for A. Then B took the update branch and printed `INSERT 0 1`, SQLSTATE 00000. The table held one row for shop 3, with 275.\n\nThe difference is the place of the decision. ON CONFLICT asks the unique index in the same step as the write, so it sees an uncommitted entry and waits for its result. MERGE decides before the write. The PostgreSQL docs of MERGE point to `INSERT ... ON CONFLICT` for this case, because it can run an UPDATE when a concurrent INSERT occurs.\n\nSo each tool has its writer:\n\n- Messages from a queue, more than one worker: `INSERT ... ON CONFLICT`.\n- A nightly job that syncs a table from a source, one run at a time: `MERGE`.\n- A MERGE that two runs can start together: take a lock first, or catch 23505 and run the job again.\n\nNext action: run the race in two terminals, and compare the two results of B.",
+   "figure": {
+    "title": "Two MERGEs of a new key collide, and ON CONFLICT waits, then updates",
+    "lead": "The same race in two versions, from the top to the bottom. The last card is the result of session B.",
+    "svg": "<svg viewBox=\"0 0 700 220\" role=\"img\" aria-label=\"Two versions of one race on the row of shop 3 for February. In both, session A inserts and session B waits for A, and then A commits. With MERGE, B fails with the error 23505. With INSERT ON CONFLICT, B takes the update branch and changes one row.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">MERGE</text><rect class=\"card sky\" x=\"20\" y=\"32\" width=\"140\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"53.5\" text-anchor=\"middle\">Session A</text><rect class=\"card sky\" x=\"180\" y=\"32\" width=\"140\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"250\" y=\"53.5\" text-anchor=\"middle\">Session B</text><text class=\"cap\" x=\"90\" y=\"90\" text-anchor=\"middle\">MERGE: INSERT</text><text class=\"cap\" x=\"250\" y=\"112\" text-anchor=\"middle\">MERGE: INSERT</text><text class=\"cap sm mute\" x=\"250\" y=\"132\" text-anchor=\"middle\">waits for A</text><text class=\"cap\" x=\"90\" y=\"156\" text-anchor=\"middle\">COMMIT</text><rect class=\"card acc\" x=\"180\" y=\"168\" width=\"140\" height=\"34\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"250\" y=\"189.5\" text-anchor=\"middle\">ERROR 23505</text><text class=\"lbl\" x=\"530\" y=\"18\" text-anchor=\"middle\">INSERT ... ON CONFLICT</text><rect class=\"card sky\" x=\"380\" y=\"32\" width=\"140\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"450\" y=\"53.5\" text-anchor=\"middle\">Session A</text><rect class=\"card sky\" x=\"540\" y=\"32\" width=\"140\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"610\" y=\"53.5\" text-anchor=\"middle\">Session B</text><text class=\"cap\" x=\"450\" y=\"90\" text-anchor=\"middle\">INSERT</text><text class=\"cap\" x=\"610\" y=\"112\" text-anchor=\"middle\">INSERT</text><text class=\"cap sm mute\" x=\"610\" y=\"132\" text-anchor=\"middle\">waits for A</text><text class=\"cap\" x=\"450\" y=\"156\" text-anchor=\"middle\">COMMIT</text><rect class=\"card mint\" x=\"540\" y=\"168\" width=\"140\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"610\" y=\"189.5\" text-anchor=\"middle\">update: 1 row</text><line class=\"axis\" x1=\"350\" y1=\"8\" x2=\"350\" y2=\"212\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 444\" role=\"img\" aria-label=\"Two versions of one race on the row of shop 3 for February. In both, session A inserts and session B waits for A, and then A commits. With MERGE, B fails with the error 23505. With INSERT ON CONFLICT, B takes the update branch and changes one row.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">MERGE</text><rect class=\"card sky\" x=\"20\" y=\"32\" width=\"140\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"53.5\" text-anchor=\"middle\">Session A</text><rect class=\"card sky\" x=\"180\" y=\"32\" width=\"140\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"250\" y=\"53.5\" text-anchor=\"middle\">Session B</text><text class=\"cap\" x=\"90\" y=\"90\" text-anchor=\"middle\">MERGE: INSERT</text><text class=\"cap\" x=\"250\" y=\"112\" text-anchor=\"middle\">MERGE: INSERT</text><text class=\"cap sm mute\" x=\"250\" y=\"132\" text-anchor=\"middle\">waits for A</text><text class=\"cap\" x=\"90\" y=\"156\" text-anchor=\"middle\">COMMIT</text><rect class=\"card acc\" x=\"180\" y=\"168\" width=\"140\" height=\"34\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"250\" y=\"189.5\" text-anchor=\"middle\">ERROR 23505</text><text class=\"lbl\" x=\"170\" y=\"242\" text-anchor=\"middle\">INSERT ... ON CONFLICT</text><rect class=\"card sky\" x=\"20\" y=\"256\" width=\"140\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"277.5\" text-anchor=\"middle\">Session A</text><rect class=\"card sky\" x=\"180\" y=\"256\" width=\"140\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"250\" y=\"277.5\" text-anchor=\"middle\">Session B</text><text class=\"cap\" x=\"90\" y=\"314\" text-anchor=\"middle\">INSERT</text><text class=\"cap\" x=\"250\" y=\"336\" text-anchor=\"middle\">INSERT</text><text class=\"cap sm mute\" x=\"250\" y=\"356\" text-anchor=\"middle\">waits for A</text><text class=\"cap\" x=\"90\" y=\"380\" text-anchor=\"middle\">COMMIT</text><rect class=\"card mint\" x=\"180\" y=\"392\" width=\"140\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"250\" y=\"413.5\" text-anchor=\"middle\">update: 1 row</text><line class=\"axis\" x1=\"10\" y1=\"218\" x2=\"330\" y2=\"218\"/></svg>",
+    "caption": "Runs of the box on the test Mac: B waited 1.5 seconds in each race, until A committed."
+   },
+   "refs": [
+    {
+     "title": "PostgreSQL 18: MERGE (Notes)",
+     "url": "https://www.postgresql.org/docs/18/sql-merge.html",
+     "kind": "docs"
+    },
+    {
+     "title": "PostgreSQL 18: INSERT, the ON CONFLICT clause",
+     "url": "https://www.postgresql.org/docs/18/sql-insert.html#SQL-ON-CONFLICT",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Race two MERGEs, then two upserts",
+    "minutes": 5,
+    "steps": [
+     "From the `labs` folder, open psql in two terminals: `docker compose -f env/postgres.yml exec db psql -U sfz -d course`. Call them A and B.",
+     "In A, create the table. Run part 1, and change terminals at each comment. Read what B prints.",
+     "Run part 2 in the same way. Compare the result of B with part 1."
+    ],
+    "code": {
+     "lang": "postgresql",
+     "title": "psql, two sessions on database course",
+     "src": "-- A: a table that both sessions see\nCREATE TABLE merchant_month_totals (\n    merchant_id    bigint NOT NULL REFERENCES merchants,\n    month          date   NOT NULL,\n    gross_minor    bigint NOT NULL,\n    payment_count  int    NOT NULL,\n    PRIMARY KEY (merchant_id, month)\n);\n\n-- part 1: two MERGEs\n-- A\nBEGIN;\nMERGE INTO merchant_month_totals AS t\nUSING (VALUES (3, date '2026-02-01', 275, 1)) AS s (merchant_id, month, gross_minor, payment_count)\nON t.merchant_id = s.merchant_id AND t.month = s.month\nWHEN MATCHED THEN\n    UPDATE SET gross_minor = s.gross_minor, payment_count = s.payment_count\nWHEN NOT MATCHED THEN\n    INSERT VALUES (s.merchant_id, s.month, s.gross_minor, s.payment_count);\n-- B (it waits)\nMERGE INTO merchant_month_totals AS t\nUSING (VALUES (3, date '2026-02-01', 275, 1)) AS s (merchant_id, month, gross_minor, payment_count)\nON t.merchant_id = s.merchant_id AND t.month = s.month\nWHEN MATCHED THEN\n    UPDATE SET gross_minor = s.gross_minor, payment_count = s.payment_count\nWHEN NOT MATCHED THEN\n    INSERT VALUES (s.merchant_id, s.month, s.gross_minor, s.payment_count);\n-- A\nCOMMIT;\n-- B\n\\echo :SQLSTATE\n-- A\nDELETE FROM merchant_month_totals;\n\n-- part 2: two upserts\n-- A\nBEGIN;\nINSERT INTO merchant_month_totals VALUES (3, date '2026-02-01', 275, 1)\nON CONFLICT (merchant_id, month) DO UPDATE\nSET gross_minor = EXCLUDED.gross_minor, payment_count = EXCLUDED.payment_count;\n-- B (it waits)\nINSERT INTO merchant_month_totals VALUES (3, date '2026-02-01', 275, 1)\nON CONFLICT (merchant_id, month) DO UPDATE\nSET gross_minor = EXCLUDED.gross_minor, payment_count = EXCLUDED.payment_count;\n-- A\nCOMMIT;\n-- B\n\\echo :SQLSTATE\nSELECT * FROM merchant_month_totals;\nDROP TABLE merchant_month_totals;\n"
+    },
+    "expect": "Part 1, in B after A's COMMIT:\n\n```text\nERROR:  duplicate key value violates unique constraint \"merchant_month_totals_pkey\"\nDETAIL:  Key (merchant_id, month)=(3, 2026-02-01) already exists.\n23505\n```\n\nPart 2, in B after A's COMMIT: `INSERT 0 1`, then `00000`. The SELECT shows one row: `3 | 2026-02-01 | 275 | 1`."
+   }
+  }
+ ],
+ "analogy": "Picture the coffee counter again, with its rail of order slips. A customer who hears nothing orders again, so slip 17 comes in two times. Two baristas each look along the rail for slip 17, see none yet, and each make the latte: one coffee, paid two times.\n\nNow give the rail one hook for each order number. The second slip 17 finds the hook taken, and that barista waits to see if the first slip stays. If it stays, the barista throws the copy away. The hook is the unique index, the order number is `payment_uid`, and the barista who throws the copy away is `ON CONFLICT DO NOTHING`.\n\nThe picture breaks on speed. One rail serves one barista at a time. PostgreSQL lets inserts of different uids go through together, and only inserts of the same uid wait for each other.",
+ "in_your_world": "You meet each tool of this lesson in a payments service. A Kafka consumer or an SQS worker gets each message at least once. So its insert needs `ON CONFLICT` on the idempotency key, and it commits to the database before it acknowledges the batch. A provider webhook that sends `payment.succeeded` after `payment.pending` needs the forward-only guard. A nightly job that rebuilds a reporting table is a MERGE. A fraud or risk payload that changes shape each month is a `jsonb` column with a GIN index.",
+ "mistake": "The usual mistake is a SELECT before the INSERT in the application, \"to be safe\". Each test passes, because a test sends one message at a time. In production, two workers check at the same moment, and with no unique index the payment is stored two times. With the index, one worker gets 23505 and its full batch rolls back. The fix is one statement: `INSERT ... ON CONFLICT (payment_uid) DO NOTHING RETURNING payment_id`, and no SELECT.",
+ "compare": {
+  "title": "Three ways to write a row that can already exist",
+  "head": [
+   "",
+   "ON CONFLICT DO NOTHING",
+   "ON CONFLICT DO UPDATE ... WHERE",
+   "MERGE"
+  ],
+  "rows": [
+   [
+    "Inserts a new row",
+    "Yes",
+    "Yes",
+    "Yes"
+   ],
+   [
+    "Updates an existing row",
+    "No",
+    "Yes, if the WHERE is true",
+    "Yes"
+   ],
+   [
+    "Deletes a row",
+    "No",
+    "No",
+    "Yes, NOT MATCHED BY SOURCE"
+   ],
+   [
+    "Two sessions, same new key",
+    "B waits, then skips",
+    "B waits, then updates",
+    "B waits, then fails with 23505"
+   ],
+   [
+    "Use it for",
+    "Repeated messages",
+    "Messages that carry news",
+    "One sync job at a time"
+   ]
+  ],
+  "note": "Each line comes from a box of this lesson on the test Mac, PostgreSQL 18.7."
+ },
+ "worked": {
+  "title": "Store a batch of messages with repeats in one statement",
+  "steps": [
+   {
+    "say": "A worker reads a batch of messages into the temporary table `inbound`. The batch has the uid of payment 20 two times (pending, then succeeded) and a new uid two times. The plain upsert fails, because one statement cannot change one row two times.",
+    "lang": "text",
+    "code": "INSERT ... SELECT * FROM inbound ON CONFLICT (payment_uid) DO UPDATE ...\nERROR:  ON CONFLICT DO UPDATE command cannot affect row a second time\nHINT:  Ensure that no rows proposed for insertion within the same command have duplicate constrained values."
+   },
+   {
+    "say": "Keep one message for each uid with `DISTINCT ON`, the tool of the lesson on LATERAL joins and top-N per group. The sort puts a final status before `pending`, because `false` sorts before `true`.",
+    "lang": "sql",
+    "code": "INSERT INTO payments AS p (payment_uid, card_id, merchant_id, amount_minor, status, created_at)\nSELECT DISTINCT ON (payment_uid) *\nFROM inbound\nORDER BY payment_uid, status = 'pending'\nON CONFLICT (payment_uid) DO UPDATE SET status = EXCLUDED.status\nWHERE p.status = 'pending' AND EXCLUDED.status <> 'pending'\nRETURNING p.payment_id, old.status AS old_status, new.status AS new_status;"
+   },
+   {
+    "say": "Read the result. On the test Mac, payment 20 moved from pending to succeeded, and the new uid became one new payment. The two repeats left no trace.",
+    "lang": "text",
+    "code": " payment_id | old_status | new_status\n------------+------------+------------\n         20 | pending    | succeeded\n         53 | ∅          | pending\n(2 rows)\n\nINSERT 0 2"
+   },
+   {
+    "say": "Commit to the database first, and acknowledge the batch to the queue second. If the worker dies between the two, the queue sends the batch again, and each message in it hits ON CONFLICT and changes nothing.",
+    "lang": "kotlin",
+    "code": "conn.commit()             // the payments are durable\nconsumer.commitSync()     // only now: the batch is done\n// a crash between the two lines: the batch comes back, and the upsert skips each row"
+   }
   ]
+ },
+ "lab": {
+  "title": "The fraud list, a safe ingest and the monthly MERGE",
+  "minutes": 15,
+  "needs": [
+   "Docker"
+  ],
+  "files": [
+   "labs/sql/src/main/resources/sfz/sql/l09/risky_payments.sql",
+   "labs/sql/src/main/resources/sfz/sql/l09/ingest_payment.sql",
+   "labs/sql/src/main/resources/sfz/sql/l09/settle_month.sql"
+  ],
+  "run": "./gradlew :sql:test --tests 'sfz.sql.l09.*'",
+  "steps": [
+   "Run the tests from the `labs` folder. On the test Mac, 7 of the 8 tests failed. The test that passed sends one message two times, one after the other.",
+   "Fix `risky_payments.sql`: compare the score as a number, and find the rule `velocity` with containment.",
+   "Rewrite `ingest_payment.sql` as one `INSERT ... ON CONFLICT` with the forward-only guard. One test runs it in two sessions at the same moment.",
+   "Fix `settle_month.sql`: change only the March rows that are wrong, missing or gone, and no other month.",
+   "Run the tests until all 8 pass. Each exercise has a second test that adds rows first, such as a rule named `velocity_hourly`."
+  ],
+  "hints": [
+   "A document with no score gives NULL for the cast. NULL is not `>= 50`, and it is not an error.",
+   "Return `p.payment_id, old.status AS old_status, new.status AS new_status`. A skipped row returns nothing.",
+   "Add an `IS DISTINCT FROM` test to `WHEN MATCHED`, and `AND t.month = date '2026-03-01'` to `WHEN NOT MATCHED BY SOURCE`."
+  ],
+  "done_when": "All 8 tests in `JsonbUpsertMergeTest` pass."
+ },
+ "drill": {
+  "title": "The ingest statement, from memory",
+  "minutes": 4,
+  "prompt": "Close the lab. Write the statement that stores the messages of the table `inbound`. A new uid is inserted, and a final status moves a pending payment. A repeat and a late `pending` change nothing. The statement returns one row for each change. Then compare it with the answer.",
+  "answer": {
+   "lang": "sql",
+   "title": "ingest_payment.sql",
+   "src": "INSERT INTO payments AS p (payment_uid, card_id, merchant_id, amount_minor, status, created_at)\nSELECT payment_uid, card_id, merchant_id, amount_minor, status, created_at\nFROM inbound\nON CONFLICT (payment_uid) DO UPDATE                -- the unique index decides, even mid-race:\nSET status = EXCLUDED.status                       -- EXCLUDED is the row the message proposed\nWHERE p.status = 'pending'                         -- only a pending payment moves,\n  AND EXCLUDED.status <> 'pending'                 -- and only to a final status\nRETURNING p.payment_id,\n          old.status AS old_status,                -- PostgreSQL 18: NULL when the row was inserted\n          new.status AS new_status;\n",
+   "file": "labs/sql/src/solution/resources/sfz/sql/l09/ingest_payment.sql"
+  }
+ },
+ "recap": [
+  "`->>` returns text and text compares character by character, so cast a number before you compare it, and ask with `@>`.",
+  "A GIN index on a `jsonb` column serves `@>`, and it read 17 pages in place of 23,818 for 478 rows.",
+  "A SELECT before an INSERT can be out of date, and `ON CONFLICT DO NOTHING` lets the unique index decide.",
+  "`ON CONFLICT DO UPDATE` with a `WHERE` guard moves a payment forward only, and `RETURNING old, new` says what changed.",
+  "MERGE inserts, updates and deletes from one source, and the DELETE branch needs its own month test.",
+  "Two MERGEs of the same new key fail with 23505, so messages that can arrive together go through ON CONFLICT."
+ ],
+ "quiz": [
+  {
+   "q": "A fraud report uses `WHERE metadata -> 'risk' ->> 'score' >= '70'`. On the lab data, 4 payments score 70 or more. How many rows does the report return?",
+   "options": [
+    "4, the same rows as a numeric test",
+    "6, because the scores 8 and 9 come in too",
+    "37, because each text sorts after a number",
+    "None: text and a number cannot be compared"
+   ],
+   "answer": 1,
+   "why": "On the test Mac, it returned 6: payments 3, 15, 18 and 31, and also 2 (score 8) and 21 (score 9). `->>` returns text, and `'8'` sorts after `'7'`. A cast, `(metadata -> 'risk' ->> 'score')::int >= 70`, returned 4. So did the jsonb form, `metadata -> 'risk' -> 'score' >= '70'`."
+  },
+  {
+   "q": "The table has a GIN index on `metadata`. Which condition can the index serve?",
+   "options": [
+    "`metadata ->> 'channel' = 'pos'`",
+    "`(metadata -> 'risk' ->> 'score')::int > 90`",
+    "`metadata::text LIKE '%pos%'`",
+    "`metadata @> '{\"channel\": \"pos\"}'`"
+   ],
+   "answer": 3,
+   "why": "A GIN index on a `jsonb` column serves the `jsonb` operators, such as `@>`, `?` and `@?`. The other three turn the column into text or a number first, and the index holds no entries for those. In the box, the `->>` form read all 23,818 pages while the index was there."
+  },
+  {
+   "q": "Session A runs `INSERT ... ON CONFLICT (payment_uid) DO NOTHING RETURNING payment_id` for a new uid, and it does not commit yet. Session B runs the same statement. What does B see?",
+   "options": [
+    "B waits, and after A's COMMIT it returns 0 rows and no error",
+    "B returns 0 rows at once, because the new row of A is already in the unique index",
+    "B inserts a second row, because A did not commit",
+    "B fails with a duplicate key error after A's COMMIT"
+   ],
+   "answer": 0,
+   "why": "B finds A's uncommitted entry in the unique index, so it waits for A. On the test Mac, it waited about 1.5 seconds. After the COMMIT, B took the DO NOTHING branch: `INSERT 0 0`. If A rolls back, B inserts the row. The duplicate key error is the result of a plain INSERT."
+  },
+  {
+   "q": "A nightly MERGE syncs the March totals with `WHEN NOT MATCHED BY SOURCE THEN DELETE` and no other condition. The table holds January, February and March. What does it delete?",
+   "options": [
+    "The March rows with no March payments only",
+    "Nothing, because NOT MATCHED BY SOURCE needs a condition on the month before it runs at all",
+    "Each January and February row, and the March rows with no March payments",
+    "The rows of shops with no payments at all"
+   ],
+   "answer": 2,
+   "why": "The source holds March only, so each January and February row has no partner and is NOT MATCHED BY SOURCE. In the box, the same MERGE for February deleted the two January rows. Add `AND t.month = date '2026-03-01'` to the clause."
+  },
+  {
+   "q": "A batch has some uids more than once, and the upsert fails with \"cannot affect row a second time\". Which query keeps one row for each uid, the one that arrived last?",
+   "options": [
+    "`SELECT DISTINCT payment_uid, status, received_at FROM batch`",
+    "`SELECT DISTINCT ON (payment_uid) * FROM batch ORDER BY payment_uid, received_at DESC`",
+    "`SELECT payment_uid, max(status) AS status, max(received_at) AS received_at FROM batch GROUP BY payment_uid`",
+    "`SELECT * FROM batch ORDER BY received_at DESC LIMIT 1`"
+   ],
+   "answer": 1,
+   "why": "`DISTINCT ON (payment_uid)` keeps the first row of each uid in the ORDER BY order, here the latest, as in the lesson on top-N per group. Plain DISTINCT keeps rows whose status differs. `max()` of each column mixes values of different rows. `LIMIT 1` keeps one row for the full batch.",
+   "from": "sql-08"
+  }
+ ],
+ "terms": [
+  {
+   "term": "jsonb",
+   "plain": "The PostgreSQL type for a JSON document: checked when stored, and kept as a tree of keys and values."
+  },
+  {
+   "term": "Containment (@>)",
+   "plain": "The test of whether one JSON document holds another one, with the same nesting."
+  },
+  {
+   "term": "GIN index",
+   "plain": "An inverted index: for each key and value, the list of rows that contain it."
+  },
+  {
+   "term": "Idempotency key",
+   "plain": "A unique id that the sender puts on a request, so the receiver can tell a repeat from a new request."
+  },
+  {
+   "term": "Upsert",
+   "plain": "An insert that becomes an update when a row with the same key exists."
+  },
+  {
+   "term": "EXCLUDED",
+   "plain": "In ON CONFLICT DO UPDATE, the row that the INSERT proposed."
+  },
+  {
+   "term": "MERGE",
+   "plain": "A statement that joins a table to a source and inserts, updates or deletes each row by its class."
+  }
+ ],
+ "explain_back": {
+  "prompt": "A teammate wants to replace `INSERT ... ON CONFLICT` in the payment consumer with MERGE, \"because MERGE is the SQL standard and can also delete\". Explain what changes when two copies of a message arrive at the same moment, and what you suggest.",
+  "answer": "MERGE decides MATCHED or NOT MATCHED from the rows that it can see when it starts. An uncommitted insert of the other worker is not visible, so both MERGEs choose INSERT, and the second fails on the unique index with 23505. In our box, B waited for A and then failed. ON CONFLICT asks the unique index in the same step as the write, so B waits and then takes the DO NOTHING or DO UPDATE branch with no error. I suggest that the consumer keeps ON CONFLICT with the forward-only guard, and that MERGE stays in the nightly job that runs once at a time."
+ },
+ "deeper": {
+  "minutes": 10,
+  "body": "Before PostgreSQL 18, `RETURNING` had no `old`, and people told an insert from an update with `RETURNING (xmax = 0) AS inserted`. `xmax` is a system column that records the transaction that replaced a row, so a new row has 0 there. On the test Mac, an upsert of payment 20 and a new uid returned `f` and `t`. It works, but it uses an internal detail. On PostgreSQL 18, use `old`.\n\n`ON CONFLICT DO UPDATE` locks the row that it updates. So upserts of one key from many sessions wait in a line, one after the other. That is correct for a capture that races its own repeat. It also means that one busy key, such as a counter row that each request upserts, becomes a queue.\n\nPostgreSQL 17 added the SQL standard JSON functions. `JSON_TABLE` turns a document into rows with typed columns:\n\n```sql\nSELECT p.payment_id, r.rule\nFROM payments p,\n     JSON_TABLE(p.metadata, '$.risk.rules[*]' COLUMNS (rule text PATH '$')) AS r\nORDER BY p.payment_id;\n-- 3 velocity, 8 geo_mismatch, 15 velocity, 18 velocity, 31 geo_mismatch\n```\n\nThe jsonpath language in `'$.risk.rules[*]'` also works with `@?`: `metadata @? '$.risk.score ? (@ > 50)'` counted the same 8 payments as the cast, and a GIN index can serve it.\n\nA GIN index has a second operator class. `USING gin (metadata jsonb_path_ops)` was 4568 kB on the big table, about half of the default 8856 kB. It serves `@>`, `@?` and `@@`, and not the operators that ask if a key exists."
+ },
+ "sources": [
+  {
+   "title": "PostgreSQL 18: INSERT (ON CONFLICT)",
+   "url": "https://www.postgresql.org/docs/18/sql-insert.html"
+  },
+  {
+   "title": "PostgreSQL 18: MERGE",
+   "url": "https://www.postgresql.org/docs/18/sql-merge.html"
+  },
+  {
+   "title": "PostgreSQL 18: JSON types and jsonb indexing",
+   "url": "https://www.postgresql.org/docs/18/datatype-json.html"
+  },
+  {
+   "title": "PostgreSQL 18: GIN indexes",
+   "url": "https://www.postgresql.org/docs/18/gin.html"
+  },
+  {
+   "title": "PostgreSQL 18 release notes",
+   "url": "https://www.postgresql.org/docs/18/release-18.html"
+  }
+ ]
 }
