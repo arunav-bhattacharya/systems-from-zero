@@ -432,6 +432,9 @@ L = {
   {"title": "DynamoDB Developer Guide: using global secondary indexes", "url": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/GSI.html"}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/model02_stage.py)
+from model02_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/model-02.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

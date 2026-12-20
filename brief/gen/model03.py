@@ -415,6 +415,9 @@ L = {
   {"title": "AWS SDK for Java 2.x: DynamoDB Enhanced Client API", "url": ENH}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/model03_stage.py)
+from model03_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/model-03.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

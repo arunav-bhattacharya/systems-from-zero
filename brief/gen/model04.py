@@ -349,6 +349,9 @@ L = {
   {"title": "DynamoDB API Reference: TransactWriteItems", "url": TWI}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/model04_stage.py)
+from model04_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/model-04.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)
