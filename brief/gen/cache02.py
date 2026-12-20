@@ -478,5 +478,9 @@ suspend fun printStatus(client: RedisClient) {
  ]
 }
 out = ROOT / "content/lessons/cache-02.json"
+# the stage: the lesson in steps, at the top of the page (brief/gen/cache02_stage.py)
+from cache02_stage import STAGE
+L["stage"] = STAGE
+
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

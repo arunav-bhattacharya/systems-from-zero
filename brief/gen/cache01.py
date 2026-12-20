@@ -435,5 +435,9 @@ val profiles = LruMap<String, MerchantProfile>(10_000)"""},
  ]
 }
 out = ROOT / "content/lessons/cache-01.json"
+# the stage: the lesson in steps, at the top of the page (brief/gen/cache01_stage.py)
+from cache01_stage import STAGE
+L["stage"] = STAGE
+
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)
