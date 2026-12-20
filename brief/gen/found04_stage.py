@@ -37,11 +37,11 @@ STAGE = {
            "table by a door, with letters on it.",
     "legend": [["a letter or a copy: a write", "req"], ["a lookup when a person reads", "back"],
                ["a post with many copies to make", "heavy"]],
-    "view": {"wide": [-350, -176, 700, 354], "phone": [-170, -218, 340, 368]},
+    "view": {"wide": [-350, -176, 700, 354], "phone": [-170, -218, 340, 380]},
     "slots": {
         "top": {"wide": [0, -154], "phone": [0, -196]},
         "left": {"wide": [-218, -86], "phone": [0, 103]},
-        "right": {"wide": [218, -86], "phone": [0, 129]},
+        "right": {"wide": [218, -86], "phone": [0, 140]},
     },
     "things": {
         "ana": {"kind": "Person", "at": [-7, 7], "phone": [-7, 7], "name": "Zoe",
