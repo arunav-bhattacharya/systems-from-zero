@@ -39,7 +39,8 @@ import java.util.Map;
  * anything. Argument "eos" runs both with processing.guarantee=exactly_once_v2.
  */
 public class RestoreDemo {
-    static final String BOOTSTRAP = "localhost:9092";
+    // KAFKA_BOOTSTRAP points the demo at another broker address; the default is the broker of env/kafka.yml
+    static final String BOOTSTRAP = System.getenv().getOrDefault("KAFKA_BOOTSTRAP", "localhost:9092");
 
     public static void main(String[] args) throws Exception {
         boolean eos = args.length > 0 && args[0].equals("eos");

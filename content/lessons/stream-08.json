@@ -1,414 +1,427 @@
 {
-  "id": "stream-08",
-  "title": "Streaming in Spark: Structured Streaming and watermarks",
-  "minutes": 40,
-  "goal": "By the end, you can read a streaming query in Spark as this track's ideas in new words, predict when a count with a watermark is written and which late payments it drops, pick an output mode for where the results go, say what makes the path from Kafka to an Iceberg table exactly-once, and explain what Spark's real-time mode gains in speed and gives up in guarantees.",
-  "opening": "Picture a café's card reader on a busy morning. Each tap sends a payment to the payments app, stamped with the time the card was used. A program counts each shop's payments in every five minutes, so a sudden burst stands out, like a stolen card tried again and again.\n\nAt 10:14, a payment stamped 10:03 turns up. The reader had lost its Wi-Fi and kept the payment until it came back. The count for 10:00 to 10:05 is nine minutes old. Should it change?\n\nIt's tempting to close each count when its five minutes are up. That's what a person with a stopwatch would do, but the clock says nothing about payments still on their way.\n\nIn Fault tolerance in stream processing: checkpoints and exactly-once, small batches made a crashed program safe to restart. In this lesson, we'll run the count in Spark, which works in those batches. We'll watch it decide when a count is finished, choose how results are written, and crash it between two writes. Before we start, make a guess, and keep it in mind.",
-  "warmup": {
-    "q": "The program from the opening counts payments per shop in 5-minute windows of the time each card was used. It's told to accept latecomers up to 10 minutes behind the newest payment it has seen. The newest payment so far is from 10:14. A payment stamped 10:03 arrives now. What happens to it?",
-    "options": [
-      "Dropped: it's 11 minutes behind the newest payment, more than the 10 minutes allowed",
-      "Counted in its own window, 10:00 to 10:05, because that window is still open",
-      "Counted in the current window, 10:10 to 10:15",
-      "The program stops with an error about late data"
-    ],
-    "answer": 1,
-    "why": "Spark's watermark is the newest event time seen minus the delay: 10:14 minus 10 minutes is 10:04. Spark drops a late payment only once its window has closed, meaning the watermark has reached the window's end. The window from 10:00 to 10:05 ends at 10:05, after 10:04, so it's still open and the payment is counted. The tempting first option judges the payment by its own age, which isn't Spark's rule. The stepper in the second section shows this exact batch."
+ "id": "stream-08",
+ "format": 2,
+ "title": "Streaming in Spark: Structured Streaming and watermarks",
+ "minutes": 60,
+ "goal": "By the end, you can write a watermarked windowed count in Spark and say which late payments it drops. You can also pick an output mode for a sink, and say what makes the path from Kafka to Iceberg exactly-once. Last, you can say what real-time mode gives up.",
+ "before": [
+  {
+   "id": "stream-04",
+   "idea": "A watermark says how far event time has come, and a window closes when the watermark passes its end."
   },
-  "sections": [
-    {
-      "h": "Spark runs your query again on each small batch of new payments",
-      "body": "Let's put the count from the opening into a real engine. Lessons 4 to 7 of this track built stream processing from ideas that don't belong to any one tool: event time and watermarks, state, joins, and getting through a crash. This lesson tries them out in the engine you're most likely to meet wherever companies keep large amounts of data. Apache Spark is a free program that runs data jobs on many machines at once. Its part for streams is called **Structured Streaming**. The labs use Spark 4.1; 4.3 is the newest release.\n\nSpark began as a batch engine, a tool for jobs that work through a fixed pile of data, and its streaming keeps that shape. A program called the driver turns your query into a plan. Programs called executors, on other machines, run the plan as tasks, one per partition (a slice of the data), side by side. A count per shop needs all of a shop's rows in one task, so Spark first moves rows between tasks by key, a step called a shuffle. The Batch track builds this engine properly; that's all you need here.\n\nYou write the query against a DataFrame, Spark's name for a table of rows with named columns that your code can filter, group and count. Structured Streaming treats the input stream as a table that keeps getting new rows, and your query describes a result table over it. Spark doesn't work out the whole result again each time. It runs in **micro-batches**, lesson 7's first fix. At every trigger, the moment Spark starts a new batch (by default, as soon as the previous one finishes), it asks the source for the data that's new since last time. With Kafka, a program that keeps logs of messages, that means the new offsets, the positions in the log. Then Spark runs the plan on only those rows and combines the result with what it remembered.\n\nHere's the count from the opening. The labs' tables call a shop a merchant, and the code calls a card payment an authorization, the moment the card's bank says yes. Event time is when the card was used, as stamped in the payment; processing time is when the program reads it. A window is a slice of event time, such as 10:00 to 10:05, and tumbling windows sit back to back without overlapping. The rule counts payments per shop in 5-minute tumbling windows of event time, written as the same `groupBy` you'd write over a table (it gathers the rows that share a window and a shop):\n\n```kotlin\nevents.groupBy(window(col(\"event_time\"), \"5 minutes\"), col(\"merchant_id\")).count()\n```\n\nFor a windowed count, \"what it remembered\" is a running count for every window that might still change. That memory is the **state store**. Here it's keyed by window and shop, and split into partitions like the shuffle, so each task owns the counts of its keys. Each batch writes its changes as a new version of the state in the query's checkpoint folder, which the fourth section comes back to.\n\nLesson 4's other window shapes use the same functions. `window(col(\"event_time\"), \"10 minutes\", \"5 minutes\")` makes 10-minute windows that start every 5 minutes. Spark calls them sliding, and lesson 4 called them hopping. `session_window(col(\"event_time\"), \"5 minutes\")` makes one window per burst of activity, ending after 5 quiet minutes.\n\nThe Try it replays lesson 4's processing-time trap in Spark. Then comes the question that drives the rest of this lesson: when is a window finished? Without an answer, Spark keeps every window's count forever, in case a late payment arrives. With 200,000 shops and 288 five-minute windows each a day, that's up to 57.6 million counts kept per day, growing until the executors run out of memory. And a count that may still change can't be written once, for good, into a table.\n\nNext, we'll give Spark its answer: a watermark.",
-      "try": {
-        "title": "Count a backlog by arrival and by event time, in Spark",
-        "minutes": 3,
-        "steps": [
-          "Run `EventTimeDemo` from the `labs` folder. It makes up 30 minutes of payments for one shop, one every 20 seconds. The counting program is down from 10:10 to 10:20, and when it comes back it reads the waiting payments in about a minute. Spark then counts them per 5 minutes twice: by `arrival_time` and by `event_time`.",
-          "Predict the counts in the 10:10, 10:15 and 10:20 windows for both columns before you read them.",
-          "Which column would you put a fraud rule on, and what could still make that column's counts wrong?"
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "EventTimeDemo.kt",
-          "src": "package sfz.stream.l08.demo\n\nimport org.apache.spark.sql.RowFactory\nimport org.apache.spark.sql.functions.col\nimport org.apache.spark.sql.functions.date_format\nimport org.apache.spark.sql.functions.window\nimport org.apache.spark.sql.types.DataTypes\nimport org.apache.spark.sql.types.StructType\nimport java.sql.Timestamp\nimport java.time.Duration\n\n/**\n * Merchant 7 gets one authorization every 20 seconds from 10:00 to 10:30. The fraud consumer is\n * down from 10:10 to 10:20; when it comes back it reads the backlog in about a minute. Counts per\n * 5 minutes, once by arrival (processing time) and once by when the card was used (event time).\n */\nfun main() {\n    val spark = demoSpark()\n    val outageStart = at(\"10:10\")\n    val outageEnd = at(\"10:20\")\n    val rows = (0 until 90).map { i ->\n        val eventTime = at(\"10:00\").plusSeconds(20L * i)\n        val arrival = if (!eventTime.isBefore(outageStart) && eventTime.isBefore(outageEnd)) {\n            // the backlog: 10 minutes of events read back in 1 minute, in order\n            outageEnd.plusMillis(Duration.between(outageStart, eventTime).toMillis() / 10)\n        } else {\n            eventTime.plusSeconds(2)                                        // normally a 2-second lag\n        }\n        RowFactory.create(7, Timestamp.from(eventTime), Timestamp.from(arrival))\n    }\n    val schema = StructType().add(\"merchant_id\", DataTypes.IntegerType)\n        .add(\"event_time\", DataTypes.TimestampType).add(\"arrival_time\", DataTypes.TimestampType)\n    val events = spark.createDataFrame(rows, schema)\n\n    fun countBy(column: String) = events.groupBy(window(col(column), \"5 minutes\")).count()\n        .select(date_format(col(\"window.start\"), \"HH:mm\").alias(\"w\"), col(\"count\"))\n        .collectAsList().associate { it.getString(0) to it.getLong(1) }\n    val byArrival = countBy(\"arrival_time\")\n    val byEvent = countBy(\"event_time\")\n    println(\"window   by arrival time   by event time\")\n    for (w in (byArrival.keys + byEvent.keys).sorted()) {\n        println(\"%-8s %10d %17d\".format(w, byArrival[w] ?: 0, byEvent[w] ?: 0))\n    }\n    println(\"events: ${rows.size}; rule \\\"more than 30 in 5 minutes\\\" fires on arrival time: \" +\n        byArrival.filterValues { it > 30 }.keys + \", on event time: \" + byEvent.filterValues { it > 30 }.keys)\n    spark.stop()\n}\n",
-          "run": "./gradlew :bigdata:demo -Pmain=sfz.stream.l08.demo.EventTimeDemoKt",
-          "file": "labs/bigdata/src/demo/kotlin/sfz/stream/l08/demo/EventTimeDemo.kt"
-        },
-        "expect": "```text\nwindow   by arrival time   by event time\n10:00            15                15\n10:05            15                15\n10:10             0                15\n10:15             0                15\n10:20            45                15\n10:25            15                15\nevents: 90; rule \"more than 30 in 5 minutes\" fires on arrival time: [10:20], on event time: []\n```\n\nBy arrival time, the outage shows up as two empty windows and a spike of 45 at 10:20, and the rule \"more than 30 in 5 minutes\" fires on it. By event time, every window has 15 payments, which is what really happened. The event-time count is only as good as the timestamps: a machine with a wrong clock, or one that stamps payments when it sends them instead of when the card was used, breaks it."
-      },
-      "refs": [
-        {
-          "title": "Structured Streaming programming guide: overview",
-          "url": "https://spark.apache.org/docs/latest/streaming/index.html",
-          "kind": "docs"
-        },
-        {
-          "title": "Structured Streaming: window operations on event time",
-          "url": "https://spark.apache.org/docs/latest/streaming/apis-on-dataframes-and-datasets.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Spark's watermark: the newest payment time minus a delay you choose",
-      "body": "Lesson 4's answer was a watermark, and Spark works out the simplest kind. A **watermark** is Spark's running estimate of how far event time has got: \"nothing older than this is still on its way\". You set it with one line, on the event-time column, before the count:\n\n```kotlin\nevents.withWatermark(\"event_time\", \"10 minutes\")\n    .groupBy(window(col(\"event_time\"), \"5 minutes\"), col(\"merchant_id\"))\n    .count()\n```\n\nThe rule is short. After each micro-batch, Spark takes the newest event time it has seen so far and subtracts the delay you gave. Newest 10:14, delay 10 minutes: the watermark is 10:04. The watermark only moves forward. A window is final once the watermark reaches its end, and then two things happen: its count can be written out, and its state is deleted. That deletion is what keeps the state store from growing forever.\n\nThink of a teacher collecting homework, one pile per day. She doesn't close Monday's pile at midnight. She closes it once homework dated two days later starts arriving, betting that no Monday homework is later than that. The piles are windows, the dates are event times, and the two days are the delay. A quiet class brings no later homework, so its piles stay open. The picture breaks at the calendar. A teacher could close a pile because the date says so; Spark looks only at the times on the payments, never at a wall clock.\n\nThree details catch people out, and the stepper shows each one.\n\nFirst, the new watermark takes effect from the next batch. A payment that arrives in the same batch as a big jump in time is judged against the old watermark.\n\nSecond, Spark drops a late payment when its **window** has closed, not when the payment is older than the delay. In batch 3, a payment from 10:03 arrives 11 minutes behind the newest, more than the 10 minutes allowed, and it's still counted. Its window, 10:00 to 10:05, ends at 10:05, and the watermark is at 10:04. Spark's documentation promises only one direction: data less late than the delay is never dropped, and later data may or may not be counted.\n\nThird, the watermark moves only when new payments arrive. If the stream goes quiet, the last windows wait, and their counts aren't written until later payments push the watermark past their ends.\n\nThe delay is a bet, and it trades two costs. A longer delay counts more late payments, keeps more windows in state and writes each final count later. A shorter one writes sooner and drops more. Choose it from data. Measure how late your payments really are, the gap between processing time and event time, and take a high percentile: a value that, say, 99.9% of the gaps stay under. Then watch `numRowsDroppedByWatermark`, a number in the progress report Spark writes after each batch, to see what the bet costs.\n\n**Spark judges a late payment by its window's end, not by its age.** Next, we'll decide when and how each window's count leaves the query.",
-      "stepper": {
-        "title": "Six micro-batches: the watermark advances and windows close",
-        "intro": "Payments arrive out of order, and some arrive late. Each frame is one micro-batch of `WatermarkDemo`, with a 10-minute watermark and 5-minute windows.",
-        "frames": [
-          {
-            "svg": "<svg viewBox=\"0 0 700 330\" role=\"img\" aria-label=\"Five empty 5-minute windows from 10:00 to 10:25 on an event-time axis\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"350\" y=\"22\" text-anchor=\"middle\">the setup: 5-minute windows, watermark = latest event time minus 10 minutes</text><rect class=\"box-dim\" x=\"154.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-m\" x=\"200\" y=\"148\" text-anchor=\"middle\">empty</text><rect class=\"box-dim\" x=\"254.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-m\" x=\"300\" y=\"148\" text-anchor=\"middle\">empty</text><rect class=\"box-dim\" x=\"354.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-m\" x=\"400\" y=\"148\" text-anchor=\"middle\">empty</text><rect class=\"box-dim\" x=\"454.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-m\" x=\"500\" y=\"148\" text-anchor=\"middle\">empty</text><rect class=\"box-dim\" x=\"554.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-m\" x=\"600\" y=\"148\" text-anchor=\"middle\">empty</text><line class=\"ln\" x1=\"50\" y1=\"200\" x2=\"650\" y2=\"200\"/><line class=\"ln\" x1=\"50\" y1=\"196\" x2=\"50\" y2=\"204\"/><text class=\"t-s t-m\" x=\"50\" y=\"218\" text-anchor=\"middle\">09:55</text><line class=\"ln\" x1=\"150\" y1=\"196\" x2=\"150\" y2=\"204\"/><text class=\"t-s t-m\" x=\"150\" y=\"218\" text-anchor=\"middle\">10:00</text><line class=\"ln\" x1=\"250\" y1=\"196\" x2=\"250\" y2=\"204\"/><text class=\"t-s t-m\" x=\"250\" y=\"218\" text-anchor=\"middle\">10:05</text><line class=\"ln\" x1=\"350\" y1=\"196\" x2=\"350\" y2=\"204\"/><text class=\"t-s t-m\" x=\"350\" y=\"218\" text-anchor=\"middle\">10:10</text><line class=\"ln\" x1=\"450\" y1=\"196\" x2=\"450\" y2=\"204\"/><text class=\"t-s t-m\" x=\"450\" y=\"218\" text-anchor=\"middle\">10:15</text><line class=\"ln\" x1=\"550\" y1=\"196\" x2=\"550\" y2=\"204\"/><text class=\"t-s t-m\" x=\"550\" y=\"218\" text-anchor=\"middle\">10:20</text><line class=\"ln\" x1=\"650\" y1=\"196\" x2=\"650\" y2=\"204\"/><text class=\"t-s t-m\" x=\"650\" y=\"218\" text-anchor=\"middle\">10:25</text><text class=\"t-s t-a\" x=\"350\" y=\"280\" text-anchor=\"middle\">watermark: none yet</text><text class=\"t-s\" x=\"350\" y=\"300\" text-anchor=\"middle\">windows are empty; nothing has arrived</text></svg>",
-            "say": "The query counts payments in 5-minute windows of **event time**, with `withWatermark(\"event_time\", \"10 minutes\")`. The watermark will trail the newest event time seen by 10 minutes. The bottom line is event time, and each window keeps a running count in the state store."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 330\" role=\"img\" aria-label=\"Three events counted; the watermark moves to 09:56, left of the axis\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"350\" y=\"22\" text-anchor=\"middle\">batch 1: 10:01, 10:02 and 10:06 arrive</text><rect class=\"box-a\" x=\"154.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"200\" y=\"148\" text-anchor=\"middle\">count 2</text><rect class=\"box-a\" x=\"254.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"300\" y=\"148\" text-anchor=\"middle\">count 1</text><rect class=\"box-dim\" x=\"354.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-m\" x=\"400\" y=\"148\" text-anchor=\"middle\">empty</text><rect class=\"box-dim\" x=\"454.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-m\" x=\"500\" y=\"148\" text-anchor=\"middle\">empty</text><rect class=\"box-dim\" x=\"554.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-m\" x=\"600\" y=\"148\" text-anchor=\"middle\">empty</text><line class=\"ln\" x1=\"50\" y1=\"200\" x2=\"650\" y2=\"200\"/><line class=\"ln\" x1=\"50\" y1=\"196\" x2=\"50\" y2=\"204\"/><text class=\"t-s t-m\" x=\"50\" y=\"218\" text-anchor=\"middle\">09:55</text><line class=\"ln\" x1=\"150\" y1=\"196\" x2=\"150\" y2=\"204\"/><text class=\"t-s t-m\" x=\"150\" y=\"218\" text-anchor=\"middle\">10:00</text><line class=\"ln\" x1=\"250\" y1=\"196\" x2=\"250\" y2=\"204\"/><text class=\"t-s t-m\" x=\"250\" y=\"218\" text-anchor=\"middle\">10:05</text><line class=\"ln\" x1=\"350\" y1=\"196\" x2=\"350\" y2=\"204\"/><text class=\"t-s t-m\" x=\"350\" y=\"218\" text-anchor=\"middle\">10:10</text><line class=\"ln\" x1=\"450\" y1=\"196\" x2=\"450\" y2=\"204\"/><text class=\"t-s t-m\" x=\"450\" y=\"218\" text-anchor=\"middle\">10:15</text><line class=\"ln\" x1=\"550\" y1=\"196\" x2=\"550\" y2=\"204\"/><text class=\"t-s t-m\" x=\"550\" y=\"218\" text-anchor=\"middle\">10:20</text><line class=\"ln\" x1=\"650\" y1=\"196\" x2=\"650\" y2=\"204\"/><text class=\"t-s t-m\" x=\"650\" y=\"218\" text-anchor=\"middle\">10:25</text><circle class=\"box-a\" cx=\"170\" cy=\"186\" r=\"6\"/><circle class=\"box-a\" cx=\"190\" cy=\"186\" r=\"6\"/><circle class=\"box-a\" cx=\"270\" cy=\"186\" r=\"6\"/><line class=\"ln-a\" x1=\"70\" y1=\"92\" x2=\"70\" y2=\"230\"/><text class=\"t-s t-a\" x=\"70\" y=\"84\" text-anchor=\"middle\">watermark 09:56</text><text class=\"t-s t-m\" x=\"670\" y=\"84\" text-anchor=\"end\">latest event 10:06</text><text class=\"t-s\" x=\"350\" y=\"300\" text-anchor=\"middle\">counted in their windows; the watermark becomes 10:06 minus 10 minutes</text></svg>",
-            "say": "Batch 1 brings 10:01, 10:02 and 10:06. Spark adds each one to the count of its window. At the end of the batch, it sets the watermark to the newest event time, 10:06, minus 10 minutes: 09:56. The new watermark counts from the next batch."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 330\" role=\"img\" aria-label=\"One more event; the watermark moves to 10:04\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"350\" y=\"22\" text-anchor=\"middle\">batch 2: 10:14 arrives</text><rect class=\"box\" x=\"154.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"200\" y=\"148\" text-anchor=\"middle\">count 2</text><rect class=\"box\" x=\"254.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"300\" y=\"148\" text-anchor=\"middle\">count 1</text><rect class=\"box-a\" x=\"354.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"400\" y=\"148\" text-anchor=\"middle\">count 1</text><rect class=\"box-dim\" x=\"454.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-m\" x=\"500\" y=\"148\" text-anchor=\"middle\">empty</text><rect class=\"box-dim\" x=\"554.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-m\" x=\"600\" y=\"148\" text-anchor=\"middle\">empty</text><line class=\"ln\" x1=\"50\" y1=\"200\" x2=\"650\" y2=\"200\"/><line class=\"ln\" x1=\"50\" y1=\"196\" x2=\"50\" y2=\"204\"/><text class=\"t-s t-m\" x=\"50\" y=\"218\" text-anchor=\"middle\">09:55</text><line class=\"ln\" x1=\"150\" y1=\"196\" x2=\"150\" y2=\"204\"/><text class=\"t-s t-m\" x=\"150\" y=\"218\" text-anchor=\"middle\">10:00</text><line class=\"ln\" x1=\"250\" y1=\"196\" x2=\"250\" y2=\"204\"/><text class=\"t-s t-m\" x=\"250\" y=\"218\" text-anchor=\"middle\">10:05</text><line class=\"ln\" x1=\"350\" y1=\"196\" x2=\"350\" y2=\"204\"/><text class=\"t-s t-m\" x=\"350\" y=\"218\" text-anchor=\"middle\">10:10</text><line class=\"ln\" x1=\"450\" y1=\"196\" x2=\"450\" y2=\"204\"/><text class=\"t-s t-m\" x=\"450\" y=\"218\" text-anchor=\"middle\">10:15</text><line class=\"ln\" x1=\"550\" y1=\"196\" x2=\"550\" y2=\"204\"/><text class=\"t-s t-m\" x=\"550\" y=\"218\" text-anchor=\"middle\">10:20</text><line class=\"ln\" x1=\"650\" y1=\"196\" x2=\"650\" y2=\"204\"/><text class=\"t-s t-m\" x=\"650\" y=\"218\" text-anchor=\"middle\">10:25</text><circle class=\"box\" cx=\"170\" cy=\"186\" r=\"5\"/><circle class=\"box\" cx=\"190\" cy=\"186\" r=\"5\"/><circle class=\"box\" cx=\"270\" cy=\"186\" r=\"5\"/><circle class=\"box-a\" cx=\"430\" cy=\"186\" r=\"6\"/><line class=\"ln-a\" x1=\"230\" y1=\"92\" x2=\"230\" y2=\"230\"/><text class=\"t-s t-a\" x=\"230\" y=\"84\" text-anchor=\"middle\">watermark 10:04</text><text class=\"t-s t-m\" x=\"670\" y=\"84\" text-anchor=\"end\">latest event 10:14</text><text class=\"t-s\" x=\"350\" y=\"300\" text-anchor=\"middle\">the watermark moves to 10:04; no window ends at or before it, so none is final</text></svg>",
-            "say": "10:14 arrives, and the watermark moves to 10:04. A window is final when the watermark reaches its end, and no window ends at or before 10:04. So append mode, which writes each window once when it's final, writes nothing yet."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 330\" role=\"img\" aria-label=\"A late event is counted because its window has not closed\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"350\" y=\"22\" text-anchor=\"middle\">batch 3: 10:03 arrives, 11 minutes behind the latest event</text><rect class=\"box-a\" x=\"154.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"200\" y=\"148\" text-anchor=\"middle\">count 3</text><rect class=\"box\" x=\"254.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"300\" y=\"148\" text-anchor=\"middle\">count 1</text><rect class=\"box\" x=\"354.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"400\" y=\"148\" text-anchor=\"middle\">count 1</text><rect class=\"box-dim\" x=\"454.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-m\" x=\"500\" y=\"148\" text-anchor=\"middle\">empty</text><rect class=\"box-dim\" x=\"554.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-m\" x=\"600\" y=\"148\" text-anchor=\"middle\">empty</text><line class=\"ln\" x1=\"50\" y1=\"200\" x2=\"650\" y2=\"200\"/><line class=\"ln\" x1=\"50\" y1=\"196\" x2=\"50\" y2=\"204\"/><text class=\"t-s t-m\" x=\"50\" y=\"218\" text-anchor=\"middle\">09:55</text><line class=\"ln\" x1=\"150\" y1=\"196\" x2=\"150\" y2=\"204\"/><text class=\"t-s t-m\" x=\"150\" y=\"218\" text-anchor=\"middle\">10:00</text><line class=\"ln\" x1=\"250\" y1=\"196\" x2=\"250\" y2=\"204\"/><text class=\"t-s t-m\" x=\"250\" y=\"218\" text-anchor=\"middle\">10:05</text><line class=\"ln\" x1=\"350\" y1=\"196\" x2=\"350\" y2=\"204\"/><text class=\"t-s t-m\" x=\"350\" y=\"218\" text-anchor=\"middle\">10:10</text><line class=\"ln\" x1=\"450\" y1=\"196\" x2=\"450\" y2=\"204\"/><text class=\"t-s t-m\" x=\"450\" y=\"218\" text-anchor=\"middle\">10:15</text><line class=\"ln\" x1=\"550\" y1=\"196\" x2=\"550\" y2=\"204\"/><text class=\"t-s t-m\" x=\"550\" y=\"218\" text-anchor=\"middle\">10:20</text><line class=\"ln\" x1=\"650\" y1=\"196\" x2=\"650\" y2=\"204\"/><text class=\"t-s t-m\" x=\"650\" y=\"218\" text-anchor=\"middle\">10:25</text><circle class=\"box\" cx=\"170\" cy=\"186\" r=\"5\"/><circle class=\"box\" cx=\"190\" cy=\"186\" r=\"5\"/><circle class=\"box\" cx=\"270\" cy=\"186\" r=\"5\"/><circle class=\"box\" cx=\"430\" cy=\"186\" r=\"5\"/><circle class=\"box-a\" cx=\"210\" cy=\"186\" r=\"6\"/><line class=\"ln-a\" x1=\"230\" y1=\"92\" x2=\"230\" y2=\"230\"/><text class=\"t-s t-a\" x=\"230\" y=\"84\" text-anchor=\"middle\">watermark 10:04</text><text class=\"t-s t-m\" x=\"670\" y=\"84\" text-anchor=\"end\">latest event 10:14</text><text class=\"t-s\" x=\"350\" y=\"300\" text-anchor=\"middle\">its window ends at 10:05, after the watermark, so it is still open: counted</text></svg>",
-            "say": "10:03 arrives, 11 minutes behind the newest payment: later than the 10-minute delay. It's still counted. Spark drops a payment only when its **window** has already closed, and the window 10:00 to 10:05 ends at 10:05, after the watermark. The docs' promise goes one way only: data less late than the delay is never dropped, and later data may or may not be."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 330\" role=\"img\" aria-label=\"The watermark moves to 10:11 and the first two windows close and are written\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"350\" y=\"22\" text-anchor=\"middle\">batch 4: 10:21 arrives</text><rect class=\"box-ok\" x=\"154.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-ok\" x=\"200\" y=\"148\" text-anchor=\"middle\">final: 3</text><rect class=\"box-ok\" x=\"254.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-ok\" x=\"300\" y=\"148\" text-anchor=\"middle\">final: 1</text><rect class=\"box\" x=\"354.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"400\" y=\"148\" text-anchor=\"middle\">count 1</text><rect class=\"box-dim\" x=\"454.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-m\" x=\"500\" y=\"148\" text-anchor=\"middle\">empty</text><rect class=\"box-a\" x=\"554.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"600\" y=\"148\" text-anchor=\"middle\">count 1</text><line class=\"ln\" x1=\"50\" y1=\"200\" x2=\"650\" y2=\"200\"/><line class=\"ln\" x1=\"50\" y1=\"196\" x2=\"50\" y2=\"204\"/><text class=\"t-s t-m\" x=\"50\" y=\"218\" text-anchor=\"middle\">09:55</text><line class=\"ln\" x1=\"150\" y1=\"196\" x2=\"150\" y2=\"204\"/><text class=\"t-s t-m\" x=\"150\" y=\"218\" text-anchor=\"middle\">10:00</text><line class=\"ln\" x1=\"250\" y1=\"196\" x2=\"250\" y2=\"204\"/><text class=\"t-s t-m\" x=\"250\" y=\"218\" text-anchor=\"middle\">10:05</text><line class=\"ln\" x1=\"350\" y1=\"196\" x2=\"350\" y2=\"204\"/><text class=\"t-s t-m\" x=\"350\" y=\"218\" text-anchor=\"middle\">10:10</text><line class=\"ln\" x1=\"450\" y1=\"196\" x2=\"450\" y2=\"204\"/><text class=\"t-s t-m\" x=\"450\" y=\"218\" text-anchor=\"middle\">10:15</text><line class=\"ln\" x1=\"550\" y1=\"196\" x2=\"550\" y2=\"204\"/><text class=\"t-s t-m\" x=\"550\" y=\"218\" text-anchor=\"middle\">10:20</text><line class=\"ln\" x1=\"650\" y1=\"196\" x2=\"650\" y2=\"204\"/><text class=\"t-s t-m\" x=\"650\" y=\"218\" text-anchor=\"middle\">10:25</text><circle class=\"box\" cx=\"170\" cy=\"186\" r=\"5\"/><circle class=\"box\" cx=\"190\" cy=\"186\" r=\"5\"/><circle class=\"box\" cx=\"210\" cy=\"186\" r=\"5\"/><circle class=\"box\" cx=\"270\" cy=\"186\" r=\"5\"/><circle class=\"box\" cx=\"430\" cy=\"186\" r=\"5\"/><circle class=\"box-a\" cx=\"570\" cy=\"186\" r=\"6\"/><line class=\"ln-a\" x1=\"370\" y1=\"92\" x2=\"370\" y2=\"230\"/><text class=\"t-s t-a\" x=\"370\" y=\"84\" text-anchor=\"middle\">watermark 10:11</text><text class=\"t-s t-m\" x=\"670\" y=\"84\" text-anchor=\"end\">latest event 10:21</text><text class=\"t-s\" x=\"350\" y=\"300\" text-anchor=\"middle\">watermark 10:11: windows ending by then are final; append mode writes them once</text></svg>",
-            "say": "10:21 moves the watermark to 10:11. The windows 10:00 to 10:05 and 10:05 to 10:10 end at or before 10:11, so they're final. Append mode writes each one exactly once, and Spark removes them from the state store. That removal is what keeps the state from growing forever."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 330\" role=\"img\" aria-label=\"Two events for closed windows are dropped\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"350\" y=\"22\" text-anchor=\"middle\">batch 5: 10:04 and 10:08 arrive</text><rect class=\"box-dim\" x=\"154.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-m\" x=\"200\" y=\"148\" text-anchor=\"middle\">written</text><rect class=\"box-dim\" x=\"254.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-m\" x=\"300\" y=\"148\" text-anchor=\"middle\">written</text><rect class=\"box\" x=\"354.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"400\" y=\"148\" text-anchor=\"middle\">count 1</text><rect class=\"box-dim\" x=\"454.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-m\" x=\"500\" y=\"148\" text-anchor=\"middle\">empty</text><rect class=\"box\" x=\"554.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"600\" y=\"148\" text-anchor=\"middle\">count 1</text><line class=\"ln\" x1=\"50\" y1=\"200\" x2=\"650\" y2=\"200\"/><line class=\"ln\" x1=\"50\" y1=\"196\" x2=\"50\" y2=\"204\"/><text class=\"t-s t-m\" x=\"50\" y=\"218\" text-anchor=\"middle\">09:55</text><line class=\"ln\" x1=\"150\" y1=\"196\" x2=\"150\" y2=\"204\"/><text class=\"t-s t-m\" x=\"150\" y=\"218\" text-anchor=\"middle\">10:00</text><line class=\"ln\" x1=\"250\" y1=\"196\" x2=\"250\" y2=\"204\"/><text class=\"t-s t-m\" x=\"250\" y=\"218\" text-anchor=\"middle\">10:05</text><line class=\"ln\" x1=\"350\" y1=\"196\" x2=\"350\" y2=\"204\"/><text class=\"t-s t-m\" x=\"350\" y=\"218\" text-anchor=\"middle\">10:10</text><line class=\"ln\" x1=\"450\" y1=\"196\" x2=\"450\" y2=\"204\"/><text class=\"t-s t-m\" x=\"450\" y=\"218\" text-anchor=\"middle\">10:15</text><line class=\"ln\" x1=\"550\" y1=\"196\" x2=\"550\" y2=\"204\"/><text class=\"t-s t-m\" x=\"550\" y=\"218\" text-anchor=\"middle\">10:20</text><line class=\"ln\" x1=\"650\" y1=\"196\" x2=\"650\" y2=\"204\"/><text class=\"t-s t-m\" x=\"650\" y=\"218\" text-anchor=\"middle\">10:25</text><circle class=\"box\" cx=\"430\" cy=\"186\" r=\"5\"/><circle class=\"box\" cx=\"570\" cy=\"186\" r=\"5\"/><circle class=\"box-bad\" cx=\"230\" cy=\"246\" r=\"6\"/><circle class=\"box-bad\" cx=\"310\" cy=\"246\" r=\"6\"/><text class=\"t-s t-bad\" x=\"216\" y=\"250\" text-anchor=\"end\">dropped</text><line class=\"ln-a\" x1=\"370\" y1=\"92\" x2=\"370\" y2=\"230\"/><text class=\"t-s t-a\" x=\"370\" y=\"84\" text-anchor=\"middle\">watermark 10:11</text><text class=\"t-s t-m\" x=\"670\" y=\"84\" text-anchor=\"end\">latest event 10:21</text><text class=\"t-s\" x=\"350\" y=\"300\" text-anchor=\"middle\">their windows were written and removed from state: both are dropped</text></svg>",
-            "say": "10:04 and 10:08 arrive. Their windows are already written and gone from the state, so Spark drops both and counts them in the query's `numRowsDroppedByWatermark`. If the business can't lose them, the delay is too short."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 330\" role=\"img\" aria-label=\"An event for a window that is still open is counted\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"350\" y=\"22\" text-anchor=\"middle\">batch 6: 10:13 arrives</text><rect class=\"box-dim\" x=\"154.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-m\" x=\"200\" y=\"148\" text-anchor=\"middle\">written</text><rect class=\"box-dim\" x=\"254.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-m\" x=\"300\" y=\"148\" text-anchor=\"middle\">written</text><rect class=\"box-a\" x=\"354.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"400\" y=\"148\" text-anchor=\"middle\">count 2</text><rect class=\"box-dim\" x=\"454.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s t-m\" x=\"500\" y=\"148\" text-anchor=\"middle\">empty</text><rect class=\"box\" x=\"554.0\" y=\"120\" width=\"92\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"600\" y=\"148\" text-anchor=\"middle\">count 1</text><line class=\"ln\" x1=\"50\" y1=\"200\" x2=\"650\" y2=\"200\"/><line class=\"ln\" x1=\"50\" y1=\"196\" x2=\"50\" y2=\"204\"/><text class=\"t-s t-m\" x=\"50\" y=\"218\" text-anchor=\"middle\">09:55</text><line class=\"ln\" x1=\"150\" y1=\"196\" x2=\"150\" y2=\"204\"/><text class=\"t-s t-m\" x=\"150\" y=\"218\" text-anchor=\"middle\">10:00</text><line class=\"ln\" x1=\"250\" y1=\"196\" x2=\"250\" y2=\"204\"/><text class=\"t-s t-m\" x=\"250\" y=\"218\" text-anchor=\"middle\">10:05</text><line class=\"ln\" x1=\"350\" y1=\"196\" x2=\"350\" y2=\"204\"/><text class=\"t-s t-m\" x=\"350\" y=\"218\" text-anchor=\"middle\">10:10</text><line class=\"ln\" x1=\"450\" y1=\"196\" x2=\"450\" y2=\"204\"/><text class=\"t-s t-m\" x=\"450\" y=\"218\" text-anchor=\"middle\">10:15</text><line class=\"ln\" x1=\"550\" y1=\"196\" x2=\"550\" y2=\"204\"/><text class=\"t-s t-m\" x=\"550\" y=\"218\" text-anchor=\"middle\">10:20</text><line class=\"ln\" x1=\"650\" y1=\"196\" x2=\"650\" y2=\"204\"/><text class=\"t-s t-m\" x=\"650\" y=\"218\" text-anchor=\"middle\">10:25</text><circle class=\"box\" cx=\"430\" cy=\"186\" r=\"5\"/><circle class=\"box\" cx=\"570\" cy=\"186\" r=\"5\"/><circle class=\"box-a\" cx=\"410\" cy=\"186\" r=\"6\"/><line class=\"ln-a\" x1=\"370\" y1=\"92\" x2=\"370\" y2=\"230\"/><text class=\"t-s t-a\" x=\"370\" y=\"84\" text-anchor=\"middle\">watermark 10:11</text><text class=\"t-s t-m\" x=\"670\" y=\"84\" text-anchor=\"end\">latest event 10:21</text><text class=\"t-s\" x=\"350\" y=\"300\" text-anchor=\"middle\">its window ends at 10:15, after the watermark: counted, and still open</text></svg>",
-            "say": "10:13 arrives. Its window, 10:10 to 10:15, ends after the watermark, so it's counted. That window will be written once a payment from 10:25 or later pushes the watermark past 10:15. A quiet shop's last window waits for new payments, from any shop, before it closes."
-          }
-        ]
-      },
-      "try": {
-        "title": "Watch the watermark close windows",
-        "minutes": 4,
-        "steps": [
-          "Run `WatermarkDemo`. It feeds six micro-batches into a windowed count with a 10-minute watermark, in append mode. The payments come from a `MemoryStream`, an in-memory source the demo fills by hand. After each batch, it prints the watermark, what was written, the windows in state and the payments dropped so far.",
-          "Before batch 3 runs: 10:03 is 11 minutes older than the newest payment. Predict whether it's counted.",
-          "Predict what batch 5 writes, and what happens to its two payments."
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "WatermarkDemo.kt",
-          "src": "package sfz.stream.l08.demo\n\nimport org.apache.spark.api.java.function.VoidFunction2\nimport org.apache.spark.sql.Dataset\nimport org.apache.spark.sql.Row\nimport org.apache.spark.sql.functions.col\nimport org.apache.spark.sql.functions.date_format\nimport org.apache.spark.sql.functions.window\nimport java.io.File\nimport java.util.concurrent.ConcurrentLinkedQueue\n\n/**\n * A windowed count with a 10-minute watermark, in append mode. Six batches of events arrive, some\n * out of order and late. After each one, prints the watermark, what append mode wrote, how many\n * windows the state holds and how many events were dropped as too late.\n */\nfun main() {\n    val spark = demoSpark()\n    val events = authorizations(spark)\n    val written = ConcurrentLinkedQueue<String>()\n    val query = events.toDF()\n        .withWatermark(\"event_time\", \"10 minutes\")\n        .groupBy(window(col(\"event_time\"), \"5 minutes\"))\n        .count()\n        .select(date_format(col(\"window.start\"), \"HH:mm\").alias(\"start\"), date_format(col(\"window.end\"), \"HH:mm\").alias(\"end\"), col(\"count\"))\n        .writeStream()\n        .outputMode(\"append\")\n        .option(\"checkpointLocation\", File(DEMO_DIR, \"watermark-checkpoint\").absolutePath)\n        // print-friendly sink: collect what each micro-batch writes\n        .foreachBatch(VoidFunction2<Dataset<Row>, Long> { df, _ ->\n            df.collectAsList().forEach { written += \"[${it.getString(0)}, ${it.getString(1)}) = ${it.getLong(2)}\" }\n        })\n        .start()\n\n    var batch = 0\n    fun step(vararg times: String) {\n        val before = query.watermark()\n        events.send(*times)\n        query.processAllAvailable()\n        val ops = query.recentProgress().flatMap { it.stateOperators().toList() }\n        val dropped = ops.sumOf { it.numRowsDroppedByWatermark() }\n        val inState = query.lastProgress().stateOperators().first().numRowsTotal()\n        val out = generateSequence { written.poll() }.toList().sorted()\n        println(\"batch ${++batch}: sent ${times.joinToString(\" \")}\")\n        println(\"   watermark ${before} -> ${query.watermark()}; append wrote ${if (out.isEmpty()) \"nothing\" else out.joinToString()}; \" +\n            \"windows in state: $inState; dropped so far: $dropped\")\n    }\n    step(\"10:01\", \"10:02\", \"10:06\")\n    step(\"10:14\")\n    step(\"10:03\")\n    step(\"10:21\")\n    step(\"10:04\", \"10:08\")\n    step(\"10:13\")\n    query.stop()\n    spark.stop()\n}\n",
-          "run": "./gradlew :bigdata:demo -Pmain=sfz.stream.l08.demo.WatermarkDemoKt",
-          "file": "labs/bigdata/src/demo/kotlin/sfz/stream/l08/demo/WatermarkDemo.kt"
-        },
-        "expect": "```text\nbatch 1: sent 10:01 10:02 10:06\n   watermark none -> 09:56; append wrote nothing; windows in state: 2; dropped so far: 0\nbatch 2: sent 10:14\n   watermark 09:56 -> 10:04; append wrote nothing; windows in state: 3; dropped so far: 0\nbatch 3: sent 10:03\n   watermark 10:04 -> 10:04; append wrote nothing; windows in state: 3; dropped so far: 0\nbatch 4: sent 10:21\n   watermark 10:04 -> 10:11; append wrote [10:00, 10:05) = 3, [10:05, 10:10) = 1; windows in state: 2; dropped so far: 0\nbatch 5: sent 10:04 10:08\n   watermark 10:11 -> 10:11; append wrote nothing; windows in state: 2; dropped so far: 2\nbatch 6: sent 10:13\n   watermark 10:11 -> 10:11; append wrote nothing; windows in state: 2; dropped so far: 2\n```\n\n`[10:00, 10:05)` means the window from 10:00 up to, but not including, 10:05. The watermark trails the newest payment by 10 minutes and moves only when a later payment arrives. In batch 3, the late 10:03 is counted (the window 10:00 to 10:05 later writes 3), because its window was still open. Batch 4's 10:21 moves the watermark to 10:11, which closes two windows: append mode writes each exactly once, and the state drops from 3 windows to 2. In batch 5, 10:04 and 10:08 belong to windows that are already written and gone, so both are dropped. Batch 6's 10:13 lands in a window that's still open."
-      },
-      "refs": [
-        {
-          "title": "Structured Streaming: handling late data and watermarking",
-          "url": "https://spark.apache.org/docs/latest/streaming/apis-on-dataframes-and-datasets.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Output modes: when each window's count is written, and how often",
-      "body": "A windowed count is a result table that keeps changing. The sink is where the results go: a folder of files, a table, a Kafka log. The **output mode** says which rows of the result table each micro-batch hands to the sink. It's lesson 4's choice between writing a window once, when it's final, and writing it early, then correcting it.\n\nAppend mode writes a row once, when it can no longer change. For a windowed count, that means when the watermark closes the window. It's the only mode for sinks that can't change what they've written, such as files, and most paths into Iceberg. Iceberg is a table format. It keeps a table as Parquet files, which store data column by column, plus a list of snapshots saying which files make up the table. The Batch track's lakehouse lesson builds it. Append mode needs a watermark for any count, and its price is waiting: the 10:00 window appears only after a payment from 10:15 or later has arrived.\n\nUpdate mode writes every row that changed in this batch, as soon as it changes. The fraud check sees \"shop 7, window 10:00, count 2\" right away, and \"count 3\" when the late payment arrives. That suits a sink that can upsert by key: insert a row if its key is new, and overwrite it if not. A key-value store, which keeps one value per key, does that. So does `MERGE`, an SQL command that inserts a row or updates the one already there, inside `foreachBatch`, a hook where your own code receives each batch's result and writes it wherever it likes. The watermark still cleans up the state.\n\nComplete mode writes the whole result table every batch. It's for small results, such as a dashboard's top 10, and it can't drop state, because it has to write every window again every time. In the Try it, complete mode even counts a late 10:04 that the other two modes dropped, because it never removes a window from state.\n\nThe sink has to agree with the mode. Spark's file sink only appends. Iceberg's streaming sink supports append and complete. Kafka and `foreachBatch` take whatever you give them, and the rest is up to you.\n\nFor a fraud alert you want the earliest signal, so use update mode into a store keyed by shop and window. For the table people will study later, use append mode into Iceberg, so each window lands once, final.\n\nAppend mode writes each window once, as long as nothing crashes. Next, we'll crash the query between a write and Spark's note of that write.",
-      "try": {
-        "title": "One stream, three output modes",
-        "minutes": 4,
-        "steps": [
-          "Run `OutputModesDemo`. It runs the same windowed count three times, in append, update and complete mode, and feeds each the same four batches. It prints what each mode writes, then how many late payments each one dropped.",
-          "Before running: which mode writes something after batch 1? Which one writes the 10:00 window more than once?",
-          "Why does complete mode count the late 10:04 in the last batch, when the other two drop it?"
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "OutputModesDemo.kt",
-          "src": "package sfz.stream.l08.demo\n\nimport org.apache.spark.api.java.function.VoidFunction2\nimport org.apache.spark.sql.Dataset\nimport org.apache.spark.sql.Row\nimport org.apache.spark.sql.functions.col\nimport org.apache.spark.sql.functions.date_format\nimport org.apache.spark.sql.functions.window\nimport java.io.File\nimport java.time.Duration\nimport java.util.concurrent.ConcurrentLinkedQueue\n\n/**\n * The same windowed count with a 10-minute watermark, run as three queries side by side: in\n * append, update and complete mode. After each of four batches, prints what each mode writes,\n * and at the end how many late events each one dropped.\n */\nfun main() {\n    val spark = demoSpark()\n    val modes = listOf(\"append\", \"update\", \"complete\")\n    val inputs = modes.associateWith { authorizations(spark) }\n    val written = modes.associateWith { ConcurrentLinkedQueue<String>() }\n    val queries = modes.associateWith { mode ->\n        inputs.getValue(mode).toDF()\n            .withWatermark(\"event_time\", \"10 minutes\")\n            .groupBy(window(col(\"event_time\"), \"5 minutes\"))\n            .count()\n            .select(date_format(col(\"window.start\"), \"HH:mm\").alias(\"start\"), col(\"count\"))\n            .writeStream()\n            .outputMode(mode)\n            .option(\"checkpointLocation\", File(DEMO_DIR, \"modes-$mode\").absolutePath)\n            .foreachBatch(VoidFunction2<Dataset<Row>, Long> { df, _ ->\n                df.collectAsList().forEach { written.getValue(mode) += \"${it.getString(0)}=${it.getLong(1)}\" }\n            })\n            .start()\n    }\n    val batches = listOf(listOf(\"10:01\", \"10:06\"), listOf(\"10:02\", \"10:14\"), listOf(\"10:21\"), listOf(\"10:23\", \"10:04\"))\n    var latest = at(\"00:00\")\n    for ((i, b) in batches.withIndex()) {\n        // the watermark after this batch: the latest event time so far minus 10 minutes, the same in every mode\n        latest = maxOf(latest, b.maxOf(::at))\n        println(\"batch ${i + 1}: sent ${b.joinToString(\" \")}; watermark after it ${latest.minus(Duration.ofMinutes(10)).toString().substring(11, 16)}\")\n        for (mode in modes) {\n            inputs.getValue(mode).send(*b.toTypedArray())\n            queries.getValue(mode).processAllAvailable()\n            val out = generateSequence { written.getValue(mode).poll() }.toList().sorted()\n            println(\"   %-8s writes %s\".format(mode, out.ifEmpty { listOf(\"nothing\") }.joinToString(\" \")))\n        }\n    }\n    for (mode in modes) {\n        val dropped = queries.getValue(mode).recentProgress().sumOf { p -> p.stateOperators().sumOf { it.numRowsDroppedByWatermark() } }\n        println(\"late events dropped by $mode mode: $dropped\")\n    }\n    queries.values.forEach { it.stop() }\n    spark.stop()\n}\n",
-          "run": "./gradlew :bigdata:demo -Pmain=sfz.stream.l08.demo.OutputModesDemoKt",
-          "file": "labs/bigdata/src/demo/kotlin/sfz/stream/l08/demo/OutputModesDemo.kt"
-        },
-        "expect": "```text\nbatch 1: sent 10:01 10:06; watermark after it 09:56\n   append   writes nothing\n   update   writes 10:00=1 10:05=1\n   complete writes 10:00=1 10:05=1\nbatch 2: sent 10:02 10:14; watermark after it 10:04\n   append   writes nothing\n   update   writes 10:00=2 10:10=1\n   complete writes 10:00=2 10:05=1 10:10=1\nbatch 3: sent 10:21; watermark after it 10:11\n   append   writes 10:00=2 10:05=1\n   update   writes 10:20=1\n   complete writes 10:00=2 10:05=1 10:10=1 10:20=1\nbatch 4: sent 10:23 10:04; watermark after it 10:13\n   append   writes nothing\n   update   writes 10:20=2\n   complete writes 10:00=3 10:05=1 10:10=1 10:20=2\nlate events dropped by append mode: 1\nlate events dropped by update mode: 1\nlate events dropped by complete mode: 0\n```\n\nAppend mode writes nothing until batch 3, when the watermark passes 10:10 and closes two windows; each window appears exactly once. Update mode writes every window the batch changed, so the 10:00 window appears with 1, then with 2. Complete mode writes the whole table every batch. In the last batch, the watermark is 10:11 when 10:04 arrives (the batch's 10:23 moves it to 10:13 only afterwards), so append and update drop the 10:04 payment. Complete mode counts it (10:00 becomes 3): it never removes a window from state, so the window is still there to add to, and its state only grows."
-      },
-      "refs": [
-        {
-          "title": "Structured Streaming: output modes and sinks",
-          "url": "https://spark.apache.org/docs/latest/streaming/apis-on-dataframes-and-datasets.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Exactly-once needs a source that can replay, a checkpoint and a sink that ignores repeats",
-      "body": "Lesson 7 said micro-batching gets exactly-once by saving each batch's output and its end offset together. Here is how Spark does it, and the part it leaves to you. Structured Streaming can give you exactly-once from the source to the sink, but only if three parts each do their share.\n\nThe source must be replayable: asking for the same records again must return the same records. Kafka is. Spark asks it for a range of offsets, and asking again later returns the same payments. Spark doesn't rely on the offsets a group of readers has committed in Kafka; it keeps its own.\n\nThe checkpoint folder records progress. Before a batch runs, Spark writes the batch's offset ranges to `offsets/<batch id>`. After the sink has written the batch, Spark writes `commits/<batch id>`. The state store's versions live in `state/`. On a restart, Spark finds the last batch with an offsets entry but no commit entry. It runs that batch again with the same offsets and state, so it produces the same output.\n\nThat replay is the catch. If the crash came after the sink wrote the batch but before `commits/` recorded it, the sink receives the same output twice. So the sink must be **idempotent**, meaning that writing the same batch twice leaves the same result as writing it once, or transactional. Spark's file sink and Iceberg's sink both are. Iceberg records the query's id and the batch id (`spark.sql.streaming.epochId`) in each snapshot's summary, and skips a batch it has already committed.\n\nIn `foreachBatch` you get the batch id, and you have to use it yourself: for example, a `MERGE` keyed on the window, or the batch id written next to the data. A plain `INSERT` is at-least-once. So is Spark's Kafka sink. The Try it fakes exactly that crash: the Parquet folder written by a naive `foreachBatch` ends with 4 rows, and the Iceberg table with 2.\n\nThis is the usual path from Kafka into a lakehouse, the files-plus-table-format home for data that people study later. A Structured Streaming job reads the topic, counts or cleans the payments, and appends to Iceberg every minute or so. Each batch is one commit, so a one-minute trigger makes 1,440 snapshots a day, plus at least one small file per partition for every batch that writes rows. Plan from day one to merge small files into big ones (compaction) and to delete old snapshots (expiry). The Batch track's lesson Row-level changes, compaction and catalogs shows how.\n\n**A replayed batch writes the same rows again. Give it a sink that notices.** Next, we'll see what Spark gives up when it stops waiting for batches.",
-      "try": {
-        "title": "Crash between the write and the commit",
-        "minutes": 5,
-        "steps": [
-          "Run `ExactlyOnceDemo`. One windowed count is written by two queries, each with its own checkpoint folder: one into an Iceberg table, and one through `foreachBatch`, which appends each batch to a plain folder of Parquet files. After two rounds of payments, the demo stops both, deletes the newest `commits/` file in each checkpoint (that's the crash), and starts them again.",
-          "Predict the number of rows in the Iceberg table and in the Parquet folder after the restart.",
-          "In the output, find the watermark Spark stored in `offsets/3`. Why does a replayed batch need it?"
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "ExactlyOnceDemo.kt",
-          "src": "package sfz.stream.l08.demo\n\nimport org.apache.spark.api.java.function.VoidFunction2\nimport org.apache.spark.sql.Dataset\nimport org.apache.spark.sql.Row\nimport org.apache.spark.sql.functions.col\nimport org.apache.spark.sql.functions.window\nimport org.apache.spark.sql.streaming.StreamingQuery\nimport java.io.File\n\n/**\n * One windowed count, written by two queries with their own checkpoints: one to an Iceberg table,\n * one through foreachBatch to a plain Parquet folder (append, ignoring the batch id). Then a\n * crash is faked between \"the sink wrote\" and \"the commit log says so\", and both restart.\n */\nfun main() {\n    val spark = demoSpark()\n    val events = authorizations(spark)\n    val counts = events.toDF()\n        .withWatermark(\"event_time\", \"10 minutes\")\n        .groupBy(window(col(\"event_time\"), \"5 minutes\"), col(\"merchant_id\"))\n        .count()\n        .select(col(\"window.start\").alias(\"window_start\"), col(\"merchant_id\"), col(\"count\").alias(\"authorizations\"))\n    spark.sql(\"CREATE TABLE lake.pay.auth_counts (window_start TIMESTAMP, merchant_id INT, authorizations BIGINT) USING iceberg\")\n    val icebergCheckpoint = File(DEMO_DIR, \"checkpoint-iceberg\")\n    val folderCheckpoint = File(DEMO_DIR, \"checkpoint-folder\")\n    val folder = File(DEMO_DIR, \"auth-counts-parquet\")\n\n    fun startIceberg(): StreamingQuery = counts.writeStream().format(\"iceberg\").outputMode(\"append\")\n        .option(\"checkpointLocation\", icebergCheckpoint.absolutePath).toTable(\"lake.pay.auth_counts\")\n    fun startFolder(): StreamingQuery = counts.writeStream().outputMode(\"append\")\n        .option(\"checkpointLocation\", folderCheckpoint.absolutePath)\n        // a sink that is NOT idempotent: it appends whatever the batch holds, ignoring the batch id\n        .foreachBatch(VoidFunction2<Dataset<Row>, Long> { df, _ -> df.write().mode(\"append\").parquet(folder.absolutePath) })\n        .start()\n    fun rows(): String {\n        val ice = spark.table(\"lake.pay.auth_counts\").count()\n        val par = if (folder.exists()) spark.read().parquet(folder.absolutePath).count() else 0\n        return \"Iceberg table $ice rows, Parquet folder $par rows\"\n    }\n    fun logs(dir: File, name: String) = File(dir, name).list()!!.filter { !it.startsWith(\".\") }.map { it.toInt() }.sorted()\n\n    var ice = startIceberg()\n    var par = startFolder()\n    for (b in listOf(listOf(\"10:01\", \"10:02\", \"10:06\"), listOf(\"10:21\"))) {\n        events.send(*b.toTypedArray())\n        ice.processAllAvailable()\n        par.processAllAvailable()\n    }\n    println(\"before the crash: ${rows()}\")\n    println(\"checkpoint: offsets ${logs(icebergCheckpoint, \"offsets\")}, commits ${logs(icebergCheckpoint, \"commits\")}, \" +\n        \"state/ holds ${File(icebergCheckpoint, \"state\").walkTopDown().count { it.isFile && it.name.endsWith(\".delta\") }} delta files\")\n    println(\"offsets/3 starts with: \" + File(icebergCheckpoint, \"offsets/3\").readLines()[1].substringBefore(\",\\\"conf\\\"\") + \"}\")\n    ice.stop()\n    par.stop()\n\n    // the crash: both sinks wrote batch 3, but the process died before the commit log recorded it\n    for (dir in listOf(icebergCheckpoint, folderCheckpoint)) {\n        val last = logs(dir, \"commits\").last()\n        File(dir, \"commits/$last\").delete()\n        File(dir, \"commits/.$last.crc\").delete()\n    }\n    println(\"deleted commits/3 in both checkpoints; restarting\")\n    ice = startIceberg()\n    par = startFolder()\n    ice.processAllAvailable()\n    par.processAllAvailable()\n    println(\"after the restart, Spark ran batch ${ice.recentProgress().first().batchId()} again: ${rows()}\")\n    println(\"Iceberg snapshots by epoch: \" + spark.sql(\n        \"SELECT summary['spark.sql.streaming.epochId'] AS epoch, coalesce(summary['added-records'], '0') AS added \" +\n            \"FROM lake.pay.auth_counts.snapshots ORDER BY committed_at\").collectAsList().joinToString { \"${it.getString(0)}:+${it.getString(1)}\" })\n    ice.stop()\n    par.stop()\n    spark.stop()\n}\n",
-          "run": "./gradlew :bigdata:demo -Pmain=sfz.stream.l08.demo.ExactlyOnceDemoKt",
-          "file": "labs/bigdata/src/demo/kotlin/sfz/stream/l08/demo/ExactlyOnceDemo.kt"
-        },
-        "expect": "```text\nbefore the crash: Iceberg table 2 rows, Parquet folder 2 rows\ncheckpoint: offsets [0, 1, 2, 3], commits [0, 1, 2, 3], state/ holds 16 delta files\noffsets/3 starts with: {\"batchWatermarkMs\":1794046260000,\"batchTimestampMs\":1794089660196}\ndeleted commits/3 in both checkpoints; restarting\nafter the restart, Spark ran batch 3 again: Iceberg table 2 rows, Parquet folder 4 rows\nIceberg snapshots by epoch: 0:+0, 1:+0, 2:+0, 3:+2\n```\n\nBefore the crash, both sinks hold the same 2 rows: the windows 10:00 and 10:05, written in batch 3, a batch with no new payments that Spark ran to move the watermark. With `commits/3` gone, both queries ran batch 3 again with the same offsets and state, and produced the same 2 rows. The Parquet sink appended them a second time: 4 rows, two of them duplicates. The Iceberg sink saw that this query had already committed batch 3 (epoch 3 holds the only added records) and skipped it: still 2 rows. Spark also committed an Iceberg snapshot for each empty batch. `offsets/3` stores the batch's watermark (`batchWatermarkMs`, in milliseconds since 1970), so the replay closes exactly the windows the first run closed."
-      },
-      "refs": [
-        {
-          "title": "Structured Streaming: fault tolerance and exactly-once semantics",
-          "url": "https://spark.apache.org/docs/latest/streaming/index.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Real-time mode removes the micro-batch floor, and its Kafka sink is at-least-once",
-      "body": "Micro-batches put a floor under the delay. Spark's guide gives about 100 ms from input to output, because every batch pays for planning and starting its tasks. Spark 4.1 added **real-time mode** to remove that floor. Spark 4.3 extended it from queries that keep no state to ones that do: removing duplicates, and aggregations such as counts, windowed ones included. It also added `transformWithState` for Java and Kotlin code, which keeps your own state per key (see Go deeper). The labs use Spark 4.1 and have no Kafka connection, so this section has no demo to run.\n\nThe change is in how tasks run. Instead of a new set of tasks for every batch, real-time mode starts **long-running tasks, one per input partition**, that handle records as they arrive. The docs describe the delay from input to output dropping from the micro-batch floor to roughly the time it takes to process and send one record, often a few milliseconds. You turn it on with a trigger, and the duration in it is not a delay target:\n\n```kotlin\ncounts.writeStream()\n    .format(\"kafka\")\n    .outputMode(\"update\")                                // required in real-time mode\n    .trigger(Trigger.RealTime(\"5 minutes\"))              // a checkpoint interval: commit progress every 5 min\n    .option(\"checkpointLocation\", \"s3://lake-checkpoints/fraud-rt\")\n    .start()\n```\n\nA \"batch\" still exists. It's 5 minutes long by default, and 5 seconds at the least, and at its end Spark commits offsets and state. That turns lesson 7's micro-batch trade around. The built-in Kafka sink writes results as records arrive, while the input offsets are committed only at the end of the batch. So a failure partway through a batch replays the batch from its start, and can write up to a whole batch of output again. The docs are explicit: the state is exactly-once, the Kafka sink is at-least-once, and real-time mode has no exactly-once sink yet. Programs reading that topic must remove the repeats themselves, for example on a key built from the shop and the window.\n\nThe rest of the fine print shapes what you can build. The source must be Kafka. The sinks are Kafka, `foreach`, the console and memory: no `foreachBatch`, so no Iceberg. Joins of two streams, session windows and adaptive query execution (Spark re-planning a query while it runs) aren't supported. A join with a fixed table must send a copy of that table to every task. It needs the RocksDB state store, which keeps state in files on local disk. And it needs a core, one processor of a machine, for every task, all the time. A 10-partition topic feeding a count with 5 shuffle partitions needs at least 15 cores.\n\nHere are the engines of this track side by side. Kafka Streams has no separate watermark: it uses stream time, the newest timestamp it has seen, minus a grace period (lesson 5).\n\n| Engine | Unit of work | How event time moves on | Getting through a crash | Exactly-once into Kafka |\n|---|---|---|---|---|\n| Kafka Streams | one record, inside your own program | stream time minus a grace period | changelog topics plus transactions | yes, `exactly_once_v2` |\n| Flink | one record | watermarks | barrier checkpoints | yes, with a transactional sink |\n| Spark micro-batch | one batch, about 100 ms and up | a watermark per batch | checkpoint folder, batch replay | no: readers remove repeats |\n| Spark real-time mode | one record, in long-running tasks | a watermark | one commit per long batch | no: at-least-once sink |\n\nChoose by what you already run and what the job needs. Kafka Streams fits programs that already live on Kafka. Flink fits when streaming is the product: very large state, a result for each record within milliseconds, many jobs that run for months. Spark fits a team that already runs it for batch work and writes to lakehouse tables. Its delay is seconds, or milliseconds in real-time mode if repeats in the Kafka output are acceptable.\n\nAll four engines answer questions about the last few minutes, close their windows, and drop what comes too late. A question about all of last year's payments has a different shape: its input is complete before the job starts.",
-      "try": {
-        "title": "Size a real-time query and its replay",
-        "minutes": 3,
-        "steps": [
-          "A fraud query reads `card-authorizations`, a topic with 24 partitions. It counts with `spark.sql.shuffle.partitions=8`, so 8 tasks after the shuffle, and writes alerts to Kafka in real-time mode with `Trigger.RealTime(\"2 minutes\")`. How many cores must the cluster, the group of machines Spark runs on, give this query at the least?",
-          "The query fails 90 seconds into a batch and restarts. Which alerts can the programs reading them see twice?",
-          "What would you change in the program that reads the alerts, and why not shorten the trigger to 5 seconds instead?"
-        ],
-        "expect": "At least 32 cores: 24 long-running reader tasks, one per partition, plus 8 tasks for the count after the shuffle, all running at once (the docs' sizing rule; run one real-time query per cluster). After the failure, Spark restarts the batch from its committed offsets, so alerts written in those 90 seconds can be written again: the Kafka sink is at-least-once. Make the reader idempotent, keyed on the shop and the window. A 5-second trigger shrinks the replay, but it commits offsets and state every 5 seconds, and it still doesn't make the sink exactly-once."
-      },
-      "refs": [
-        {
-          "title": "Spark 4.3 Real-time Mode: sources, sinks, guarantees and cluster sizing",
-          "url": "https://spark.apache.org/docs/latest/streaming/real-time-mode.html",
-          "kind": "docs"
-        }
-      ]
-    }
+  {
+   "id": "stream-07",
+   "idea": "A micro-batch saves its output and its end offset together, so a crash in the batch only runs it again."
+  },
+  {
+   "id": "stream-05",
+   "idea": "Kafka Streams keeps running counts in a local state store, and each window closes after its grace period."
+  }
+ ],
+ "warmup": {
+  "q": "A count has 5-minute windows and a watermark delay of 10 minutes. The newest payment is from 10:14. A payment from 10:03 arrives now. What does Spark do with it?",
+  "options": [
+   "It drops it, because it is 11 minutes late",
+   "It counts it in the window 10:00 to 10:05",
+   "It counts it in the window 10:10 to 10:15",
+   "It stops the query with an error"
   ],
-  "mistake": "The common mistake is putting the watermark on the wrong thing, or leaving it out. Without `withWatermark`, a windowed count in update or complete mode runs fine in testing. Then, in real use, it keeps every window of every shop in state forever, until the executors run out of memory weeks later. With the watermark on a different column from the window, or added after the count, Spark can't use it to close windows, and it refuses to start an append-mode query. People make this mistake because the batch version of the same query needs no watermark, so the streaming version looks complete without one. The fix: call `withWatermark` on the same event-time column the window uses, before the `groupBy`; choose the delay from measured lateness; and watch two numbers in the query's progress report, the rows in state (they should level off) and `numRowsDroppedByWatermark` (it should stay small).",
-  "worked": {
-    "title": "From a Kafka topic to an Iceberg table of fraud counts",
+  "answer": 1,
+  "why": "The watermark is 10:14 minus 10 minutes: 10:04. The window of 10:03 ends at 10:05, after the watermark, so it is still open. Batch 3 of `WatermarkDemo` shows this on the test Mac."
+ },
+ "sections": [
+  {
+   "h": "Spark runs the query on each micro-batch",
+   "body": "Spark Structured Streaming runs your query as small batch jobs, one for each slice of new input. You write the count as a batch `groupBy`, and Spark keeps the running totals between batches.\n\nThe lessons \"Time in streams: event time, windows and watermarks\" and \"Fault tolerance in stream processing: checkpoints and exactly-once\" gave the ideas. This lesson runs them in Spark 4.1.4, the version of the labs, in local mode on one Mac.\n\nThe query reads like a batch query on a DataFrame, a table of rows with named columns:\n\n```kotlin\nevents.groupBy(window(col(\"event_time\"), \"5 minutes\"), col(\"merchant_id\")).count()\n```\n\nSpark reads the stream as a table that grows. At each trigger, it asks the source for the rows since the last batch: with Kafka, the new offsets. It runs the plan on those rows only, and adds the result to its state store: one running count for each window and merchant. The Spark guide calls this the micro-batch engine, with end-to-end latencies \"as low as 100 milliseconds\".\n\nThe column in the `window` matters. `EventTimeDemo` makes 30 minutes of payments for merchant 7, one each 20 seconds. The counting program is down from 10:10 to 10:20, and then reads the backlog in about a minute. On the test Mac:\n\n- By `arrival_time`, the windows 10:10 and 10:15 have 0 payments, and 10:20 has 45. The rule \"more than 30 in 5 minutes\" fires.\n- By `event_time`, each window has 15 payments, and the rule does not fire.\n\nOther window shapes use the same functions. `window(col, \"10 minutes\", \"5 minutes\")` gives sliding windows, and `session_window(col, \"5 minutes\")` gives one window for each burst of activity.\n\nOne question is still open: when is a window finished? Until Spark knows, it keeps each count in state.\n\nNext action: run `EventTimeDemo`, and write the counts of the 10:20 window first.",
+   "figure": {
+    "title": "By arrival time, the outage makes a spike of 45",
+    "lead": "Payments of merchant 7 in each 5-minute window, counted by arrival time. The dashed mark is the count by event time.",
+    "svg": "<svg viewBox=\"0 0 700 242\" role=\"img\" aria-label=\"Bars of payments counted by arrival time in six 5-minute windows: 10:00 15, 10:05 15, 10:10 0, 10:15 0, 10:20 45, 10:25 15. A dashed mark at 15 shows the count of each window by event time.\"><line class=\"ln-r\" x1=\"259.667\" y1=\"22\" x2=\"259.667\" y2=\"234\"/><text class=\"cap mute\" x=\"259.667\" y=\"14\" text-anchor=\"middle\">by event time: 15</text><line class=\"axis\" x1=\"59.125\" y1=\"30\" x2=\"59.125\" y2=\"234\"/><text class=\"lbl\" x=\"10\" y=\"51\">10:00</text><rect class=\"bar stone\" x=\"59.125\" y=\"35\" width=\"200.542\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"51\" text-anchor=\"end\">15</text><text class=\"lbl\" x=\"10\" y=\"85\">10:05</text><rect class=\"bar stone\" x=\"59.125\" y=\"69\" width=\"200.542\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"85\" text-anchor=\"end\">15</text><text class=\"lbl\" x=\"10\" y=\"119\">10:10</text><rect class=\"bar stone\" x=\"59.125\" y=\"103\" width=\"2\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"119\" text-anchor=\"end\">0</text><text class=\"lbl\" x=\"10\" y=\"153\">10:15</text><rect class=\"bar stone\" x=\"59.125\" y=\"137\" width=\"2\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"153\" text-anchor=\"end\">0</text><text class=\"lbl\" x=\"10\" y=\"187\">10:20</text><rect class=\"bar acc\" x=\"59.125\" y=\"171\" width=\"601.625\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"187\" text-anchor=\"end\">45</text><text class=\"lbl\" x=\"10\" y=\"221\">10:25</text><rect class=\"bar stone\" x=\"59.125\" y=\"205\" width=\"200.542\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"221\" text-anchor=\"end\">15</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 306\" role=\"img\" aria-label=\"Bars of payments counted by arrival time in six 5-minute windows: 10:00 15, 10:05 15, 10:10 0, 10:15 0, 10:20 45, 10:25 15. A dashed mark at 15 shows the count of each window by event time.\"><line class=\"ln-r\" x1=\"106.917\" y1=\"20\" x2=\"106.917\" y2=\"296\"/><text class=\"cap sm mute\" x=\"106.917\" y=\"13\" text-anchor=\"middle\">by event time: 15</text><text class=\"lbl\" x=\"10\" y=\"41\">10:00</text><rect class=\"bar stone\" x=\"10\" y=\"46\" width=\"96.9167\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"60\" text-anchor=\"end\">15</text><text class=\"lbl\" x=\"10\" y=\"87\">10:05</text><rect class=\"bar stone\" x=\"10\" y=\"92\" width=\"96.9167\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"106\" text-anchor=\"end\">15</text><text class=\"lbl\" x=\"10\" y=\"133\">10:10</text><rect class=\"bar stone\" x=\"10\" y=\"138\" width=\"2\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"152\" text-anchor=\"end\">0</text><text class=\"lbl\" x=\"10\" y=\"179\">10:15</text><rect class=\"bar stone\" x=\"10\" y=\"184\" width=\"2\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"198\" text-anchor=\"end\">0</text><text class=\"lbl\" x=\"10\" y=\"225\">10:20</text><rect class=\"bar acc\" x=\"10\" y=\"230\" width=\"290.75\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"244\" text-anchor=\"end\">45</text><text class=\"lbl\" x=\"10\" y=\"271\">10:25</text><rect class=\"bar stone\" x=\"10\" y=\"276\" width=\"96.9167\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"290\" text-anchor=\"end\">15</text></svg>",
+    "caption": "Run of `EventTimeDemo` on the test Mac, Spark 4.1.4 in local mode."
+   },
+   "refs": [
+    {
+     "title": "Spark 4.3 Structured Streaming programming guide",
+     "url": "https://spark.apache.org/docs/latest/streaming/index.html",
+     "kind": "docs"
+    },
+    {
+     "title": "Spark 4.3: window operations on event time",
+     "url": "https://spark.apache.org/docs/latest/streaming/apis-on-dataframes-and-datasets.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Count a backlog two ways",
+    "minutes": 3,
     "steps": [
-      {
-        "say": "Read the topic. Kafka hands over bytes, so turn each message's value from JSON text into columns, and keep the payment's own timestamp, `authorized_at`, as the event time. `startingOffsets` applies only to the very first run; after that, the checkpoint folder decides where to start.",
-        "code": "val raw = spark.readStream()\n    .format(\"kafka\")\n    .option(\"kafka.bootstrap.servers\", \"kafka:9092\")\n    .option(\"subscribe\", \"card-authorizations\")\n    .option(\"startingOffsets\", \"earliest\")\n    .load()\nval events = raw.select(from_json(col(\"value\").cast(\"string\"), AUTH_SCHEMA).alias(\"a\"))\n    .select(col(\"a.merchant_id\"), col(\"a.authorized_at\").alias(\"event_time\"))",
-        "lang": "kotlin"
-      },
-      {
-        "say": "Count by event time, with a watermark on the same column, before the count. The delay comes from measured lateness. Here (made-up numbers), 99.9% of payments arrived within about 6 minutes of their event time, so 10 minutes leaves room.",
-        "code": "val counts = events\n    .withWatermark(\"event_time\", \"10 minutes\")\n    .groupBy(window(col(\"event_time\"), \"5 minutes\"), col(\"merchant_id\"))\n    .count()\n    .select(col(\"window.start\").alias(\"window_start\"), col(\"window.end\").alias(\"window_end\"),\n        col(\"merchant_id\"), col(\"count\").alias(\"authorizations\"))",
-        "lang": "kotlin"
-      },
-      {
-        "say": "Write final windows once, into Iceberg. Append mode plus Iceberg's batch-id check gives exactly-once. A one-minute trigger means one commit, and one Iceberg snapshot, a minute instead of one every few seconds.",
-        "code": "val query = counts.writeStream()\n    .format(\"iceberg\")\n    .outputMode(\"append\")\n    .trigger(Trigger.ProcessingTime(\"1 minute\"))\n    .option(\"checkpointLocation\", \"s3://lake-checkpoints/fraud-velocity\")\n    .toTable(\"lake.fraud.velocity_5m\")",
-        "lang": "kotlin"
-      },
-      {
-        "say": "Watch it. Each micro-batch reports its watermark, the rows in state and the rows dropped as late. Send them to whatever charts you watch: state that keeps growing means the watermark isn't cleaning up, and a rising drop count means the delay is too short.",
-        "code": "val p = query.lastProgress()\nlog.info(\"watermark={} stateRows={} droppedLate={}\",\n    p.eventTime()[\"watermark\"],\n    p.stateOperators()[0].numRowsTotal(),\n    p.stateOperators()[0].numRowsDroppedByWatermark())",
-        "lang": "kotlin"
-      }
-    ]
+     "Read `EventTimeDemo`. The counting program is down from 10:10 to 10:20, and then reads the backlog.",
+     "Write the counts of the 10:10 and 10:20 windows, by arrival time and by event time.",
+     "From the `labs` folder, run the demo with the command of the box."
+    ],
+    "code": {
+     "lang": "kotlin",
+     "title": "EventTimeDemo.kt",
+     "src": "package sfz.stream.l08.demo\n\nimport org.apache.spark.sql.RowFactory\nimport org.apache.spark.sql.functions.col\nimport org.apache.spark.sql.functions.date_format\nimport org.apache.spark.sql.functions.window\nimport org.apache.spark.sql.types.DataTypes\nimport org.apache.spark.sql.types.StructType\nimport java.sql.Timestamp\nimport java.time.Duration\n\n/**\n * Merchant 7 gets one authorization every 20 seconds from 10:00 to 10:30. The fraud consumer is\n * down from 10:10 to 10:20; when it comes back it reads the backlog in about a minute. Counts per\n * 5 minutes, once by arrival (processing time) and once by when the card was used (event time).\n */\nfun main() {\n    val spark = demoSpark()\n    val outageStart = at(\"10:10\")\n    val outageEnd = at(\"10:20\")\n    val rows = (0 until 90).map { i ->\n        val eventTime = at(\"10:00\").plusSeconds(20L * i)\n        val arrival = if (!eventTime.isBefore(outageStart) && eventTime.isBefore(outageEnd)) {\n            // the backlog: 10 minutes of events read back in 1 minute, in order\n            outageEnd.plusMillis(Duration.between(outageStart, eventTime).toMillis() / 10)\n        } else {\n            eventTime.plusSeconds(2)                                        // normally a 2-second lag\n        }\n        RowFactory.create(7, Timestamp.from(eventTime), Timestamp.from(arrival))\n    }\n    val schema = StructType().add(\"merchant_id\", DataTypes.IntegerType)\n        .add(\"event_time\", DataTypes.TimestampType).add(\"arrival_time\", DataTypes.TimestampType)\n    val events = spark.createDataFrame(rows, schema)\n\n    fun countBy(column: String) = events.groupBy(window(col(column), \"5 minutes\")).count()\n        .select(date_format(col(\"window.start\"), \"HH:mm\").alias(\"w\"), col(\"count\"))\n        .collectAsList().associate { it.getString(0) to it.getLong(1) }\n    val byArrival = countBy(\"arrival_time\")\n    val byEvent = countBy(\"event_time\")\n    println(\"window   by arrival time   by event time\")\n    for (w in (byArrival.keys + byEvent.keys).sorted()) {\n        println(\"%-8s %10d %17d\".format(w, byArrival[w] ?: 0, byEvent[w] ?: 0))\n    }\n    println(\"events: ${rows.size}; rule \\\"more than 30 in 5 minutes\\\" fires on arrival time: \" +\n        byArrival.filterValues { it > 30 }.keys + \", on event time: \" + byEvent.filterValues { it > 30 }.keys)\n    spark.stop()\n}\n",
+     "file": "labs/bigdata/src/demo/kotlin/sfz/stream/l08/demo/EventTimeDemo.kt",
+     "run": "./gradlew :bigdata:demo -Pmain=sfz.stream.l08.demo.EventTimeDemoKt"
+    },
+    "expect": "```text\nwindow   by arrival time   by event time\n10:00            15                15\n10:05            15                15\n10:10             0                15\n10:15             0                15\n10:20            45                15\n10:25            15                15\nevents: 90; rule \"more than 30 in 5 minutes\" fires on arrival time: [10:20], on event time: []\n```\n\nThe count by event time is only as good as the time stamps: a terminal with a wrong clock breaks it."
+   }
   },
-  "lab": {
-    "title": "Model the watermark, then run it against Spark",
-    "minutes": 15,
-    "needs": [
-      "JDK 21"
-    ],
-    "files": [
-      "labs/bigdata/src/main/kotlin/sfz/stream/l08/WindowedCounter.kt",
-      "labs/bigdata/src/main/kotlin/sfz/stream/l08/AuthorizationCounts.kt"
-    ],
-    "run": "./gradlew :bigdata:test --tests 'sfz.stream.l08.*'",
-    "steps": [
-      "Run the tests from the `labs` folder with the command above. Tests are small programs that check your code and say what's wrong. All eleven fail on `TODO`s. `WindowedCounterTest` checks your model on its own. `AuthorizationCountsTest` drives a real Spark stream from a `MemoryStream`, so the tests choose exactly which payments form each micro-batch and no Kafka is needed. It writes to an Iceberg table in a temporary folder.",
-      "Write `WindowedCounter`. `windowOf` rounds a time down to the start of its 5-minute window. `batch` drops payments whose window ends at or before the current watermark, counts the rest, moves the watermark to the newest event time minus the delay (never back), and emits and forgets the windows that end at or before it.",
-      "Write `AuthorizationCounts.perWindow`: the watermark, the window, the count, then split the window into two columns, `window_start` and `window_end`. Write `start`: append mode, the checkpoint folder and the Iceberg sink.",
-      "The last test feeds the same seven batches to your model and to Spark, and checks that they agree on every watermark, every window written and the number of payments dropped. If they disagree, the failing batch tells you which rule is off.",
-      "Read the replay test. It deletes the newest `commits/` file, starts the query again and expects no duplicate rows. Which part of the system makes that pass?"
-    ],
-    "hints": [
-      "Window start: `Instant.ofEpochMilli(ms - Math.floorMod(ms, size.toMillis()))`. A `TreeMap<Instant, Long>` keyed by window start makes the state, and `headMap(watermark.minus(size), true)` gives the windows that are closed.",
-      "Keep the newest event time across batches in a field. Check each payment against the watermark from before the batch, then update the watermark.",
-      "`events.withWatermark(\"event_time\", \"10 minutes\").groupBy(window(col(\"event_time\"), \"5 minutes\"), col(\"merchant_id\")).count()`, then `select(col(\"window.start\").alias(\"window_start\"), ...)`.",
-      "`counts.writeStream().format(\"iceberg\").outputMode(\"append\").option(\"checkpointLocation\", checkpoint.absolutePath).toTable(table)`."
-    ],
-    "done_when": "All eleven tests in `WindowedCounterTest` and `AuthorizationCountsTest` pass."
-  },
-  "drill": {
-    "title": "A watermarked count from memory",
+  {
+   "h": "A watermark closes each window",
+   "body": "A watermark tells Spark when a window is finished. It is the newest event time seen so far, minus a delay that you choose. Put it on the event-time column, before the count:\n\n```kotlin\nevents.withWatermark(\"event_time\", \"10 minutes\")\n    .groupBy(window(col(\"event_time\"), \"5 minutes\"), col(\"merchant_id\"))\n    .count()\n```\n\nAfter each micro-batch, Spark takes the newest event time and subtracts the delay. The watermark never moves back. When it reaches the end of a window, Spark writes the final count and deletes the window from state.\n\n`WatermarkDemo` feeds six micro-batches into this count, with a delay of 10 minutes. On the test Mac:\n\n1. Batch 2 sends 10:14. The watermark moves from 09:56 to 10:04.\n2. Batch 3 sends 10:03, which is 11 minutes behind the newest payment. It is counted, because its window ends at 10:05, after 10:04.\n3. Batch 4 sends 10:21. The watermark moves to 10:11 and closes two windows: `[10:00, 10:05) = 3` and `[10:05, 10:10) = 1`.\n4. Batch 5 sends 10:04 and 10:08. Their windows are gone, so both are dropped.\n\nSo Spark judges a late payment by the end of its window, not by its age. The guide gives a guarantee in one direction only. Data less late than the delay is always counted. Later data is not sure to be dropped.\n\nThe watermark moves only when new payments arrive. If the stream goes quiet, the last windows wait.\n\nThe delay is a trade. A longer delay counts more late payments, keeps more windows in state and writes each count later. Choose it from the measured gap between arrival and event time. Then watch `numRowsDroppedByWatermark` in the progress report of each batch: the demo reads its \"dropped so far\" from it.\n\nNext action: run `WatermarkDemo`, and write if batch 3 counts 10:03 before you read it.",
+   "figure": {
+    "title": "A late payment counts while its window is open",
+    "lead": "Four micro-batches of `WatermarkDemo`, from the top to the bottom, with a delay of 10 minutes.",
+    "svg": "<svg viewBox=\"0 0 700 447\" role=\"img\" aria-label=\"Sequence with four parties. The input sends 10:14, and the watermark moves to 10:04. The input sends 10:03, and the state counts it in the window 10:00 to 10:05. The input sends 10:21, the watermark moves to 10:11, and the state writes the windows 10:00 equals 3 and 10:05 equals 1 to the sink. The input sends 10:04, and Spark drops it.\"><line class=\"axis\" x1=\"87.5\" y1=\"46\" x2=\"87.5\" y2=\"443\"/><line class=\"axis\" x1=\"262.5\" y1=\"46\" x2=\"262.5\" y2=\"92\"/><line class=\"axis\" x1=\"262.5\" y1=\"122\" x2=\"262.5\" y2=\"133\"/><line class=\"axis\" x1=\"262.5\" y1=\"153\" x2=\"262.5\" y2=\"260\"/><line class=\"axis\" x1=\"262.5\" y1=\"290\" x2=\"262.5\" y2=\"348\"/><line class=\"axis\" x1=\"262.5\" y1=\"368\" x2=\"262.5\" y2=\"443\"/><line class=\"axis\" x1=\"437.5\" y1=\"46\" x2=\"437.5\" y2=\"168\"/><line class=\"axis\" x1=\"437.5\" y1=\"214\" x2=\"437.5\" y2=\"301\"/><line class=\"axis\" x1=\"437.5\" y1=\"336\" x2=\"437.5\" y2=\"383\"/><line class=\"axis\" x1=\"437.5\" y1=\"429\" x2=\"437.5\" y2=\"443\"/><line class=\"axis\" x1=\"612.5\" y1=\"46\" x2=\"612.5\" y2=\"301\"/><line class=\"axis\" x1=\"612.5\" y1=\"336\" x2=\"612.5\" y2=\"443\"/><rect class=\"card peach\" x=\"12\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"87.5\" y=\"31.5\" text-anchor=\"middle\">Input</text><rect class=\"card stone\" x=\"187\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"262.5\" y=\"31.5\" text-anchor=\"middle\">Watermark</text><rect class=\"card mint\" x=\"362\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"437.5\" y=\"31.5\" text-anchor=\"middle\">State</text><rect class=\"card sky\" x=\"537\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"612.5\" y=\"31.5\" text-anchor=\"middle\">Sink</text><text class=\"cap\" x=\"175\" y=\"71\" text-anchor=\"middle\">batch 2: 10:14</text><line class=\"ln\" x1=\"90.5\" y1=\"79\" x2=\"258.5\" y2=\"79\"/><path class=\"ah\" d=\"M258.5 79L250.5 75.4L250.5 82.6Z\"/><rect class=\"card stone\" x=\"214.688\" y=\"92\" width=\"95.625\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"262.5\" y=\"111.5\" text-anchor=\"middle\">now 10:04</text><text class=\"cap\" x=\"262.5\" y=\"147\" text-anchor=\"middle\">batch 3: 10:03, 11 min late</text><line class=\"ln\" x1=\"90.5\" y1=\"155\" x2=\"433.5\" y2=\"155\"/><path class=\"ah\" d=\"M433.5 155L425.5 151.4L425.5 158.6Z\"/><rect class=\"card mint\" x=\"363.985\" y=\"168\" width=\"147.03\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"437.5\" y=\"189\" text-anchor=\"middle\">counted</text><text class=\"cap sm\" x=\"437.5\" y=\"205\" text-anchor=\"middle\">window ends 10:05</text><text class=\"cap\" x=\"175\" y=\"239\" text-anchor=\"middle\">batch 4: 10:21</text><line class=\"ln\" x1=\"90.5\" y1=\"247\" x2=\"258.5\" y2=\"247\"/><path class=\"ah\" d=\"M258.5 247L250.5 243.4L250.5 250.6Z\"/><rect class=\"card stone\" x=\"214.688\" y=\"260\" width=\"95.625\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"262.5\" y=\"279.5\" text-anchor=\"middle\">now 10:11</text><rect class=\"card acc\" x=\"429.75\" y=\"302\" width=\"190.5\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"525\" y=\"320.5\" text-anchor=\"middle\">10:00 = 3, 10:05 = 1</text><line class=\"ln\" x1=\"440.5\" y1=\"338\" x2=\"608.5\" y2=\"338\"/><path class=\"ah\" d=\"M608.5 338L600.5 334.4L600.5 341.6Z\"/><text class=\"cap\" x=\"262.5\" y=\"362\" text-anchor=\"middle\">batch 5: 10:04</text><line class=\"ln\" x1=\"90.5\" y1=\"370\" x2=\"433.5\" y2=\"370\"/><path class=\"ah\" d=\"M433.5 370L425.5 366.4L425.5 373.6Z\"/><rect class=\"card stone\" x=\"386.755\" y=\"383\" width=\"101.49\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"437.5\" y=\"404\" text-anchor=\"middle\">dropped</text><text class=\"cap sm\" x=\"437.5\" y=\"420\" text-anchor=\"middle\">window gone</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 447\" role=\"img\" aria-label=\"Sequence with four parties. The input sends 10:14, and the watermark moves to 10:04. The input sends 10:03, and the state counts it in the window 10:00 to 10:05. The input sends 10:21, the watermark moves to 10:11, and the state writes the windows 10:00 equals 3 and 10:05 equals 1 to the sink. The input sends 10:04, and Spark drops it.\"><line class=\"axis\" x1=\"42.5\" y1=\"46\" x2=\"42.5\" y2=\"443\"/><line class=\"axis\" x1=\"127.5\" y1=\"46\" x2=\"127.5\" y2=\"92\"/><line class=\"axis\" x1=\"127.5\" y1=\"122\" x2=\"127.5\" y2=\"133\"/><line class=\"axis\" x1=\"127.5\" y1=\"153\" x2=\"127.5\" y2=\"260\"/><line class=\"axis\" x1=\"127.5\" y1=\"290\" x2=\"127.5\" y2=\"348\"/><line class=\"axis\" x1=\"127.5\" y1=\"368\" x2=\"127.5\" y2=\"443\"/><line class=\"axis\" x1=\"212.5\" y1=\"46\" x2=\"212.5\" y2=\"168\"/><line class=\"axis\" x1=\"212.5\" y1=\"214\" x2=\"212.5\" y2=\"383\"/><line class=\"axis\" x1=\"212.5\" y1=\"429\" x2=\"212.5\" y2=\"443\"/><line class=\"axis\" x1=\"297.5\" y1=\"46\" x2=\"297.5\" y2=\"443\"/><rect class=\"card peach\" x=\"3.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"42.5\" y=\"31.5\" text-anchor=\"middle\">Input</text><rect class=\"card stone\" x=\"88.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"127.5\" y=\"31.5\" text-anchor=\"middle\">Mark</text><rect class=\"card mint\" x=\"173.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"212.5\" y=\"31.5\" text-anchor=\"middle\">State</text><rect class=\"card sky\" x=\"258.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"297.5\" y=\"31.5\" text-anchor=\"middle\">Sink</text><text class=\"cap\" x=\"85\" y=\"71\" text-anchor=\"middle\">10:14</text><line class=\"ln\" x1=\"45.5\" y1=\"79\" x2=\"123.5\" y2=\"79\"/><path class=\"ah\" d=\"M123.5 79L115.5 75.4L115.5 82.6Z\"/><rect class=\"card stone\" x=\"96.9375\" y=\"92\" width=\"61.125\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"127.5\" y=\"111.5\" text-anchor=\"middle\">10:04</text><text class=\"cap\" x=\"127.5\" y=\"147\" text-anchor=\"middle\">10:03</text><line class=\"ln\" x1=\"45.5\" y1=\"155\" x2=\"208.5\" y2=\"155\"/><path class=\"ah\" d=\"M208.5 155L200.5 151.4L200.5 158.6Z\"/><rect class=\"card mint\" x=\"165.55\" y=\"168\" width=\"93.9\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"212.5\" y=\"189\" text-anchor=\"middle\">counted</text><text class=\"cap sm\" x=\"212.5\" y=\"205\" text-anchor=\"middle\">ends 10:05</text><text class=\"cap\" x=\"85\" y=\"239\" text-anchor=\"middle\">10:21</text><line class=\"ln\" x1=\"45.5\" y1=\"247\" x2=\"123.5\" y2=\"247\"/><path class=\"ah\" d=\"M123.5 247L115.5 243.4L115.5 250.6Z\"/><rect class=\"card stone\" x=\"96.9375\" y=\"260\" width=\"61.125\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"127.5\" y=\"279.5\" text-anchor=\"middle\">10:11</text><rect class=\"card acc\" x=\"215.812\" y=\"302\" width=\"78.375\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"255\" y=\"320.5\" text-anchor=\"middle\">3 and 1</text><line class=\"ln\" x1=\"215.5\" y1=\"338\" x2=\"293.5\" y2=\"338\"/><path class=\"ah\" d=\"M293.5 338L285.5 334.4L285.5 341.6Z\"/><text class=\"cap\" x=\"127.5\" y=\"362\" text-anchor=\"middle\">10:04</text><line class=\"ln\" x1=\"45.5\" y1=\"370\" x2=\"208.5\" y2=\"370\"/><path class=\"ah\" d=\"M208.5 370L200.5 366.4L200.5 373.6Z\"/><rect class=\"card stone\" x=\"173.312\" y=\"383\" width=\"78.375\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"212.5\" y=\"404\" text-anchor=\"middle\">dropped</text><text class=\"cap sm\" x=\"212.5\" y=\"420\" text-anchor=\"middle\">gone</text></svg>",
+    "caption": "Run of `WatermarkDemo` on the test Mac, Spark 4.1.4. Two runs gave the same output."
+   },
+   "refs": [
+    {
+     "title": "Spark 4.3: handling late data and watermarking",
+     "url": "https://spark.apache.org/docs/latest/streaming/apis-on-dataframes-and-datasets.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Watch the watermark close windows",
     "minutes": 4,
-    "prompt": "From memory, write the Structured Streaming query that counts payments per shop (`merchant_id`) in 5-minute event-time windows, accepts payments up to 15 minutes late, and appends final windows to the Iceberg table `lake.fraud.velocity`. Then answer: with the newest payment at 11:40, is a payment from 11:24 counted? One from 11:26?",
-    "answer": {
-      "lang": "kotlin",
-      "src": "events\n    .withWatermark(\"event_time\", \"15 minutes\")        // same column as the window, before groupBy\n    .groupBy(window(col(\"event_time\"), \"5 minutes\"), col(\"merchant_id\"))\n    .count()\n    .writeStream()\n    .format(\"iceberg\")\n    .outputMode(\"append\")                            // each window once, when final\n    .option(\"checkpointLocation\", \"/checkpoints/velocity\")\n    .toTable(\"lake.fraud.velocity\")\n\n// latest event 11:40, so the watermark is 11:25 (from the next batch on).\n// 11:24 is in [11:20, 11:25), which ends at 11:25 <= watermark: closed, dropped.\n// 11:26 is in [11:25, 11:30), which ends after 11:25: still open, counted."
-    }
+    "steps": [
+     "Read `WatermarkDemo`. It feeds six micro-batches from a `MemoryStream`, an input that the demo fills.",
+     "Write if batch 3 counts 10:03, and what batch 5 does with its two payments.",
+     "Run the demo with the command of the box."
+    ],
+    "code": {
+     "lang": "kotlin",
+     "title": "WatermarkDemo.kt",
+     "src": "package sfz.stream.l08.demo\n\nimport org.apache.spark.api.java.function.VoidFunction2\nimport org.apache.spark.sql.Dataset\nimport org.apache.spark.sql.Row\nimport org.apache.spark.sql.functions.col\nimport org.apache.spark.sql.functions.date_format\nimport org.apache.spark.sql.functions.window\nimport java.io.File\nimport java.util.concurrent.ConcurrentLinkedQueue\n\n/**\n * A windowed count with a 10-minute watermark, in append mode. Six batches of events arrive, some\n * out of order and late. After each one, prints the watermark, what append mode wrote, how many\n * windows the state holds and how many events were dropped as too late.\n */\nfun main() {\n    val spark = demoSpark()\n    val events = authorizations(spark)\n    val written = ConcurrentLinkedQueue<String>()\n    val query = events.toDF()\n        .withWatermark(\"event_time\", \"10 minutes\")\n        .groupBy(window(col(\"event_time\"), \"5 minutes\"))\n        .count()\n        .select(date_format(col(\"window.start\"), \"HH:mm\").alias(\"start\"), date_format(col(\"window.end\"), \"HH:mm\").alias(\"end\"), col(\"count\"))\n        .writeStream()\n        .outputMode(\"append\")\n        .option(\"checkpointLocation\", File(DEMO_DIR, \"watermark-checkpoint\").absolutePath)\n        // print-friendly sink: collect what each micro-batch writes\n        .foreachBatch(VoidFunction2<Dataset<Row>, Long> { df, _ ->\n            df.collectAsList().forEach { written += \"[${it.getString(0)}, ${it.getString(1)}) = ${it.getLong(2)}\" }\n        })\n        .start()\n\n    var batch = 0\n    fun step(vararg times: String) {\n        val before = query.watermark()\n        events.send(*times)\n        query.processAllAvailable()\n        val ops = query.recentProgress().flatMap { it.stateOperators().toList() }\n        val dropped = ops.sumOf { it.numRowsDroppedByWatermark() }\n        val inState = query.lastProgress().stateOperators().first().numRowsTotal()\n        val out = generateSequence { written.poll() }.toList().sorted()\n        println(\"batch ${++batch}: sent ${times.joinToString(\" \")}\")\n        println(\"   watermark ${before} -> ${query.watermark()}; append wrote ${if (out.isEmpty()) \"nothing\" else out.joinToString()}; \" +\n            \"windows in state: $inState; dropped so far: $dropped\")\n    }\n    step(\"10:01\", \"10:02\", \"10:06\")\n    step(\"10:14\")\n    step(\"10:03\")\n    step(\"10:21\")\n    step(\"10:04\", \"10:08\")\n    step(\"10:13\")\n    query.stop()\n    spark.stop()\n}\n",
+     "file": "labs/bigdata/src/demo/kotlin/sfz/stream/l08/demo/WatermarkDemo.kt",
+     "run": "./gradlew :bigdata:demo -Pmain=sfz.stream.l08.demo.WatermarkDemoKt"
+    },
+    "expect": "```text\nbatch 1: sent 10:01 10:02 10:06\n   watermark none -> 09:56; append wrote nothing; windows in state: 2; dropped so far: 0\nbatch 2: sent 10:14\n   watermark 09:56 -> 10:04; append wrote nothing; windows in state: 3; dropped so far: 0\nbatch 3: sent 10:03\n   watermark 10:04 -> 10:04; append wrote nothing; windows in state: 3; dropped so far: 0\nbatch 4: sent 10:21\n   watermark 10:04 -> 10:11; append wrote [10:00, 10:05) = 3, [10:05, 10:10) = 1; windows in state: 2; dropped so far: 0\nbatch 5: sent 10:04 10:08\n   watermark 10:11 -> 10:11; append wrote nothing; windows in state: 2; dropped so far: 2\nbatch 6: sent 10:13\n   watermark 10:11 -> 10:11; append wrote nothing; windows in state: 2; dropped so far: 2\n```\n\n`[10:00, 10:05)` is the window from 10:00 up to 10:05, without 10:05. The count 3 of that window includes the late 10:03."
+   }
   },
-  "recap": [
-    "Structured Streaming is lesson 7's micro-batching on Spark's batch engine: each batch runs your query on the new input and folds the result into a state store, saved in the query's checkpoint folder. Count by event time, or catching up after an outage looks like a spike.",
-    "The watermark is the newest event time seen minus the delay you allow. A window is final once the watermark reaches its end: its count is written and its state deleted, and later payments for it are dropped.",
-    "Spark drops a late payment by its window's end, not by its own age, and a new watermark applies from the next batch. Data less late than the delay is never dropped.",
-    "Append writes each row once, when final; update writes the rows that changed; complete writes everything every time and never drops state. The sink must support the mode.",
-    "Exactly-once needs a replayable source, the checkpoint folder and an idempotent or transactional sink. Iceberg skips a replayed batch by its id; a plain `INSERT` in `foreachBatch` doesn't.",
-    "The limits: real-time mode (Spark 4.1, with state since 4.3) gets milliseconds from long-running tasks, but its Kafka sink is at-least-once, so a failure can write a whole batch of output again. And every engine here answers questions about recent data: a window closes, and what comes too late is dropped."
-  ],
-  "closing": "We started with a payment stamped 10:03 that turned up at 10:14. Spark counted it, because its window ends at 10:05 and the watermark had only reached 10:04. Its window decided, not its age.\n\nIf a watch or phone counts your steps, check yesterday's total after the watch has been out of range and syncs again. The total can still go up: each step carries its own time, and the app keeps yesterday's window open for latecomers.\n\nNext, we'll start the Batch processing and analytics track, where the input is complete before the job begins. We'll ask how long reading all of it takes, and whether you need more than one machine.",
-  "quiz": [
+  {
+   "h": "The output mode says what the sink gets",
+   "body": "The output mode says which rows of the result each micro-batch gives to the sink. Use append for a table that is written once, and update for a store that takes upserts.\n\n- Append writes a row once, when it can no longer change. For a windowed count, that is when the watermark closes the window. It needs a watermark, and the price is the wait.\n- Update writes each row that changed in this batch. A fraud check sees a count of 2 at once, and a count of 3 when a late payment comes. The sink must overwrite by key.\n- Complete writes the whole result after each batch. It is for small results, such as a top 10. Spark keeps each window in state, because the next batch writes it again.\n\n`OutputModesDemo` feeds the same four batches to the three modes. On the test Mac, the 10:00 window went out one time in append mode, two times in update mode and four times in complete mode. In the last batch, a late payment for 10:04 arrived when the watermark was 10:11. Append and update dropped it. Complete counted it, so its 10:00 window became 3, because complete mode never removes a window from state.\n\nThe sink must agree with the mode. The Spark guide lists the file sink for append only, with exactly-once. The Iceberg docs list append and complete for its streaming writes. The Kafka sink and `foreach` take all three modes, at-least-once. For `foreachBatch`, the guide says that the guarantee depends on your code.\n\nFor the fraud check, use update mode into a store keyed by merchant and window. For the table that analysts read later, use append mode into Iceberg. The lesson \"Lakehouse tables with Apache Iceberg\" opens that table format.\n\nNext action: run `OutputModesDemo`, and write which mode writes after batch 1 first.",
+   "figure": {
+    "title": "Only append writes the 10:00 window once",
+    "lead": "Times that the window from 10:00 to 10:05 went to the sink, in four micro-batches, for each output mode.",
+    "svg": "<svg viewBox=\"0 0 700 122\" role=\"img\" aria-label=\"Bars of how many times the 10:00 window went to the sink in four batches: append 1, update 2, complete 4.\"><line class=\"axis\" x1=\"85\" y1=\"12\" x2=\"85\" y2=\"114\"/><text class=\"lbl\" x=\"10\" y=\"33\">append</text><rect class=\"bar acc\" x=\"85\" y=\"17\" width=\"146.094\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"33\" text-anchor=\"end\">1</text><text class=\"lbl\" x=\"10\" y=\"67\">update</text><rect class=\"bar stone\" x=\"85\" y=\"51\" width=\"292.188\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"67\" text-anchor=\"end\">2</text><text class=\"lbl\" x=\"10\" y=\"101\">complete</text><rect class=\"bar stone\" x=\"85\" y=\"85\" width=\"584.375\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"101\" text-anchor=\"end\">4</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 148\" role=\"img\" aria-label=\"Bars of how many times the 10:00 window went to the sink in four batches: append 1, update 2, complete 4.\"><text class=\"lbl\" x=\"10\" y=\"21\">append</text><rect class=\"bar acc\" x=\"10\" y=\"26\" width=\"74.8438\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"40\" text-anchor=\"end\">1</text><text class=\"lbl\" x=\"10\" y=\"67\">update</text><rect class=\"bar stone\" x=\"10\" y=\"72\" width=\"149.688\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"86\" text-anchor=\"end\">2</text><text class=\"lbl\" x=\"10\" y=\"113\">complete</text><rect class=\"bar stone\" x=\"10\" y=\"118\" width=\"299.375\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"132\" text-anchor=\"end\">4</text></svg>",
+    "caption": "Run of `OutputModesDemo` on the test Mac, Spark 4.1.4. Append and update dropped one late payment; complete dropped 0."
+   },
+   "refs": [
     {
-      "q": "A team moves a fraud query to Spark 4.3's real-time mode with `Trigger.RealTime(\"5 minutes\")`, writing alerts to Kafka. The query fails 4 minutes into a batch and restarts. What can the programs that read the alert topic see?",
-      "options": [
-        "Each alert exactly once, because real-time mode is exactly-once",
-        "A 4-minute gap of missing alerts",
-        "Nothing new until the batch commits, as in a micro-batch query",
-        "Alerts from those 4 minutes written a second time"
-      ],
-      "answer": 3,
-      "why": "Real-time mode writes alerts as records arrive, and the input offsets are committed only at the end of each batch. After the failure, Spark starts again from the last committed offsets, so the records of those 4 minutes are processed again and their alerts written again. The state is exactly-once; the built-in Kafka sink is at-least-once. Nothing is lost, and the output isn't held back until the commit, which is the whole point of the mode."
+     "title": "Spark 4.3: output modes and output sinks",
+     "url": "https://spark.apache.org/docs/latest/streaming/apis-on-dataframes-and-datasets.html",
+     "kind": "docs"
     },
     {
-      "q": "A team's streaming count runs in update mode with no `withWatermark`. Tests pass. What happens in real use over the following weeks?",
-      "options": [
-        "Nothing: update mode writes each change, so it doesn't need state",
-        "Late payments get dropped after a default 10-minute watermark",
-        "Every window of every shop stays in the state store forever, so the state and each checkpoint grow until the executors run short of memory",
-        "Spark refuses to start the query"
-      ],
-      "answer": 2,
-      "why": "Without a watermark, Spark can never decide that a window is final, so it keeps every count in case a late payment arrives. Update mode still needs the state to know the new count. There is no default watermark. Spark refuses append mode for a count without a watermark, but update and complete start fine, which is why this slips through tests."
-    },
-    {
-      "q": "Which sink gives exactly-once results when Spark replays a batch after a crash?",
-      "options": [
-        "The Iceberg sink, or a `foreachBatch` that does a `MERGE` keyed on window and shop",
-        "`foreachBatch` that runs `INSERT INTO shop_counts SELECT * FROM batch`",
-        "The Kafka sink",
-        "Any sink, because the checkpoint guarantees exactly-once by itself"
-      ],
-      "answer": 0,
-      "why": "After a crash, Spark runs the last uncommitted batch again with the same offsets and state. Iceberg records the query and batch id in each snapshot and skips a batch it has already committed, and a `MERGE` keyed on the window overwrites the same values. A plain `INSERT` appends the batch twice, and Spark's Kafka sink is at-least-once. The checkpoint makes the replay repeat itself exactly, but the sink decides whether the repeat shows."
-    },
-    {
-      "q": "A dashboard must show the current count of the open 5-minute window, changing as payments arrive. The sink is a key-value store keyed by shop and window. Which output mode fits?",
-      "options": [
-        "Append, because it is exactly-once",
-        "Update, because it writes each changed window right away and the sink can overwrite by key",
-        "Complete, because the dashboard needs every window",
-        "Any of them: output modes only change speed"
-      ],
-      "answer": 1,
-      "why": "Append writes a window only after the watermark closes it, which is minutes too late for a live count. Update writes each window whenever its count changes, and a store keyed by shop and window turns each write into an overwrite. Complete would write every window ever seen on every batch and never clean up its state."
-    },
-    {
-      "q": "From lesson 7: a Spark micro-batch query and a Flink job each crash and restart. Which is true of both?",
-      "options": [
-        "Neither replays anything: both save each record's result before reading the next",
-        "Spark replays the last batch, while Flink's barriers mean nothing is ever replayed",
-        "Both replay input from saved offsets, and only an idempotent or transactional sink keeps repeats out of the output",
-        "Both drop the records that were in flight at the crash, which keeps the output exactly-once"
-      ],
-      "answer": 2,
-      "why": "Spark runs again the last batch that has an `offsets/` entry but no `commits/` entry. Flink restores the last completed checkpoint and rewinds its sources to the offsets in it. Either way, records are processed again. The state comes back consistent, but whether the outside world sees repeats depends on the sink: Iceberg's batch-id check or Flink's two-phase commit Kafka sink, against a plain insert.",
-      "from": "stream-07"
+     "title": "Iceberg 1.12: Spark Structured Streaming",
+     "url": "https://iceberg.apache.org/docs/latest/spark-structured-streaming/",
+     "kind": "docs"
     }
-  ],
-  "flashcards": [
-    {
-      "front": "What does Spark's real-time mode change, and what does it not promise?",
-      "back": "Long-running tasks, one per input partition, handle records as they arrive: milliseconds instead of a floor of about 100 ms. The trigger's duration is the checkpoint interval. The state is exactly-once, but the built-in Kafka sink is at-least-once."
+   ],
+   "try": {
+    "title": "One stream, three output modes",
+    "minutes": 4,
+    "steps": [
+     "Read `OutputModesDemo`. It runs one windowed count in append, update and complete mode, with the same batches.",
+     "Write which mode writes after batch 1, and which writes the 10:00 window more than once.",
+     "Run the demo with the command of the box."
+    ],
+    "code": {
+     "lang": "kotlin",
+     "title": "OutputModesDemo.kt",
+     "src": "package sfz.stream.l08.demo\n\nimport org.apache.spark.api.java.function.VoidFunction2\nimport org.apache.spark.sql.Dataset\nimport org.apache.spark.sql.Row\nimport org.apache.spark.sql.functions.col\nimport org.apache.spark.sql.functions.date_format\nimport org.apache.spark.sql.functions.window\nimport java.io.File\nimport java.time.Duration\nimport java.util.concurrent.ConcurrentLinkedQueue\n\n/**\n * The same windowed count with a 10-minute watermark, run as three queries side by side: in\n * append, update and complete mode. After each of four batches, prints what each mode writes,\n * and at the end how many late events each one dropped.\n */\nfun main() {\n    val spark = demoSpark()\n    val modes = listOf(\"append\", \"update\", \"complete\")\n    val inputs = modes.associateWith { authorizations(spark) }\n    val written = modes.associateWith { ConcurrentLinkedQueue<String>() }\n    val queries = modes.associateWith { mode ->\n        inputs.getValue(mode).toDF()\n            .withWatermark(\"event_time\", \"10 minutes\")\n            .groupBy(window(col(\"event_time\"), \"5 minutes\"))\n            .count()\n            .select(date_format(col(\"window.start\"), \"HH:mm\").alias(\"start\"), col(\"count\"))\n            .writeStream()\n            .outputMode(mode)\n            .option(\"checkpointLocation\", File(DEMO_DIR, \"modes-$mode\").absolutePath)\n            .foreachBatch(VoidFunction2<Dataset<Row>, Long> { df, _ ->\n                df.collectAsList().forEach { written.getValue(mode) += \"${it.getString(0)}=${it.getLong(1)}\" }\n            })\n            .start()\n    }\n    val batches = listOf(listOf(\"10:01\", \"10:06\"), listOf(\"10:02\", \"10:14\"), listOf(\"10:21\"), listOf(\"10:23\", \"10:04\"))\n    var latest = at(\"00:00\")\n    for ((i, b) in batches.withIndex()) {\n        // the watermark after this batch: the latest event time so far minus 10 minutes, the same in every mode\n        latest = maxOf(latest, b.maxOf(::at))\n        println(\"batch ${i + 1}: sent ${b.joinToString(\" \")}; watermark after it ${latest.minus(Duration.ofMinutes(10)).toString().substring(11, 16)}\")\n        for (mode in modes) {\n            inputs.getValue(mode).send(*b.toTypedArray())\n            queries.getValue(mode).processAllAvailable()\n            val out = generateSequence { written.getValue(mode).poll() }.toList().sorted()\n            println(\"   %-8s writes %s\".format(mode, out.ifEmpty { listOf(\"nothing\") }.joinToString(\" \")))\n        }\n    }\n    for (mode in modes) {\n        val dropped = queries.getValue(mode).recentProgress().sumOf { p -> p.stateOperators().sumOf { it.numRowsDroppedByWatermark() } }\n        println(\"late events dropped by $mode mode: $dropped\")\n    }\n    queries.values.forEach { it.stop() }\n    spark.stop()\n}\n",
+     "file": "labs/bigdata/src/demo/kotlin/sfz/stream/l08/demo/OutputModesDemo.kt",
+     "run": "./gradlew :bigdata:demo -Pmain=sfz.stream.l08.demo.OutputModesDemoKt"
     },
-    {
-      "front": "How does Spark work out the watermark?",
-      "back": "The newest event time seen so far minus the delay given to `withWatermark`. It only moves forward, and a new value applies from the next micro-batch."
-    },
-    {
-      "front": "When is a window final?",
-      "back": "When the watermark reaches its end. Then append mode writes it once, and Spark deletes its state."
-    },
-    {
-      "front": "Which late payments does Spark drop?",
-      "back": "Those whose window has already closed (window end at or before the watermark). A payment older than the delay is still counted if its window is open."
-    },
-    {
-      "front": "What does each output mode write?",
-      "back": "Append: each row once, when final. Update: the rows changed in this batch. Complete: the whole result table every batch, with no state cleanup."
-    },
-    {
-      "front": "What three things make a stream exactly-once from end to end?",
-      "back": "A replayable source (Kafka offsets), a checkpoint folder (offsets, commits, state), and an idempotent or transactional sink."
-    },
-    {
-      "front": "Why doesn't a replayed batch duplicate rows in an Iceberg sink?",
-      "back": "Each Iceberg snapshot records the query id and the batch (epoch) id, and the sink skips a batch it has already committed."
-    }
-  ],
-  "terms": [
-    {
-      "term": "Event time",
-      "plain": "When the event happened, such as when the card was used, as stamped in the event itself."
-    },
-    {
-      "term": "Real-time mode",
-      "plain": "Spark's way of running a stream with long-running tasks that handle records as they arrive (Spark 4.1, with state since 4.3)."
-    },
-    {
-      "term": "Tumbling window",
-      "plain": "Back-to-back time slices of one size that don't overlap, such as every 5 minutes from 10:00."
-    },
-    {
-      "term": "Micro-batch",
-      "plain": "One run of the streaming query over the input that arrived since the last run."
-    },
-    {
-      "term": "State store",
-      "plain": "The running values Spark keeps per key between micro-batches, such as a count per window, saved in the checkpoint folder."
-    },
-    {
-      "term": "Watermark",
-      "plain": "The newest event time seen minus an allowed delay; windows that end at or before it are final."
-    },
-    {
-      "term": "Output mode",
-      "plain": "Which result rows each micro-batch writes: append, update or complete."
-    },
-    {
-      "term": "Checkpoint folder",
-      "plain": "Where a query records its offsets, its finished batches and its state, so a restart carries on exactly."
-    }
-  ],
-  "explain_back": {
-    "prompt": "A friend asks why one shop's fraud count jumped at 10:20 in someone else's report and stayed flat in yours. Explain event time, the watermark and the late payment at 10:03 that was still counted, using the stepper's batches.",
-    "answer": "Their version counted payments by when the program read them. The program was down from 10:10 to 10:20 and read the waiting payments in a minute, so 10 minutes of payments landed in the 10:20 window, and the rule saw 45 in 5 minutes. Ours counts each payment in the window of its own timestamp, when the card was used, so the backlog went back to the 10:10 and 10:15 windows where it belongs. Event time raises a new question: when is a window finished, if a late payment can always turn up? The watermark answers it. After each micro-batch, Spark takes the newest event time seen and subtracts our allowed delay of 10 minutes. Every window that ends at or before that is final: Spark writes its count once and deletes its state, which keeps memory from growing. When 10:14 arrived, the watermark became 10:04. Then 10:03 arrived, 11 minutes behind 10:14, and it was still counted, because Spark drops a late payment only when its window has closed, and 10:00 to 10:05 ends at 10:05, after the watermark. When 10:21 arrived, the watermark moved to 10:11 and the first two windows were written. Payments for them that came afterwards, like 10:04 and 10:08, were dropped and counted in the drop number, which tells us whether 10 minutes was a good bet."
+    "expect": "```text\nbatch 1: sent 10:01 10:06; watermark after it 09:56\n   append   writes nothing\n   update   writes 10:00=1 10:05=1\n   complete writes 10:00=1 10:05=1\nbatch 2: sent 10:02 10:14; watermark after it 10:04\n   append   writes nothing\n   update   writes 10:00=2 10:10=1\n   complete writes 10:00=2 10:05=1 10:10=1\nbatch 3: sent 10:21; watermark after it 10:11\n   append   writes 10:00=2 10:05=1\n   update   writes 10:20=1\n   complete writes 10:00=2 10:05=1 10:10=1 10:20=1\nbatch 4: sent 10:23 10:04; watermark after it 10:13\n   append   writes nothing\n   update   writes 10:20=2\n   complete writes 10:00=3 10:05=1 10:10=1 10:20=2\nlate events dropped by append mode: 1\nlate events dropped by update mode: 1\nlate events dropped by complete mode: 0\n```\n\nIn batch 4, 10:04 meets the watermark 10:11 of batch 3. The 10:23 of the same batch moves it to 10:13 only after the batch."
+   }
   },
-  "deeper": {
-    "minutes": 10,
-    "body": "Joins between two streams (lesson 6) need watermarks on both sides. To join payments with the later step that moves the money, both carrying `payment_id`, Spark keeps each side's rows in state until a match arrives. Add a watermark to each side and a time condition to the join (`capture_time BETWEEN auth_time AND auth_time + INTERVAL 7 DAYS`), and Spark can drop rows that can no longer find a match. Without them, the join's state grows forever, like the count without a watermark.\n\nFor logic per key that SQL can't express, such as \"flag a card after three declines followed by an approval within 2 minutes\", Spark 4.0 added `transformWithState`. You write a processor per key with typed state (single values, lists, maps), timers, and a time limit after which each piece of state expires. It's the closest Spark gets to Flink's keyed process functions.\n\nState size matters in every engine. Spark's default state store keeps state in executor memory and writes changes to the checkpoint folder; the RocksDB state store keeps it on local disk and copes with much more. Flink 2.0's disaggregated state goes further and keeps the main copy on remote storage, so a job with terabytes of state can change its number of machines without moving it all.\n\n*Designing Data-Intensive Applications*, 2nd edition, chapter 12, describes micro-batching and checkpointing side by side; lessons 4 and 7 of this track build the same ideas from their original papers and docs."
-  },
-  "sources": [
+  {
+   "h": "Exactly-once needs an idempotent sink",
+   "body": "End-to-end exactly-once in Spark needs three parts: a source that replays, a checkpoint folder, and a sink that ignores a batch it already has. Without the third part, a crash writes a batch twice.\n\nThe Spark guide says that the engine records \"the offset range of the data being processed in each trigger\". The checkpoint folder holds this record:\n\n1. Before a batch runs, Spark writes its offset ranges to `offsets/<batch id>`.\n2. After the sink wrote the batch, Spark writes `commits/<batch id>`.\n3. The `state/` folder keeps the versions of the state store.\n\nOn a restart, Spark finds the last batch with an offsets file and no commits file. It runs that batch again with the same offsets and state, so it makes the same rows.\n\n`ExactlyOnceDemo` writes one count with two queries. One writes to Iceberg. The other uses `foreachBatch` to append to a plain Parquet folder and ignores the batch id. The demo stops both, deletes `commits/3` in each checkpoint, and starts them again. On the test Mac:\n\n- Before the crash, both sinks had 2 rows. Batch 3 had no new payments: Spark ran it to move the watermark.\n- After the restart, Spark ran batch 3 again. The Iceberg table still had 2 rows. The Parquet folder had 4.\n- The Iceberg snapshots carry the batch id in `spark.sql.streaming.epochId`, and only epoch 3 added rows.\n\n`offsets/3` also stores `batchWatermarkMs`, so the replay closes the same windows.\n\nIn your own `foreachBatch`, use the batch id: a `MERGE` keyed by window, or the batch id stored with the rows. A plain append is at-least-once, and so is the Kafka sink.\n\nEach batch into Iceberg is one commit. The Iceberg docs advise a trigger interval of 1 minute or more, and regular compaction and snapshot expiry, as in \"Row-level changes, compaction and catalogs\".\n\nNext action: run `ExactlyOnceDemo`, and write the rows of each sink after the restart first.",
+   "figure": {
+    "title": "A replayed batch doubles Parquet, not Iceberg",
+    "lead": "The crash of `ExactlyOnceDemo`, from the top to the bottom: `commits/3` is gone, and both queries run batch 3 again.",
+    "svg": "<svg viewBox=\"0 0 700 436\" role=\"img\" aria-label=\"Sequence with four parties. Spark writes offsets 3 to the checkpoint. It writes batch 3 to Iceberg and to Parquet. It crashes before commits 3. On restart it runs batch 3 again. Iceberg sees epoch 3 and skips it, 2 rows. Parquet appends again, 4 rows.\"><line class=\"axis\" x1=\"87.5\" y1=\"46\" x2=\"87.5\" y2=\"432\"/><line class=\"axis\" x1=\"262.5\" y1=\"46\" x2=\"262.5\" y2=\"89\"/><line class=\"axis\" x1=\"262.5\" y1=\"109\" x2=\"262.5\" y2=\"156\"/><line class=\"axis\" x1=\"262.5\" y1=\"202\" x2=\"262.5\" y2=\"245\"/><line class=\"axis\" x1=\"262.5\" y1=\"265\" x2=\"262.5\" y2=\"432\"/><line class=\"axis\" x1=\"437.5\" y1=\"46\" x2=\"437.5\" y2=\"280\"/><line class=\"axis\" x1=\"437.5\" y1=\"326\" x2=\"437.5\" y2=\"432\"/><line class=\"axis\" x1=\"612.5\" y1=\"46\" x2=\"612.5\" y2=\"372\"/><line class=\"axis\" x1=\"612.5\" y1=\"418\" x2=\"612.5\" y2=\"432\"/><rect class=\"card mint\" x=\"12\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"87.5\" y=\"31.5\" text-anchor=\"middle\">Spark</text><rect class=\"card stone\" x=\"187\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"262.5\" y=\"31.5\" text-anchor=\"middle\">Checkpoint</text><rect class=\"card sky\" x=\"362\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"437.5\" y=\"31.5\" text-anchor=\"middle\">Iceberg</text><rect class=\"card lilac\" x=\"537\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"612.5\" y=\"31.5\" text-anchor=\"middle\">Parquet</text><text class=\"cap\" x=\"175\" y=\"71\" text-anchor=\"middle\">write offsets/3</text><line class=\"ln\" x1=\"90.5\" y1=\"79\" x2=\"258.5\" y2=\"79\"/><path class=\"ah\" d=\"M258.5 79L250.5 75.4L250.5 82.6Z\"/><text class=\"cap\" x=\"262.5\" y=\"103\" text-anchor=\"middle\">batch 3: 2 rows</text><line class=\"ln\" x1=\"90.5\" y1=\"111\" x2=\"433.5\" y2=\"111\"/><path class=\"ah\" d=\"M433.5 111L425.5 107.4L425.5 114.6Z\"/><text class=\"cap\" x=\"350\" y=\"135\" text-anchor=\"middle\">batch 3: 2 rows</text><line class=\"ln\" x1=\"90.5\" y1=\"143\" x2=\"608.5\" y2=\"143\"/><path class=\"ah\" d=\"M608.5 143L600.5 139.4L600.5 146.6Z\"/><rect class=\"card stone\" x=\"201.75\" y=\"156\" width=\"121.5\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"262.5\" y=\"177\" text-anchor=\"middle\">no commits/3</text><text class=\"cap sm\" x=\"262.5\" y=\"193\" text-anchor=\"middle\">crash</text><text class=\"cap\" x=\"175\" y=\"227\" text-anchor=\"middle\">run batch 3 again</text><line class=\"ln-r\" x1=\"259.5\" y1=\"235\" x2=\"91.5\" y2=\"235\"/><path class=\"ah\" d=\"M91.5 235L99.5 238.6L99.5 231.4Z\"/><text class=\"cap\" x=\"262.5\" y=\"259\" text-anchor=\"middle\">batch 3 again</text><line class=\"ln\" x1=\"90.5\" y1=\"267\" x2=\"433.5\" y2=\"267\"/><path class=\"ah\" d=\"M433.5 267L425.5 263.4L425.5 270.6Z\"/><rect class=\"card mint\" x=\"372.438\" y=\"280\" width=\"130.125\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"437.5\" y=\"301\" text-anchor=\"middle\">epoch 3: skip</text><text class=\"cap sm\" x=\"437.5\" y=\"317\" text-anchor=\"middle\">2 rows</text><text class=\"cap\" x=\"350\" y=\"351\" text-anchor=\"middle\">batch 3 again</text><line class=\"ln\" x1=\"90.5\" y1=\"359\" x2=\"608.5\" y2=\"359\"/><path class=\"ah\" d=\"M608.5 359L600.5 355.4L600.5 362.6Z\"/><rect class=\"card acc\" x=\"534.5\" y=\"372\" width=\"156\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"612.5\" y=\"393\" text-anchor=\"middle\">appended: 4 rows</text><text class=\"cap sm on-acc\" x=\"612.5\" y=\"409\" text-anchor=\"middle\">2 twice</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 436\" role=\"img\" aria-label=\"Sequence with four parties. Spark writes offsets 3 to the checkpoint. It writes batch 3 to Iceberg and to Parquet. It crashes before commits 3. On restart it runs batch 3 again. Iceberg sees epoch 3 and skips it, 2 rows. Parquet appends again, 4 rows.\"><line class=\"axis\" x1=\"42.5\" y1=\"46\" x2=\"42.5\" y2=\"432\"/><line class=\"axis\" x1=\"127.5\" y1=\"46\" x2=\"127.5\" y2=\"89\"/><line class=\"axis\" x1=\"127.5\" y1=\"109\" x2=\"127.5\" y2=\"156\"/><line class=\"axis\" x1=\"127.5\" y1=\"202\" x2=\"127.5\" y2=\"245\"/><line class=\"axis\" x1=\"127.5\" y1=\"265\" x2=\"127.5\" y2=\"432\"/><line class=\"axis\" x1=\"212.5\" y1=\"46\" x2=\"212.5\" y2=\"280\"/><line class=\"axis\" x1=\"212.5\" y1=\"326\" x2=\"212.5\" y2=\"432\"/><line class=\"axis\" x1=\"297.5\" y1=\"46\" x2=\"297.5\" y2=\"372\"/><line class=\"axis\" x1=\"297.5\" y1=\"418\" x2=\"297.5\" y2=\"432\"/><rect class=\"card mint\" x=\"3.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"42.5\" y=\"31.5\" text-anchor=\"middle\">Spark</text><rect class=\"card stone\" x=\"88.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"127.5\" y=\"31.5\" text-anchor=\"middle\">Ckpt</text><rect class=\"card sky\" x=\"173.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"212.5\" y=\"31.5\" text-anchor=\"middle\">Iceberg</text><rect class=\"card lilac\" x=\"258.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"297.5\" y=\"31.5\" text-anchor=\"middle\">Files</text><text class=\"cap\" x=\"85\" y=\"71\" text-anchor=\"middle\">offsets/3</text><line class=\"ln\" x1=\"45.5\" y1=\"79\" x2=\"123.5\" y2=\"79\"/><path class=\"ah\" d=\"M123.5 79L115.5 75.4L115.5 82.6Z\"/><text class=\"cap\" x=\"127.5\" y=\"103\" text-anchor=\"middle\">2 rows</text><line class=\"ln\" x1=\"45.5\" y1=\"111\" x2=\"208.5\" y2=\"111\"/><path class=\"ah\" d=\"M208.5 111L200.5 107.4L200.5 114.6Z\"/><text class=\"cap\" x=\"170\" y=\"135\" text-anchor=\"middle\">2 rows</text><line class=\"ln\" x1=\"45.5\" y1=\"143\" x2=\"293.5\" y2=\"143\"/><path class=\"ah\" d=\"M293.5 143L285.5 139.4L285.5 146.6Z\"/><rect class=\"card stone\" x=\"79.6875\" y=\"156\" width=\"95.625\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"127.5\" y=\"177\" text-anchor=\"middle\">no commit</text><text class=\"cap sm\" x=\"127.5\" y=\"193\" text-anchor=\"middle\">crash</text><text class=\"cap\" x=\"85\" y=\"227\" text-anchor=\"middle\">again</text><line class=\"ln-r\" x1=\"124.5\" y1=\"235\" x2=\"46.5\" y2=\"235\"/><path class=\"ah\" d=\"M46.5 235L54.5 238.6L54.5 231.4Z\"/><text class=\"cap\" x=\"127.5\" y=\"259\" text-anchor=\"middle\">again</text><line class=\"ln\" x1=\"45.5\" y1=\"267\" x2=\"208.5\" y2=\"267\"/><path class=\"ah\" d=\"M208.5 267L200.5 263.4L200.5 270.6Z\"/><rect class=\"card mint\" x=\"180.73\" y=\"280\" width=\"63.54\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"212.5\" y=\"301\" text-anchor=\"middle\">skip</text><text class=\"cap sm\" x=\"212.5\" y=\"317\" text-anchor=\"middle\">2 rows</text><text class=\"cap\" x=\"170\" y=\"351\" text-anchor=\"middle\">again</text><line class=\"ln\" x1=\"45.5\" y1=\"359\" x2=\"293.5\" y2=\"359\"/><path class=\"ah\" d=\"M293.5 359L285.5 355.4L285.5 362.6Z\"/><rect class=\"card acc\" x=\"261.935\" y=\"372\" width=\"71.13\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"297.5\" y=\"393\" text-anchor=\"middle\">4 rows</text><text class=\"cap sm on-acc\" x=\"297.5\" y=\"409\" text-anchor=\"middle\">2 twice</text></svg>",
+    "caption": "Run of `ExactlyOnceDemo` on the test Mac, Spark 4.1.4 and Iceberg 1.12.0. Only the batch time stamp changed between two runs."
+   },
+   "refs": [
     {
-      "title": "Structured Streaming programming guide",
-      "url": "https://spark.apache.org/docs/latest/streaming/index.html"
+     "title": "Spark 4.3: fault tolerance semantics",
+     "url": "https://spark.apache.org/docs/latest/streaming/getting-started.html",
+     "kind": "docs"
     },
     {
-      "title": "Structured Streaming APIs: windows, watermarks, output modes",
-      "url": "https://spark.apache.org/docs/latest/streaming/apis-on-dataframes-and-datasets.html"
-    },
-    {
-      "title": "Spark Real-time Mode",
-      "url": "https://spark.apache.org/docs/latest/streaming/real-time-mode.html"
-    },
-    {
-      "title": "Apache Flink 2.0.0 announcement",
-      "url": "https://flink.apache.org/2025/03/24/apache-flink-2.0.0-a-new-era-of-real-time-data-processing/"
-    },
-    {
-      "title": "Designing Data-Intensive Applications, 2nd edition, chapter 12",
-      "url": "https://dataintensive.net/"
+     "title": "Iceberg 1.12: maintenance for streaming tables",
+     "url": "https://iceberg.apache.org/docs/latest/spark-structured-streaming/",
+     "kind": "docs"
     }
+   ],
+   "try": {
+    "title": "Crash between write and commit",
+    "minutes": 5,
+    "steps": [
+     "Read `ExactlyOnceDemo`. It deletes the newest `commits/` file in two checkpoints, then restarts both queries.",
+     "Write the rows in the Iceberg table and in the Parquet folder after the restart.",
+     "Run the demo with the command of the box, and find `batchWatermarkMs` in `offsets/3`."
+    ],
+    "code": {
+     "lang": "kotlin",
+     "title": "ExactlyOnceDemo.kt",
+     "src": "package sfz.stream.l08.demo\n\nimport org.apache.spark.api.java.function.VoidFunction2\nimport org.apache.spark.sql.Dataset\nimport org.apache.spark.sql.Row\nimport org.apache.spark.sql.functions.col\nimport org.apache.spark.sql.functions.window\nimport org.apache.spark.sql.streaming.StreamingQuery\nimport java.io.File\n\n/**\n * One windowed count, written by two queries with their own checkpoints: one to an Iceberg table,\n * one through foreachBatch to a plain Parquet folder (append, ignoring the batch id). Then a\n * crash is faked between \"the sink wrote\" and \"the commit log says so\", and both restart.\n */\nfun main() {\n    val spark = demoSpark()\n    val events = authorizations(spark)\n    val counts = events.toDF()\n        .withWatermark(\"event_time\", \"10 minutes\")\n        .groupBy(window(col(\"event_time\"), \"5 minutes\"), col(\"merchant_id\"))\n        .count()\n        .select(col(\"window.start\").alias(\"window_start\"), col(\"merchant_id\"), col(\"count\").alias(\"authorizations\"))\n    spark.sql(\"CREATE TABLE lake.pay.auth_counts (window_start TIMESTAMP, merchant_id INT, authorizations BIGINT) USING iceberg\")\n    val icebergCheckpoint = File(DEMO_DIR, \"checkpoint-iceberg\")\n    val folderCheckpoint = File(DEMO_DIR, \"checkpoint-folder\")\n    val folder = File(DEMO_DIR, \"auth-counts-parquet\")\n\n    fun startIceberg(): StreamingQuery = counts.writeStream().format(\"iceberg\").outputMode(\"append\")\n        .option(\"checkpointLocation\", icebergCheckpoint.absolutePath).toTable(\"lake.pay.auth_counts\")\n    fun startFolder(): StreamingQuery = counts.writeStream().outputMode(\"append\")\n        .option(\"checkpointLocation\", folderCheckpoint.absolutePath)\n        // a sink that is NOT idempotent: it appends whatever the batch holds, ignoring the batch id\n        .foreachBatch(VoidFunction2<Dataset<Row>, Long> { df, _ -> df.write().mode(\"append\").parquet(folder.absolutePath) })\n        .start()\n    fun rows(): String {\n        val ice = spark.table(\"lake.pay.auth_counts\").count()\n        val par = if (folder.exists()) spark.read().parquet(folder.absolutePath).count() else 0\n        return \"Iceberg table $ice rows, Parquet folder $par rows\"\n    }\n    fun logs(dir: File, name: String) = File(dir, name).list()!!.filter { !it.startsWith(\".\") }.map { it.toInt() }.sorted()\n\n    var ice = startIceberg()\n    var par = startFolder()\n    for (b in listOf(listOf(\"10:01\", \"10:02\", \"10:06\"), listOf(\"10:21\"))) {\n        events.send(*b.toTypedArray())\n        ice.processAllAvailable()\n        par.processAllAvailable()\n    }\n    println(\"before the crash: ${rows()}\")\n    println(\"checkpoint: offsets ${logs(icebergCheckpoint, \"offsets\")}, commits ${logs(icebergCheckpoint, \"commits\")}, \" +\n        \"state/ holds ${File(icebergCheckpoint, \"state\").walkTopDown().count { it.isFile && it.name.endsWith(\".delta\") }} delta files\")\n    println(\"offsets/3 starts with: \" + File(icebergCheckpoint, \"offsets/3\").readLines()[1].substringBefore(\",\\\"conf\\\"\") + \"}\")\n    ice.stop()\n    par.stop()\n\n    // the crash: both sinks wrote batch 3, but the process died before the commit log recorded it\n    for (dir in listOf(icebergCheckpoint, folderCheckpoint)) {\n        val last = logs(dir, \"commits\").last()\n        File(dir, \"commits/$last\").delete()\n        File(dir, \"commits/.$last.crc\").delete()\n    }\n    println(\"deleted commits/3 in both checkpoints; restarting\")\n    ice = startIceberg()\n    par = startFolder()\n    ice.processAllAvailable()\n    par.processAllAvailable()\n    println(\"after the restart, Spark ran batch ${ice.recentProgress().first().batchId()} again: ${rows()}\")\n    println(\"Iceberg snapshots by epoch: \" + spark.sql(\n        \"SELECT summary['spark.sql.streaming.epochId'] AS epoch, coalesce(summary['added-records'], '0') AS added \" +\n            \"FROM lake.pay.auth_counts.snapshots ORDER BY committed_at\").collectAsList().joinToString { \"${it.getString(0)}:+${it.getString(1)}\" })\n    ice.stop()\n    par.stop()\n    spark.stop()\n}\n",
+     "file": "labs/bigdata/src/demo/kotlin/sfz/stream/l08/demo/ExactlyOnceDemo.kt",
+     "run": "./gradlew :bigdata:demo -Pmain=sfz.stream.l08.demo.ExactlyOnceDemoKt"
+    },
+    "expect": "```text\nbefore the crash: Iceberg table 2 rows, Parquet folder 2 rows\ncheckpoint: offsets [0, 1, 2, 3], commits [0, 1, 2, 3], state/ holds 16 delta files\noffsets/3 starts with: {\"batchWatermarkMs\":1794046260000,\"batchTimestampMs\":1797790984676}\ndeleted commits/3 in both checkpoints; restarting\nafter the restart, Spark ran batch 3 again: Iceberg table 2 rows, Parquet folder 4 rows\nIceberg snapshots by epoch: 0:+0, 1:+0, 2:+0, 3:+2\n```\n\n`batchTimestampMs` is the clock of your run, so it is different. The watermark lets the replay close the same windows."
+   }
+  },
+  {
+   "h": "Real-time mode trades the sink for speed",
+   "body": "Real-time mode removes the floor of a micro-batch, and its Kafka sink is at-least-once. The labs have no Kafka and use Spark 4.1.4, so this part comes from the Spark 4.3.0 docs, with no run here.\n\nThe docs say that real-time mode came in Spark 4.1.0. It starts \"long-running tasks\", one for each input partition, that handle records as they arrive. The latency drops \"from the ~100 ms micro-batch floor\" to the time to process and ship one record, \"often a few milliseconds\".\n\n```kotlin\ncounts.writeStream()\n    .format(\"kafka\")\n    .outputMode(\"update\")                       // the only mode real-time mode accepts\n    .trigger(Trigger.RealTime(\"5 minutes\"))     // a checkpoint interval, not a latency target\n    .option(\"checkpointLocation\", \"/checkpoints/fraud-rt\")\n    .start()\n```\n\nA batch still exists. It lasts 5 minutes by default, and 5 seconds at least. At its end, Spark commits offsets and state. The sink writes during the batch, so a failure replays the batch from its start and writes its output again. The docs say that processing is exactly-once, the built-in Kafka sink is at-least-once, and no exactly-once sink ships yet. A reader of the alerts must drop repeats, for example by merchant and window.\n\nThe fine print from the docs:\n\n- The source must be Kafka. The sinks are Kafka, `foreach`, the console and memory: no `foreachBatch`, so no Iceberg.\n- Spark 4.3.0 added aggregations, deduplication and `transformWithState` for Java and Scala. Stream-stream joins and session windows are not supported.\n- A stateful query needs a core for each source partition plus each shuffle partition, all the time.\n\nChoose by what you run already. Kafka Streams fits a program that lives on Kafka. Flink fits when streaming is the product. Spark fits a team that runs it for batch work and writes to lakehouse tables.\n\nThe box below is a calculation on paper with the sizing rule of the docs.\n\nNext action: do the box, and write the cores of the query.",
+   "figure": {
+    "title": "Real-time mode writes before it commits",
+    "lead": "The order of work in one batch, in the default micro-batch engine and in real-time mode.",
+    "svg": "<svg viewBox=\"0 0 700 226\" role=\"img\" aria-label=\"Two versions of one Spark query. Micro-batch: new tasks each batch, the sink writes the batch, the commit comes after the sink, so a crash runs the batch again. Real-time mode: long-running tasks, one per partition, the sink writes each record, the commit comes after 5 minutes, so a failure writes the output again.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Micro-batch</text><rect class=\"card mint\" x=\"50\" y=\"38\" width=\"240\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"59\" text-anchor=\"middle\">new tasks each batch</text><text class=\"cap sm\" x=\"170\" y=\"75\" text-anchor=\"middle\">plan and start each time</text><rect class=\"card sky\" x=\"50\" y=\"102\" width=\"240\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"123\" text-anchor=\"middle\">sink writes the batch</text><text class=\"cap sm\" x=\"170\" y=\"139\" text-anchor=\"middle\">about 100 ms and up</text><rect class=\"card stone\" x=\"50\" y=\"166\" width=\"240\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"187\" text-anchor=\"middle\">commit after the sink</text><text class=\"cap sm\" x=\"170\" y=\"203\" text-anchor=\"middle\">a crash runs the batch again</text><line class=\"ln\" x1=\"170\" y1=\"86\" x2=\"170\" y2=\"98\"/><path class=\"ah\" d=\"M170 98L173.6 90.0L166.4 90.0Z\"/><line class=\"ln\" x1=\"170\" y1=\"150\" x2=\"170\" y2=\"162\"/><path class=\"ah\" d=\"M170 162L173.6 154.0L166.4 154.0Z\"/><text class=\"lbl\" x=\"530\" y=\"18\" text-anchor=\"middle\">Real-time mode</text><rect class=\"card mint\" x=\"410\" y=\"38\" width=\"240\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"530\" y=\"59\" text-anchor=\"middle\">long-running tasks</text><text class=\"cap sm\" x=\"530\" y=\"75\" text-anchor=\"middle\">one per partition</text><rect class=\"card sky\" x=\"410\" y=\"102\" width=\"240\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"530\" y=\"123\" text-anchor=\"middle\">sink writes each record</text><text class=\"cap sm\" x=\"530\" y=\"139\" text-anchor=\"middle\">a few ms, say the docs</text><rect class=\"card acc\" x=\"410\" y=\"166\" width=\"240\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"530\" y=\"187\" text-anchor=\"middle\">commit after 5 minutes</text><text class=\"cap sm on-acc\" x=\"530\" y=\"203\" text-anchor=\"middle\">a failure writes again</text><line class=\"ln\" x1=\"530\" y1=\"86\" x2=\"530\" y2=\"98\"/><path class=\"ah\" d=\"M530 98L533.6 90.0L526.4 90.0Z\"/><line class=\"ln\" x1=\"530\" y1=\"150\" x2=\"530\" y2=\"162\"/><path class=\"ah\" d=\"M530 162L533.6 154.0L526.4 154.0Z\"/><line class=\"axis\" x1=\"350\" y1=\"8\" x2=\"350\" y2=\"218\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 456\" role=\"img\" aria-label=\"Two versions of one Spark query. Micro-batch: new tasks each batch, the sink writes the batch, the commit comes after the sink, so a crash runs the batch again. Real-time mode: long-running tasks, one per partition, the sink writes each record, the commit comes after 5 minutes, so a failure writes the output again.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Micro-batch</text><rect class=\"card mint\" x=\"50\" y=\"38\" width=\"240\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"59\" text-anchor=\"middle\">new tasks each batch</text><text class=\"cap sm\" x=\"170\" y=\"75\" text-anchor=\"middle\">plan and start each time</text><rect class=\"card sky\" x=\"50\" y=\"102\" width=\"240\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"123\" text-anchor=\"middle\">sink writes the batch</text><text class=\"cap sm\" x=\"170\" y=\"139\" text-anchor=\"middle\">about 100 ms and up</text><rect class=\"card stone\" x=\"50\" y=\"166\" width=\"240\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"187\" text-anchor=\"middle\">commit after the sink</text><text class=\"cap sm\" x=\"170\" y=\"203\" text-anchor=\"middle\">a crash runs the batch again</text><line class=\"ln\" x1=\"170\" y1=\"86\" x2=\"170\" y2=\"98\"/><path class=\"ah\" d=\"M170 98L173.6 90.0L166.4 90.0Z\"/><line class=\"ln\" x1=\"170\" y1=\"150\" x2=\"170\" y2=\"162\"/><path class=\"ah\" d=\"M170 162L173.6 154.0L166.4 154.0Z\"/><text class=\"lbl\" x=\"170\" y=\"248\" text-anchor=\"middle\">Real-time mode</text><rect class=\"card mint\" x=\"50\" y=\"268\" width=\"240\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"289\" text-anchor=\"middle\">long-running tasks</text><text class=\"cap sm\" x=\"170\" y=\"305\" text-anchor=\"middle\">one per partition</text><rect class=\"card sky\" x=\"50\" y=\"332\" width=\"240\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"353\" text-anchor=\"middle\">sink writes each record</text><text class=\"cap sm\" x=\"170\" y=\"369\" text-anchor=\"middle\">a few ms, say the docs</text><rect class=\"card acc\" x=\"50\" y=\"396\" width=\"240\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"417\" text-anchor=\"middle\">commit after 5 minutes</text><text class=\"cap sm on-acc\" x=\"170\" y=\"433\" text-anchor=\"middle\">a failure writes again</text><line class=\"ln\" x1=\"170\" y1=\"316\" x2=\"170\" y2=\"328\"/><path class=\"ah\" d=\"M170 328L173.6 320.0L166.4 320.0Z\"/><line class=\"ln\" x1=\"170\" y1=\"380\" x2=\"170\" y2=\"392\"/><path class=\"ah\" d=\"M170 392L173.6 384.0L166.4 384.0Z\"/><line class=\"axis\" x1=\"10\" y1=\"224\" x2=\"330\" y2=\"224\"/></svg>",
+    "caption": "From the Spark 4.3.0 docs on real-time mode. Not run here: the labs use Spark 4.1.4 with no Kafka."
+   },
+   "refs": [
+    {
+     "title": "Spark 4.3: real-time mode",
+     "url": "https://spark.apache.org/docs/latest/streaming/real-time-mode.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Size a real-time query on paper",
+    "minutes": 3,
+    "steps": [
+     "A fraud query reads a topic with 24 partitions and counts with `spark.sql.shuffle.partitions=8`. Write its cores.",
+     "It runs with `Trigger.RealTime(\"2 minutes\")` and fails 90 seconds into a batch. Write which alerts can come twice.",
+     "Write what you change in the reader of the alerts."
+    ],
+    "expect": "At least 32 cores: 24 reader tasks and 8 tasks after the shuffle, all running at once. After the failure, Spark replays the batch from its committed offsets, so the alerts of those 90 seconds can come again. Make the reader drop repeats by merchant and window. A shorter trigger makes the replay smaller, but the sink stays at-least-once."
+   }
+  }
+ ],
+ "analogy": "Picture the café whiteboard with one column for each 5 minutes of the day. A clerk takes the receipts from the café notebook one page at a time: a micro-batch. She adds each one to the column of its printed time. She wipes the column of 10:00 to 10:05 only when receipts printed after 10:15 come in: the watermark, 10 minutes behind. A receipt for a wiped column goes in the bin.\n\nThe picture breaks at the wall clock. The clerk never looks at it. A quiet afternoon leaves the last columns on the board.",
+ "in_your_world": "You meet this in each Spark job that reads Kafka into a lakehouse: fraud counts, metrics of payments, cleaned events for analysts. Check that `withWatermark` uses the column of the window, and that the rows in state level off in the progress report. Check that each `foreachBatch` uses the batch id. A plain append in it writes a replayed batch twice.",
+ "mistake": "The usual mistake is a windowed count with no watermark, or with the watermark on another column or after the count. In tests it runs. In production, update or complete mode keeps each window of each merchant in state until the executors run out of memory. Append mode refuses to start. Call `withWatermark` on the event-time column of the window, before the `groupBy`, and watch `numRowsDroppedByWatermark`.",
+ "compare": {
+  "title": "Four stream engines of this track",
+  "head": [
+   "Engine",
+   "Unit of work",
+   "Event time moves on by",
+   "Exactly-once into Kafka"
+  ],
+  "rows": [
+   [
+    "Kafka Streams",
+    "One record, in your own program",
+    "Stream time minus a grace period",
+    "Yes, with `exactly_once_v2`"
+   ],
+   [
+    "Flink",
+    "One record",
+    "Watermarks",
+    "Yes, with a transactional sink"
+   ],
+   [
+    "Spark micro-batch",
+    "One batch, 100 ms and more",
+    "A watermark for each batch",
+    "No: the Kafka sink is at-least-once"
+   ],
+   [
+    "Spark real-time mode",
+    "One record, in long-running tasks",
+    "A watermark",
+    "No: the Kafka sink is at-least-once"
+   ]
+  ],
+  "note": "Kafka Streams and Flink: the lessons on Kafka Streams and on fault tolerance. Spark: the Spark 4.3.0 docs; real-time mode is not run here."
+ },
+ "worked": {
+  "title": "From a Kafka topic to an Iceberg table of counts",
+  "steps": [
+   {
+    "say": "Read the topic, and turn the value of each message from JSON into columns. Keep the time of the payment as the event time. `startingOffsets` applies only to the first run; after that, the checkpoint decides.",
+    "lang": "kotlin",
+    "code": "val raw = spark.readStream()\n    .format(\"kafka\")\n    .option(\"kafka.bootstrap.servers\", \"kafka:9092\")\n    .option(\"subscribe\", \"card-authorizations\")\n    .option(\"startingOffsets\", \"earliest\")\n    .load()\nval events = raw.select(from_json(col(\"value\").cast(\"string\"), AUTH_SCHEMA).alias(\"a\"))\n    .select(col(\"a.merchant_id\"), col(\"a.authorized_at\").alias(\"event_time\"))"
+   },
+   {
+    "say": "Count by event time, with the watermark on the same column, before the count. Choose the delay from the measured gap between arrival and event time.",
+    "lang": "kotlin",
+    "code": "val counts = events\n    .withWatermark(\"event_time\", \"10 minutes\")\n    .groupBy(window(col(\"event_time\"), \"5 minutes\"), col(\"merchant_id\"))\n    .count()\n    .select(col(\"window.start\").alias(\"window_start\"), col(\"window.end\").alias(\"window_end\"),\n        col(\"merchant_id\"), col(\"count\").alias(\"authorizations\"))"
+   },
+   {
+    "say": "Write each final window once, into Iceberg. A trigger of 1 minute makes one commit a minute, as the Iceberg docs advise.",
+    "lang": "kotlin",
+    "code": "val query = counts.writeStream()\n    .format(\"iceberg\")\n    .outputMode(\"append\")\n    .trigger(Trigger.ProcessingTime(\"1 minute\"))\n    .option(\"checkpointLocation\", \"/checkpoints/fraud-velocity\")\n    .toTable(\"lake.fraud.velocity_5m\")"
+   }
   ]
+ },
+ "lab": {
+  "title": "Model the watermark, then check it against Spark",
+  "minutes": 15,
+  "needs": [
+   "JDK 21"
+  ],
+  "files": [
+   "labs/bigdata/src/main/kotlin/sfz/stream/l08/WindowedCounter.kt",
+   "labs/bigdata/src/main/kotlin/sfz/stream/l08/AuthorizationCounts.kt"
+  ],
+  "run": "./gradlew :bigdata:test --tests 'sfz.stream.l08.*'",
+  "steps": [
+   "From the `labs` folder, run the tests. On the test Mac, all 11 failed on the `TODO`s.",
+   "Write `WindowedCounter.windowOf` and `open`: round a time down to its 5-minute window, and list the open windows.",
+   "Write `batch`: drop by the old watermark, count the rest, move the watermark, and emit the closed windows.",
+   "Write `AuthorizationCounts.perWindow` and `start`: the watermark, the window, the count, append mode into Iceberg.",
+   "Run the tests until all 11 pass. Read the replay test, and find the part that stops duplicate rows."
+  ],
+  "hints": [
+   "Window start: `Instant.ofEpochMilli(ms - Math.floorMod(ms, size.toMillis()))`. A `TreeMap<Instant, Long>` keyed by window start is the state.",
+   "Keep the newest event time across batches in a field. Check each payment against the watermark from before the batch, then move it.",
+   "`select(col(\"window.start\").alias(\"window_start\"), col(\"window.end\").alias(\"window_end\"), ...)` splits the window."
+  ],
+  "done_when": "All 11 tests in `WindowedCounterTest` and `AuthorizationCountsTest` pass."
+ },
+ "drill": {
+  "title": "A watermarked count from memory",
+  "minutes": 5,
+  "prompt": "Close the lab. Write the query that counts payments per `merchant_id` in 5-minute windows, accepts payments 15 minutes late, and appends final windows to `lake.fraud.velocity`. Then: the newest payment is 11:40. Is 11:24 counted? And 11:26?",
+  "answer": {
+   "lang": "kotlin",
+   "src": "events\n    .withWatermark(\"event_time\", \"15 minutes\")        // the column of the window, before groupBy\n    .groupBy(window(col(\"event_time\"), \"5 minutes\"), col(\"merchant_id\"))\n    .count()\n    .writeStream()\n    .format(\"iceberg\")\n    .outputMode(\"append\")                            // each window once, when it is final\n    .option(\"checkpointLocation\", \"/checkpoints/velocity\")\n    .toTable(\"lake.fraud.velocity\")\n\n// newest event 11:40, so the watermark is 11:25 from the next batch on.\n// 11:24 is in [11:20, 11:25), which ends at 11:25: closed, dropped.\n// 11:26 is in [11:25, 11:30), which ends after 11:25: still open, counted.\n"
+  }
+ },
+ "recap": [
+  "Spark runs the query on each micro-batch of new offsets and keeps running counts in its state store.",
+  "Count by event time: by arrival time, an outage of 10 minutes made a false spike of 45.",
+  "The watermark is the newest event time minus the delay, and a late payment counts while its window is open.",
+  "Append writes each window once, update writes each change, and complete keeps each window in state.",
+  "A replayed batch doubled a plain Parquet sink and left Iceberg at 2 rows; real-time mode has an at-least-once Kafka sink."
+ ],
+ "quiz": [
+  {
+   "q": "A consumer reads a backlog after an outage from 10:10 to 10:20. Which count of the 10:20 window shows what happened?",
+   "options": [
+    "The count by arrival time, because it is newer",
+    "The count by event time, because it uses the time of each payment",
+    "Both are the same after the backlog",
+    "Neither, because the backlog is lost"
+   ],
+   "answer": 1,
+   "why": "By arrival time, `EventTimeDemo` put 45 payments in the 10:20 window and 0 in two windows. By event time, each window had 15, as the payments came.",
+   "from": "stream-04"
+  },
+  {
+   "q": "The delay is 10 minutes, and the watermark is 10:11. A payment from 10:08 arrives. What happens?",
+   "options": [
+    "It is counted in the window 10:05 to 10:10",
+    "It is counted in the window 10:10 to 10:15",
+    "It is dropped, because its window ended at 10:10",
+    "Spark waits 10 minutes for it"
+   ],
+   "answer": 2,
+   "why": "Its window ends at 10:10, at or before the watermark, so the window is written and gone. Batch 5 of `WatermarkDemo` dropped 10:08 this way."
+  },
+  {
+   "q": "A fraud check needs each new count of a window at once, in a key-value store. Which output mode fits?",
+   "options": [
+    "Append",
+    "Update",
+    "Complete",
+    "Any mode, with a file sink"
+   ],
+   "answer": 1,
+   "why": "Update writes each row that changed in the batch, and the store overwrites by key. Append waits until the window closes. Complete writes each window again after each batch."
+  },
+  {
+   "q": "A query writes with `foreachBatch` and a plain append to Parquet. It crashes after the write and before `commits/3`. What does the restart do?",
+   "options": [
+    "It skips batch 3",
+    "It writes batch 3 again, so its rows come twice",
+    "It loses batch 3",
+    "It refuses to start"
+   ],
+   "answer": 1,
+   "why": "Spark runs the last batch with no commits file again. In `ExactlyOnceDemo`, the Parquet folder went from 2 rows to 4, and the Iceberg table stayed at 2."
+  },
+  {
+   "q": "Why do the alerts of a real-time query into Kafka come twice after a failure?",
+   "options": [
+    "Real-time mode has no state",
+    "The sink writes during the batch, and the offsets are committed at its end",
+    "Kafka loses the offsets",
+    "The watermark moves back"
+   ],
+   "answer": 1,
+   "why": "The Spark docs say that the Kafka sink is at-least-once. A failure replays the batch from its committed offsets, and the output of that batch goes out again."
+  }
+ ],
+ "terms": [
+  {
+   "term": "Micro-batch",
+   "plain": "One run of the query on the new input since the last run."
+  },
+  {
+   "term": "State store",
+   "plain": "The running results that Spark keeps between batches, such as a count for each window."
+  },
+  {
+   "term": "Watermark",
+   "plain": "The newest event time seen so far, minus a chosen delay. Windows that end before it are final."
+  },
+  {
+   "term": "Output mode",
+   "plain": "The rule for which result rows each batch gives to the sink: append, update or complete."
+  },
+  {
+   "term": "Checkpoint folder",
+   "plain": "The folder of offsets, commits and state versions that lets a query restart where it stopped."
+  },
+  {
+   "term": "Real-time mode",
+   "plain": "A Spark trigger with long-running tasks that handle each record as it arrives."
+  }
+ ],
+ "explain_back": {
+  "prompt": "A colleague asks why the fraud table in Iceberg shows each window only about 10 minutes late, and never changes it later. Explain.",
+  "answer": "The query counts in append mode with a watermark 10 minutes behind the newest payment. Spark writes a window only when the watermark passes its end, so the count is final, and it writes it once. A payment that comes after that is dropped, and the progress report counts it in numRowsDroppedByWatermark. For earlier counts that change, we use update mode into a store that overwrites by key."
+ },
+ "deeper": {
+  "minutes": 10,
+  "body": "Read the real-time mode page of the Spark docs for its limits and its sizing rule.\n\nThe lesson \"The Spark execution model\" opens the driver, the executors and the tasks that each micro-batch runs.\n\nThe lesson \"Row-level changes, compaction and catalogs\" shows the compaction and the snapshot expiry that a streaming table needs."
+ },
+ "sources": [
+  {
+   "title": "Spark 4.3 Structured Streaming programming guide",
+   "url": "https://spark.apache.org/docs/latest/streaming/index.html"
+  },
+  {
+   "title": "Spark 4.3: APIs on DataFrames and Datasets (windows, watermarks, output modes, sinks)",
+   "url": "https://spark.apache.org/docs/latest/streaming/apis-on-dataframes-and-datasets.html"
+  },
+  {
+   "title": "Spark 4.3: real-time mode",
+   "url": "https://spark.apache.org/docs/latest/streaming/real-time-mode.html"
+  },
+  {
+   "title": "Iceberg 1.12: Spark Structured Streaming",
+   "url": "https://iceberg.apache.org/docs/latest/spark-structured-streaming/"
+  }
+ ]
 }

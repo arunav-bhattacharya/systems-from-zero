@@ -24,7 +24,8 @@ import org.apache.kafka.streams.state.KeyValueStore
 import org.apache.kafka.streams.state.QueryableStoreTypes
 import java.io.File
 
-private const val BOOTSTRAP = "localhost:9092"
+// KAFKA_BOOTSTRAP points the demo at another broker address; the default is the broker of env/kafka.yml
+private val BOOTSTRAP = System.getenv("KAFKA_BOOTSTRAP") ?: "localhost:9092"
 
 /**
  * The balance app on a real broker. Run 1 folds 1,000 payments for 10 accounts into the store "balances" and

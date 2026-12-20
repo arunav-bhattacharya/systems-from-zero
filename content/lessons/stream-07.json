@@ -1,442 +1,421 @@
 {
-  "id": "stream-07",
-  "title": "Fault tolerance in stream processing: checkpoints and exactly-once",
-  "minutes": 40,
-  "goal": "By the end, you can explain what \"exactly-once\" really promises when a stream program crashes, describe how a running program saves a snapshot of itself without stopping, say which outputs a restart can still repeat and how to stop that, and estimate how long getting the program's memory back takes.",
-  "opening": "Picture the payments app on a busy Saturday. A small program counts every card's payments. When a card has paid ten times, it emails the owner: \"Was this you?\" Then its machine loses power. A minute later the program is back, carrying on from where it last wrote down.\n\nOn Monday, a customer calls: she got the same email twice. The program's list of payments shows some twice too.\n\nIt's easy to think a setting would have prevented this. The tools offer one called exactly-once, which sounds like a promise that each payment is handled once. But after a crash, some payments are always handled again. A tool can only hide the repeats in what it controls, and an email isn't one of them.\n\nIn Stream joins and complex event processing, every join kept state: what it remembers between records. In this lesson, we'll crash a counting program in the middle of its work, snapshot one while it runs, and find out which repeats can be hidden. Before we start, make a guess, and keep it in mind.",
-  "warmup": {
-    "q": "The counting program from the opening now uses its tool's exactly-once setting, for its counts and for the results it writes out. When a card's count reaches 10, it still emails the cardholder. The machine crashes, and the program starts again from its last saved point. How many emails can one card get?",
-    "options": [
-      "Exactly one: the program is set to exactly-once",
-      "At most one: the saved point remembers which emails went out",
-      "One or more: the payments after the saved point are handled again, email included",
-      "None: emails sent since the saved point are taken back with everything else"
-    ],
-    "answer": 2,
-    "why": "Exactly-once covers the program's own state, what it remembers between payments, and the results it hands out through one careful exit, called the sink. After a crash, the program goes back to its last saved point and handles the payments since then a second time. If one of them takes a card to 10, the email goes out again, and nothing can take back an email. The fourth section measures it: 135 emails where 90 were due. The fix is to send the email request out through the sink, with a key the mail service checks so that it acts once. The first option is the trap: the setting's name promises more than it covers."
+ "id": "stream-07",
+ "format": 2,
+ "title": "Fault tolerance in stream processing: checkpoints and exactly-once",
+ "minutes": 60,
+ "goal": "By the end, you can say what exactly-once promises after a crash, and take a barrier snapshot in the lab model. You can also say which outputs a restart repeats and how to stop that, and where the state of each engine lives.",
+ "before": [
+  {
+   "id": "msg-07",
+   "idea": "A consumer that commits its offset after it handles records reads them again after a crash: at-least-once."
   },
-  "sections": [
-    {
-      "h": "Starting again after a crash: easy for a batch job, hard for a stream",
-      "body": "Payments arrive all day and never stop. They wait in a log kept by Kafka, a program that stores messages in the order they arrive and lets other programs read them from any position. Each payment is a record in that log, and its position is its offset: 0 for the first, 1 for the next, and so on. A program that reads records as they arrive and works something out from them, here a count per card, is called a stream processor.\n\nCompare it with a batch job, a program that works through a fixed pile of input in one run, such as adding up yesterday's payments at night. A batch job that dies halfway is easy to recover: throw away its half-written output and run it again. The input hasn't changed, each part of the job writes its own file, and the output becomes visible only when the whole job has succeeded. Some records were handled twice, but every record's effect appears once. That's the meaning of \"exactly-once\" worth keeping: **effectively once**.\n\nA stream processor can't wait for the end, because there is no end. After a crash, three things must come back in agreement. One is the input position, the offset it had reached. One is its state, what it remembers between records, such as the count for each card. And one is the output the world has already seen. To commit something is to write it down for good, so a crash can't undo it.\n\nThe Messaging track's lesson Consumers: the poll loop, offsets and delivery guarantees showed what happens when only two agree. Commit the offset before handling the records, and a crash loses the ones in between (at-most-once). Commit after, and a crash handles every record since the last commit again (at-least-once).\n\nLet's watch at-least-once go wrong. Our first version writes one row per payment into a results table the moment it handles it, and commits its offset after every 100 payments. In the Try it, it handles 1,000 payments and crashes right after writing the row for payment 950. Its last committed offset was 900, so it starts again there and writes rows 900 to 950 a second time: 1,051 rows for 1,000 payments, 51 of them twice.\n\nThe first fix turns the stream into small batch jobs. **Micro-batching** cuts the input into batches by offset range, such as payments 900 to 999, and keeps each batch's rows in memory. When the batch ends, it makes the rows and the end offset durable together, in one step. Durable means saved on disk, where a crash can't wipe it. A crash mid-batch leaves nothing of that batch visible, and the rerun reads the same offsets again. In the Try it, this version ends with exactly 1,000 rows. Spark, a program for big data jobs, introduced the idea, and its Structured Streaming still works this way by default (lesson 8).\n\nThe price is waiting, on a fixed beat. A row waits for the end of its batch: 50.5 ms on average with batches of 100 ms (a ms is a thousandth of a second). Spark's docs put the floor at about 100 ms from input to output. A batch is also a window, a slice of time, measured in processing time (when the program reads a record), whether you want one or not. A count over 5 minutes of event time, when the payment really happened (Time in streams: event time, windows and watermarks, lesson 4), spans many batches. So its state must be carried from batch to batch and saved with each one, and the state problem is back.\n\nMicro-batches buy safety by making every row wait. Next, we'll see how a program that handles each payment at once can save its state without stopping.",
-      "try": {
-        "title": "Crash a record-at-a-time job and a micro-batch job",
-        "minutes": 3,
-        "steps": [
-          "From the `labs` folder, run `MicroBatchDemo` with the command below. It needs only the JDK, the kit that compiles and runs Kotlin and Java. It's plain Kotlin on a pretend clock that the program moves forward itself, so it finishes in a moment.",
-          "Before you run it, predict how many rows the record-at-a-time version writes twice. It commits its offset after payments 100, 200, ..., 900, and dies right after writing the row for payment 950.",
-          "Then explain the micro-batch version's average wait of 50.5 ms."
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "MicroBatchDemo.kt",
-          "src": "package sfz.stream.l07.demo\n\n/**\n * 1,000 payments arrive, one per virtual ms, and the job writes one output row per payment. It crashes just after\n * payment 950 and restarts from what it committed. Two designs:\n *\n * - record at a time: write each row at once, commit the input offset after every 100 records (at-least-once).\n * - micro-batches of 100 ms: keep a batch's rows in memory, then make the rows and the batch's end offset durable\n *   in one step (Spark writes the batch's output, then its commit-log entry). A crash mid-batch leaves nothing of it.\n */\nfun main() {\n    val payments = 1_000\n    val crashAfter = 950\n\n    // record at a time\n    val rows = mutableListOf<Int>()                 // durable: what the world sees\n    var committed = 0                               // durable: the committed offset\n    var crashed = false\n    var p = 0\n    while (p < payments) {\n        if (!crashed && p > crashAfter) { crashed = true; p = committed; continue }   // crash, restart from the offset\n        rows += p\n        if ((p + 1) % 100 == 0) committed = p + 1\n        p++\n    }\n    println(\"record at a time: ${rows.size} rows for $payments payments, ${rows.size - rows.toSet().size} duplicates, \" +\n        \"a row is visible right after its payment\")\n\n    // micro-batches of 100 ms\n    val visible = mutableListOf<Int>()              // durable: what the world sees\n    var batchEnd = 0                                // durable: the commit log, the end offset of the last batch\n    var waited = 0L\n    crashed = false\n    var start = 0\n    while (start < payments) {\n        val end = minOf(start + 100, payments)\n        val batch = mutableListOf<Int>()            // in memory until the batch commits\n        for (q in start until end) {\n            if (!crashed && q > crashAfter) { crashed = true; break }\n            batch += q\n        }\n        if (batch.size < end - start) {\n            println(\"crash in the batch [$start, $end): ${batch.size} rows in memory are lost; rerun the batch from offset $batchEnd\")\n            start = batchEnd\n            continue\n        }\n        visible += batch                            // the batch's rows and its commit entry: one step\n        batchEnd = end\n        waited += batch.sumOf { (end - it).toLong() } // payment q arrives at q ms and shows up when the batch ends\n        start = end\n    }\n    println(\"micro-batches:    ${visible.size} rows for $payments payments, ${visible.size - visible.toSet().size} duplicates, \" +\n        \"a row is visible %.1f ms after its payment on average\".format(waited.toDouble() / payments))\n}\n",
-          "run": "./gradlew :sim:demo -Pmain=sfz.stream.l07.demo.MicroBatchDemoKt",
-          "file": "labs/sim/src/demo/kotlin/sfz/stream/l07/demo/MicroBatchDemo.kt"
-        },
-        "expect": "```text\nrecord at a time: 1051 rows for 1000 payments, 51 duplicates, a row is visible right after its payment\ncrash in the batch [900, 1000): 51 rows in memory are lost; rerun the batch from offset 900\nmicro-batches:    1000 rows for 1000 payments, 0 duplicates, a row is visible 50.5 ms after its payment on average\n```\nThe record-at-a-time version had written rows 0 to 950 when it died, with offset 900 committed. So it read 900 to 950 again: 51 rows written twice. The micro-batch version had the same 51 rows in memory, not yet visible. The crash threw them away, and the rerun of the batch wrote each one once. A payment that arrives at the start of a 100 ms batch waits about 100 ms, and one at the end about 1 ms: 50.5 ms on average."
-      },
-      "refs": [
-        {
-          "title": "Spark Structured Streaming programming guide",
-          "url": "https://spark.apache.org/docs/latest/streaming/index.html",
-          "kind": "docs"
-        }
-      ],
-      "aside": {
-        "title": "Why not save the count and the offset after every payment?",
-        "body": "You could, if both lived in one store that saves them together, in one transaction (a group of writes that is saved whole or not at all). Each save then waits for the disk, and often for a trip across the network: say a millisecond. At 10,000 payments a second, saved one after another, that's ten seconds of waiting for every second of payments (the numbers are made up for the example). Micro-batches and checkpoints spread one save over many records: one per batch, or one every few seconds. They pay with a replay instead, since a crash repeats the work since the last save."
-      }
-    },
-    {
-      "h": "A snapshot of a running program, taken with markers in the stream",
-      "body": "Flink takes the other road. It's a stream processor that runs across many machines and handles each record the moment it arrives. A Flink program, called a job, is a chain of steps called operators. Sources read the input, here two Kafka logs of payments. A counter keeps the count per card. A sink, the last step, writes results out to the world. Between two steps runs a channel, a queue where records wait in the order they were sent.\n\nEvery few seconds, Flink saves a snapshot of the whole job: every operator's state, plus every source's offset. A saved snapshot is called a **checkpoint**. After a crash, every operator loads the last checkpoint, and every source rewinds to the offsets in it.\n\nPicture yourself at a desk, counting receipts from two shoeboxes, with a tally per card on a sheet. Every so often, you note the tally and how far you've got in each box, to come back to after an interruption. The note only works if the tally and the two places describe the same moment. If the tally includes five receipts the note says you haven't reached, you'll count them twice. In stream terms, a snapshot is **consistent** when every record counted in the state comes before the saved offsets, and none after them.\n\nVersion 1: stop the sources, wait until every channel is empty, save everything, start again. It's consistent, and the whole job stops for seconds at every checkpoint.\n\nIn 1985, Chandy and Lamport showed how to take a consistent snapshot of many programs passing messages, without stopping any of them. The trick is a marker, a special message sent along the channels. A program that starts the snapshot, or receives its first marker, saves its own state and sends a marker on every channel out of it. On each of its other incoming channels, it also saves the messages that arrive before that channel's marker: messages already on their way, called the channel's state. All these saved states together form a consistent snapshot. In the shoebox picture, a marker is a coloured card slipped into each box.\n\nFlink adapts this to its jobs, and calls its version **asynchronous barrier snapshotting** (Carbone and others, 2015). A part of Flink called the coordinator tells every source to put barrier n, its marker for checkpoint n, into its stream. Each source writes down its offset as it does. Barriers never overtake records, so barrier n splits every stream into before and after checkpoint n. An operator with one input saves its state when barrier n arrives, and passes the barrier on.\n\nAn operator with two inputs **aligns**. Once barrier n arrives on one input, it stops reading that input until barrier n has arrived on the other too. Then it saves its state and forwards the barrier. That's you at the desk: you reach the coloured card in box A, so you stop taking from box A until you reach the card in box B. Alignment keeps the channels' state empty, so Flink saves only each operator's state, never records on their way. It writes that state to durable storage in the background while processing goes on, which is what asynchronous means here. The checkpoint is complete when every sink has acknowledged barrier n.\n\nThe desk picture breaks in one place. You count alone, and you can pause whenever you like. Flink's operators run on different machines and never pause together, so the barriers do the lining up that you do in your head.\n\nIn the lab's model, consistency is a one-line check: in every aligned snapshot, the records counted equal the sum of the source offsets. The stepper below runs one checkpoint, a crash and a restore.\n\nWaiting at the coloured card makes the snapshot right. It's also waiting. Next, we'll measure that wait, and turn it off.",
-      "stepper": {
-        "title": "One aligned checkpoint, a crash and a restore",
-        "intro": "Two sources, a counter with two inputs, and a sink that writes in transactions (txn for short). Chips are records (c1 is a record for card 1) and barriers (B1).",
-        "frames": [
-          {
-            "svg": "<svg viewBox=\"0 0 680 296\" role=\"img\" aria-label=\"Frame 1: the job is running; no checkpoint yet.\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"16\" y=\"22\" text-anchor=\"start\">running</text><rect class=\"box\" x=\"16\" y=\"40\" width=\"96\" height=\"48\" rx=\"8\"/><text class=\"t t-s\" x=\"64.0\" y=\"61.0\" text-anchor=\"middle\">source 0</text><text class=\"t-s t-m\" x=\"64.0\" y=\"77.0\" text-anchor=\"middle\">offset 7</text><line class=\"ln\" x1=\"112\" y1=\"64\" x2=\"122\" y2=\"64\" marker-end=\"url(#arr)\"/><rect class=\"box\" x=\"122\" y=\"40\" width=\"240\" height=\"48\" rx=\"8\"/><rect class=\"box\" x=\"320\" y=\"49\" width=\"34\" height=\"30\" rx=\"8\"/><text class=\"t t-s t-code\" x=\"337.0\" y=\"68.5\" text-anchor=\"middle\">c1</text><rect class=\"box\" x=\"280\" y=\"49\" width=\"34\" height=\"30\" rx=\"8\"/><text class=\"t t-s t-code\" x=\"297.0\" y=\"68.5\" text-anchor=\"middle\">c2</text><rect class=\"box\" x=\"240\" y=\"49\" width=\"34\" height=\"30\" rx=\"8\"/><text class=\"t t-s t-code\" x=\"257.0\" y=\"68.5\" text-anchor=\"middle\">c3</text><rect class=\"box\" x=\"16\" y=\"172\" width=\"96\" height=\"48\" rx=\"8\"/><text class=\"t t-s\" x=\"64.0\" y=\"193.0\" text-anchor=\"middle\">source 1</text><text class=\"t-s t-m\" x=\"64.0\" y=\"209.0\" text-anchor=\"middle\">offset 7</text><line class=\"ln\" x1=\"112\" y1=\"196\" x2=\"122\" y2=\"196\" marker-end=\"url(#arr)\"/><rect class=\"box\" x=\"122\" y=\"172\" width=\"240\" height=\"48\" rx=\"8\"/><rect class=\"box\" x=\"320\" y=\"181\" width=\"34\" height=\"30\" rx=\"8\"/><text class=\"t t-s t-code\" x=\"337.0\" y=\"200.5\" text-anchor=\"middle\">c2</text><rect class=\"box\" x=\"280\" y=\"181\" width=\"34\" height=\"30\" rx=\"8\"/><text class=\"t t-s t-code\" x=\"297.0\" y=\"200.5\" text-anchor=\"middle\">c3</text><line class=\"ln\" x1=\"362\" y1=\"64\" x2=\"384\" y2=\"98\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"362\" y1=\"196\" x2=\"384\" y2=\"162\" marker-end=\"url(#arr)\"/><rect class=\"box\" x=\"386\" y=\"84\" width=\"130\" height=\"92\" rx=\"8\"/><text class=\"t\" x=\"451\" y=\"104\" text-anchor=\"middle\">counter</text><text class=\"t-s t-code\" x=\"451\" y=\"126\" text-anchor=\"middle\">9 counted</text><text class=\"t-s t-m\" x=\"451\" y=\"144\" text-anchor=\"middle\"></text><rect class=\"box\" x=\"520\" y=\"106\" width=\"64\" height=\"48\" rx=\"8\"/><rect class=\"box\" x=\"542\" y=\"115\" width=\"34\" height=\"30\" rx=\"8\"/><text class=\"t t-s t-code\" x=\"559.0\" y=\"134.5\" text-anchor=\"middle\">u</text><line class=\"ln\" x1=\"584\" y1=\"130\" x2=\"594\" y2=\"130\" marker-end=\"url(#arr)\"/><rect class=\"box\" x=\"596\" y=\"84\" width=\"72\" height=\"92\" rx=\"8\"/><text class=\"t\" x=\"632\" y=\"104\" text-anchor=\"middle\">sink</text><text class=\"t-s t-m\" x=\"632\" y=\"126\" text-anchor=\"middle\">open:</text><text class=\"t-s t-m\" x=\"632\" y=\"144\" text-anchor=\"middle\">8 updates</text><rect class=\"box\" x=\"16\" y=\"234\" width=\"652\" height=\"54\" rx=\"8\"/><text class=\"t-s t-m\" x=\"28\" y=\"254\" text-anchor=\"start\">durable checkpoint storage</text><text class=\"t-s t-code\" x=\"28\" y=\"276\" text-anchor=\"start\">no checkpoint yet</text></svg>",
-            "say": "Two sources feed a counter with two inputs, which feeds a sink. Each channel is a queue, and its front is on the right. The counter has counted 9 records so far, 4 from source 0 and 5 from source 1. Both sources have read up to offset 7."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 296\" role=\"img\" aria-label=\"Frame 2: the coordinator starts checkpoint 1; each source records its offset and injects barrier B1.\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"16\" y=\"22\" text-anchor=\"start\">checkpoint 1 starts</text><rect class=\"box-a\" x=\"16\" y=\"40\" width=\"96\" height=\"48\" rx=\"8\"/><text class=\"t t-s\" x=\"64.0\" y=\"61.0\" text-anchor=\"middle\">source 0</text><text class=\"t-s t-m\" x=\"64.0\" y=\"77.0\" text-anchor=\"middle\">offset 7</text><line class=\"ln\" x1=\"112\" y1=\"64\" x2=\"122\" y2=\"64\" marker-end=\"url(#arr)\"/><rect class=\"box\" x=\"122\" y=\"40\" width=\"240\" height=\"48\" rx=\"8\"/><rect class=\"box\" x=\"320\" y=\"49\" width=\"34\" height=\"30\" rx=\"8\"/><text class=\"t t-s t-code\" x=\"337.0\" y=\"68.5\" text-anchor=\"middle\">c1</text><rect class=\"box\" x=\"280\" y=\"49\" width=\"34\" height=\"30\" rx=\"8\"/><text class=\"t t-s t-code\" x=\"297.0\" y=\"68.5\" text-anchor=\"middle\">c2</text><rect class=\"box\" x=\"240\" y=\"49\" width=\"34\" height=\"30\" rx=\"8\"/><text class=\"t t-s t-code\" x=\"257.0\" y=\"68.5\" text-anchor=\"middle\">c3</text><rect class=\"box-a\" x=\"200\" y=\"49\" width=\"34\" height=\"30\" rx=\"8\"/><text class=\"t t-s t-code\" x=\"217.0\" y=\"68.5\" text-anchor=\"middle\">B1</text><rect class=\"box-a\" x=\"16\" y=\"172\" width=\"96\" height=\"48\" rx=\"8\"/><text class=\"t t-s\" x=\"64.0\" y=\"193.0\" text-anchor=\"middle\">source 1</text><text class=\"t-s t-m\" x=\"64.0\" y=\"209.0\" text-anchor=\"middle\">offset 7</text><line class=\"ln\" x1=\"112\" y1=\"196\" x2=\"122\" y2=\"196\" marker-end=\"url(#arr)\"/><rect class=\"box\" x=\"122\" y=\"172\" width=\"240\" height=\"48\" rx=\"8\"/><rect class=\"box\" x=\"320\" y=\"181\" width=\"34\" height=\"30\" rx=\"8\"/><text class=\"t t-s t-code\" x=\"337.0\" y=\"200.5\" text-anchor=\"middle\">c2</text><rect class=\"box\" x=\"280\" y=\"181\" width=\"34\" height=\"30\" rx=\"8\"/><text class=\"t t-s t-code\" x=\"297.0\" y=\"200.5\" text-anchor=\"middle\">c3</text><rect class=\"box-a\" x=\"240\" y=\"181\" width=\"34\" height=\"30\" rx=\"8\"/><text class=\"t t-s t-code\" x=\"257.0\" y=\"200.5\" text-anchor=\"middle\">B1</text><line class=\"ln\" x1=\"362\" y1=\"64\" x2=\"384\" y2=\"98\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"362\" y1=\"196\" x2=\"384\" y2=\"162\" marker-end=\"url(#arr)\"/><rect class=\"box\" x=\"386\" y=\"84\" width=\"130\" height=\"92\" rx=\"8\"/><text class=\"t\" x=\"451\" y=\"104\" text-anchor=\"middle\">counter</text><text class=\"t-s t-code\" x=\"451\" y=\"126\" text-anchor=\"middle\">9 counted</text><text class=\"t-s t-m\" x=\"451\" y=\"144\" text-anchor=\"middle\"></text><rect class=\"box\" x=\"520\" y=\"106\" width=\"64\" height=\"48\" rx=\"8\"/><rect class=\"box\" x=\"542\" y=\"115\" width=\"34\" height=\"30\" rx=\"8\"/><text class=\"t t-s t-code\" x=\"559.0\" y=\"134.5\" text-anchor=\"middle\">u</text><line class=\"ln\" x1=\"584\" y1=\"130\" x2=\"594\" y2=\"130\" marker-end=\"url(#arr)\"/><rect class=\"box\" x=\"596\" y=\"84\" width=\"72\" height=\"92\" rx=\"8\"/><text class=\"t\" x=\"632\" y=\"104\" text-anchor=\"middle\">sink</text><text class=\"t-s t-m\" x=\"632\" y=\"126\" text-anchor=\"middle\">open:</text><text class=\"t-s t-m\" x=\"632\" y=\"144\" text-anchor=\"middle\">8 updates</text><rect class=\"box-a\" x=\"16\" y=\"234\" width=\"652\" height=\"54\" rx=\"8\"/><text class=\"t-s t-m\" x=\"28\" y=\"254\" text-anchor=\"start\">durable checkpoint storage</text><text class=\"t-s t-code\" x=\"28\" y=\"276\" text-anchor=\"start\">checkpoint 1 started: offsets [7, 7]</text></svg>",
-            "say": "The coordinator starts checkpoint 1. Each source writes down its offset, 7 and 7, and puts barrier **B1** into its channel behind the records it has already sent. Barriers never overtake records, so B1 splits each channel into before and after checkpoint 1. Nothing stops: the sources keep reading."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 296\" role=\"img\" aria-label=\"Frame 3: B1 reaches the counter on input 0 first; input 0 is blocked while input 1 catches up.\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"16\" y=\"22\" text-anchor=\"start\">alignment</text><rect class=\"box\" x=\"16\" y=\"40\" width=\"96\" height=\"48\" rx=\"8\"/><text class=\"t t-s\" x=\"64.0\" y=\"61.0\" text-anchor=\"middle\">source 0</text><text class=\"t-s t-m\" x=\"64.0\" y=\"77.0\" text-anchor=\"middle\">offset 9</text><line class=\"ln\" x1=\"112\" y1=\"64\" x2=\"122\" y2=\"64\" marker-end=\"url(#arr)\"/><rect class=\"box-bad\" x=\"122\" y=\"40\" width=\"240\" height=\"48\" rx=\"8\"/><rect class=\"box\" x=\"320\" y=\"49\" width=\"34\" height=\"30\" rx=\"8\"/><text class=\"t t-s t-code\" x=\"337.0\" y=\"68.5\" text-anchor=\"middle\">c2</text><rect class=\"box\" x=\"280\" y=\"49\" width=\"34\" height=\"30\" rx=\"8\"/><text class=\"t t-s t-code\" x=\"297.0\" y=\"68.5\" text-anchor=\"middle\">c1</text><text class=\"t-s t-bad\" x=\"134\" y=\"70\" text-anchor=\"start\">blocked</text><rect class=\"box\" x=\"16\" y=\"172\" width=\"96\" height=\"48\" rx=\"8\"/><text class=\"t t-s\" x=\"64.0\" y=\"193.0\" text-anchor=\"middle\">source 1</text><text class=\"t-s t-m\" x=\"64.0\" y=\"209.0\" text-anchor=\"middle\">offset 8</text><line class=\"ln\" x1=\"112\" y1=\"196\" x2=\"122\" y2=\"196\" marker-end=\"url(#arr)\"/><rect class=\"box\" x=\"122\" y=\"172\" width=\"240\" height=\"48\" rx=\"8\"/><rect class=\"box\" x=\"320\" y=\"181\" width=\"34\" height=\"30\" rx=\"8\"/><text class=\"t t-s t-code\" x=\"337.0\" y=\"200.5\" text-anchor=\"middle\">c3</text><rect class=\"box-a\" x=\"280\" y=\"181\" width=\"34\" height=\"30\" rx=\"8\"/><text class=\"t t-s t-code\" x=\"297.0\" y=\"200.5\" text-anchor=\"middle\">B1</text><rect class=\"box\" x=\"240\" y=\"181\" width=\"34\" height=\"30\" rx=\"8\"/><text class=\"t t-s t-code\" x=\"257.0\" y=\"200.5\" text-anchor=\"middle\">c2</text><line class=\"ln\" x1=\"362\" y1=\"64\" x2=\"384\" y2=\"98\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"362\" y1=\"196\" x2=\"384\" y2=\"162\" marker-end=\"url(#arr)\"/><rect class=\"box-a\" x=\"386\" y=\"84\" width=\"130\" height=\"92\" rx=\"8\"/><text class=\"t\" x=\"451\" y=\"104\" text-anchor=\"middle\">counter</text><text class=\"t-s t-code\" x=\"451\" y=\"126\" text-anchor=\"middle\">13 counted</text><text class=\"t-s t-m\" x=\"451\" y=\"144\" text-anchor=\"middle\">B1 seen on input 0</text><rect class=\"box\" x=\"520\" y=\"106\" width=\"64\" height=\"48\" rx=\"8\"/><rect class=\"box\" x=\"542\" y=\"115\" width=\"34\" height=\"30\" rx=\"8\"/><text class=\"t t-s t-code\" x=\"559.0\" y=\"134.5\" text-anchor=\"middle\">u</text><line class=\"ln\" x1=\"584\" y1=\"130\" x2=\"594\" y2=\"130\" marker-end=\"url(#arr)\"/><rect class=\"box\" x=\"596\" y=\"84\" width=\"72\" height=\"92\" rx=\"8\"/><text class=\"t\" x=\"632\" y=\"104\" text-anchor=\"middle\">sink</text><text class=\"t-s t-m\" x=\"632\" y=\"126\" text-anchor=\"middle\">open:</text><text class=\"t-s t-m\" x=\"632\" y=\"144\" text-anchor=\"middle\">12 updates</text><rect class=\"box\" x=\"16\" y=\"234\" width=\"652\" height=\"54\" rx=\"8\"/><text class=\"t-s t-m\" x=\"28\" y=\"254\" text-anchor=\"start\">durable checkpoint storage</text><text class=\"t-s t-code\" x=\"28\" y=\"276\" text-anchor=\"start\">checkpoint 1 started: offsets [7, 7]</text></svg>",
-            "say": "B1 reaches the counter on input 0 while input 1 still has a record ahead of its B1. The counter **blocks input 0**: records 7 and 8 from source 0 belong after the checkpoint, so they wait in the channel. It keeps reading input 1. This waiting is barrier alignment."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 296\" role=\"img\" aria-label=\"Frame 4: B1 arrives on input 1; the counter snapshots 14 counted and forwards B1.\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"16\" y=\"22\" text-anchor=\"start\">aligned: snapshot</text><rect class=\"box\" x=\"16\" y=\"40\" width=\"96\" height=\"48\" rx=\"8\"/><text class=\"t t-s\" x=\"64.0\" y=\"61.0\" text-anchor=\"middle\">source 0</text><text class=\"t-s t-m\" x=\"64.0\" y=\"77.0\" text-anchor=\"middle\">offset 9</text><line class=\"ln\" x1=\"112\" y1=\"64\" x2=\"122\" y2=\"64\" marker-end=\"url(#arr)\"/><rect class=\"box\" x=\"122\" y=\"40\" width=\"240\" height=\"48\" rx=\"8\"/><rect class=\"box\" x=\"320\" y=\"49\" width=\"34\" height=\"30\" rx=\"8\"/><text class=\"t t-s t-code\" x=\"337.0\" y=\"68.5\" text-anchor=\"middle\">c2</text><rect class=\"box\" x=\"280\" y=\"49\" width=\"34\" height=\"30\" rx=\"8\"/><text class=\"t t-s t-code\" x=\"297.0\" y=\"68.5\" text-anchor=\"middle\">c1</text><rect class=\"box\" x=\"16\" y=\"172\" width=\"96\" height=\"48\" rx=\"8\"/><text class=\"t t-s\" x=\"64.0\" y=\"193.0\" text-anchor=\"middle\">source 1</text><text class=\"t-s t-m\" x=\"64.0\" y=\"209.0\" text-anchor=\"middle\">offset 8</text><line class=\"ln\" x1=\"112\" y1=\"196\" x2=\"122\" y2=\"196\" marker-end=\"url(#arr)\"/><rect class=\"box\" x=\"122\" y=\"172\" width=\"240\" height=\"48\" rx=\"8\"/><rect class=\"box\" x=\"320\" y=\"181\" width=\"34\" height=\"30\" rx=\"8\"/><text class=\"t t-s t-code\" x=\"337.0\" y=\"200.5\" text-anchor=\"middle\">c2</text><line class=\"ln\" x1=\"362\" y1=\"64\" x2=\"384\" y2=\"98\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"362\" y1=\"196\" x2=\"384\" y2=\"162\" marker-end=\"url(#arr)\"/><rect class=\"box-a\" x=\"386\" y=\"84\" width=\"130\" height=\"92\" rx=\"8\"/><text class=\"t\" x=\"451\" y=\"104\" text-anchor=\"middle\">counter</text><text class=\"t-s t-code\" x=\"451\" y=\"126\" text-anchor=\"middle\">14 counted</text><text class=\"t-s t-m\" x=\"451\" y=\"144\" text-anchor=\"middle\">snapshot sent</text><rect class=\"box\" x=\"520\" y=\"106\" width=\"64\" height=\"48\" rx=\"8\"/><rect class=\"box-a\" x=\"542\" y=\"115\" width=\"34\" height=\"30\" rx=\"8\"/><text class=\"t t-s t-code\" x=\"559.0\" y=\"134.5\" text-anchor=\"middle\">B1</text><line class=\"ln\" x1=\"584\" y1=\"130\" x2=\"594\" y2=\"130\" marker-end=\"url(#arr)\"/><rect class=\"box\" x=\"596\" y=\"84\" width=\"72\" height=\"92\" rx=\"8\"/><text class=\"t\" x=\"632\" y=\"104\" text-anchor=\"middle\">sink</text><text class=\"t-s t-m\" x=\"632\" y=\"126\" text-anchor=\"middle\">open:</text><text class=\"t-s t-m\" x=\"632\" y=\"144\" text-anchor=\"middle\">14 updates</text><rect class=\"box-a\" x=\"16\" y=\"234\" width=\"652\" height=\"54\" rx=\"8\"/><text class=\"t-s t-m\" x=\"28\" y=\"254\" text-anchor=\"start\">durable checkpoint storage</text><text class=\"t-s t-code\" x=\"28\" y=\"276\" text-anchor=\"start\">checkpoint 1: offsets [7, 7], counter 14 counted</text></svg>",
-            "say": "B1 has now arrived on both inputs. The counter has counted exactly the 14 records before the barriers, 7 from each source, which matches the offsets: 7 + 7. It sends that state to storage (in the background, in a real engine), forwards one B1 to the sink, and unblocks input 0."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 296\" role=\"img\" aria-label=\"Frame 5: the sink receives B1, pre-commits its transaction and acknowledges; checkpoint 1 is complete.\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"16\" y=\"22\" text-anchor=\"start\">checkpoint 1 complete</text><text class=\"t-s t-m\" x=\"668\" y=\"22\" text-anchor=\"end\">the world sees 14 updates</text><rect class=\"box\" x=\"16\" y=\"40\" width=\"96\" height=\"48\" rx=\"8\"/><text class=\"t t-s\" x=\"64.0\" y=\"61.0\" text-anchor=\"middle\">source 0</text><text class=\"t-s t-m\" x=\"64.0\" y=\"77.0\" text-anchor=\"middle\">offset 10</text><line class=\"ln\" x1=\"112\" y1=\"64\" x2=\"122\" y2=\"64\" marker-end=\"url(#arr)\"/><rect class=\"box\" x=\"122\" y=\"40\" width=\"240\" height=\"48\" rx=\"8\"/><rect class=\"box\" x=\"320\" y=\"49\" width=\"34\" height=\"30\" rx=\"8\"/><text class=\"t t-s t-code\" x=\"337.0\" y=\"68.5\" text-anchor=\"middle\">c3</text><rect class=\"box\" x=\"16\" y=\"172\" width=\"96\" height=\"48\" rx=\"8\"/><text class=\"t t-s\" x=\"64.0\" y=\"193.0\" text-anchor=\"middle\">source 1</text><text class=\"t-s t-m\" x=\"64.0\" y=\"209.0\" text-anchor=\"middle\">offset 9</text><line class=\"ln\" x1=\"112\" y1=\"196\" x2=\"122\" y2=\"196\" marker-end=\"url(#arr)\"/><rect class=\"box\" x=\"122\" y=\"172\" width=\"240\" height=\"48\" rx=\"8\"/><rect class=\"box\" x=\"320\" y=\"181\" width=\"34\" height=\"30\" rx=\"8\"/><text class=\"t t-s t-code\" x=\"337.0\" y=\"200.5\" text-anchor=\"middle\">c3</text><line class=\"ln\" x1=\"362\" y1=\"64\" x2=\"384\" y2=\"98\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"362\" y1=\"196\" x2=\"384\" y2=\"162\" marker-end=\"url(#arr)\"/><rect class=\"box\" x=\"386\" y=\"84\" width=\"130\" height=\"92\" rx=\"8\"/><text class=\"t\" x=\"451\" y=\"104\" text-anchor=\"middle\">counter</text><text class=\"t-s t-code\" x=\"451\" y=\"126\" text-anchor=\"middle\">17 counted</text><text class=\"t-s t-m\" x=\"451\" y=\"144\" text-anchor=\"middle\"></text><rect class=\"box\" x=\"520\" y=\"106\" width=\"64\" height=\"48\" rx=\"8\"/><rect class=\"box\" x=\"542\" y=\"115\" width=\"34\" height=\"30\" rx=\"8\"/><text class=\"t t-s t-code\" x=\"559.0\" y=\"134.5\" text-anchor=\"middle\">u</text><line class=\"ln\" x1=\"584\" y1=\"130\" x2=\"594\" y2=\"130\" marker-end=\"url(#arr)\"/><rect class=\"box-ok\" x=\"596\" y=\"84\" width=\"72\" height=\"92\" rx=\"8\"/><text class=\"t\" x=\"632\" y=\"104\" text-anchor=\"middle\">sink</text><text class=\"t-s t-m\" x=\"632\" y=\"126\" text-anchor=\"middle\">txn 1</text><text class=\"t-s t-m\" x=\"632\" y=\"144\" text-anchor=\"middle\">committed</text><rect class=\"box-ok\" x=\"16\" y=\"234\" width=\"652\" height=\"54\" rx=\"8\"/><text class=\"t-s t-m\" x=\"28\" y=\"254\" text-anchor=\"start\">durable checkpoint storage</text><text class=\"t-s t-code\" x=\"28\" y=\"276\" text-anchor=\"start\">checkpoint 1 complete: offsets [7, 7], counter 14</text></svg>",
-            "say": "B1 reaches the sink. A transactional sink pre-commits the updates it got before B1, making them ready to commit, and acknowledges. Every operator has now saved its part, so the coordinator marks checkpoint 1 **complete** and tells the sink to commit. The outside world now sees the 14 updates of checkpoint 1, and nothing after it."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 296\" role=\"img\" aria-label=\"Frame 6: the job crashes; memory is gone, durable storage and the input logs survive.\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"16\" y=\"22\" text-anchor=\"start\">crash</text><text class=\"t-s t-m\" x=\"668\" y=\"22\" text-anchor=\"end\">the world sees 14 updates</text><rect class=\"box\" x=\"16\" y=\"40\" width=\"96\" height=\"48\" rx=\"8\"/><text class=\"t t-s\" x=\"64.0\" y=\"61.0\" text-anchor=\"middle\">source 0</text><text class=\"t-s t-m\" x=\"64.0\" y=\"77.0\" text-anchor=\"middle\">log kept</text><line class=\"ln\" x1=\"112\" y1=\"64\" x2=\"122\" y2=\"64\" marker-end=\"url(#arr)\"/><rect class=\"box-bad\" x=\"122\" y=\"40\" width=\"240\" height=\"48\" rx=\"8\"/><text class=\"t-s t-bad\" x=\"134\" y=\"70\" text-anchor=\"start\">lost</text><rect class=\"box\" x=\"16\" y=\"172\" width=\"96\" height=\"48\" rx=\"8\"/><text class=\"t t-s\" x=\"64.0\" y=\"193.0\" text-anchor=\"middle\">source 1</text><text class=\"t-s t-m\" x=\"64.0\" y=\"209.0\" text-anchor=\"middle\">log kept</text><line class=\"ln\" x1=\"112\" y1=\"196\" x2=\"122\" y2=\"196\" marker-end=\"url(#arr)\"/><rect class=\"box-bad\" x=\"122\" y=\"172\" width=\"240\" height=\"48\" rx=\"8\"/><text class=\"t-s t-bad\" x=\"134\" y=\"202\" text-anchor=\"start\">lost</text><line class=\"ln\" x1=\"362\" y1=\"64\" x2=\"384\" y2=\"98\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"362\" y1=\"196\" x2=\"384\" y2=\"162\" marker-end=\"url(#arr)\"/><rect class=\"box-bad\" x=\"386\" y=\"84\" width=\"130\" height=\"92\" rx=\"8\"/><text class=\"t\" x=\"451\" y=\"104\" text-anchor=\"middle\">counter</text><text class=\"t-s t-code\" x=\"451\" y=\"126\" text-anchor=\"middle\">state lost</text><text class=\"t-s t-m\" x=\"451\" y=\"144\" text-anchor=\"middle\"></text><rect class=\"box\" x=\"520\" y=\"106\" width=\"64\" height=\"48\" rx=\"8\"/><line class=\"ln\" x1=\"584\" y1=\"130\" x2=\"594\" y2=\"130\" marker-end=\"url(#arr)\"/><rect class=\"box-bad\" x=\"596\" y=\"84\" width=\"72\" height=\"92\" rx=\"8\"/><text class=\"t\" x=\"632\" y=\"104\" text-anchor=\"middle\">sink</text><text class=\"t-s t-m\" x=\"632\" y=\"126\" text-anchor=\"middle\">open txn</text><text class=\"t-s t-m\" x=\"632\" y=\"144\" text-anchor=\"middle\">lost</text><rect class=\"box\" x=\"16\" y=\"234\" width=\"652\" height=\"54\" rx=\"8\"/><text class=\"t-s t-m\" x=\"28\" y=\"254\" text-anchor=\"start\">durable checkpoint storage</text><text class=\"t-s t-code\" x=\"28\" y=\"276\" text-anchor=\"start\">checkpoint 1 complete: offsets [7, 7], counter 14</text></svg>",
-            "say": "The machine dies. The counter's 17, the channels and the sink's open transaction are gone. What survives was durable: the input logs, kept by Kafka, and checkpoint 1. The 3 updates made after checkpoint 1 were never committed, so the world never saw them, and there's nothing to undo."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 296\" role=\"img\" aria-label=\"Frame 7: restore: sources rewind to offsets 7 and 7, the counter loads 14; records 7 and up are read again.\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"16\" y=\"22\" text-anchor=\"start\">restored from checkpoint 1</text><text class=\"t-s t-m\" x=\"668\" y=\"22\" text-anchor=\"end\">the world sees 14 updates</text><rect class=\"box-a\" x=\"16\" y=\"40\" width=\"96\" height=\"48\" rx=\"8\"/><text class=\"t t-s\" x=\"64.0\" y=\"61.0\" text-anchor=\"middle\">source 0</text><text class=\"t-s t-m\" x=\"64.0\" y=\"77.0\" text-anchor=\"middle\">offset 7</text><line class=\"ln\" x1=\"112\" y1=\"64\" x2=\"122\" y2=\"64\" marker-end=\"url(#arr)\"/><rect class=\"box\" x=\"122\" y=\"40\" width=\"240\" height=\"48\" rx=\"8\"/><rect class=\"box\" x=\"320\" y=\"49\" width=\"34\" height=\"30\" rx=\"8\"/><text class=\"t t-s t-code\" x=\"337.0\" y=\"68.5\" text-anchor=\"middle\">c2</text><rect class=\"box\" x=\"280\" y=\"49\" width=\"34\" height=\"30\" rx=\"8\"/><text class=\"t t-s t-code\" x=\"297.0\" y=\"68.5\" text-anchor=\"middle\">c1</text><rect class=\"box-a\" x=\"16\" y=\"172\" width=\"96\" height=\"48\" rx=\"8\"/><text class=\"t t-s\" x=\"64.0\" y=\"193.0\" text-anchor=\"middle\">source 1</text><text class=\"t-s t-m\" x=\"64.0\" y=\"209.0\" text-anchor=\"middle\">offset 7</text><line class=\"ln\" x1=\"112\" y1=\"196\" x2=\"122\" y2=\"196\" marker-end=\"url(#arr)\"/><rect class=\"box\" x=\"122\" y=\"172\" width=\"240\" height=\"48\" rx=\"8\"/><rect class=\"box\" x=\"320\" y=\"181\" width=\"34\" height=\"30\" rx=\"8\"/><text class=\"t t-s t-code\" x=\"337.0\" y=\"200.5\" text-anchor=\"middle\">c2</text><line class=\"ln\" x1=\"362\" y1=\"64\" x2=\"384\" y2=\"98\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"362\" y1=\"196\" x2=\"384\" y2=\"162\" marker-end=\"url(#arr)\"/><rect class=\"box-a\" x=\"386\" y=\"84\" width=\"130\" height=\"92\" rx=\"8\"/><text class=\"t\" x=\"451\" y=\"104\" text-anchor=\"middle\">counter</text><text class=\"t-s t-code\" x=\"451\" y=\"126\" text-anchor=\"middle\">14 counted</text><text class=\"t-s t-m\" x=\"451\" y=\"144\" text-anchor=\"middle\">loaded</text><rect class=\"box\" x=\"520\" y=\"106\" width=\"64\" height=\"48\" rx=\"8\"/><line class=\"ln\" x1=\"584\" y1=\"130\" x2=\"594\" y2=\"130\" marker-end=\"url(#arr)\"/><rect class=\"box\" x=\"596\" y=\"84\" width=\"72\" height=\"92\" rx=\"8\"/><text class=\"t\" x=\"632\" y=\"104\" text-anchor=\"middle\">sink</text><text class=\"t-s t-m\" x=\"632\" y=\"126\" text-anchor=\"middle\">open:</text><text class=\"t-s t-m\" x=\"632\" y=\"144\" text-anchor=\"middle\">0 updates</text><rect class=\"box\" x=\"16\" y=\"234\" width=\"652\" height=\"54\" rx=\"8\"/><text class=\"t-s t-m\" x=\"28\" y=\"254\" text-anchor=\"start\">durable checkpoint storage</text><text class=\"t-s t-code\" x=\"28\" y=\"276\" text-anchor=\"start\">checkpoint 1 complete: offsets [7, 7], counter 14</text></svg>",
-            "say": "Every operator loads checkpoint 1, and every source rewinds to its offset. Records 7 and up are read again. None of them were in the checkpoint's 14, so each is counted once, and with a transactional sink each update becomes visible once. Records were processed twice; their effects show once."
-          }
-        ]
-      },
-      "try": {
-        "title": "Read the checkpoints of a job that crashes",
-        "minutes": 4,
-        "steps": [
-          "Run `SnapshotDemo` from the `labs` folder. It runs the lab's job: two sources of 50 records each, a counter, and a sink that writes in transactions. It aligns barriers, takes a checkpoint every 20 ms of pretend time, and crashes at 160 ms.",
-          "Check the last column against the offsets on every line. What rule do they follow?",
-          "Checkpoint 3 is missing, and checkpoint 4 has the same offsets as checkpoint 2. Work out why from the crash line."
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "SnapshotDemo.kt",
-          "src": "package sfz.stream.l07.demo\n\n/**\n * The lab's job with aligned barriers and a transactional sink: two sources of 50 card records each, a keyed\n * counter, a checkpoint every 20 virtual ms. It crashes at 160 ms and restarts from the last completed checkpoint.\n */\nfun main() {\n    val inputs = listOf(List(50) { \"card-${it % 3 + 1}\" }, List(50) { \"card-${it % 2 + 2}\" })\n    val job = Job(inputs, aligned = true, sink = { TransactionalSink(it) }, seed = 1).run(crashAt = 160)\n    println(\"checkpoint  source offsets  counter state                          records counted\")\n    for (s in job.completed) {\n        println(\"%-11d %-15s %-38s %d\".format(s.id, s.offsets, s.counts.toSortedMap(), s.counts.values.sum()))\n    }\n    println(\"crashed at 160 ms; restarted from checkpoint ${job.restoredFrom}\")\n    println(\"finished at ${job.now} ms: ${job.external.size} updates written, ${job.duplicates()} duplicates\")\n    println(\"final counts ${job.finalCounts().toSortedMap()}, truth ${job.truth().toSortedMap()}\")\n}\n",
-          "run": "./gradlew :sim:demo -Pmain=sfz.stream.l07.demo.SnapshotDemoKt",
-          "file": "labs/sim/src/demo/kotlin/sfz/stream/l07/demo/SnapshotDemo.kt"
-        },
-        "expect": "```text\ncheckpoint  source offsets  counter state                          records counted\n1           [4, 5]          {card-1=2, card-2=4, card-3=3}         9\n2           [9, 7]          {card-1=3, card-2=7, card-3=6}         16\n4           [9, 7]          {card-1=3, card-2=7, card-3=6}         16\n5           [14, 12]        {card-1=5, card-2=11, card-3=10}       26\n6           [28, 32]        {card-1=10, card-2=25, card-3=25}      60\n7           [50, 50]        {card-1=17, card-2=42, card-3=41}      100\ncrashed at 160 ms; restarted from checkpoint 2\nfinished at 424 ms: 100 updates written, 0 duplicates\nfinal counts {card-1=17, card-2=42, card-3=41}, truth {card-1=17, card-2=42, card-3=41}\n```\nIn every checkpoint, the records counted equal the sum of the offsets (4 + 5 = 9, 9 + 7 = 16, and so on): the state holds exactly the records before the barriers. Checkpoint 3 was still in progress at 160 ms and died with the job. The job restarted from checkpoint 2, and checkpoint 4 began at once, before the sources had moved, so it saved the same position. Checkpoint 7 is the last one, at the end of the input. The run is deterministic, the same every time: the same seed, the number that sets up its random choices, gives the same lines on any machine."
-      },
-      "refs": [
-        {
-          "title": "Chandy and Lamport, Distributed Snapshots (ACM TOCS, 1985)",
-          "url": "https://www.microsoft.com/en-us/research/publication/distributed-snapshots-determining-global-states-distributed-system/",
-          "kind": "read"
-        },
-        {
-          "title": "Carbone et al., Lightweight Asynchronous Snapshots for Distributed Dataflows (2015)",
-          "url": "https://arxiv.org/abs/1506.08603",
-          "kind": "read"
-        },
-        {
-          "title": "Flink 2.3: stateful stream processing, checkpoints and barriers",
-          "url": "https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/stateful-stream-processing/",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Alignment costs time, and skipping it costs correctness",
-      "body": "Alignment isn't free. While the counter waits for barrier n on the slow input, the fast input sits blocked, and its records pile up in the channel. In the next Try it, inputs spent about 68 ms of pretend time per run blocked by alignment.\n\nIn a real job, when one step can't keep up, records pile up in front of it, and the steps before it slow down to match. This is called backpressure. Under backpressure, a barrier waits behind megabytes of records, checkpoints take minutes, and they can time out: Flink gives up on a checkpoint that takes too long.\n\nThere are two ways around the wait.\n\nThe first is to skip alignment. Flink's `AT_LEAST_ONCE` checkpointing mode keeps reading every input after a barrier arrives, and saves the state when the last barrier is in. The snapshot then counts records from after the barrier on the fast input, but the saved offset still points before them. A restore replays them and counts them again. In the Try it, 152 of 178 snapshots taken without alignment were inconsistent, and 23 of 30 crashed runs ended with counts that were too high.\n\nThe second way is the unaligned checkpoint. Here the barrier jumps ahead of the records waiting in the channel, and the operator saves those overtaken records as part of the snapshot. That is Chandy and Lamport's channel state, the very part alignment existed to avoid. The checkpoint finishes quickly even under heavy backpressure. It stays exactly-once, because a restore replays the saved records before reading on. The cost is size: every snapshot carries records on their way too, so it writes more and restores more.\n\nOne default catches people out. **Checkpointing in Flink is off until you set an interval** (`execution.checkpointing.interval`). A job without one has no snapshot to restore, so a restart begins with empty state, every count back at zero.\n\nThe counts come back right now. But before the crash, the sink had already written results out to the world. Next, we'll see what happens to them.",
-      "try": {
-        "title": "Turn alignment off",
-        "minutes": 3,
-        "steps": [
-          "Run `AlignmentDemo`. It runs the same job with 30 different seeds, so the two inputs take turns in 30 different orders, once with alignment on and once with it off. Every run crashes at 160 ms.",
-          "Predict before you read: with alignment off, will every snapshot be inconsistent? Will every crashed run count too high?"
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "AlignmentDemo.kt",
-          "src": "package sfz.stream.l07.demo\n\n/**\n * The same job, with and without barrier alignment, over 30 seeds (30 different interleavings), each crashing at\n * 160 ms. Counts snapshots that hold records past their own offsets, runs whose final counts are too high, and the\n * time inputs spent blocked while the counter aligned.\n */\nfun main() {\n    val inputs = listOf(List(50) { \"card-${it % 3 + 1}\" }, List(50) { \"card-${it % 2 + 2}\" })\n    println(\"alignment  snapshots  inconsistent  runs overcounting  blocked ms per run\")\n    for (aligned in listOf(true, false)) {\n        var snapshots = 0\n        var inconsistent = 0\n        var overcounting = 0\n        var blocked = 0L\n        for (seed in 1L..30) {\n            val job = Job(inputs, aligned, sink = { AppendSink(it) }, seed = seed).run(crashAt = 160)\n            snapshots += job.completed.size\n            inconsistent += job.completed.count { it.counts.values.sum() != it.offsets.sum() }\n            if (job.finalCounts().any { (k, n) -> n > job.truth().getValue(k) }) overcounting++\n            blocked += job.blockedMs\n        }\n        println(\"%-10s %-10d %-13d %-18s %.1f\".format(if (aligned) \"on\" else \"off\", snapshots, inconsistent,\n            \"$overcounting of 30\", blocked / 30.0))\n    }\n}\n",
-          "run": "./gradlew :sim:demo -Pmain=sfz.stream.l07.demo.AlignmentDemoKt",
-          "file": "labs/sim/src/demo/kotlin/sfz/stream/l07/demo/AlignmentDemo.kt"
-        },
-        "expect": "```text\nalignment  snapshots  inconsistent  runs overcounting  blocked ms per run\non         195        0             0 of 30            68.5\noff        178        152           23 of 30           0.0\n```\nWith alignment, no snapshot ever counted a record past its offsets, at the cost of about 68 ms per run with an input blocked. Without it, nothing waits, but most snapshots counted records the sources will send again. Not every crash counts too high: if a run restores from a snapshot that happened to be consistent, or crashes before any checkpoint, the replay is clean. That's why this bug survives testing."
-      },
-      "refs": [
-        {
-          "title": "Flink 2.3: stateful stream processing, checkpoints and barriers",
-          "url": "https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/stateful-stream-processing/",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Exactly-once stops at the sink: idempotent and transactional writes",
-      "body": "A consistent snapshot makes the **state** exactly-once. The output is another matter. Between checkpoint n and the crash, the sink already wrote updates to the outside world, say rows in a table. After the restore, the job replays those records and writes their updates again. In the next Try it, aligned checkpoints with a sink that appends every update get the counts right, and still 318 of the 3,318 updates written are duplicates.\n\nThere are two fixes.\n\nAn idempotent sink makes the second write harmless. Idempotent means that doing something twice leaves the same result as doing it once. One way is to upsert by key: write the card's row if it's new, and overwrite it if it's there, so a replayed count writes the same value again. Another is to store the input offset, or an event id, next to each value, and skip anything already there. Both assume the replay is deterministic: the same records, in the same order, give the same results.\n\nRemembering ids costs space. Segment, a company that collects events from apps and websites, found 0.6% of its events were repeats, mostly from phone apps retrying. Its store of seen ids, in RocksDB (a small database library that keeps data in files on local disk), held about 60 billion after three months: 1.5 TB.\n\nA **transactional sink** makes the output part of the checkpoint, with the two-phase commit of the Transactions track (Atomic commit across machines: two-phase commit and XA). It writes each checkpoint's output into an open transaction, a group of writes that becomes visible all together or not at all. On barrier n, it pre-commits: it writes everything out so the commit can't fail later, and acknowledges. When the coordinator says checkpoint n is complete, it commits. Flink's Kafka sink works this way in exactly-once mode, with Kafka's own transactions. Readers with the setting `read_committed`, which hides anything not yet committed, see each checkpoint's results only once it completes, so every result waits up to one checkpoint interval. In the Try it: 3,000 updates for 3,000 records, no duplicates.\n\nKafka Streams, a library for stream processing that runs inside your own program, gets there without barriers (the Messaging track's lesson Transactions and exactly-once). After each commit interval, 100 ms by default in this mode, three things go into one Kafka transaction: its output, the changes to its state, and its input offsets. All three commit together or not at all (lesson 5).\n\nConfluent, the company founded by Kafka's creators, measured the cost in 2017. With 1 KB messages and 100 ms transactions, a producer (a program that writes to Kafka) lost about 3% of its throughput, the messages it writes per second. That's against `acks=all`, Kafka's safest setting without transactions. Kafka Streams with exactly-once lost 15 to 30% at a 100 ms commit interval, and almost nothing at 30 seconds.\n\nThe edge stays where it was. The counter in the Try it emails the cardholder when a card's count reaches 10. Every setup sent 135 or 150 emails where 90 were due (30 runs, three cards each). A side effect is anything a job does to the world outside its sink: an email, a call to the card's bank, a write to some other database. Kafka can't make such a write part of its transaction either (Go deeper has the details).\n\n**A side effect inside the job repeats on every replay. Move it behind the sink.** Write \"email this cardholder\" as an output record, and let a separate program send it: the outbox idea of lesson 2. Give the record an idempotency key, a unique id the receiver checks, so that it acts only once.\n\nThe answers survive a crash now. Next, we'll time the restart.",
-      "try": {
-        "title": "Four setups, one crash",
-        "minutes": 4,
-        "steps": [
-          "Run `SinkDemo`. It runs all four pairings of alignment (on or off) and sink (one that appends every update, or a transactional one), 30 seeds each, every run crashing at 160 ms. The counter also sends an email whenever a card's count reaches 10.",
-          "Predict which row has no duplicates and right counts. Then predict whether any row sends exactly 90 emails."
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "SinkDemo.kt",
-          "src": "package sfz.stream.l07.demo\n\n/**\n * Four setups, 30 seeds each, every run crashing at 160 ms. For each: the updates the outside world received, how\n * many of them were duplicates, the runs that ended with wrong counts, and the alert emails sent. The counter sends\n * an email (a side effect outside the job) whenever a card's count reaches 10. Three cards, so 3 emails is right.\n */\nfun main() {\n    val inputs = listOf(List(50) { \"card-${it % 3 + 1}\" }, List(50) { \"card-${it % 2 + 2}\" })\n    val sinks = listOf(\"append\" to { out: MutableList<Update> -> AppendSink(out) as Sink },\n        \"transactional\" to { out: MutableList<Update> -> TransactionalSink(out) as Sink })\n    println(\"alignment  sink           updates written  duplicates  runs with wrong counts  emails sent\")\n    for (aligned in listOf(true, false)) for ((name, sink) in sinks) {\n        var written = 0\n        var duplicates = 0\n        var wrong = 0\n        var emails = 0\n        for (seed in 1L..30) {\n            val job = Job(inputs, aligned, sink, seed = seed, sideEffect = { if (it.count == 10) emails++ }).run(crashAt = 160)\n            written += job.external.size\n            duplicates += job.duplicates()\n            if (job.finalCounts() != job.truth()) wrong++\n        }\n        println(\"%-10s %-14s %-16s %-11d %-23s %d\".format(if (aligned) \"on\" else \"off\", name, \"$written (of 3000)\",\n            duplicates, \"$wrong of 30\", emails))\n    }\n    println(\"(30 runs: 3,000 records, and 90 emails would be one per card per run)\")\n}\n",
-          "run": "./gradlew :sim:demo -Pmain=sfz.stream.l07.demo.SinkDemoKt",
-          "file": "labs/sim/src/demo/kotlin/sfz/stream/l07/demo/SinkDemo.kt"
-        },
-        "expect": "```text\nalignment  sink           updates written  duplicates  runs with wrong counts  emails sent\non         append         3318 (of 3000)   318         0 of 30                 135\non         transactional  3000 (of 3000)   0           0 of 30                 135\noff        append         3460 (of 3000)   460         23 of 30                150\noff        transactional  3075 (of 3000)   75          23 of 30                150\n(30 runs: 3,000 records, and 90 emails would be one per card per run)\n```\nOnly alignment plus a transactional sink is exactly-once from end to end. Alignment alone makes the state right (no wrong counts), while the append sink writes 318 duplicates. A transactional sink can't save a job without alignment: the snapshot already counted records that the restore replays, and their updates are committed in the next checkpoint's transaction. And no setup sends 90 emails. A side effect inside the job repeats whenever its record is replayed."
-      },
-      "refs": [
-        {
-          "title": "Confluent: Exactly-once semantics are possible, here's how Kafka does it",
-          "url": "https://www.confluent.io/blog/exactly-once-semantics-are-possible-heres-how-apache-kafka-does-it/",
-          "kind": "read"
-        },
-        {
-          "title": "Segment: delivering billions of messages exactly once",
-          "url": "https://www.twilio.com/en-us/blog/insights/exactly-once-delivery/",
-          "kind": "read"
-        }
-      ]
-    },
-    {
-      "h": "Where the state lives decides how long a restart takes",
-      "body": "A correct restart isn't always a fast one. Every engine must get its state back first, and how long that takes depends on where the state lives.\n\nKafka Streams keeps state on the local disk of the machine it runs on, in RocksDB. Every change to the state is also written to a changelog topic (a topic is Kafka's name for one named log). The topic is compacted: Kafka keeps only the latest record for each key, so the log stays about the size of the store (lesson 5). The work is split into tasks, one per slice of the input. When a task moves to a machine with an empty disk, it replays its changelog first. At an effective 100 MB/s, a 50 GB store takes about 500 seconds, more than 8 minutes, and the task's payments wait.\n\nA standby replica (`num.standby.replicas=1`) keeps a second copy warm on another machine by reading the changelog all the time. When a machine fails and its work moves over, a failover, the new owner replays only the last few seconds. It costs a second copy on disk, and a second reader on the brokers, the servers that run Kafka.\n\nFlink 1.x keeps large state on local disk too, in RocksDB. At each checkpoint, it copies the state to durable storage such as S3, Amazon's service for storing files, often incrementally: only what changed since the last one. Recovering, or rescaling to a different number of machines, downloads it all back, and for terabytes of state that download is the outage.\n\nFlink 2.0 (March 2025) added **disaggregated state**: the state is kept apart from the machines that compute. Its ForSt backend, the part that stores state, keeps the main copy in a remote file system. The local disk becomes a cache, a fast copy of the parts in use, and the job works on other records while it waits for a slow remote read. A checkpoint then has little to upload, and a restore little to download. The 2025 paper on it, at the VLDB database conference, reports checkpoints up to 94% shorter and up to 50% lower cost. Recovery after a failure or a rescale was up to 49 times faster. Those are the authors' measurements on their workloads, so read them as the best case.\n\nState that only covers a short window needs neither. If a job keeps the last 5 minutes, replaying 5 minutes of input rebuilds it, and checkpointing it buys little.\n\nAll of this has a limit. Every repair here replays input, so it works only inside the engine, and only while the log still holds that input. An email can't be unsent, and a deleted record can't be replayed. Next, we'll open up the engine that does all this in micro-batches.",
-      "try": {
-        "title": "Size your restart",
-        "minutes": 3,
-        "steps": [
-          "A fraud-watch program built with Kafka Streams keeps 40 GB of window state per task. Its changelog restores at about 100 MB/s. How long is a task down after it moves to a fresh machine?",
-          "Now add `num.standby.replicas=1`. The standby lags the active copy by about 2 seconds, and the program writes about 6,000 updates a second to that task's changelog. Roughly how many records does a failover replay?",
-          "What does the standby cost you, in disk and in work for the brokers?"
-        ],
-        "expect": "40 GB at 100 MB/s is about 400 seconds, nearly 7 minutes with that task's payments stalled. With a warm standby, the new active copy replays only what it hadn't read yet: about 2 s × 6,000 = 12,000 records, well under a second. The price is a second 40 GB copy on another machine's disk, and a second reader fetching every slice of the changelog from the brokers all the time. (The numbers are made up for the exercise; measure your own restore rate with the restore listener that lesson 5's demo used.)"
-      },
-      "refs": [
-        {
-          "title": "Mei et al., Disaggregated State Management in Apache Flink 2.0 (PVLDB 18, 2025)",
-          "url": "https://www.vldb.org/pvldb/vol18/p4846-mei.pdf",
-          "kind": "read"
-        }
-      ]
-    }
+  {
+   "id": "txn-07",
+   "idea": "Two-phase commit prepares each participant, then commits each one after one durable decision."
+  },
+  {
+   "id": "stream-05",
+   "idea": "Kafka Streams keeps a table in a local store and writes each change to a compacted changelog topic."
+  }
+ ],
+ "warmup": {
+  "q": "A counting job uses aligned checkpoints and a transactional sink. It emails a cardholder when a count reaches 10. In 30 runs, each with a crash, 90 emails were due. How many went out?",
+  "options": [
+   "90, because the job is exactly-once",
+   "Fewer than 90, because the crash lost some",
+   "135, because a replay sent some again",
+   "0, because the sink held them until a commit"
   ],
-  "compare": {
-    "title": "One crash, two engines",
-    "a": {
-      "label": "Flink: barriers and a two-phase commit sink",
-      "lang": "text",
-      "src": "every 10 s     sources record offsets, inject barrier n\n               operators align, snapshot state to S3\n               sink pre-commits its Kafka transaction, acks n\ncheckpoint n   coordinator marks n complete\n               sink commits: output n becomes visible\ncrash          in-flight state, buffers, open transaction lost\nrestore        all operators load checkpoint n\n               sources rewind to n's offsets, replay\nduplicates     none in the sink's output; side effects repeat"
-    },
-    "b": {
-      "label": "Kafka Streams: transactions",
-      "lang": "text",
-      "src": "every 100 ms   (commit.interval.ms under exactly_once_v2)\n               output records, changelog writes and input\n               offsets go into one Kafka transaction\n               commit: all three visible together\ncrash          open transaction aborted\nrestore        store rebuilt from the changelog (committed\n               records only), input read from committed offset\nduplicates     none for read_committed readers;\n               side effects repeat"
-    },
-    "note": "Both make the state, the input position and the output agree at one point, then replay from it. Flink lines up the whole job with barriers and keeps its state snapshots in a file store, and its sink commits once per checkpoint, so each result waits up to one checkpoint interval. Kafka Streams has no coordinator for the whole job: each task commits its own transaction, and the durable copy of its state is the changelog topic itself. That's why it can commit every 100 ms, and also why it recovers by replaying that changelog. Neither can take back an email."
-  },
-  "worked": {
-    "title": "Make a Kafka Streams payment counter survive a crash, end to end",
+  "answer": 2,
+  "why": "On the test Mac, `SinkDemo` sent 135 emails with alignment and a transactional sink. The state and the sink output were exactly-once, but the email runs inside the counter, and it ran again on each replay."
+ },
+ "sections": [
+  {
+   "h": "A stream job restarts in agreement",
+   "body": "After a crash, a stream job must bring back three things that agree: its input position, its state, and the output that the world saw. A batch job only runs again. The box shows the difference in 3 minutes.\n\nA batch job reads a fixed pile of input. If it dies halfway, you throw away its half-written output and run it again. Some records ran twice, but each effect shows once. That is the useful meaning of exactly-once: effectively once.\n\nA stream job has no end to wait for. Its input is a log, such as a Kafka topic, and its position is an offset. Its state is what it keeps between records, here a count for each card.\n\n`MicroBatchDemo` crashes two versions of a job that writes one row for each payment:\n\n1. Record at a time: write each row at once, and commit the offset after each 100 payments. It dies after the row of payment 950. It starts again at offset 900, and writes rows 900 to 950 a second time.\n2. Micro-batches: keep the rows of a batch of 100 offsets in memory. At the end of the batch, save the rows and the end offset together. A crash in the batch loses only memory, and the batch runs again.\n\nOn the test Mac, the first version wrote 1,051 rows for 1,000 payments, with 51 duplicates. The second wrote 1,000 rows, with 0 duplicates.\n\nThe price of micro-batches is the wait. A row waits for the end of its batch: 50.5 ms on average with batches of 100 ms of pretend time. The Spark docs say that its default micro-batch engine reaches end-to-end latencies \"as low as 100 milliseconds\". A count over 5 minutes also spans many batches, so the state must still go from batch to batch.\n\nNext action: run `MicroBatchDemo`, and write the number of duplicates that you expect first.",
+   "figure": {
+    "title": "The same crash writes 51 rows twice, or none",
+    "lead": "One crash after payment 950, with the last commit at offset 900, in the two versions of `MicroBatchDemo`.",
+    "svg": "<svg viewBox=\"0 0 700 240\" role=\"img\" aria-label=\"Two versions of one crash at payment 950, after a commit at offset 900. Record at a time: rows 900 to 950 are already in the table and are written again, 1,051 rows. Micro-batches: rows 900 to 950 are only in memory, are lost, and the batch runs again, 1,000 rows.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Record at a time</text><rect class=\"card stone\" x=\"14\" y=\"42\" width=\"152\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"63\" text-anchor=\"middle\">commit at 900</text><text class=\"cap sm\" x=\"90\" y=\"79\" text-anchor=\"middle\">last saved offset</text><rect class=\"card stone\" x=\"174\" y=\"42\" width=\"152\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"250\" y=\"63\" text-anchor=\"middle\">crash at 950</text><text class=\"cap sm\" x=\"250\" y=\"79\" text-anchor=\"middle\">after row 950</text><line class=\"ln\" x1=\"90\" y1=\"90\" x2=\"122\" y2=\"114\"/><path class=\"ah\" d=\"M122 114L117.8 106.3L113.4 112.1Z\"/><line class=\"ln\" x1=\"250\" y1=\"90\" x2=\"218\" y2=\"114\"/><path class=\"ah\" d=\"M218 114L226.6 112.1L222.2 106.3Z\"/><line class=\"ln\" x1=\"170\" y1=\"166\" x2=\"170\" y2=\"176\"/><path class=\"ah\" d=\"M170 176L173.6 168.0L166.4 168.0Z\"/><rect class=\"card lilac\" x=\"70\" y=\"118\" width=\"200\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"139\" text-anchor=\"middle\">rows 900 to 950</text><text class=\"cap sm\" x=\"170\" y=\"155\" text-anchor=\"middle\">already in the table</text><rect class=\"card acc\" x=\"70\" y=\"180\" width=\"200\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"201\" text-anchor=\"middle\">written again</text><text class=\"cap sm on-acc\" x=\"170\" y=\"217\" text-anchor=\"middle\">1,051 rows, 51 twice</text><text class=\"lbl\" x=\"530\" y=\"18\" text-anchor=\"middle\">Micro-batch</text><rect class=\"card stone\" x=\"374\" y=\"42\" width=\"152\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"450\" y=\"63\" text-anchor=\"middle\">commit at 900</text><text class=\"cap sm\" x=\"450\" y=\"79\" text-anchor=\"middle\">last saved offset</text><rect class=\"card stone\" x=\"534\" y=\"42\" width=\"152\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"610\" y=\"63\" text-anchor=\"middle\">crash at 950</text><text class=\"cap sm\" x=\"610\" y=\"79\" text-anchor=\"middle\">after row 950</text><line class=\"ln\" x1=\"450\" y1=\"90\" x2=\"482\" y2=\"114\"/><path class=\"ah\" d=\"M482 114L477.8 106.3L473.4 112.1Z\"/><line class=\"ln\" x1=\"610\" y1=\"90\" x2=\"578\" y2=\"114\"/><path class=\"ah\" d=\"M578 114L586.6 112.1L582.2 106.3Z\"/><line class=\"ln\" x1=\"530\" y1=\"166\" x2=\"530\" y2=\"176\"/><path class=\"ah\" d=\"M530 176L533.6 168.0L526.4 168.0Z\"/><rect class=\"card butter\" x=\"430\" y=\"118\" width=\"200\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"530\" y=\"139\" text-anchor=\"middle\">rows 900 to 950</text><text class=\"cap sm\" x=\"530\" y=\"155\" text-anchor=\"middle\">in memory, lost</text><rect class=\"card mint\" x=\"430\" y=\"180\" width=\"200\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"530\" y=\"201\" text-anchor=\"middle\">batch runs again</text><text class=\"cap sm\" x=\"530\" y=\"217\" text-anchor=\"middle\">1,000 rows, 0 twice</text><line class=\"axis\" x1=\"350\" y1=\"8\" x2=\"350\" y2=\"232\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 484\" role=\"img\" aria-label=\"Two versions of one crash at payment 950, after a commit at offset 900. Record at a time: rows 900 to 950 are already in the table and are written again, 1,051 rows. Micro-batches: rows 900 to 950 are only in memory, are lost, and the batch runs again, 1,000 rows.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Record at a time</text><rect class=\"card stone\" x=\"14\" y=\"42\" width=\"152\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"63\" text-anchor=\"middle\">commit at 900</text><text class=\"cap sm\" x=\"90\" y=\"79\" text-anchor=\"middle\">last saved offset</text><rect class=\"card stone\" x=\"174\" y=\"42\" width=\"152\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"250\" y=\"63\" text-anchor=\"middle\">crash at 950</text><text class=\"cap sm\" x=\"250\" y=\"79\" text-anchor=\"middle\">after row 950</text><line class=\"ln\" x1=\"90\" y1=\"90\" x2=\"122\" y2=\"114\"/><path class=\"ah\" d=\"M122 114L117.8 106.3L113.4 112.1Z\"/><line class=\"ln\" x1=\"250\" y1=\"90\" x2=\"218\" y2=\"114\"/><path class=\"ah\" d=\"M218 114L226.6 112.1L222.2 106.3Z\"/><line class=\"ln\" x1=\"170\" y1=\"166\" x2=\"170\" y2=\"176\"/><path class=\"ah\" d=\"M170 176L173.6 168.0L166.4 168.0Z\"/><rect class=\"card lilac\" x=\"70\" y=\"118\" width=\"200\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"139\" text-anchor=\"middle\">rows 900 to 950</text><text class=\"cap sm\" x=\"170\" y=\"155\" text-anchor=\"middle\">already in the table</text><rect class=\"card acc\" x=\"70\" y=\"180\" width=\"200\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"201\" text-anchor=\"middle\">written again</text><text class=\"cap sm on-acc\" x=\"170\" y=\"217\" text-anchor=\"middle\">1,051 rows, 51 twice</text><text class=\"lbl\" x=\"170\" y=\"262\" text-anchor=\"middle\">Micro-batch</text><rect class=\"card stone\" x=\"14\" y=\"286\" width=\"152\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"307\" text-anchor=\"middle\">commit at 900</text><text class=\"cap sm\" x=\"90\" y=\"323\" text-anchor=\"middle\">last saved offset</text><rect class=\"card stone\" x=\"174\" y=\"286\" width=\"152\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"250\" y=\"307\" text-anchor=\"middle\">crash at 950</text><text class=\"cap sm\" x=\"250\" y=\"323\" text-anchor=\"middle\">after row 950</text><line class=\"ln\" x1=\"90\" y1=\"334\" x2=\"122\" y2=\"358\"/><path class=\"ah\" d=\"M122 358L117.8 350.3L113.4 356.1Z\"/><line class=\"ln\" x1=\"250\" y1=\"334\" x2=\"218\" y2=\"358\"/><path class=\"ah\" d=\"M218 358L226.6 356.1L222.2 350.3Z\"/><line class=\"ln\" x1=\"170\" y1=\"410\" x2=\"170\" y2=\"420\"/><path class=\"ah\" d=\"M170 420L173.6 412.0L166.4 412.0Z\"/><rect class=\"card butter\" x=\"70\" y=\"362\" width=\"200\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"383\" text-anchor=\"middle\">rows 900 to 950</text><text class=\"cap sm\" x=\"170\" y=\"399\" text-anchor=\"middle\">in memory, lost</text><rect class=\"card mint\" x=\"70\" y=\"424\" width=\"200\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"445\" text-anchor=\"middle\">batch runs again</text><text class=\"cap sm\" x=\"170\" y=\"461\" text-anchor=\"middle\">1,000 rows, 0 twice</text><line class=\"axis\" x1=\"10\" y1=\"238\" x2=\"330\" y2=\"238\"/></svg>",
+    "caption": "Run of `MicroBatchDemo` on the test Mac: 1,051 rows and 1,000 rows for 1,000 payments."
+   },
+   "refs": [
+    {
+     "title": "Spark 4.3 Structured Streaming programming guide",
+     "url": "https://spark.apache.org/docs/latest/streaming/index.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Crash two versions of one job",
+    "minutes": 3,
     "steps": [
-      {
-        "say": "Turn on exactly-once. Each stream thread, a worker inside the program, gets a producer that writes in transactions, and the commit interval drops to 100 ms by default. Kafka keeps its own record of transactions in an internal log, stored on 3 brokers by default. On a laptop with one broker, lower that log's replication factor (the number of copies) and its min ISR (the copies that must confirm each write) to 1. In real use, keep 3 brokers.",
-        "code": "val props = Properties().apply {\n    put(StreamsConfig.APPLICATION_ID_CONFIG, \"card-velocity\")\n    put(StreamsConfig.PROCESSING_GUARANTEE_CONFIG, StreamsConfig.EXACTLY_ONCE_V2)  // output + changelog + offsets, one txn\n    put(StreamsConfig.NUM_STANDBY_REPLICAS_CONFIG, 1)                            // a warm copy for fast failover\n}",
-        "lang": "kotlin"
-      },
-      {
-        "say": "Make every reader of the output read committed data only. A consumer, a program that reads from Kafka, at the default `read_uncommitted` also sees records from transactions that later abort. So it sees exactly the duplicates the transaction was meant to hide.",
-        "code": "put(ConsumerConfig.ISOLATION_LEVEL_CONFIG, \"read_committed\")   // in every consumer of card-alerts",
-        "lang": "kotlin"
-      },
-      {
-        "say": "Find the side effects in the program and take them out. This `foreach` calls the card's bank, the issuer, to block a card, and it runs again on every replay. Instead, write a command record with an idempotency key built from the input record's identity, and let a separate consumer make the call.",
-        "code": "// before: runs again after every crash\nalerts.foreach { card, _ -> issuer.block(card) }\n\n// after: the command is output, so it commits with the transaction\nalerts.mapValues { card, alert -> BlockCommand(card, idempotencyKey = \"block-$card-${alert.windowStart}\") }\n    .to(\"issuer-commands\")",
-        "lang": "kotlin"
-      },
-      {
-        "say": "Make the consumer of `issuer-commands` idempotent too. It reads committed commands only, and the bank's API (the interface other programs call) ignores a key it has already seen. The consumer itself is at-least-once, so a command can arrive twice, and the card is still blocked once.",
-        "code": "for (rec in consumer.poll(Duration.ofMillis(500))) {\n    issuer.block(rec.value().card, idempotencyKey = rec.value().idempotencyKey)   // safe to repeat\n}\nconsumer.commitSync()",
-        "lang": "kotlin"
-      },
-      {
-        "say": "Check the restart budget. With 20 GB of window state per task and a restore rate near 100 MB/s, a task without a standby is down for about 200 s after it moves. The standby from step 1 cuts that to the few seconds it lags behind.",
-        "code": "",
-        "lang": ""
-      }
-    ]
-  },
-  "lab": {
-    "title": "Barrier snapshots, a crash and a restore",
-    "minutes": 15,
-    "needs": [],
-    "files": [
-      "labs/sim/src/main/kotlin/sfz/stream/l07/Checkpointing.kt",
-      "labs/sim/src/main/kotlin/sfz/stream/l07/Dataflow.kt"
+     "Read `MicroBatchDemo`. It is plain Kotlin on a pretend clock, so it needs only the JDK.",
+     "Write how many rows the record-at-a-time version writes twice. It commits at 900 and dies after row 950.",
+     "From the `labs` folder, run the demo with the command of the box."
     ],
-    "run": "./gradlew :sim:test --tests 'sfz.stream.l07.*'",
+    "code": {
+     "lang": "kotlin",
+     "title": "MicroBatchDemo.kt",
+     "src": "package sfz.stream.l07.demo\n\n/**\n * 1,000 payments arrive, one per virtual ms, and the job writes one output row per payment. It crashes just after\n * payment 950 and restarts from what it committed. Two designs:\n *\n * - record at a time: write each row at once, commit the input offset after every 100 records (at-least-once).\n * - micro-batches of 100 ms: keep a batch's rows in memory, then make the rows and the batch's end offset durable\n *   in one step (Spark writes the batch's output, then its commit-log entry). A crash mid-batch leaves nothing of it.\n */\nfun main() {\n    val payments = 1_000\n    val crashAfter = 950\n\n    // record at a time\n    val rows = mutableListOf<Int>()                 // durable: what the world sees\n    var committed = 0                               // durable: the committed offset\n    var crashed = false\n    var p = 0\n    while (p < payments) {\n        if (!crashed && p > crashAfter) { crashed = true; p = committed; continue }   // crash, restart from the offset\n        rows += p\n        if ((p + 1) % 100 == 0) committed = p + 1\n        p++\n    }\n    println(\"record at a time: ${rows.size} rows for $payments payments, ${rows.size - rows.toSet().size} duplicates, \" +\n        \"a row is visible right after its payment\")\n\n    // micro-batches of 100 ms\n    val visible = mutableListOf<Int>()              // durable: what the world sees\n    var batchEnd = 0                                // durable: the commit log, the end offset of the last batch\n    var waited = 0L\n    crashed = false\n    var start = 0\n    while (start < payments) {\n        val end = minOf(start + 100, payments)\n        val batch = mutableListOf<Int>()            // in memory until the batch commits\n        for (q in start until end) {\n            if (!crashed && q > crashAfter) { crashed = true; break }\n            batch += q\n        }\n        if (batch.size < end - start) {\n            println(\"crash in the batch [$start, $end): ${batch.size} rows in memory are lost; rerun the batch from offset $batchEnd\")\n            start = batchEnd\n            continue\n        }\n        visible += batch                            // the batch's rows and its commit entry: one step\n        batchEnd = end\n        waited += batch.sumOf { (end - it).toLong() } // payment q arrives at q ms and shows up when the batch ends\n        start = end\n    }\n    println(\"micro-batches:    ${visible.size} rows for $payments payments, ${visible.size - visible.toSet().size} duplicates, \" +\n        \"a row is visible %.1f ms after its payment on average\".format(waited.toDouble() / payments))\n}\n",
+     "file": "labs/sim/src/demo/kotlin/sfz/stream/l07/demo/MicroBatchDemo.kt",
+     "run": "./gradlew :sim:demo -Pmain=sfz.stream.l07.demo.MicroBatchDemoKt"
+    },
+    "expect": "```text\nrecord at a time: 1051 rows for 1000 payments, 51 duplicates, a row is visible right after its payment\ncrash in the batch [900, 1000): 51 rows in memory are lost; rerun the batch from offset 900\nmicro-batches:    1000 rows for 1000 payments, 0 duplicates, a row is visible 50.5 ms after its payment on average\n```"
+   }
+  },
+  {
+   "h": "Barriers take a snapshot in flight",
+   "body": "Flink saves a consistent snapshot of a running job with barriers: markers that the sources put into the stream. No operator stops. A saved snapshot is a checkpoint.\n\nA Flink job is a chain of operators. Here, two sources read two Kafka logs of payments, a counter keeps the count of each card, and a sink writes the results out. A channel between two operators keeps records in the order they were sent.\n\nA snapshot is consistent when each record in the saved state comes before the saved offsets, and none after them. Then a restore loads the state, rewinds each source to its offset, and counts each record once.\n\nChandy and Lamport (1985) showed how to take such a snapshot with markers and no stop. The Flink docs say that its method \"is inspired by the standard Chandy-Lamport algorithm\". It works in four steps:\n\n1. The coordinator tells each source to start checkpoint n. Each source saves its offset and sends barrier n.\n2. \"Barriers never overtake records\", say the docs. So barrier n splits each stream into before and after.\n3. An operator with two inputs aligns. When barrier n arrives on one input, it stops reading that input until barrier n arrives on the other.\n4. Then it saves its state and sends barrier n on. The checkpoint is complete when each sink acknowledges it.\n\n`SnapshotDemo` runs the lab model: two sources of 50 records, a checkpoint each 20 ms of pretend time, a crash at 160 ms. On the test Mac, each checkpoint obeyed one rule: records counted equals the sum of the offsets. Checkpoint 1 had offsets `[4, 5]` and 9 records. Checkpoint 2 had `[9, 7]` and 16. The job crashed, restarted from checkpoint 2, and ended with `100 updates written, 0 duplicates` and the true counts.\n\nCheckpoint 3 is missing from the output. It was not complete at the crash, so it did not count.\n\nNext action: run `SnapshotDemo`, and check the rule on each line.",
+   "figure": {
+    "title": "The counter waits for both barriers, then saves",
+    "lead": "Checkpoint 1 of `SnapshotDemo`, from the top to the bottom. The saved count equals the sum of the offsets.",
+    "svg": "<svg viewBox=\"0 0 700 296\" role=\"img\" aria-label=\"Sequence with four parties. Source A sends barrier 1 after offset 4, and the counter blocks input A. Source B sends its last records and barrier 1 after offset 5. The counter saves its state, 9 records, and sends barrier 1 to the sink.\"><line class=\"axis\" x1=\"87.5\" y1=\"46\" x2=\"87.5\" y2=\"292\"/><line class=\"axis\" x1=\"262.5\" y1=\"46\" x2=\"262.5\" y2=\"57\"/><line class=\"axis\" x1=\"262.5\" y1=\"77\" x2=\"262.5\" y2=\"133\"/><line class=\"axis\" x1=\"262.5\" y1=\"153\" x2=\"262.5\" y2=\"292\"/><line class=\"axis\" x1=\"437.5\" y1=\"46\" x2=\"437.5\" y2=\"92\"/><line class=\"axis\" x1=\"437.5\" y1=\"122\" x2=\"437.5\" y2=\"133\"/><line class=\"axis\" x1=\"437.5\" y1=\"153\" x2=\"437.5\" y2=\"200\"/><line class=\"axis\" x1=\"437.5\" y1=\"246\" x2=\"437.5\" y2=\"292\"/><line class=\"axis\" x1=\"612.5\" y1=\"46\" x2=\"612.5\" y2=\"292\"/><rect class=\"card peach\" x=\"12\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"87.5\" y=\"31.5\" text-anchor=\"middle\">Source A</text><rect class=\"card peach\" x=\"187\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"262.5\" y=\"31.5\" text-anchor=\"middle\">Source B</text><rect class=\"card mint\" x=\"362\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"437.5\" y=\"31.5\" text-anchor=\"middle\">Counter</text><rect class=\"card sky\" x=\"537\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"612.5\" y=\"31.5\" text-anchor=\"middle\">Sink</text><text class=\"cap\" x=\"262.5\" y=\"71\" text-anchor=\"middle\">barrier 1, offset 4</text><line class=\"ln\" x1=\"90.5\" y1=\"79\" x2=\"433.5\" y2=\"79\"/><path class=\"ah\" d=\"M433.5 79L425.5 75.4L425.5 82.6Z\"/><rect class=\"card stone\" x=\"372.438\" y=\"92\" width=\"130.125\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"437.5\" y=\"111.5\" text-anchor=\"middle\">block input A</text><text class=\"cap\" x=\"350\" y=\"147\" text-anchor=\"middle\">records up to offset 5</text><line class=\"ln\" x1=\"265.5\" y1=\"155\" x2=\"433.5\" y2=\"155\"/><path class=\"ah\" d=\"M433.5 155L425.5 151.4L425.5 158.6Z\"/><text class=\"cap\" x=\"350\" y=\"179\" text-anchor=\"middle\">barrier 1, offset 5</text><line class=\"ln\" x1=\"265.5\" y1=\"187\" x2=\"433.5\" y2=\"187\"/><path class=\"ah\" d=\"M433.5 187L425.5 183.4L425.5 190.6Z\"/><rect class=\"card acc\" x=\"337.938\" y=\"200\" width=\"199.125\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"437.5\" y=\"221\" text-anchor=\"middle\">save state: 9 records</text><text class=\"cap sm on-acc\" x=\"437.5\" y=\"237\" text-anchor=\"middle\">4 + 5 offsets</text><text class=\"cap\" x=\"525\" y=\"271\" text-anchor=\"middle\">barrier 1</text><line class=\"ln\" x1=\"440.5\" y1=\"279\" x2=\"608.5\" y2=\"279\"/><path class=\"ah\" d=\"M608.5 279L600.5 275.4L600.5 282.6Z\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 296\" role=\"img\" aria-label=\"Sequence with four parties. Source A sends barrier 1 after offset 4, and the counter blocks input A. Source B sends its last records and barrier 1 after offset 5. The counter saves its state, 9 records, and sends barrier 1 to the sink.\"><line class=\"axis\" x1=\"42.5\" y1=\"46\" x2=\"42.5\" y2=\"292\"/><line class=\"axis\" x1=\"127.5\" y1=\"46\" x2=\"127.5\" y2=\"57\"/><line class=\"axis\" x1=\"127.5\" y1=\"77\" x2=\"127.5\" y2=\"292\"/><line class=\"axis\" x1=\"212.5\" y1=\"46\" x2=\"212.5\" y2=\"92\"/><line class=\"axis\" x1=\"212.5\" y1=\"122\" x2=\"212.5\" y2=\"200\"/><line class=\"axis\" x1=\"212.5\" y1=\"246\" x2=\"212.5\" y2=\"292\"/><line class=\"axis\" x1=\"297.5\" y1=\"46\" x2=\"297.5\" y2=\"292\"/><rect class=\"card peach\" x=\"3.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"42.5\" y=\"31.5\" text-anchor=\"middle\">Src A</text><rect class=\"card peach\" x=\"88.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"127.5\" y=\"31.5\" text-anchor=\"middle\">Src B</text><rect class=\"card mint\" x=\"173.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"212.5\" y=\"31.5\" text-anchor=\"middle\">Counter</text><rect class=\"card sky\" x=\"258.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"297.5\" y=\"31.5\" text-anchor=\"middle\">Sink</text><text class=\"cap\" x=\"127.5\" y=\"71\" text-anchor=\"middle\">barrier 1</text><line class=\"ln\" x1=\"45.5\" y1=\"79\" x2=\"208.5\" y2=\"79\"/><path class=\"ah\" d=\"M208.5 79L200.5 75.4L200.5 82.6Z\"/><rect class=\"card stone\" x=\"173.312\" y=\"92\" width=\"78.375\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"212.5\" y=\"111.5\" text-anchor=\"middle\">block A</text><text class=\"cap\" x=\"170\" y=\"147\" text-anchor=\"middle\">records</text><line class=\"ln\" x1=\"130.5\" y1=\"155\" x2=\"208.5\" y2=\"155\"/><path class=\"ah\" d=\"M208.5 155L200.5 151.4L200.5 158.6Z\"/><text class=\"cap\" x=\"170\" y=\"179\" text-anchor=\"middle\">barrier 1</text><line class=\"ln\" x1=\"130.5\" y1=\"187\" x2=\"208.5\" y2=\"187\"/><path class=\"ah\" d=\"M208.5 187L200.5 183.4L200.5 190.6Z\"/><rect class=\"card acc\" x=\"173.312\" y=\"200\" width=\"78.375\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"212.5\" y=\"221\" text-anchor=\"middle\">save: 9</text><text class=\"cap sm on-acc\" x=\"212.5\" y=\"237\" text-anchor=\"middle\">4 + 5</text><text class=\"cap\" x=\"255\" y=\"271\" text-anchor=\"middle\">barrier 1</text><line class=\"ln\" x1=\"215.5\" y1=\"279\" x2=\"293.5\" y2=\"279\"/><path class=\"ah\" d=\"M293.5 279L285.5 275.4L285.5 282.6Z\"/></svg>",
+    "caption": "Run of `SnapshotDemo` on the test Mac: checkpoint 1 had offsets `[4, 5]` and 9 records counted."
+   },
+   "refs": [
+    {
+     "title": "Flink 2.3: stateful stream processing, checkpoints and barriers",
+     "url": "https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/stateful-stream-processing/",
+     "kind": "docs"
+    },
+    {
+     "title": "Chandy and Lamport: Distributed Snapshots (ACM TOCS, 1985)",
+     "url": "https://www.microsoft.com/en-us/research/publication/distributed-snapshots-determining-global-states-distributed-system/",
+     "kind": "read"
+    },
+    {
+     "title": "Carbone and others: Lightweight Asynchronous Snapshots for Distributed Dataflows (2015)",
+     "url": "https://arxiv.org/abs/1506.08603",
+     "kind": "read"
+    }
+   ],
+   "try": {
+    "title": "Read the checkpoints of a crash",
+    "minutes": 4,
     "steps": [
-      "Read `Dataflow.kt`, which is finished: two sources, three channels, the counter, a sink, and the job that runs them on a pretend clock, picking which input goes next at random from a seed. Find where it starts a checkpoint, where it completes one, and what a crash keeps.",
-      "Run the tests from the `labs` folder with the command above. Tests are small programs that check your code and say what's wrong. All nine fail on the `TODO`s in `Checkpointing.kt`.",
-      "Write `CountingTask.canTake` and `onItem`. For a record, add one to its card's count and send an `Update`. For a barrier, mark the input as seen; once every input has delivered it, call `onSnapshot` with the counts, clear the marks and return the barrier. With `aligned`, an input that has delivered the barrier can't be read until then.",
-      "Write `TransactionalSink`. Updates go into the open transaction. A barrier moves it to `prepared` under the barrier's id and returns the id, which is the acknowledgment. `onCheckpointComplete(id)` appends every prepared transaction up to `id` to the external list, the output the world sees.",
-      "Run the tests again until all nine pass. Then read the two tests that compare setups: which one shows that the state is exactly-once while the output isn't?"
+     "Run `SnapshotDemo` with the command of the box.",
+     "On each line, add the two offsets, and compare the sum with the last column.",
+     "Find why checkpoint 4 has the same offsets as checkpoint 2."
     ],
-    "hints": [
-      "`canTake` is one line: `!aligned || !seen[input]`.",
-      "Save the snapshot before you return the barrier, and clear `seen` so the next checkpoint starts fresh. The job copies the counts you pass, so passing `counts` itself is fine.",
-      "`prepared` is a sorted map: `prepared.headMap(id + 1)` is every checkpoint up to `id`. Append its values in order, then `clear()` that view.",
-      "If `an aligned snapshot counts exactly the records before its offsets` fails, you're probably saving the snapshot on the first barrier instead of the last, or taking records from a blocked input."
+    "code": {
+     "lang": "kotlin",
+     "title": "SnapshotDemo.kt",
+     "src": "package sfz.stream.l07.demo\n\n/**\n * The lab's job with aligned barriers and a transactional sink: two sources of 50 card records each, a keyed\n * counter, a checkpoint every 20 virtual ms. It crashes at 160 ms and restarts from the last completed checkpoint.\n */\nfun main() {\n    val inputs = listOf(List(50) { \"card-${it % 3 + 1}\" }, List(50) { \"card-${it % 2 + 2}\" })\n    val job = Job(inputs, aligned = true, sink = { TransactionalSink(it) }, seed = 1).run(crashAt = 160)\n    println(\"checkpoint  source offsets  counter state                          records counted\")\n    for (s in job.completed) {\n        println(\"%-11d %-15s %-38s %d\".format(s.id, s.offsets, s.counts.toSortedMap(), s.counts.values.sum()))\n    }\n    println(\"crashed at 160 ms; restarted from checkpoint ${job.restoredFrom}\")\n    println(\"finished at ${job.now} ms: ${job.external.size} updates written, ${job.duplicates()} duplicates\")\n    println(\"final counts ${job.finalCounts().toSortedMap()}, truth ${job.truth().toSortedMap()}\")\n}\n",
+     "file": "labs/sim/src/demo/kotlin/sfz/stream/l07/demo/SnapshotDemo.kt",
+     "run": "./gradlew :sim:demo -Pmain=sfz.stream.l07.demo.SnapshotDemoKt"
+    },
+    "expect": "```text\ncheckpoint  source offsets  counter state                          records counted\n1           [4, 5]          {card-1=2, card-2=4, card-3=3}         9\n2           [9, 7]          {card-1=3, card-2=7, card-3=6}         16\n4           [9, 7]          {card-1=3, card-2=7, card-3=6}         16\n5           [14, 12]        {card-1=5, card-2=11, card-3=10}       26\n6           [28, 32]        {card-1=10, card-2=25, card-3=25}      60\n7           [50, 50]        {card-1=17, card-2=42, card-3=41}      100\ncrashed at 160 ms; restarted from checkpoint 2\nfinished at 424 ms: 100 updates written, 0 duplicates\nfinal counts {card-1=17, card-2=42, card-3=41}, truth {card-1=17, card-2=42, card-3=41}\n```\n\nThe job restarted from checkpoint 2, so checkpoint 4 is the first one after the restore. Two runs gave the same output."
+   }
+  },
+  {
+   "h": "Alignment: a wait, or a double count",
+   "body": "Alignment makes the snapshot correct, and it costs a wait. Skip it, and some records count twice after a restore. An unaligned checkpoint keeps the snapshot correct with no wait, and it saves more data.\n\nWhile the counter waits for barrier n on the slow input, the fast input is blocked, and its records wait in the channel. `AlignmentDemo` runs the job with 30 seeds, so the two inputs take turns in 30 orders, each with a crash at 160 ms. On the test Mac, each run with alignment was blocked 68.5 ms of pretend time on average.\n\nIn a real job, a slow operator makes records wait in front of it, and the operators before it slow down: backpressure. A barrier then waits behind those records, so a checkpoint can last for minutes. The Flink docs say that alignment can take hours on some paths.\n\nThe first way around the wait is to skip alignment. The docs say: \"When the alignment is skipped, an operator keeps processing all inputs.\" The state then holds records from after the barrier of the fast input, but the saved offset is before them. A restore counts them again. On the test Mac, with alignment off, 152 of 178 snapshots were inconsistent, and 23 of 30 crashed runs counted too high.\n\nThe second way is the unaligned checkpoint. The barrier overtakes the records that wait in the channel, and the docs say that this data \"becomes part of the operator state\". A restore replays those saved records first, so the state stays exactly-once. The docs also warn that it adds I/O pressure.\n\nOne default catches people: \"By default, checkpointing is disabled.\" A Flink job with no checkpoint interval restarts with empty state, and each count starts at zero.\n\nNext action: run `AlignmentDemo`, and write if you expect each snapshot with alignment off to be wrong.",
+   "figure": {
+    "title": "Unaligned checkpoints save the waiting records",
+    "lead": "What one counter with two inputs does at barrier n, and what goes into the snapshot.",
+    "svg": "<svg viewBox=\"0 0 700 240\" role=\"img\" aria-label=\"Two versions of one checkpoint at a counter with two inputs. Aligned: input A is blocked until the barrier of input B arrives, and the snapshot holds the state only. Unaligned: the barrier jumps past the waiting records, input A is read on, and the snapshot holds the state plus the waiting records.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Aligned</text><rect class=\"card peach\" x=\"14\" y=\"42\" width=\"152\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"63\" text-anchor=\"middle\">input A</text><text class=\"cap sm\" x=\"90\" y=\"79\" text-anchor=\"middle\">barrier first</text><rect class=\"card peach\" x=\"174\" y=\"42\" width=\"152\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"250\" y=\"63\" text-anchor=\"middle\">input B</text><text class=\"cap sm\" x=\"250\" y=\"79\" text-anchor=\"middle\">barrier not yet</text><line class=\"ln\" x1=\"90\" y1=\"90\" x2=\"90\" y2=\"114\"/><path class=\"ah\" d=\"M90 114L93.6 106.0L86.4 106.0Z\"/><line class=\"ln\" x1=\"250\" y1=\"90\" x2=\"250\" y2=\"114\"/><path class=\"ah\" d=\"M250 114L253.6 106.0L246.4 106.0Z\"/><line class=\"ln\" x1=\"90\" y1=\"166\" x2=\"118\" y2=\"178\"/><path class=\"ah\" d=\"M118 178L112.1 171.5L109.2 178.2Z\"/><line class=\"ln\" x1=\"250\" y1=\"166\" x2=\"222\" y2=\"178\"/><path class=\"ah\" d=\"M222 178L230.8 178.2L227.9 171.5Z\"/><rect class=\"card stone\" x=\"14\" y=\"118\" width=\"152\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"139\" text-anchor=\"middle\">A blocked</text><text class=\"cap sm\" x=\"90\" y=\"155\" text-anchor=\"middle\">records wait</text><rect class=\"card mint\" x=\"174\" y=\"118\" width=\"152\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"250\" y=\"139\" text-anchor=\"middle\">B read on</text><text class=\"cap sm\" x=\"250\" y=\"155\" text-anchor=\"middle\">up to its barrier</text><rect class=\"card lilac\" x=\"70\" y=\"182\" width=\"200\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"203\" text-anchor=\"middle\">state only</text><text class=\"cap sm\" x=\"170\" y=\"219\" text-anchor=\"middle\">nothing in flight</text><text class=\"lbl\" x=\"530\" y=\"18\" text-anchor=\"middle\">Unaligned</text><rect class=\"card peach\" x=\"374\" y=\"42\" width=\"152\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"450\" y=\"63\" text-anchor=\"middle\">input A</text><text class=\"cap sm\" x=\"450\" y=\"79\" text-anchor=\"middle\">barrier first</text><rect class=\"card peach\" x=\"534\" y=\"42\" width=\"152\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"610\" y=\"63\" text-anchor=\"middle\">input B</text><text class=\"cap sm\" x=\"610\" y=\"79\" text-anchor=\"middle\">barrier not yet</text><line class=\"ln\" x1=\"450\" y1=\"90\" x2=\"450\" y2=\"114\"/><path class=\"ah\" d=\"M450 114L453.6 106.0L446.4 106.0Z\"/><line class=\"ln\" x1=\"610\" y1=\"90\" x2=\"610\" y2=\"114\"/><path class=\"ah\" d=\"M610 114L613.6 106.0L606.4 106.0Z\"/><line class=\"ln\" x1=\"450\" y1=\"166\" x2=\"478\" y2=\"178\"/><path class=\"ah\" d=\"M478 178L472.1 171.5L469.2 178.2Z\"/><line class=\"ln\" x1=\"610\" y1=\"166\" x2=\"582\" y2=\"178\"/><path class=\"ah\" d=\"M582 178L590.8 178.2L587.9 171.5Z\"/><rect class=\"card mint\" x=\"374\" y=\"118\" width=\"152\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"450\" y=\"139\" text-anchor=\"middle\">A read on</text><text class=\"cap sm\" x=\"450\" y=\"155\" text-anchor=\"middle\">no wait</text><rect class=\"card stone\" x=\"534\" y=\"118\" width=\"152\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"610\" y=\"139\" text-anchor=\"middle\">barrier jumps</text><text class=\"cap sm\" x=\"610\" y=\"155\" text-anchor=\"middle\">past the queue</text><rect class=\"card acc\" x=\"430\" y=\"182\" width=\"200\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"530\" y=\"203\" text-anchor=\"middle\">state + records</text><text class=\"cap sm on-acc\" x=\"530\" y=\"219\" text-anchor=\"middle\">waiting records saved</text><line class=\"axis\" x1=\"350\" y1=\"8\" x2=\"350\" y2=\"232\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 484\" role=\"img\" aria-label=\"Two versions of one checkpoint at a counter with two inputs. Aligned: input A is blocked until the barrier of input B arrives, and the snapshot holds the state only. Unaligned: the barrier jumps past the waiting records, input A is read on, and the snapshot holds the state plus the waiting records.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Aligned</text><rect class=\"card peach\" x=\"14\" y=\"42\" width=\"152\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"63\" text-anchor=\"middle\">input A</text><text class=\"cap sm\" x=\"90\" y=\"79\" text-anchor=\"middle\">barrier first</text><rect class=\"card peach\" x=\"174\" y=\"42\" width=\"152\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"250\" y=\"63\" text-anchor=\"middle\">input B</text><text class=\"cap sm\" x=\"250\" y=\"79\" text-anchor=\"middle\">barrier not yet</text><line class=\"ln\" x1=\"90\" y1=\"90\" x2=\"90\" y2=\"114\"/><path class=\"ah\" d=\"M90 114L93.6 106.0L86.4 106.0Z\"/><line class=\"ln\" x1=\"250\" y1=\"90\" x2=\"250\" y2=\"114\"/><path class=\"ah\" d=\"M250 114L253.6 106.0L246.4 106.0Z\"/><line class=\"ln\" x1=\"90\" y1=\"166\" x2=\"118\" y2=\"178\"/><path class=\"ah\" d=\"M118 178L112.1 171.5L109.2 178.2Z\"/><line class=\"ln\" x1=\"250\" y1=\"166\" x2=\"222\" y2=\"178\"/><path class=\"ah\" d=\"M222 178L230.8 178.2L227.9 171.5Z\"/><rect class=\"card stone\" x=\"14\" y=\"118\" width=\"152\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"139\" text-anchor=\"middle\">A blocked</text><text class=\"cap sm\" x=\"90\" y=\"155\" text-anchor=\"middle\">records wait</text><rect class=\"card mint\" x=\"174\" y=\"118\" width=\"152\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"250\" y=\"139\" text-anchor=\"middle\">B read on</text><text class=\"cap sm\" x=\"250\" y=\"155\" text-anchor=\"middle\">up to its barrier</text><rect class=\"card lilac\" x=\"70\" y=\"182\" width=\"200\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"203\" text-anchor=\"middle\">state only</text><text class=\"cap sm\" x=\"170\" y=\"219\" text-anchor=\"middle\">nothing in flight</text><text class=\"lbl\" x=\"170\" y=\"262\" text-anchor=\"middle\">Unaligned</text><rect class=\"card peach\" x=\"14\" y=\"286\" width=\"152\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"307\" text-anchor=\"middle\">input A</text><text class=\"cap sm\" x=\"90\" y=\"323\" text-anchor=\"middle\">barrier first</text><rect class=\"card peach\" x=\"174\" y=\"286\" width=\"152\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"250\" y=\"307\" text-anchor=\"middle\">input B</text><text class=\"cap sm\" x=\"250\" y=\"323\" text-anchor=\"middle\">barrier not yet</text><line class=\"ln\" x1=\"90\" y1=\"334\" x2=\"90\" y2=\"358\"/><path class=\"ah\" d=\"M90 358L93.6 350.0L86.4 350.0Z\"/><line class=\"ln\" x1=\"250\" y1=\"334\" x2=\"250\" y2=\"358\"/><path class=\"ah\" d=\"M250 358L253.6 350.0L246.4 350.0Z\"/><line class=\"ln\" x1=\"90\" y1=\"410\" x2=\"118\" y2=\"422\"/><path class=\"ah\" d=\"M118 422L112.1 415.5L109.2 422.2Z\"/><line class=\"ln\" x1=\"250\" y1=\"410\" x2=\"222\" y2=\"422\"/><path class=\"ah\" d=\"M222 422L230.8 422.2L227.9 415.5Z\"/><rect class=\"card mint\" x=\"14\" y=\"362\" width=\"152\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"383\" text-anchor=\"middle\">A read on</text><text class=\"cap sm\" x=\"90\" y=\"399\" text-anchor=\"middle\">no wait</text><rect class=\"card stone\" x=\"174\" y=\"362\" width=\"152\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"250\" y=\"383\" text-anchor=\"middle\">barrier jumps</text><text class=\"cap sm\" x=\"250\" y=\"399\" text-anchor=\"middle\">past the queue</text><rect class=\"card acc\" x=\"70\" y=\"426\" width=\"200\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"447\" text-anchor=\"middle\">state + records</text><text class=\"cap sm on-acc\" x=\"170\" y=\"463\" text-anchor=\"middle\">waiting records saved</text><line class=\"axis\" x1=\"10\" y1=\"238\" x2=\"330\" y2=\"238\"/></svg>",
+    "caption": "From the Flink 2.3 docs on stateful stream processing. The lab model runs aligned and at-least-once modes only."
+   },
+   "refs": [
+    {
+     "title": "Flink 2.3: checkpoint modes and unaligned checkpoints",
+     "url": "https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/stateful-stream-processing/",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Turn alignment off",
+    "minutes": 3,
+    "steps": [
+     "Read `AlignmentDemo`. It runs 30 seeds with alignment on, and 30 with it off.",
+     "Write if each snapshot with alignment off is wrong, and if each crashed run counts too high.",
+     "Run the demo with the command of the box."
     ],
-    "done_when": "All 9 tests in `CheckpointingTest` pass."
+    "code": {
+     "lang": "kotlin",
+     "title": "AlignmentDemo.kt",
+     "src": "package sfz.stream.l07.demo\n\n/**\n * The same job, with and without barrier alignment, over 30 seeds (30 different interleavings), each crashing at\n * 160 ms. Counts snapshots that hold records past their own offsets, runs whose final counts are too high, and the\n * time inputs spent blocked while the counter aligned.\n */\nfun main() {\n    val inputs = listOf(List(50) { \"card-${it % 3 + 1}\" }, List(50) { \"card-${it % 2 + 2}\" })\n    println(\"alignment  snapshots  inconsistent  runs overcounting  blocked ms per run\")\n    for (aligned in listOf(true, false)) {\n        var snapshots = 0\n        var inconsistent = 0\n        var overcounting = 0\n        var blocked = 0L\n        for (seed in 1L..30) {\n            val job = Job(inputs, aligned, sink = { AppendSink(it) }, seed = seed).run(crashAt = 160)\n            snapshots += job.completed.size\n            inconsistent += job.completed.count { it.counts.values.sum() != it.offsets.sum() }\n            if (job.finalCounts().any { (k, n) -> n > job.truth().getValue(k) }) overcounting++\n            blocked += job.blockedMs\n        }\n        println(\"%-10s %-10d %-13d %-18s %.1f\".format(if (aligned) \"on\" else \"off\", snapshots, inconsistent,\n            \"$overcounting of 30\", blocked / 30.0))\n    }\n}\n",
+     "file": "labs/sim/src/demo/kotlin/sfz/stream/l07/demo/AlignmentDemo.kt",
+     "run": "./gradlew :sim:demo -Pmain=sfz.stream.l07.demo.AlignmentDemoKt"
+    },
+    "expect": "```text\nalignment  snapshots  inconsistent  runs overcounting  blocked ms per run\non         195        0             0 of 30            68.5\noff        178        152           23 of 30           0.0\n```\n\nNot each snapshot and not each run: some seeds take turns so that no record passes a barrier."
+   }
   },
-  "drill": {
-    "title": "Barrier alignment from memory",
-    "minutes": 5,
-    "prompt": "From memory, write how an operator with two inputs handles a record, the first barrier n and the second barrier n. Then say in one line each what changes in Flink's at-least-once mode and with unaligned checkpoints.",
-    "answer": {
-      "lang": "kotlin",
-      "src": "fun canTake(input: Int) = !aligned || !seen[input]        // aligned: block an input once its barrier arrived\n\nfun onItem(input: Int, item: Item): List<Item> = when (item) {\n    is Record -> listOf(process(item))                     // normal work\n    is Barrier -> {\n        seen[input] = true\n        if (seen.all { it }) {                              // barrier n on every input\n            snapshot(item.id, state)                        // state = exactly the records before the barriers\n            seen.fill(false)\n            listOf(item)                                    // forward one barrier downstream\n        } else emptyList()                                  // wait for the other input\n    }\n    else -> error(\"unexpected $item\")\n}\n\n// At-least-once mode: canTake is always true, so the snapshot may include records from after\n// the barrier on the fast input; a restore replays and counts them again.\n// Unaligned: the barrier overtakes buffered records, which are saved in the snapshot as channel\n// state and replayed first on restore; exactly-once, but bigger snapshots."
+  {
+   "h": "Exactly-once stops at the sink",
+   "body": "A consistent snapshot makes the state exactly-once, not the output. Use an idempotent sink or a transactional sink, and move each side effect, such as an email, behind the sink.\n\nBetween checkpoint n and the crash, the sink already wrote updates to the world. After the restore, the job reads those records again and writes their updates again. `SinkDemo` runs four setups, 30 crashed runs each, 3,000 records in all. On the test Mac:\n\n- Aligned, a sink that appends each update: 3,318 updates, 318 duplicates, correct counts.\n- Aligned, a transactional sink: 3,000 updates, 0 duplicates.\n- No alignment, append: 460 duplicates, and 23 runs with wrong counts.\n- No alignment, transactional: 75 duplicates, and 23 runs with wrong counts.\n\nAn idempotent sink makes the second write harmless. It writes the row of a card by its key, so a replayed count writes the same value again. That needs a deterministic replay: the same records in the same order.\n\nA transactional sink makes the output part of the checkpoint, with the two-phase commit of the lesson on atomic commit. It writes into an open transaction. At barrier n it prepares and acknowledges. When the checkpoint completes, it commits. A reader with `read_committed` sees each result only after its checkpoint, so each result waits up to one checkpoint interval.\n\nKafka Streams has no barriers. KIP-129 puts its output, its state changes and its input offsets into one Kafka transaction, as the lesson \"Kafka Streams: tables, state and windows\" showed.\n\nNow the emails. The counter emails the cardholder when a count reaches 10, and 90 emails were due. Each setup sent 135 or 150. A side effect inside the job runs again on each replay. Write \"email this cardholder\" as an output record, and let another program send it with an idempotency key.\n\nNext action: run `SinkDemo`, and find the row with 0 duplicates and correct counts.",
+   "figure": {
+    "title": "Only alignment and a transactional sink gave 0",
+    "lead": "Duplicate updates that the outside world got, in 30 crashed runs of 3,000 records for each setup.",
+    "svg": "<svg viewBox=\"0 0 700 156\" role=\"img\" aria-label=\"Bars of duplicate updates in 30 crashed runs of 3,000 records: aligned with a transactional sink 0; no alignment with a transactional sink 75; aligned with an append sink 318; no alignment with an append sink 460.\"><line class=\"axis\" x1=\"248.875\" y1=\"12\" x2=\"248.875\" y2=\"148\"/><text class=\"lbl\" x=\"10\" y=\"33\">aligned, transactional</text><rect class=\"bar acc\" x=\"248.875\" y=\"17\" width=\"2\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"33\" text-anchor=\"end\">0</text><text class=\"lbl\" x=\"10\" y=\"67\">no alignment, transactional</text><rect class=\"bar stone\" x=\"248.875\" y=\"51\" width=\"60.4875\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"67\" text-anchor=\"end\">75</text><text class=\"lbl\" x=\"10\" y=\"101\">aligned, append</text><rect class=\"bar stone\" x=\"248.875\" y=\"85\" width=\"256.467\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"101\" text-anchor=\"end\">318</text><text class=\"lbl\" x=\"10\" y=\"135\">no alignment, append</text><rect class=\"bar stone\" x=\"248.875\" y=\"119\" width=\"370.99\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"135\" text-anchor=\"end\">460</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 194\" role=\"img\" aria-label=\"Bars of duplicate updates in 30 crashed runs of 3,000 records: aligned with a transactional sink 0; no alignment with a transactional sink 75; aligned with an append sink 318; no alignment with an append sink 460.\"><text class=\"lbl\" x=\"10\" y=\"21\">aligned, transactional</text><rect class=\"bar acc\" x=\"10\" y=\"26\" width=\"2\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"40\" text-anchor=\"end\">0</text><text class=\"lbl\" x=\"10\" y=\"67\">no alignment, transactional</text><rect class=\"bar stone\" x=\"10\" y=\"72\" width=\"42.3188\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"86\" text-anchor=\"end\">75</text><text class=\"lbl\" x=\"10\" y=\"113\">aligned, append</text><rect class=\"bar stone\" x=\"10\" y=\"118\" width=\"179.431\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"132\" text-anchor=\"end\">318</text><text class=\"lbl\" x=\"10\" y=\"159\">no alignment, append</text><rect class=\"bar stone\" x=\"10\" y=\"164\" width=\"259.555\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"178\" text-anchor=\"end\">460</text></svg>",
+    "caption": "Run of `SinkDemo` on the test Mac. Each of the four setups sent 135 or 150 emails, and 90 were due."
+   },
+   "refs": [
+    {
+     "title": "KIP-129: Streams Exactly-Once Semantics",
+     "url": "https://cwiki.apache.org/confluence/display/KAFKA/KIP-129%3A+Streams+Exactly-Once+Semantics",
+     "kind": "read"
     }
+   ],
+   "try": {
+    "title": "Four setups, one crash",
+    "minutes": 4,
+    "steps": [
+     "Read `SinkDemo`. It runs alignment on and off with an append sink and a transactional sink.",
+     "Write which setup has 0 duplicates and correct counts, and if any setup sends 90 emails.",
+     "Run the demo with the command of the box."
+    ],
+    "code": {
+     "lang": "kotlin",
+     "title": "SinkDemo.kt",
+     "src": "package sfz.stream.l07.demo\n\n/**\n * Four setups, 30 seeds each, every run crashing at 160 ms. For each: the updates the outside world received, how\n * many of them were duplicates, the runs that ended with wrong counts, and the alert emails sent. The counter sends\n * an email (a side effect outside the job) whenever a card's count reaches 10. Three cards, so 3 emails is right.\n */\nfun main() {\n    val inputs = listOf(List(50) { \"card-${it % 3 + 1}\" }, List(50) { \"card-${it % 2 + 2}\" })\n    val sinks = listOf(\"append\" to { out: MutableList<Update> -> AppendSink(out) as Sink },\n        \"transactional\" to { out: MutableList<Update> -> TransactionalSink(out) as Sink })\n    println(\"alignment  sink           updates written  duplicates  runs with wrong counts  emails sent\")\n    for (aligned in listOf(true, false)) for ((name, sink) in sinks) {\n        var written = 0\n        var duplicates = 0\n        var wrong = 0\n        var emails = 0\n        for (seed in 1L..30) {\n            val job = Job(inputs, aligned, sink, seed = seed, sideEffect = { if (it.count == 10) emails++ }).run(crashAt = 160)\n            written += job.external.size\n            duplicates += job.duplicates()\n            if (job.finalCounts() != job.truth()) wrong++\n        }\n        println(\"%-10s %-14s %-16s %-11d %-23s %d\".format(if (aligned) \"on\" else \"off\", name, \"$written (of 3000)\",\n            duplicates, \"$wrong of 30\", emails))\n    }\n    println(\"(30 runs: 3,000 records, and 90 emails would be one per card per run)\")\n}\n",
+     "file": "labs/sim/src/demo/kotlin/sfz/stream/l07/demo/SinkDemo.kt",
+     "run": "./gradlew :sim:demo -Pmain=sfz.stream.l07.demo.SinkDemoKt"
+    },
+    "expect": "```text\nalignment  sink           updates written  duplicates  runs with wrong counts  emails sent\non         append         3318 (of 3000)   318         0 of 30                 135\non         transactional  3000 (of 3000)   0           0 of 30                 135\noff        append         3460 (of 3000)   460         23 of 30                150\noff        transactional  3075 (of 3000)   75          23 of 30                150\n(30 runs: 3,000 records, and 90 emails would be one per card per run)\n```"
+   }
   },
-  "recap": [
-    "Exactly-once in a stream processor means effectively once: after a crash, records are processed again, but their effects on the state and on the committed output show once.",
-    "Micro-batches turn the stream into small batch jobs whose output and end offset are saved together. Nothing repeats, and every row waits for its batch to end: about 100 ms at the least in Spark.",
-    "Barrier snapshots (Chandy and Lamport's idea, as Flink adapted it) save every operator's state and every source's offset at one consistent point. Alignment blocks an input whose barrier came first, so no record on its way needs saving.",
-    "Skipping alignment gives at-least-once state, with some records counted twice. Unaligned checkpoints stay exactly-once by saving the records the barrier overtook, at the cost of bigger snapshots.",
-    "The output needs an idempotent sink, or a transactional one that commits when the checkpoint completes; Kafka Streams commits output, state changes and offsets in one transaction. The limit: a side effect inside the job, such as an email, repeats on replay, so it belongs behind the sink with an idempotency key.",
-    "Restart time follows where the state lives: changelog replay in Kafka Streams (standbys shorten it), snapshot downloads in Flink 1.x, and a remote main copy in Flink 2.x."
-  ],
-  "closing": "We started with a cardholder who got the same email twice after a power cut. The counts can be made exactly right after a crash, with saved batches, barrier snapshots or transactions. The email can't, because it left the program before the program went back to its last snapshot.\n\nHere's a question for any program you write that sends an email, charges a card or calls another company. If this line runs twice, what does the customer see? If the answer is \"two of them\", the action needs a key that the other side checks.\n\nNext, we'll meet Spark's Structured Streaming, which is built on micro-batches, and find out how it decides that a window of payments is finished.",
-  "quiz": [
+  {
+   "h": "Where the state lives sets the restart",
+   "body": "A correct restart can still be slow. Each engine must get its state back first, and the time depends on where the state lives.\n\nKafka Streams keeps its state in RocksDB on the local disk, and each change also goes to a compacted changelog topic. A task that moves to an empty disk replays its changelog before it handles a record. In the lesson \"Kafka Streams: tables, state and windows\", a store of 10 accounts restored 1,000 records on the test Mac. A standby replica (`num.standby.replicas`) keeps a warm copy on another instance, so a failover replays only the last records.\n\nFlink 1.x also keeps large state in RocksDB on local disk. At each checkpoint, it copies the state to durable storage. A recovery, or a change of the number of machines, downloads it back.\n\nFlink 2.0 keeps the main copy of the state remote. The paper of Mei and others (PVLDB, 2025) says that Flink 2.0 \"relies on a remote distributed file system (DFS) for primary state storage\". Local disks are a cache. Against Flink 1.20, the authors report up to 94% shorter checkpoints, up to 49 times faster recovery, and up to 50% lower cost. Those are their numbers on their workloads, not runs here.\n\nState of a short window needs none of this. If a job keeps the last 5 minutes, 5 minutes of input rebuild it.\n\nEach repair in this lesson replays input. So it works only inside the engine, and only while the log still holds the input. An email cannot be unsent.\n\nThe box below is a calculation on paper. Its numbers are an example, not a measurement.\n\nNext action: do the box, and write the restore time of one task.",
+   "no_figure": "Three engines with the same three properties are a table: see the compare block of the lesson. No relation between them needs a drawing.",
+   "refs": [
     {
-      "q": "Spark's Structured Streaming handles a stream in micro-batches. A query crashes in the middle of batch 41. What happens to the rows batch 41 had produced so far?",
-      "options": [
-        "They're already visible, and the rerun writes them again",
-        "They were never made visible; the restart runs batch 41 again from the same offsets",
-        "They're kept, and the rerun skips the records it already handled",
-        "They're lost, along with batch 41's input"
-      ],
-      "answer": 1,
-      "why": "A micro-batch's rows and its end offset become durable together. Spark writes down the batch's offsets first, and its commit entry only after the sink has written the rows. A crash before that leaves the batch uncommitted, and the restart runs it again from the same offset range. The input is still in Kafka, so nothing is lost. Whether the rerun can write some rows twice depends on the sink being idempotent, which lesson 8 shows."
+     "title": "Mei and others: Disaggregated State Management in Apache Flink 2.0 (PVLDB 18, 2025)",
+     "url": "https://www.vldb.org/pvldb/vol18/p4846-mei.pdf",
+     "kind": "read"
     },
     {
-      "q": "In an aligned checkpoint, barrier 7 has arrived on input A of an operator that joins two streams, but not yet on input B. What does the operator do with the next record on input A?",
-      "options": [
-        "Leaves it in input A's channel until barrier 7 arrives on input B",
-        "Handles it at once, like any record",
-        "Drops it, because the source will send it again",
-        "Saves it into checkpoint 7 as part of the channel's state"
-      ],
-      "answer": 0,
-      "why": "That record comes after barrier 7 on input A, so it belongs to checkpoint 8. Handling it now would put it in checkpoint 7's state while input A's saved offset still points before it, and a restore would count it twice. Saving it as channel state is what unaligned checkpoints do instead of blocking, so the last option describes a different mode."
-    },
-    {
-      "q": "A team switches a Flink job full of two-input operators to the `AT_LEAST_ONCE` checkpointing mode, to make checkpoints faster when the queues are backed up. What should they expect after a crash?",
-      "options": [
-        "Nothing changes: the sink is transactional, so the output is still exactly-once",
-        "Lost records, because offsets are saved before the state",
-        "A slower restart, because more state must be read",
-        "Some records counted twice in the restored state, and so in the output"
-      ],
-      "answer": 3,
-      "why": "Without alignment, a snapshot can include records from after the barrier on the faster input while the saved offset still points before them. The restore replays those records into a state that already holds them. A transactional sink commits whatever the job works out, so the double count reaches the output too (the Try it's 23 of 30 runs). Unaligned checkpoints would make checkpoints fast and stay exactly-once."
-    },
-    {
-      "q": "A Kafka Streams program runs with `exactly_once_v2`, its exactly-once setting. It writes alerts to a topic, and in a `peek` step, one that looks at each record on the way past, it also posts each alert to a team chat app. After a crash and a restore, what do the alert topic and the chat show?",
-      "options": [
-        "Both show each alert once",
-        "Both can show some alerts twice",
-        "The topic shows each alert once to readers set to `read_committed`; the chat can show some twice",
-        "The topic can show some alerts twice; the chat shows each once"
-      ],
-      "answer": 2,
-      "why": "The output records, the state changes and the offsets are in one transaction, so a crash aborts the open transaction, and readers that see only committed data never see its records. The records of that interval are processed again, though, and the post to the chat in `peek` happens again for them. Only effects that go through the transaction are exactly-once."
-    },
-    {
-      "q": "From lesson 5: a Kafka Streams task with a 30 GB store moves to a new machine with an empty disk, and there are no standby replicas. What happens before it handles the next record?",
-      "options": [
-        "It reads the input topic from offset 0 to rebuild the store",
-        "It replays the store's changelog topic into a new local store, about 300 s at 100 MB/s, then carries on from the committed offset",
-        "It downloads the latest checkpoint of the store from cloud file storage",
-        "Nothing: the store is rebuilt key by key as records arrive"
-      ],
-      "answer": 1,
-      "why": "Kafka Streams' durable copy of a store is its compacted changelog topic. A new owner of the task replays it before handling anything, and the time grows with the store: 30 GB at about 100 MB/s is 300 s. Reading the input from 0 would be far slower, and fails once Kafka has deleted old records. Downloading snapshots from file storage is how Flink restores, not Kafka Streams.",
-      "from": "stream-05"
+     "title": "Kafka 4.4 Streams configuration: num.standby.replicas",
+     "url": "https://kafka.apache.org/44/streams/developer-guide/config-streams/",
+     "kind": "docs"
     }
+   ],
+   "try": {
+    "title": "Size a restart on paper",
+    "minutes": 3,
+    "steps": [
+     "Take an example task with 40 GB of state. Its changelog restores at 100 MB a second. Write the restore time.",
+     "Add a standby that lags by 2 seconds, with 6,000 updates a second. Write the records that a failover replays.",
+     "Write what the standby costs in disk and in reads on the brokers."
+    ],
+    "expect": "40 GB at 100 MB a second is 400 seconds, almost 7 minutes, and the payments of that task wait. With the standby, the new owner replays about 2 seconds of updates: about 12,000 records. The standby costs a second copy of the 40 GB and a second reader of the changelog. These are example numbers for the calculation."
+   }
+  }
+ ],
+ "analogy": "Picture a clerk who counts the payments of each card from two café notebooks onto the whiteboard, with a bookmark in each notebook. A photo of the board with the two bookmarks is a checkpoint. To take it with no stop, the manager puts a coloured slip into each notebook. When the clerk reaches the slip in notebook A, she stops reading A until she reaches the slip in notebook B. Then the photo and the two bookmarks describe the same moment.\n\nThe picture breaks at the email. A letter that the clerk sends to a cardholder leaves the café, and no photo calls it back.",
+ "in_your_world": "You meet this in each stream job that keeps counts, sums or windows: fraud rules, limits, dashboards of payments. Check that checkpoints are on and that the interval fits your latency. Look for calls inside the job to a mail service, a bank or a database that is not the sink. Each one repeats after a restore, so give it an idempotency key or move it to an outbox topic.",
+ "mistake": "The usual mistake is to read exactly-once as a promise about each effect of the job. The engine promises it for its state and for a sink that takes part in the checkpoint. An email, an HTTP call or a write to another database inside the job runs again after each restore. Write the request as an output record, and let one consumer act on it with an idempotency key.",
+ "compare": {
+  "title": "Where the state lives, and what a restart reads",
+  "head": [
+   "Engine",
+   "Main copy of the state",
+   "What a restart reads"
   ],
-  "flashcards": [
-    {
-      "front": "What does \"exactly-once\" promise in a stream processor?",
-      "back": "Effectively once: after a crash, records are processed again, but their effects on the state and on the committed output show once."
-    },
-    {
-      "front": "What makes a snapshot of a running job consistent?",
-      "back": "Every record counted in the operators' state comes before the saved source offsets, and none comes after them."
-    },
-    {
-      "front": "What does barrier alignment do?",
-      "back": "When barrier n arrives on one input of an operator with several inputs, that input is blocked until barrier n has arrived on all of them. Then the operator saves its state and forwards the barrier."
-    },
-    {
-      "front": "Unaligned checkpoint or at-least-once mode: what's the difference?",
-      "back": "Unaligned: barriers overtake waiting records, which are saved in the snapshot, so it stays exactly-once with bigger snapshots. At-least-once: no alignment and nothing saved, so a restore counts some records twice."
-    },
-    {
-      "front": "How does a transactional (two-phase commit) sink work with checkpoints?",
-      "back": "It writes into an open transaction, pre-commits on barrier n, and commits when checkpoint n completes. Each checkpoint's output appears once, all together."
-    },
-    {
-      "front": "Which effects stay at-least-once even in an exactly-once job?",
-      "back": "Side effects inside the job: emails, calls to other companies, writes to systems other than the sink. They run again when their records are replayed."
-    },
-    {
-      "front": "What did Flink 2.0's disaggregated state change?",
-      "back": "The main copy of the state lives in a remote file system, with local disk as a cache, so checkpoints and restores move little data (up to 94% shorter checkpoints and 49 times faster recovery in the VLDB 2025 paper)."
-    }
+  "rows": [
+   [
+    "Kafka Streams",
+    "RocksDB on local disk, with a compacted changelog topic",
+    "The changelog, or only its tail with a standby"
+   ],
+   [
+    "Flink 1.x",
+    "RocksDB on local disk, copied to durable storage at each checkpoint",
+    "The full checkpoint, downloaded back"
+   ],
+   [
+    "Flink 2.0 (ForSt)",
+    "A remote distributed file system, with local disks as a cache",
+    "Little: the main copy is already remote"
+   ]
   ],
-  "terms": [
-    {
-      "term": "Effectively once",
-      "plain": "Each record's effect on the output appears once, even though the record may be processed more than once."
-    },
-    {
-      "term": "Micro-batch",
-      "plain": "A small slice of the stream handled as one batch job, whose output and end offset are saved together."
-    },
-    {
-      "term": "Checkpoint",
-      "plain": "A saved, consistent copy of every operator's state and every source's offset, used to start again after a crash."
-    },
-    {
-      "term": "Barrier",
-      "plain": "A marker that sources put into the stream to split it into before and after a checkpoint."
-    },
-    {
-      "term": "Alignment",
-      "plain": "Blocking an input whose barrier arrived first, until the barrier has arrived on every input."
-    },
-    {
-      "term": "Idempotent sink",
-      "plain": "A sink where writing the same update twice leaves the same result as writing it once, for example by overwriting a row by its key."
-    },
-    {
-      "term": "Transactional sink",
-      "plain": "A sink that makes each checkpoint's output visible only once the checkpoint is complete, using two-phase commit."
-    },
-    {
-      "term": "Side effect",
-      "plain": "Anything a job does to the outside world other than through its sink, such as sending an email. It repeats on replay."
-    }
-  ],
-  "explain_back": {
-    "prompt": "A friend asks: \"If Flink saves every operator separately, at slightly different times, how can the snapshot ever be consistent?\" Explain barriers and alignment, and what goes wrong without alignment.",
-    "answer": "The snapshot isn't taken at one moment on the clock. It's taken at one position in the data. Each source puts barrier n into its stream and writes down its offset at that point, and because barriers never overtake records, the barrier splits every stream into before and after the checkpoint. Each operator saves its state when the barrier reaches it, so its state holds exactly the records before the barrier. An operator with two inputs has to wait: when barrier n arrives on one input, it stops reading that input until barrier n has arrived on the other, then saves its state and forwards the barrier. So every operator's state matches the sources' offsets, even though they save at different times. Without alignment, the operator keeps reading the fast input after its barrier. Its snapshot then counts records whose offset was saved before them, and after a restore those records are replayed and counted twice. Unaligned checkpoints fix that another way: they save the records the barrier overtook as part of the snapshot."
-  },
-  "deeper": {
-    "minutes": 10,
-    "body": "**Jobs with loops.** Asynchronous barrier snapshotting saves only operator state when records flow one way through the job, because alignment empties the channels. If records can loop back to an earlier step (a job that repeats a calculation until it settles), the paper also saves the records on the loop during the snapshot, which is Chandy and Lamport's channel state again.\n\n**Other engines.** RisingWave, a database built for streams, also moves barriers through its jobs and offers exactly-once sinks coordinated with them. Materialize, another, gives every update a logical timestamp, a number that orders changes without a clock, and answers queries at one consistent timestamp. Spark's micro-batches write `offsets/` before a batch and `commits/` after it, and lesson 8 shows the replay. Spark 4.3's real-time mode keeps exactly-once for state, but its built-in Kafka sink is at-least-once.\n\n**Small print from Flink.** A job built only from `map`, `flatMap` and `filter`, steps that each take one input and change or drop records one at a time, has no operator with two inputs. Nothing needs aligning, so even the `AT_LEAST_ONCE` mode stays exactly-once there. Savepoints, the snapshots you take by hand before an upgrade, are always aligned.\n\n**Kafka and other databases.** Kafka can't take part in a database's transaction today. KIP-939, a Kafka improvement proposal that would let Kafka join a two-phase commit, was accepted, but its API isn't in Kafka 4.4. Until it ships, the outbox and idempotency keys are the way across.\n\n**Transactions are only as good as their protocol.** In 2024, Jepsen, a project that tests databases by breaking them on purpose, was testing a system that speaks Kafka's language. It found aborted reads, lost writes and torn transactions in Kafka's own transaction protocol (KAFKA-17754, since folded into a ticket about duplicates under `exactly_once_v2`). Treat the guarantee as something to test in your own failure drills, not only to switch on.\n\n**The book's version.** *Designing Data-Intensive Applications*, 2nd edition, chapter 12, covers micro-batching, checkpointing, atomic commit, idempotence and rebuilding state after a failure. Read it for the big picture, and the Flink and Chandy-Lamport papers for the mechanism."
-  },
-  "sources": [
-    {
-      "title": "Chandy and Lamport, Distributed Snapshots: Determining Global States of a Distributed System (1985)",
-      "url": "https://www.microsoft.com/en-us/research/publication/distributed-snapshots-determining-global-states-distributed-system/"
-    },
-    {
-      "title": "Carbone et al., Lightweight Asynchronous Snapshots for Distributed Dataflows (2015)",
-      "url": "https://arxiv.org/abs/1506.08603"
-    },
-    {
-      "title": "Flink 2.3: stateful stream processing (checkpoints, alignment, unaligned checkpoints)",
-      "url": "https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/stateful-stream-processing/"
-    },
-    {
-      "title": "Mei et al., Disaggregated State Management in Apache Flink 2.0 (PVLDB 18, 2025)",
-      "url": "https://www.vldb.org/pvldb/vol18/p4846-mei.pdf"
-    },
-    {
-      "title": "Designing Data-Intensive Applications, 2nd edition, chapter 12",
-      "url": "https://dataintensive.net/"
-    }
+  "note": "Kafka Streams: Kafka 4.4 docs and the run of the lesson on Kafka Streams. Flink: the paper of Mei and others (PVLDB 18, 2025). Not measured here."
+ },
+ "worked": {
+  "title": "Check a snapshot for consistency",
+  "steps": [
+   {
+    "say": "Write the rule of the lab model: in a consistent snapshot, the records counted equal the sum of the source offsets.",
+    "lang": "text",
+    "code": "records counted == offset A + offset B"
+   },
+   {
+    "say": "Check two snapshots of `SnapshotDemo`. Both obey the rule.",
+    "lang": "text",
+    "code": "checkpoint 1: [4, 5]  -> 9 records    4 + 5 = 9    consistent\ncheckpoint 2: [9, 7]  -> 16 records   9 + 7 = 16   consistent"
+   },
+   {
+    "say": "Now take an example snapshot with alignment off. The counter read two records of input A after its barrier, so the count is 2 too high. A restore rewinds A to 9 and counts the two again.",
+    "lang": "text",
+    "code": "offsets [9, 7]  -> 18 records   9 + 7 = 16   two records counted twice after a restore"
+   }
   ]
+ },
+ "lab": {
+  "title": "Barrier snapshots, a crash and a restore",
+  "minutes": 15,
+  "needs": [],
+  "files": [
+   "labs/sim/src/main/kotlin/sfz/stream/l07/Checkpointing.kt",
+   "labs/sim/src/main/kotlin/sfz/stream/l07/Dataflow.kt"
+  ],
+  "run": "./gradlew :sim:test --tests 'sfz.stream.l07.*'",
+  "steps": [
+   "Read `Dataflow.kt`, which is complete. Find where the job starts a checkpoint, completes one, and what a crash keeps.",
+   "From the `labs` folder, run the tests. On the test Mac, all 9 failed on the `TODO`s in `Checkpointing.kt`.",
+   "Write `CountingTask.canTake` and `onItem`: count a record, and save the snapshot when barrier n is in on each input.",
+   "Write `TransactionalSink`: a barrier prepares the open transaction, and `onCheckpointComplete(id)` makes it visible.",
+   "Run the tests until all 9 pass. Find the test that shows exactly-once state with duplicate output."
+  ],
+  "hints": [
+   "`canTake` is one line: `!aligned || !seen[input]`.",
+   "Save the snapshot before you return the barrier, and clear `seen` so the next checkpoint starts again.",
+   "`prepared` is a sorted map from checkpoint id to updates. On completion, append each entry up to `id` and remove it."
+  ],
+  "done_when": "All 9 tests in `CheckpointingTest` pass."
+ },
+ "drill": {
+  "title": "Barrier alignment from memory",
+  "minutes": 5,
+  "prompt": "Close the lab. Write how an operator with two inputs handles a record, the first barrier n and the second barrier n. Then write one line each for the change with no alignment and with unaligned checkpoints.",
+  "answer": {
+   "lang": "kotlin",
+   "src": "fun canTake(input: Int) = !aligned || !seen[input]        // aligned: block an input once its barrier arrived\n\nfun onItem(input: Int, item: Item): List<Item> = when (item) {\n    is Record -> listOf(process(item))                     // normal work\n    is Barrier -> {\n        seen[input] = true\n        if (seen.all { it }) {                              // barrier n on each input\n            snapshot(item.id, state)                        // state = the records before the barriers\n            seen.fill(false)\n            listOf(item)                                    // send one barrier on\n        } else emptyList()                                  // wait for the other input\n    }\n    else -> error(\"unexpected $item\")\n}\n\n// No alignment: canTake is always true, so a snapshot can hold records from after the barrier\n// of the fast input; a restore counts them again.\n// Unaligned: the barrier overtakes the waiting records, which go into the snapshot and are\n// replayed first on restore.\n"
+  }
+ },
+ "recap": [
+  "A crash repeats the work since the last commit: 51 rows twice at a time, none with micro-batches, which make each row wait.",
+  "Barriers split each stream, and an operator with two inputs waits for both before it saves, so the count equals the sum of the offsets.",
+  "Skipping alignment made 152 of 178 snapshots wrong, and an unaligned checkpoint stays correct by saving the waiting records.",
+  "The output needs a transactional or idempotent sink, and a side effect inside the job, such as an email, runs again on replay.",
+  "The restart time follows where the state lives: a changelog, a downloaded checkpoint, or a remote main copy in Flink 2.0."
+ ],
+ "quiz": [
+  {
+   "q": "A record-at-a-time job commits its offset after each 100 payments and writes each row at once. It dies after the row of payment 950. How many rows does the table get for 1,000 payments?",
+   "options": [
+    "1,000, because the restart skips written rows",
+    "950, because the crash lost 50",
+    "1,051, because rows 900 to 950 come again",
+    "1,100, because the last batch of 100 comes again"
+   ],
+   "answer": 2,
+   "why": "The last commit was at offset 900, so the job reads 900 to 999 again. Rows 900 to 950 were already written. On the test Mac, `MicroBatchDemo` gave 1,051 rows with 51 duplicates.",
+   "from": "msg-07"
+  },
+  {
+   "q": "A checkpoint saved the source offsets 9 and 7. How many records does the saved count of the counter hold, if the snapshot is consistent?",
+   "options": [
+    "16, the sum of the offsets",
+    "9, the larger offset",
+    "7, the smaller offset",
+    "Any number, because the counter runs on"
+   ],
+   "answer": 0,
+   "why": "Alignment makes the counter save its state when barrier n arrived on each input, so it holds exactly the records before the two offsets. Checkpoint 2 of `SnapshotDemo` had `[9, 7]` and 16 records."
+  },
+  {
+   "q": "A Flink job has heavy backpressure, and its aligned checkpoints time out. Which change keeps exactly-once state and makes checkpoints finish?",
+   "options": [
+    "Switch to at-least-once mode",
+    "Turn on unaligned checkpoints",
+    "Turn off checkpoints",
+    "Make the checkpoint interval shorter"
+   ],
+   "answer": 1,
+   "why": "An unaligned checkpoint lets the barrier overtake the waiting records and saves them in the snapshot, so it does not wait behind them. At-least-once mode also stops the wait, but some records count twice after a restore: 23 of 30 runs in `AlignmentDemo`."
+  },
+  {
+   "q": "A job with aligned checkpoints and a transactional Kafka sink calls the HTTP API of a bank for each card that reaches 10 payments. What happens after a crash?",
+   "options": [
+    "The call is aborted with the transaction",
+    "The call waits for the checkpoint",
+    "The bank refuses the second call",
+    "The call can run a second time"
+   ],
+   "answer": 3,
+   "why": "The checkpoint covers the state and the sink. The call goes out from inside the job, and the replay after the restore makes it again. In `SinkDemo`, the emails were 135 with this setup, and 90 were due."
+  },
+  {
+   "q": "Why does a Flink 2.0 job with the ForSt state backend restore faster than a Flink 1.x job with large RocksDB state?",
+   "options": [
+    "It keeps no state",
+    "Its main copy of the state is remote, so a restore downloads little",
+    "It replays the input instead of the state",
+    "It skips checkpoints"
+   ],
+   "answer": 1,
+   "why": "The paper of Mei and others says that Flink 2.0 keeps the primary state on a remote file system, with local disks as a cache. The authors report up to 49 times faster recovery against Flink 1.20, on their workloads."
+  }
+ ],
+ "terms": [
+  {
+   "term": "Effectively once",
+   "plain": "The effect of each record shows once, also when the engine processes the record more than once."
+  },
+  {
+   "term": "Micro-batch",
+   "plain": "A small slice of the stream handled as one batch, whose output and end offset are saved together."
+  },
+  {
+   "term": "Checkpoint",
+   "plain": "A saved, consistent copy of the state of each operator and the offset of each source."
+  },
+  {
+   "term": "Barrier",
+   "plain": "A marker that a source puts into its stream, to split it into before and after a checkpoint."
+  },
+  {
+   "term": "Alignment",
+   "plain": "An operator blocks an input whose barrier came first, until the barrier arrives on each input."
+  },
+  {
+   "term": "Unaligned checkpoint",
+   "plain": "A checkpoint where the barrier overtakes the waiting records, which go into the snapshot."
+  },
+  {
+   "term": "Transactional sink",
+   "plain": "A sink that makes the output of a checkpoint visible only when the checkpoint is complete."
+  },
+  {
+   "term": "Side effect",
+   "plain": "An action of the job on the world that does not go through the sink, such as an email."
+  }
+ ],
+ "explain_back": {
+  "prompt": "A product manager reads \"exactly-once\" in the docs of the stream engine and asks why a customer got two fraud emails. Explain what the engine promised and what you change.",
+  "answer": "The engine promises that each payment counts once in its state and in the output of a sink that takes part in the checkpoint. After a crash, it restores the last checkpoint and reads the payments since then a second time. The email goes out from inside the job, so the replay sends it again. I change the job to write an email request as an output record, and a separate sender acts on each request once, with an idempotency key."
+ },
+ "deeper": {
+  "minutes": 10,
+  "body": "Read the paper of Carbone and others (2015) for asynchronous barrier snapshotting. It shows how Flink handles cycles in the dataflow, which the lab model does not have.\n\nThe paper of Mei and others on Flink 2.0 explains the asynchronous execution of ForSt. The job works on other records while it waits for a slow remote read.\n\nThe lesson \"Streaming in Spark: Structured Streaming and watermarks\" opens the micro-batch engine of Spark, with its checkpoint folder and its sinks."
+ },
+ "sources": [
+  {
+   "title": "Flink 2.3: stateful stream processing",
+   "url": "https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/stateful-stream-processing/"
+  },
+  {
+   "title": "Chandy and Lamport: Distributed Snapshots (1985)",
+   "url": "https://www.microsoft.com/en-us/research/publication/distributed-snapshots-determining-global-states-distributed-system/"
+  },
+  {
+   "title": "Carbone and others: Lightweight Asynchronous Snapshots for Distributed Dataflows (2015)",
+   "url": "https://arxiv.org/abs/1506.08603"
+  },
+  {
+   "title": "Mei and others: Disaggregated State Management in Apache Flink 2.0 (PVLDB 18, 2025)",
+   "url": "https://www.vldb.org/pvldb/vol18/p4846-mei.pdf"
+  },
+  {
+   "title": "Spark 4.3 Structured Streaming programming guide",
+   "url": "https://spark.apache.org/docs/latest/streaming/index.html"
+  }
+ ]
 }
