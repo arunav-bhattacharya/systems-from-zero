@@ -132,7 +132,7 @@ def fig1(wide):
 
 
 FIG1 = figure(
-    "The producer waits until the HW passes its records",
+    "The producer waits for the HW to pass its batch",
     "The messages of one `acks=all` write, from the top to the bottom. HW is the smallest LEO in the ISR.",
     fig1(True), fig1(False),
     "A paper trace of the rule in the Kafka 4.4 design docs. Part 5 measures the HW on the cluster.")
@@ -233,7 +233,7 @@ def fig3(wide):
 
 
 FIG3 = figure(
-    "Below the floor, acks=all fails and acks=1 writes",
+    "Below the floor: acks=all fails, acks=1 writes",
     "The messages of two sends to partition 2 with node 3 stopped and `min.insync.replicas=3`, from the top to the bottom.",
     fig3(True), fig3(False),
     "`AcksDemo` on the test Mac, Kafka 4.4.0. The tries are the `NOT_ENOUGH_REPLICAS` warnings of one run.")

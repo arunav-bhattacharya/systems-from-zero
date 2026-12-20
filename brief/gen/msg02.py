@@ -80,7 +80,7 @@ def log_side(s, x, y):
 L0 = ("Two versions of four payments. In the queue, the ledger acked m1 and the broker deleted it, so a new reader starts "
       "at m2. In the log, records 0 to 3 stay. The ledger keeps the number 4, and a new reader keeps the number 0.")
 FIG0 = figure(
-    "A log keeps each record, and each reader keeps a number",
+    "A log keeps each record; each reader, a number",
     "The same four payments in a queue and in a log. A card in a row is one payment.",
     compare(L0, 156, ("Queue of a broker", queue_side), ("Log", log_side)),
     compare(L0, 156, ("Queue of a broker", queue_side), ("Log", log_side), wide=False),
@@ -155,7 +155,7 @@ def log_phone():
 
 
 FIG1 = figure(
-    "Offsets 0 to 4 are fixed, and 5 is the next place",
+    "Offsets 0 to 4 are fixed; 5 is the next place",
     "The partition `payments-0` after the five payments of the box. A card is one record: the key and the start of the value.",
     log_wide(), log_phone(),
     "The output of the console consumer on the test Mac, Kafka 4.4.0.")
@@ -321,7 +321,7 @@ ROWS4 = [("append, run 1", 419463, "419,463", "sky"), ("append, run 2", 556793, 
 L4 = ("Bar chart of records a second on one broker: appends 419,463, 556,793 and 634,518; reads 1,185,275, 1,618,725 and "
       "1,761,218.")
 FIG4 = figure(
-    "One broker appended over 400,000 records a second",
+    "One broker appended 400,000+ records a second",
     "Records of 200 bytes a second, one partition, three runs of each tool.",
     bars(ROWS4, 1800000, L4, 0), bars(ROWS4, 1800000, L4, 0, wide=False),
     "`kafka-producer-perf-test.sh` and `kafka-consumer-perf-test.sh` (fetch rate) inside the container on the test Mac. The rates change with the load.")

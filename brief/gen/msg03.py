@@ -197,7 +197,7 @@ def ret_after(s, x, y):
 L2 = ("Two versions of the partition ledger-0. Before the cap, four segments with base offsets 0, 104, 208 and 312, and the "
       "earliest offset 0. After retention.bytes 2,500,000, segment 0 is deleted, three segments stay, and the earliest offset is 104.")
 FIG2 = figure(
-    "Retention deletes segment 0, and earliest jumps to 104",
+    "Retention drops segment 0; earliest is now 104",
     "The partition `ledger-0` before and after `retention.bytes=2500000`. A card is one segment, named by its base offset.",
     compare(L2, 122, ("Before the cap", ret_before), ("After the next check", ret_after)),
     compare(L2, 122, ("Before the cap", ret_before), ("After the next check", ret_after), wide=False),

@@ -77,7 +77,7 @@ L0 = ("Two versions of one payment. On the left, the payment app calls the fraud
       "restarts, so the payment has nowhere to go. On the right, the payment app sends to a queue in the broker, and "
       "the fraud check reads it later.")
 FIG0 = figure(
-    "A queue holds the payment while the reader is away",
+    "A queue keeps the payment while no one reads",
     "One payment, two designs. A solid arrow is a send, and the dashed arrow is a read later.",
     compare(L0, 176, ("Direct call", direct), ("Through a broker", broker)),
     compare(L0, 176, ("Direct call", direct), ("Through a broker", broker), wide=False),
@@ -319,7 +319,7 @@ def fig5(wide):
 
 
 FIG5 = figure(
-    "After the limit, the poison message leaves for the DLQ",
+    "Past the limit, the poison message goes to DLQ",
     "The states of the settlement message with `x-delivery-limit` 3, from left to right.",
     fig5(True), fig5(False),
     "The box on the test Mac, RabbitMQ 4.4.0. With no dead-letter exchange, the last stage is a drop.")
