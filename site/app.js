@@ -663,7 +663,7 @@
         <h1>Systems <mark>from Zero</mark></h1>
         <p class="hero2-lede">How data systems work, from first principles: one machine, many machines, and data in motion. PostgreSQL, Cassandra, Kafka, Redis and Spark are the worked examples. Each lesson ends with a lab you run on your laptop and tests that tell you when it works.</p>
         <div class="hero2-cta">
-          ${l ? `<button class="btn" data-go="${l.id}">${done ? "Continue" : "Start"}: ${esc(l.title)}</button>` : `<button class="btn" data-go="progress">Every lesson is done: see your progress</button>`}
+          ${l ? `<button class="btn acc" data-go="${l.id}">${done ? "Continue" : "Start"}: ${esc(l.title)}</button>` : `<button class="btn" data-go="progress">Every lesson is done: see your progress</button>`}
           <button class="btn ghost" data-go="home" data-sub="map">See the course map</button>
           ${!S.seenSetup ? `<button class="btn ghost" data-go="setup">Set up the labs</button>` : ""}
         </div>
