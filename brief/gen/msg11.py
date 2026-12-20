@@ -475,6 +475,9 @@ L = {
   {"title": "Kafka 4.4: tiered storage", "url": TIERED}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/msg11_stage.py)
+from msg11_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/msg-11.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

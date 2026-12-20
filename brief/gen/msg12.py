@@ -493,6 +493,9 @@ L = {
   {"title": "Redis command XADD", "url": CMD + "xadd/"}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/msg12_stage.py)
+from msg12_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/msg-12.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

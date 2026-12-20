@@ -506,6 +506,9 @@ L = {
   {"title": "KIP-939: Support participation in 2PC", "url": KIP939}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/msg10_stage.py)
+from msg10_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/msg-10.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

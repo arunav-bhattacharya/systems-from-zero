@@ -422,6 +422,9 @@ L = {
   {"title": "RabbitMQ: Quorum queues (delivery limit and dead-lettering)", "url": RABBIT}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/msg09_stage.py)
+from msg09_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/msg-09.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)
