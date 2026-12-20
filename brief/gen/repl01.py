@@ -456,6 +456,8 @@ L = {
   {"title": "GitHub: GitHub availability this week (2012)", "url": "https://github.blog/news-insights/the-library/github-availability-this-week/"}
  ]
 }
+from repl01_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/repl-01.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

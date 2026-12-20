@@ -358,6 +358,8 @@ L = {
   {"title": "MongoDB: Read isolation, consistency and recency", "url": "https://www.mongodb.com/docs/manual/core/read-isolation-consistency-recency/"}
  ]
 }
+from repl03_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/repl-03.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

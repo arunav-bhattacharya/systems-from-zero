@@ -484,6 +484,8 @@ L = {
   {"title": "MongoDB: Replica set oplog", "url": "https://www.mongodb.com/docs/manual/core/replica-set-oplog/"}
  ]
 }
+from repl02_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/repl-02.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)
