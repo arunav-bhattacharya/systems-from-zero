@@ -13,16 +13,19 @@ import redis.clients.jedis.RedisClient
  * then with Lettuce's cluster client and its coroutines API, which loads the slot table and routes every key.
  * Start the cluster first: docker compose -f env/redis-cluster.yml up -d --wait
  */
+// the first node of the cluster (set CLUSTER_PORT to run beside another cluster)
+private val BASE = System.getenv("CLUSTER_PORT")?.toInt() ?: 7001
+
 @OptIn(ExperimentalLettuceCoroutinesApi::class)
 fun main() {
     // a plain client: one node, no slot table (Jedis here, because its MOVED exception carries the slot and node)
-    RedisClient.builder().hostAndPort("127.0.0.1", 7001).build().use { node1 ->
+    RedisClient.builder().hostAndPort("127.0.0.1", BASE).build().use { node1 ->
         runCatching { node1.get("payment:42") }
-            .onFailure { println("plain client on 7001, GET payment:42 -> ${it.message}") }
+            .onFailure { println("plain client on $BASE, GET payment:42 -> ${it.message}") }
     }
 
     // Lettuce's cluster client: one seed node, then the whole slot table and a connection per node
-    val client = RedisClusterClient.create("redis://127.0.0.1:7001")
+    val client = RedisClusterClient.create("redis://127.0.0.1:$BASE")
     try {
         client.connect().use { conn ->
             val redis = conn.coroutines()
@@ -38,7 +41,7 @@ fun main() {
                 println("MSET payment:42 payment:43 -> " + redis.mset(mapOf("payment:42" to "settled", "payment:43" to "settled")))
                 // the same command sent as raw MSET to one node is refused by the server
                 val raw = runCatching {
-                    conn.getConnection("127.0.0.1", 7001).sync().mset(mapOf("payment:42" to "x", "payment:43" to "y"))
+                    conn.getConnection("127.0.0.1", BASE).sync().mset(mapOf("payment:42" to "x", "payment:43" to "y"))
                 }
                 println("raw MSET on one node    -> " + (raw.exceptionOrNull() as? RedisCommandExecutionException)?.message)
                 println("MSET with one hash tag  -> " + redis.mset(mapOf("{merchant:7}:payments" to "10", "{merchant:7}:refunds" to "2")))

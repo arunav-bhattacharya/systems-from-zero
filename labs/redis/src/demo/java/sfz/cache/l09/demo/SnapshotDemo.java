@@ -30,7 +30,7 @@ public class SnapshotDemo {
 
     public static void main(String[] args) throws Exception {
         // SAVE holds the server for seconds: wait up to 30 s for a reply instead of the default 2 s
-        try (RedisClient redis = RedisClient.builder().hostAndPort("localhost", 6379)
+        try (RedisClient redis = RedisClient.builder().hostAndPort("localhost", Integer.parseInt(System.getenv().getOrDefault("REDIS_PORT", "6379")))
                 .clientConfig(DefaultJedisClientConfig.builder().socketTimeoutMillis(30_000).build()).build()) {
             for (int from = 1; from <= N; from += 100_000) {     // in slices of 100,000, so no script runs for long
                 redis.eval(FILL, 1, PREFIX, String.valueOf(from), String.valueOf(from + 99_999));

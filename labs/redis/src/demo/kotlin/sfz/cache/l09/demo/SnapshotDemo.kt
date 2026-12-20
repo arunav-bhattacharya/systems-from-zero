@@ -33,7 +33,7 @@ private data class Probe(val millis: Long, val updates: Long, val slowestMillis:
 fun main() {
     // SAVE holds the server for seconds: wait up to 30 s for a reply instead of the default 2 s
     val config = DefaultJedisClientConfig.builder().socketTimeoutMillis(30_000).build()
-    RedisClient.builder().hostAndPort("localhost", 6379).clientConfig(config).build().use { redis ->
+    RedisClient.builder().hostAndPort("localhost", System.getenv("REDIS_PORT")?.toInt() ?: 6379).clientConfig(config).build().use { redis ->
         for (from in 1..N step 100_000) {                            // in slices of 100,000, so no script runs for long
             redis.eval(FILL, 1, PREFIX, "$from", "${from + 99_999}")
         }

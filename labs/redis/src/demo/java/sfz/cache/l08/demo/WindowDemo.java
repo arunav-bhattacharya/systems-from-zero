@@ -68,7 +68,7 @@ public class WindowDemo {
     }
 
     public static void main(String[] args) throws Exception {
-        try (RedisClient redis = RedisClient.builder().hostAndPort("localhost", 6379).build()) {
+        try (RedisClient redis = RedisClient.builder().hostAndPort("localhost", Integer.parseInt(System.getenv().getOrDefault("REDIS_PORT", "6379"))).build()) {
             redis.del("demo:l08:fixed:card:7:" + (BASE / MINUTE), "demo:l08:fixed:card:7:" + (BASE / MINUTE + 1),
                     "demo:l08:sliding:card:7", "demo:l08:sliding:card:8", "demo:l08:sliding:card:9");   // start clean
 

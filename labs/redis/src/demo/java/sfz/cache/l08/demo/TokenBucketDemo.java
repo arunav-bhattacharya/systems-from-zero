@@ -67,7 +67,7 @@ public class TokenBucketDemo {
     }
 
     public static void main(String[] args) {
-        try (RedisClient redis = RedisClient.builder().hostAndPort("localhost", 6379).build()) {
+        try (RedisClient redis = RedisClient.builder().hostAndPort("localhost", Integer.parseInt(System.getenv().getOrDefault("REDIS_PORT", "6379"))).build()) {
             redis.del(BUCKET_KEY, GCRA_KEY);
             run("token bucket", now -> Long.valueOf(1).equals(
                     redis.eval(TOKEN_BUCKET, List.of(BUCKET_KEY), List.of("10", "500", String.valueOf(now)))));

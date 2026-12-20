@@ -15,7 +15,7 @@ public class StaleSetDemo {
     record Row(String name, long version) {}
 
     static final Map<String, Row> table = new ConcurrentHashMap<>();             // the "database"
-    static final RedisClient redis = RedisClient.builder().hostAndPort("localhost", 6379).build();
+    static final RedisClient redis = RedisClient.builder().hostAndPort("localhost", Integer.parseInt(System.getenv().getOrDefault("REDIS_PORT", "6379"))).build();
     static final String KEY = "demo:l07:merchant:{m-17}";
     static final String LEASE = "demo:l07:lease:{m-17}";
 

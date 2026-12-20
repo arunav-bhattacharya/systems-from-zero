@@ -55,7 +55,7 @@ private fun run(label: String, take: (Long) -> Boolean) {
 }
 
 fun main() {
-    RedisClient.builder().hostAndPort("localhost", 6379).build().use { redis ->
+    RedisClient.builder().hostAndPort("localhost", System.getenv("REDIS_PORT")?.toInt() ?: 6379).build().use { redis ->
         redis.del(BUCKET_KEY, GCRA_KEY)
         run("token bucket") { now -> redis.eval(TOKEN_BUCKET, listOf(BUCKET_KEY), listOf("10", "500", now.toString())) == 1L }
         run("GCRA") { now -> redis.eval(GCRA, listOf(GCRA_KEY), listOf("10", "500", now.toString())) == 1L }

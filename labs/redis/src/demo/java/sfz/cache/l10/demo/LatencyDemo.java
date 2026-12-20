@@ -31,7 +31,7 @@ public class LatencyDemo {
 
     public static void main(String[] args) throws Exception {
         // a busy server can take more than the default 2 s to answer: wait up to 30 s
-        try (RedisClient redis = RedisClient.builder().hostAndPort("localhost", 6379)
+        try (RedisClient redis = RedisClient.builder().hostAndPort("localhost", Integer.parseInt(System.getenv().getOrDefault("REDIS_PORT", "6379")))
                 .clientConfig(DefaultJedisClientConfig.builder().socketTimeoutMillis(30_000).build()).build()) {
             for (int from = 1; from <= N; from += 100_000) {
                 redis.eval(FILL, 1, PREFIX, String.valueOf(from), String.valueOf(from + 99_999));

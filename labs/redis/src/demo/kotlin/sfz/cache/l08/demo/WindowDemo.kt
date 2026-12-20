@@ -50,7 +50,7 @@ private fun burstAtOneInstant(redis: RedisClient, card: String, limiter: (RedisC
 }
 
 fun main() {
-    RedisClient.builder().hostAndPort("localhost", 6379).build().use { redis ->
+    RedisClient.builder().hostAndPort("localhost", System.getenv("REDIS_PORT")?.toInt() ?: 6379).build().use { redis ->
         redis.del("demo:l08:fixed:card:7:${BASE / MINUTE}", "demo:l08:fixed:card:7:${BASE / MINUTE + 1}",
             "demo:l08:sliding:card:7", "demo:l08:sliding:card:8", "demo:l08:sliding:card:9")    // start clean
 

@@ -23,7 +23,7 @@ private const val CLEAN = "for i = tonumber(ARGV[1]), tonumber(ARGV[2]) do redis
 fun main() {
     // a busy server can take more than the default 2 s to answer: wait up to 30 s
     val config = DefaultJedisClientConfig.builder().socketTimeoutMillis(30_000).build()
-    RedisClient.builder().hostAndPort("localhost", 6379).clientConfig(config).build().use { redis ->
+    RedisClient.builder().hostAndPort("localhost", System.getenv("REDIS_PORT")?.toInt() ?: 6379).clientConfig(config).build().use { redis ->
         for (from in 1..N step 100_000) redis.eval(FILL, 1, PREFIX, "$from", "${from + 99_999}")
         redis.slowlogReset()
         println("loaded %,d payments; %,d keys in the database".format(N, redis.dbSize()))

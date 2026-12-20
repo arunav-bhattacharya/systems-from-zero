@@ -11,7 +11,7 @@ import java.util.concurrent.TimeUnit
 private data class Row(val name: String, val version: Long)
 
 private val table = ConcurrentHashMap<String, Row>()                       // the "database"
-private val redis = RedisClient.builder().hostAndPort("localhost", 6379).build()
+private val redis = RedisClient.builder().hostAndPort("localhost", System.getenv("REDIS_PORT")?.toInt() ?: 6379).build()
 private const val KEY = "demo:l07:merchant:{m-17}"
 private const val LEASE = "demo:l07:lease:{m-17}"
 

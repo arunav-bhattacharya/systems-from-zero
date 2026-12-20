@@ -1,484 +1,432 @@
 {
-  "id": "cache-08",
-  "title": "Rate limiting and idempotency keys",
-  "minutes": 40,
-  "goal": "By the end, you can build a per-card limit in Redis that survives a crashed server and the turn of a minute, say what a sliding window counter and a token bucket trade for their small memory, and build the record that turns a payment sent twice into one charge and one repeated answer.",
-  "opening": "Picture paying for concert tickets on your phone. You press Pay, and a little wheel spins. Did it work? You press Pay again. A payments program has received the same payment twice, and must decide whether to charge your card twice.\n\nThe same program has another visitor that minute: a thief with a stolen card number, trying it 300 times with a different security code each time.\n\nThe tempting fix for both is for the program to remember what it has seen. That works while one computer runs it. The company runs it on twenty computers, called servers, and each one sees only its own share.\n\nIn Keeping a cache honest, we used Redis, a program that keeps data in memory and answers many programs at once, as a copy of the database. Now it holds records that live nowhere else. In this lesson, we'll build a limit on attempts per card and find where it breaks. Then we'll build the record that recognizes a payment sent twice. Before we start, make a guess, and keep it in mind.",
-  "warmup": {
-    "q": "Each server counts a card's attempts in Redis with two separate commands. First, \"add one to this card's counter\". Then, only if the counter is now 1, \"delete this counter in 60 seconds\". Attempts are refused once the counter passes 5. A server crashes right after the first command returned 1. What happens to the card?",
-    "options": [
-      "Nothing: Redis deletes the counter after 60 seconds anyway",
-      "The counter never gets its 60-second deadline, so after a few more attempts the card is refused for good",
-      "The next attempt sees 2 and sets the missing deadline",
-      "Redis undoes the add, because the server that sent it crashed"
-    ],
-    "answer": 1,
-    "why": "Only the attempt that saw 1 would set the deadline, and that server died. Every later attempt sees 2, 3, 4 and skips it, so the counter never gets one and never starts over. Redis has nothing to undo: the add was a complete command, and the deadline command was never sent. The first section of this lesson builds this limit, breaks it this way, and fixes it."
+ "id": "cache-08",
+ "format": 2,
+ "title": "Rate limiting and idempotency keys",
+ "minutes": 60,
+ "goal": "By the end, you can build a rate limit in Redis that a crashed server cannot break, and choose a window or a token bucket. You can also build the record that turns a payment sent twice into one charge.",
+ "before": [
+  {
+   "id": "cache-02",
+   "idea": "Redis runs each command on one thread, so a command never stops halfway for another client."
   },
-  "sections": [
-    {
-      "h": "One shared counter per card, with a deadline",
-      "body": "Let's start with the thief. Card testing looks like this: one stolen card number, 300 attempts in a minute, each with a different security code (the three digits on the back), until one is approved. The rule that stops it is plain: at most 5 attempts per card per minute. A rule that caps how often something may happen is a rate limit. The question is where the count lives.\n\nThe simplest version keeps a counter per card in each server's memory. It breaks as soon as there are 20 servers behind a load balancer, a program that hands each incoming request to one of the servers. Each server allows 5, so the card gets 100 attempts a minute. The count has to be shared, and Redis can hold it. `INCR rl:card:7` adds one to the number stored under the key `rl:card:7` (rate limit, card 7) and returns the new value. Redis runs one command at a time, on a single line of work called a thread (Inside an in-memory store: how Redis executes commands). So 20 servers calling INCR at once never lose an increment.\n\nThe count must also start over every minute. That's a **fixed window**: the minute is the window, and the counter resets when it ends. Let the first attempt of the window give the key a TTL (time to live) of 60 seconds. That's a deadline after which Redis deletes the key by itself (Expiry, eviction and memory). Here it is in Java and in Kotlin. `redis` is a connection made with Jedis, the Java library the labs use to talk to Redis:\n\n```java\nlong n = redis.incr(\"rl:card:7\");\nif (n == 1) redis.expire(\"rl:card:7\", 60);     // the first attempt of the window starts the clock\nboolean allowed = n <= 5;\n```\n\n```kotlin\nval n = redis.incr(\"rl:card:7\")\nif (n == 1L) redis.expire(\"rl:card:7\", 60)     // the first attempt of the window starts the clock\nval allowed = n <= 5\n```\n\nKotlin writes `1L` because `incr` returns a `Long`, a 64-bit whole number, and Kotlin won't compare it with a plain `1`.\n\nThis works until a server dies between the two commands. Say it crashes, or its connection drops, right after the INCR that returned 1. Now `rl:card:7` holds 1 and has no TTL. The next attempt gets 2, so it doesn't set the TTL, and neither does any attempt after it. The counter never resets, and from the sixth attempt on, card 7 is refused for good, thief or owner. One command runs alone, but a sequence of commands doesn't, and a sequence can stop halfway.\n\nThe fix is to make it one command. `EVAL` runs a script, a small program in the Lua language, as one command, so a script can run INCR and EXPIRE together. The Try it below has one. Redis 8.8 added a built-in command for exactly this job: `INCREX rl:card:7 BYINT 1 UBOUND 5 EX 60 ENX`. It adds one unless that would pass 5, and sets a 60-second TTL in the same command. `ENX` means \"set the TTL only if the key has none yet\". Without it, every attempt that gets in restarts the 60 seconds, and the window stretches. The reply is two numbers, the new value and the amount actually added, so `[5, 0]` means refused.\n\nThat's the model for this lesson. For every request, each server asks Redis one question: \"may this go ahead?\" Redis must answer and record the answer in one command, with a deadline on the record so that it cleans itself up. The rest of the lesson changes what the record holds, ending with a payment's stored answer. First, though, the fixed window has a seam.",
-      "try": {
-        "title": "Leak a counter, then fix it two ways",
-        "minutes": 3,
-        "steps": [
-          "Start Redis from the `labs` folder if it isn't running (`docker compose -f env/redis.yml up -d`), and open its prompt: `docker compose -f env/redis.yml exec redis redis-cli`. Docker runs Redis in a container, a sealed-off box on your laptop, and `redis-cli` is the program you type Redis commands into.",
-          "The first line clears anything an earlier run left. Run the next five commands, and pretend your server died between its `INCR` and its `EXPIRE`, so the EXPIRE is never sent. Lines that start with `#` are notes, so skip them. Read both `TTL` answers.",
-          "Run the script, then `INCREX` six times. Predict the sixth reply before you send it."
-        ],
-        "code": {
-          "lang": "text",
-          "title": "at the redis-cli prompt (lines starting with # are notes)",
-          "src": "DEL rl:card:7\nINCR rl:card:7\nTTL rl:card:7\n# the pod died here: nobody sends EXPIRE\nINCR rl:card:7\nINCR rl:card:7\nTTL rl:card:7\nDEL rl:card:7\nEVAL \"local n = redis.call('INCR', KEYS[1]) if n == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end return n\" 1 rl:card:7 60\nTTL rl:card:7\nDEL rl:card:7\nINCREX rl:card:7 BYINT 1 UBOUND 5 EX 60 ENX\nINCREX rl:card:7 BYINT 1 UBOUND 5 EX 60 ENX\nINCREX rl:card:7 BYINT 1 UBOUND 5 EX 60 ENX\nINCREX rl:card:7 BYINT 1 UBOUND 5 EX 60 ENX\nINCREX rl:card:7 BYINT 1 UBOUND 5 EX 60 ENX\nINCREX rl:card:7 BYINT 1 UBOUND 5 EX 60 ENX\nTTL rl:card:7"
-        },
-        "expect": "The first `DEL` prints `(integer) 0`, or 1 if an earlier run left the key behind. The first `INCR` prints `(integer) 1`, and `TTL` prints `(integer) -1`: the key exists with no deadline. Two more INCRs print 2 and 3, and the TTL is still -1. Nothing will ever set it. After `DEL`, the script prints `(integer) 1` and `TTL` prints `(integer) 60`: the same command set it. The first five `INCREX` calls print `1) (integer) 1` and `2) (integer) 1`, up to `1) (integer) 5` and `2) (integer) 1`. The sixth prints `1) (integer) 5` and `2) (integer) 0`: refused, and the counter stays at 5. The last `TTL` is 60, or 59 if a second ticked over."
-      },
-      "refs": [
-        {
-          "title": "INCR: the rate limiter patterns and their race",
-          "url": "https://redis.io/docs/latest/commands/incr/",
-          "kind": "docs"
-        },
-        {
-          "title": "INCREX (Redis 8.8)",
-          "url": "https://redis.io/docs/latest/commands/increx/",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "A sliding window remembers when each attempt happened",
-      "body": "A fixed window has a seam at every minute boundary. Five attempts between 0:59.0 and 0:59.4 fill minute 0. Five more between 1:00.0 and 1:00.4 fill minute 1, which started empty. The limit said 5 a minute, and the card got 10 in 1.4 seconds.\n\nWhat the rule means is \"at most 5 in any 60 seconds, counted back from now\". Picture a frame 60 seconds wide that slides along with the clock. That's a **sliding window**. Counting inside it needs the time of each recent attempt, so the record becomes a log: one entry, with its time, for each attempt that got in.\n\nRedis's sorted set fits (Core data types and their encodings). It's a set of members, each with a number called its score, kept in order of score. Here each member is one attempt with a unique id, and its score is the time in milliseconds. Because members stay in order, dropping the old ones takes one command. For an attempt at time `now`:\n\n1. `ZREMRANGEBYSCORE rl:card:7 -inf <now - 60000>` drops every attempt that's 60 seconds old or older.\n2. `ZCARD rl:card:7` counts what's left.\n3. Fewer than 5: `ZADD rl:card:7 <now> <id>` and `PEXPIRE rl:card:7 60000` (a TTL in milliseconds), then let the attempt in. Otherwise, refuse it and record nothing. If you recorded refusals, a card that kept trying would never get back under the limit.\n\nSent as separate commands, this is check-then-act: a decision made on a read that's out of date by the time you act on it. Two servers both run ZCARD, both read 4, both ZADD, and 6 attempts get in. In the demo, 32 threads each sent one attempt at the same instant. The separate commands let in anywhere from 5 to 18, a different number on most runs. The same steps in one Lua script let in exactly 5, every time. The lab's `SlidingWindowLimiter` is that script. Use a random id as the member, such as a UUID (a random 128-bit number that practically never repeats), not the time. Two attempts in the same millisecond would otherwise share one member and count as one.\n\nThe price is memory: one member per attempt that got in. A limit of 5 per minute costs 5 members per card, but 10,000 per hour per shop costs 10,000. When that's too much, estimate. The **sliding window counter** keeps two fixed-window counts, this minute's and last minute's. It weights the old count by how much of last minute still lies inside the past 60 seconds. Cloudflare, a company whose computers sit in front of millions of websites, gives an example. The limit is 50 a minute, last minute had 42 requests, and the minute that began 15 seconds ago has 18 so far. The last 45 seconds of last minute are still inside the window, so the estimate is 42 × 45/60 + 18 = 49.5, under the limit.\n\nThe estimate assumes last minute's requests were spread evenly. Cloudflare measured what that costs on 400 million requests from 270,000 sources: 0.003% of requests were wrongly allowed or limited, and the estimate was 6% off the real rate on average. And it costs two whole numbers per card, whatever the limit.\n\nBoth windows treat every second alike. Some honest programs don't send that way, and next we'll make room for them.",
-      "stepper": {
-        "title": "A sliding window over one card's attempts",
-        "intro": "Limit: 5 attempts per card in any 60 seconds. Redis stores milliseconds; the frames show seconds.",
-        "frames": [
-          {
-            "svg": "<svg viewBox=\"0 0 640 300\" role=\"img\" aria-label=\"Five attempts at 59.0 to 59.4 seconds fill the window\"><text class=\"t-s t-a\" x=\"320\" y=\"20\" text-anchor=\"middle\">now = 59.4 s</text><line class=\"ln\" x1=\"50\" y1=\"52\" x2=\"590\" y2=\"52\"/><line class=\"ln\" x1=\"50.0\" y1=\"46\" x2=\"50.0\" y2=\"58\"/><text class=\"t-s t-m\" x=\"50.0\" y=\"76\" text-anchor=\"middle\">0 s</text><line class=\"ln\" x1=\"320.0\" y1=\"46\" x2=\"320.0\" y2=\"58\"/><text class=\"t-s t-m\" x=\"320.0\" y=\"76\" text-anchor=\"middle\">60 s</text><line class=\"ln\" x1=\"590.0\" y1=\"46\" x2=\"590.0\" y2=\"58\"/><text class=\"t-s t-m\" x=\"590.0\" y=\"76\" text-anchor=\"middle\">120 s</text><rect class=\"box-a\" x=\"50.0\" y=\"38\" width=\"267.3\" height=\"28\" rx=\"8\"/><text class=\"t-s t-a\" x=\"183.65\" y=\"34\" text-anchor=\"middle\">the last 60 s</text><rect class=\"box\" x=\"20\" y=\"92\" width=\"190\" height=\"150\" rx=\"8\"/><text class=\"t-s t-m\" x=\"115.0\" y=\"112\" text-anchor=\"middle\">the attempt</text><text class=\"t-s t-code\" x=\"34\" y=\"136\" text-anchor=\"start\">at 59.4 s</text><text class=\"t-s t-code\" x=\"34\" y=\"160\" text-anchor=\"start\">ZREMRANGEBYSCORE</text><text class=\"t-s t-code\" x=\"34\" y=\"184\" text-anchor=\"start\">  -inf to -0.6 s</text><text class=\"t-s t-code\" x=\"34\" y=\"208\" text-anchor=\"start\">ZCARD &gt; 4</text><text class=\"t-s t-code\" x=\"34\" y=\"232\" text-anchor=\"start\">ZADD 59.4 a5</text><rect class=\"box\" x=\"225\" y=\"92\" width=\"190\" height=\"150\" rx=\"8\"/><text class=\"t-s t-m\" x=\"320\" y=\"112\" text-anchor=\"middle\">rl:card:7 (sorted set)</text><text class=\"t-s t-code\" x=\"239\" y=\"134\" text-anchor=\"start\"> 59.0 s  a1</text><text class=\"t-s t-code\" x=\"239\" y=\"154\" text-anchor=\"start\"> 59.1 s  a2</text><text class=\"t-s t-code\" x=\"239\" y=\"174\" text-anchor=\"start\"> 59.2 s  a3</text><text class=\"t-s t-code\" x=\"239\" y=\"194\" text-anchor=\"start\"> 59.3 s  a4</text><text class=\"t-s t-code\" x=\"239\" y=\"214\" text-anchor=\"start\"> 59.4 s  a5</text><rect class=\"box-ok\" x=\"430\" y=\"92\" width=\"190\" height=\"150\" rx=\"8\"/><text class=\"t-s t-m\" x=\"525.0\" y=\"112\" text-anchor=\"middle\">the answer</text><text class=\"t-s\" x=\"525.0\" y=\"136\" text-anchor=\"middle\">ZCARD was 4, under 5</text><text class=\"t-s t-ok\" x=\"525.0\" y=\"160\" text-anchor=\"middle\">admitted: 5 of 5</text><rect class=\"box\" x=\"20\" y=\"254\" width=\"600\" height=\"40\" rx=\"8\"/><text class=\"t-s\" x=\"320.0\" y=\"278.0\" text-anchor=\"middle\">Each attempt trims, counts and adds itself. The set holds one member per attempt.</text></svg>",
-            "say": "Card 7 makes five attempts between 59.0 and 59.4 seconds. Each one runs the same three steps: drop members older than 60 seconds, count what's left, and add itself if the count is under 5. After the fifth, `rl:card:7` holds five members, each scored by the time it got in (milliseconds in Redis, seconds here)."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 640 300\" role=\"img\" aria-label=\"An attempt at 60.1 seconds is refused\"><text class=\"t-s t-a\" x=\"320\" y=\"20\" text-anchor=\"middle\">now = 60.1 s</text><line class=\"ln\" x1=\"50\" y1=\"52\" x2=\"590\" y2=\"52\"/><line class=\"ln\" x1=\"50.0\" y1=\"46\" x2=\"50.0\" y2=\"58\"/><text class=\"t-s t-m\" x=\"50.0\" y=\"76\" text-anchor=\"middle\">0 s</text><line class=\"ln\" x1=\"320.0\" y1=\"46\" x2=\"320.0\" y2=\"58\"/><text class=\"t-s t-m\" x=\"320.0\" y=\"76\" text-anchor=\"middle\">60 s</text><line class=\"ln\" x1=\"590.0\" y1=\"46\" x2=\"590.0\" y2=\"58\"/><text class=\"t-s t-m\" x=\"590.0\" y=\"76\" text-anchor=\"middle\">120 s</text><rect class=\"box-a\" x=\"50.45\" y=\"38\" width=\"270.0\" height=\"28\" rx=\"8\"/><text class=\"t-s t-a\" x=\"185.45\" y=\"34\" text-anchor=\"middle\">the last 60 s</text><rect class=\"box\" x=\"20\" y=\"92\" width=\"190\" height=\"150\" rx=\"8\"/><text class=\"t-s t-m\" x=\"115.0\" y=\"112\" text-anchor=\"middle\">the attempt</text><text class=\"t-s t-code\" x=\"34\" y=\"136\" text-anchor=\"start\">at 60.1 s</text><text class=\"t-s t-code\" x=\"34\" y=\"160\" text-anchor=\"start\">ZREMRANGEBYSCORE</text><text class=\"t-s t-code\" x=\"34\" y=\"184\" text-anchor=\"start\">  -inf to 0.1 s</text><text class=\"t-s t-code\" x=\"34\" y=\"208\" text-anchor=\"start\">  removes nothing</text><text class=\"t-s t-code\" x=\"34\" y=\"232\" text-anchor=\"start\">ZCARD &gt; 5</text><rect class=\"box\" x=\"225\" y=\"92\" width=\"190\" height=\"150\" rx=\"8\"/><text class=\"t-s t-m\" x=\"320\" y=\"112\" text-anchor=\"middle\">rl:card:7 (sorted set)</text><text class=\"t-s t-code\" x=\"239\" y=\"134\" text-anchor=\"start\"> 59.0 s  a1</text><text class=\"t-s t-code\" x=\"239\" y=\"154\" text-anchor=\"start\"> 59.1 s  a2</text><text class=\"t-s t-code\" x=\"239\" y=\"174\" text-anchor=\"start\"> 59.2 s  a3</text><text class=\"t-s t-code\" x=\"239\" y=\"194\" text-anchor=\"start\"> 59.3 s  a4</text><text class=\"t-s t-code\" x=\"239\" y=\"214\" text-anchor=\"start\"> 59.4 s  a5</text><rect class=\"box-bad\" x=\"430\" y=\"92\" width=\"190\" height=\"150\" rx=\"8\"/><text class=\"t-s t-m\" x=\"525.0\" y=\"112\" text-anchor=\"middle\">the answer</text><text class=\"t-s\" x=\"525.0\" y=\"136\" text-anchor=\"middle\">5 attempts in the</text><text class=\"t-s\" x=\"525.0\" y=\"160\" text-anchor=\"middle\">last 60 s</text><text class=\"t-s t-m\" x=\"525.0\" y=\"184\" text-anchor=\"middle\">nothing is recorded</text><rect class=\"box\" x=\"20\" y=\"254\" width=\"600\" height=\"40\" rx=\"8\"/><text class=\"t-s\" x=\"320.0\" y=\"278.0\" text-anchor=\"middle\">A fixed window would have started a new minute at 60.0 s and let this one in.</text></svg>",
-            "say": "At 60.1 seconds, the trim removes members scored 0.1 s or less: none. ZCARD says 5, so the attempt is refused, and the script writes nothing. A fixed window counted by the minute would have started from zero at 60.0, and let this one in, and four more after it."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 640 300\" role=\"img\" aria-label=\"At 119.0 seconds the oldest attempt leaves the window\"><text class=\"t-s t-a\" x=\"320\" y=\"20\" text-anchor=\"middle\">now = 119.0 s</text><line class=\"ln\" x1=\"50\" y1=\"52\" x2=\"590\" y2=\"52\"/><line class=\"ln\" x1=\"50.0\" y1=\"46\" x2=\"50.0\" y2=\"58\"/><text class=\"t-s t-m\" x=\"50.0\" y=\"76\" text-anchor=\"middle\">0 s</text><line class=\"ln\" x1=\"320.0\" y1=\"46\" x2=\"320.0\" y2=\"58\"/><text class=\"t-s t-m\" x=\"320.0\" y=\"76\" text-anchor=\"middle\">60 s</text><line class=\"ln\" x1=\"590.0\" y1=\"46\" x2=\"590.0\" y2=\"58\"/><text class=\"t-s t-m\" x=\"590.0\" y=\"76\" text-anchor=\"middle\">120 s</text><rect class=\"box-a\" x=\"315.5\" y=\"38\" width=\"270.0\" height=\"28\" rx=\"8\"/><text class=\"t-s t-a\" x=\"450.5\" y=\"34\" text-anchor=\"middle\">the last 60 s</text><rect class=\"box\" x=\"20\" y=\"92\" width=\"190\" height=\"150\" rx=\"8\"/><text class=\"t-s t-m\" x=\"115.0\" y=\"112\" text-anchor=\"middle\">the attempt</text><text class=\"t-s t-code\" x=\"34\" y=\"136\" text-anchor=\"start\">at 119.0 s</text><text class=\"t-s t-code\" x=\"34\" y=\"160\" text-anchor=\"start\">ZREMRANGEBYSCORE</text><text class=\"t-s t-code\" x=\"34\" y=\"184\" text-anchor=\"start\">  -inf to 59.0 s</text><text class=\"t-s t-code\" x=\"34\" y=\"208\" text-anchor=\"start\">  removes a1</text><text class=\"t-s t-code\" x=\"34\" y=\"232\" text-anchor=\"start\">ZADD 119.0 b1</text><rect class=\"box\" x=\"225\" y=\"92\" width=\"190\" height=\"150\" rx=\"8\"/><text class=\"t-s t-m\" x=\"320\" y=\"112\" text-anchor=\"middle\">rl:card:7 (sorted set)</text><text class=\"t-s t-code t-bad\" x=\"239\" y=\"134\" text-anchor=\"start\"> 59.0 s  a1  removed</text><text class=\"t-s t-code\" x=\"239\" y=\"154\" text-anchor=\"start\"> 59.1 s  a2</text><text class=\"t-s t-code\" x=\"239\" y=\"174\" text-anchor=\"start\"> 59.2 s  a3</text><text class=\"t-s t-code\" x=\"239\" y=\"194\" text-anchor=\"start\"> 59.3 s  a4</text><text class=\"t-s t-code\" x=\"239\" y=\"214\" text-anchor=\"start\"> 59.4 s  a5</text><text class=\"t-s t-code t-ok\" x=\"239\" y=\"234\" text-anchor=\"start\">119.0 s  b1 new</text><rect class=\"box-ok\" x=\"430\" y=\"92\" width=\"190\" height=\"150\" rx=\"8\"/><text class=\"t-s t-m\" x=\"525.0\" y=\"112\" text-anchor=\"middle\">the answer</text><text class=\"t-s\" x=\"525.0\" y=\"136\" text-anchor=\"middle\">ZCARD was 4</text><text class=\"t-s t-ok\" x=\"525.0\" y=\"160\" text-anchor=\"middle\">admitted: 5 of 5</text><rect class=\"box\" x=\"20\" y=\"254\" width=\"600\" height=\"40\" rx=\"8\"/><text class=\"t-s\" x=\"320.0\" y=\"278.0\" text-anchor=\"middle\">A slot opens only when an old attempt turns 60 seconds old.</text></svg>",
-            "say": "At 119.0 seconds, the attempt from 59.0 is exactly 60 seconds old, so the trim removes it. Four remain, the new attempt is added, and it gets in. The window has slid: it now covers 59.0 to 119.0 seconds."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 640 300\" role=\"img\" aria-label=\"An attempt at 119.05 seconds is refused again\"><text class=\"t-s t-a\" x=\"320\" y=\"20\" text-anchor=\"middle\">now = 119.05 s</text><line class=\"ln\" x1=\"50\" y1=\"52\" x2=\"590\" y2=\"52\"/><line class=\"ln\" x1=\"50.0\" y1=\"46\" x2=\"50.0\" y2=\"58\"/><text class=\"t-s t-m\" x=\"50.0\" y=\"76\" text-anchor=\"middle\">0 s</text><line class=\"ln\" x1=\"320.0\" y1=\"46\" x2=\"320.0\" y2=\"58\"/><text class=\"t-s t-m\" x=\"320.0\" y=\"76\" text-anchor=\"middle\">60 s</text><line class=\"ln\" x1=\"590.0\" y1=\"46\" x2=\"590.0\" y2=\"58\"/><text class=\"t-s t-m\" x=\"590.0\" y=\"76\" text-anchor=\"middle\">120 s</text><rect class=\"box-a\" x=\"315.725\" y=\"38\" width=\"270.0\" height=\"28\" rx=\"8\"/><text class=\"t-s t-a\" x=\"450.725\" y=\"34\" text-anchor=\"middle\">the last 60 s</text><rect class=\"box\" x=\"20\" y=\"92\" width=\"190\" height=\"150\" rx=\"8\"/><text class=\"t-s t-m\" x=\"115.0\" y=\"112\" text-anchor=\"middle\">the attempt</text><text class=\"t-s t-code\" x=\"34\" y=\"136\" text-anchor=\"start\">at 119.05 s</text><text class=\"t-s t-code\" x=\"34\" y=\"160\" text-anchor=\"start\">ZREMRANGEBYSCORE</text><text class=\"t-s t-code\" x=\"34\" y=\"184\" text-anchor=\"start\">  -inf to 59.05 s</text><text class=\"t-s t-code\" x=\"34\" y=\"208\" text-anchor=\"start\">  removes nothing</text><text class=\"t-s t-code\" x=\"34\" y=\"232\" text-anchor=\"start\">ZCARD &gt; 5</text><rect class=\"box\" x=\"225\" y=\"92\" width=\"190\" height=\"150\" rx=\"8\"/><text class=\"t-s t-m\" x=\"320\" y=\"112\" text-anchor=\"middle\">rl:card:7 (sorted set)</text><text class=\"t-s t-code\" x=\"239\" y=\"134\" text-anchor=\"start\"> 59.1 s  a2</text><text class=\"t-s t-code\" x=\"239\" y=\"154\" text-anchor=\"start\"> 59.2 s  a3</text><text class=\"t-s t-code\" x=\"239\" y=\"174\" text-anchor=\"start\"> 59.3 s  a4</text><text class=\"t-s t-code\" x=\"239\" y=\"194\" text-anchor=\"start\"> 59.4 s  a5</text><text class=\"t-s t-code\" x=\"239\" y=\"214\" text-anchor=\"start\">119.0 s  b1</text><rect class=\"box-bad\" x=\"430\" y=\"92\" width=\"190\" height=\"150\" rx=\"8\"/><text class=\"t-s t-m\" x=\"525.0\" y=\"112\" text-anchor=\"middle\">the answer</text><text class=\"t-s\" x=\"525.0\" y=\"136\" text-anchor=\"middle\">a2 to a5 and b1</text><text class=\"t-s\" x=\"525.0\" y=\"160\" text-anchor=\"middle\">are all inside</text><text class=\"t-s t-m\" x=\"525.0\" y=\"184\" text-anchor=\"middle\">nothing is recorded</text><rect class=\"box\" x=\"20\" y=\"254\" width=\"600\" height=\"40\" rx=\"8\"/><text class=\"t-s\" x=\"320.0\" y=\"278.0\" text-anchor=\"middle\">In any 60 seconds, this card gets 5 attempts. There is no seam to exploit.</text></svg>",
-            "say": "Fifty milliseconds later, the next oldest attempt, from 59.1, is still inside the window. The count is 5 again, so this attempt is refused. A card that keeps trying gets one new attempt each time an old one turns 60 seconds old: never more than 5 in any 60 seconds."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 640 300\" role=\"img\" aria-label=\"The key expires 60 seconds after the last admitted attempt\"><text class=\"t-s t-a\" x=\"320\" y=\"20\" text-anchor=\"middle\">now = 179.0 s</text><line class=\"ln\" x1=\"50\" y1=\"52\" x2=\"590\" y2=\"52\"/><line class=\"ln\" x1=\"50.0\" y1=\"46\" x2=\"50.0\" y2=\"58\"/><text class=\"t-s t-m\" x=\"50.0\" y=\"76\" text-anchor=\"middle\">0 s</text><line class=\"ln\" x1=\"320.0\" y1=\"46\" x2=\"320.0\" y2=\"58\"/><text class=\"t-s t-m\" x=\"320.0\" y=\"76\" text-anchor=\"middle\">60 s</text><line class=\"ln\" x1=\"590.0\" y1=\"46\" x2=\"590.0\" y2=\"58\"/><text class=\"t-s t-m\" x=\"590.0\" y=\"76\" text-anchor=\"middle\">120 s</text><rect class=\"box\" x=\"20\" y=\"92\" width=\"190\" height=\"150\" rx=\"8\"/><text class=\"t-s t-m\" x=\"115.0\" y=\"112\" text-anchor=\"middle\">the attempt</text><text class=\"t-s t-code\" x=\"34\" y=\"136\" text-anchor=\"start\">no attempts since</text><text class=\"t-s t-code\" x=\"34\" y=\"160\" text-anchor=\"start\">119.0 s</text><text class=\"t-s t-code\" x=\"34\" y=\"184\" text-anchor=\"start\">PEXPIRE 60000 was</text><text class=\"t-s t-code\" x=\"34\" y=\"208\" text-anchor=\"start\">set by the last</text><text class=\"t-s t-code\" x=\"34\" y=\"232\" text-anchor=\"start\">admitted attempt</text><rect class=\"box\" x=\"225\" y=\"92\" width=\"190\" height=\"150\" rx=\"8\"/><text class=\"t-s t-m\" x=\"320\" y=\"112\" text-anchor=\"middle\">rl:card:7 (sorted set)</text><text class=\"t-s t-ok\" x=\"320\" y=\"160\" text-anchor=\"middle\">(key expired: 0 bytes)</text><rect class=\"box\" x=\"430\" y=\"92\" width=\"190\" height=\"150\" rx=\"8\"/><text class=\"t-s t-m\" x=\"525.0\" y=\"112\" text-anchor=\"middle\">the answer</text><text class=\"t-s\" x=\"525.0\" y=\"136\" text-anchor=\"middle\">nothing to answer:</text><text class=\"t-s\" x=\"525.0\" y=\"160\" text-anchor=\"middle\">no attempts</text><text class=\"t-s t-m\" x=\"525.0\" y=\"184\" text-anchor=\"middle\">the next one starts</text><text class=\"t-s t-m\" x=\"525.0\" y=\"208\" text-anchor=\"middle\">an empty window</text><rect class=\"box\" x=\"20\" y=\"254\" width=\"600\" height=\"40\" rx=\"8\"/><text class=\"t-s\" x=\"320.0\" y=\"278.0\" text-anchor=\"middle\">An idle card costs nothing: every member would be outside the window anyway.</text></svg>",
-            "say": "Every attempt that got in also ran `PEXPIRE rl:card:7 60000`. When card 7 goes quiet, the key expires 60 seconds after its last attempt that got in, at 179.0 seconds. By then every member would have been trimmed anyway, so nothing is lost, and a million quiet cards cost no memory."
-          }
-        ]
-      },
-      "try": {
-        "title": "Cross a minute boundary, then race 32 threads",
-        "minutes": 3,
-        "steps": [
-          "With Redis running, run `WindowDemo` (Java) or `WindowDemoKt` (Kotlin) from the `labs` folder. The demo hands the limiters made-up times, so the minute boundary falls at the same place on every run.",
-          "Before you look, predict the first two lines: of ten attempts within 1.4 seconds, across a minute boundary, how many does each window let in?",
-          "Run it twice. Which line changes between runs, and why can it never go below 5?"
-        ],
-        "code": {
-          "lang": "java",
-          "title": "WindowDemo.java",
-          "src": "package sfz.cache.l08.demo;\n\nimport redis.clients.jedis.RedisClient;\nimport redis.clients.jedis.params.IncrexParams;\n\nimport java.util.ArrayList;\nimport java.util.List;\nimport java.util.UUID;\nimport java.util.concurrent.CompletableFuture;\nimport java.util.concurrent.CountDownLatch;\nimport java.util.concurrent.ExecutorService;\nimport java.util.concurrent.Executors;\n\n/** Limit: 5 requests per card per minute. A fixed window, a sliding window, and a sliding window done without a script. */\npublic class WindowDemo {\n    static final int LIMIT = 5;\n    static final long MINUTE = 60_000;\n    static final long BASE = 1_762_500_000_000L;                  // a time that starts a new minute (it divides by 60,000)\n\n    static final String SLIDING = \"\"\"\n            local now, window, limit = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3])\n            redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - window)\n            if redis.call('ZCARD', KEYS[1]) >= limit then return 0 end\n            redis.call('ZADD', KEYS[1], now, ARGV[4])\n            redis.call('PEXPIRE', KEYS[1], window)\n            return 1\n            \"\"\";\n\n    static boolean fixed(RedisClient redis, String card, long now) {\n        String key = \"demo:l08:fixed:\" + card + \":\" + (now / MINUTE);   // one counter per card per minute\n        // Redis 8.8: +1 unless that passes 5, and a 60 s TTL set by the same command (ENX: only when there is none)\n        List<Long> reply = redis.increx(key, 1, IncrexParams.increxParams().ubound(LIMIT).ex(60).enx());\n        return reply.get(1) == 1;                                        // [new value, applied increment]\n    }\n\n    static boolean sliding(RedisClient redis, String card, long now) {\n        Object r = redis.eval(SLIDING, List.of(\"demo:l08:sliding:\" + card),\n                List.of(String.valueOf(now), String.valueOf(MINUTE), String.valueOf(LIMIT), UUID.randomUUID().toString()));\n        return Long.valueOf(1).equals(r);\n    }\n\n    static boolean slidingWithoutScript(RedisClient redis, String card, long now) {\n        String key = \"demo:l08:sliding:\" + card;\n        redis.zremrangeByScore(key, Double.NEGATIVE_INFINITY, now - MINUTE);\n        if (redis.zcard(key) >= LIMIT) return false;                    // another pod can run between this and the ZADD\n        redis.zadd(key, now, UUID.randomUUID().toString());\n        redis.pexpire(key, MINUTE);\n        return true;\n    }\n\n    interface Limiter { boolean tryAcquire(RedisClient redis, String card, long now); }\n\n    static int burstAtOneInstant(RedisClient redis, Limiter limiter, String card) throws Exception {\n        ExecutorService pool = Executors.newFixedThreadPool(32);\n        CountDownLatch start = new CountDownLatch(1);\n        List<CompletableFuture<Boolean>> calls = new ArrayList<>();\n        for (int i = 0; i < 32; i++) {\n            calls.add(CompletableFuture.supplyAsync(() -> {\n                try { start.await(); } catch (InterruptedException e) { throw new RuntimeException(e); }\n                return limiter.tryAcquire(redis, card, BASE);\n            }, pool));\n        }\n        start.countDown();\n        int admitted = 0;\n        for (CompletableFuture<Boolean> c : calls) if (c.get()) admitted++;\n        pool.shutdown();\n        return admitted;\n    }\n\n    public static void main(String[] args) throws Exception {\n        try (RedisClient redis = RedisClient.builder().hostAndPort(\"localhost\", 6379).build()) {\n            redis.del(\"demo:l08:fixed:card:7:\" + (BASE / MINUTE), \"demo:l08:fixed:card:7:\" + (BASE / MINUTE + 1),\n                    \"demo:l08:sliding:card:7\", \"demo:l08:sliding:card:8\", \"demo:l08:sliding:card:9\");   // start clean\n\n            // five requests at 0:59.0 to 0:59.4, then five at 1:00.0 to 1:00.4\n            long[] times = new long[10];\n            for (int i = 0; i < 5; i++) {\n                times[i] = BASE + 59_000 + i * 100;\n                times[i + 5] = BASE + MINUTE + i * 100;\n            }\n            int f = 0, s = 0;\n            for (long t : times) {\n                if (fixed(redis, \"card:7\", t)) f++;\n                if (sliding(redis, \"card:7\", t)) s++;\n            }\n            System.out.println(\"Limit: 5 per card per minute. Ten requests within 1.4 s, across a minute boundary:\");\n            System.out.printf(\"  fixed window, INCREX per minute    admitted %2d of 10%n\", f);\n            System.out.printf(\"  sliding window, one Lua script     admitted %2d of 10%n\", s);\n\n            System.out.println(\"32 requests for card:8 at the same instant, from 32 threads:\");\n            System.out.printf(\"  sliding window, ZCARD then ZADD    admitted %2d of 32%n\",\n                    burstAtOneInstant(redis, WindowDemo::slidingWithoutScript, \"card:8\"));\n            System.out.printf(\"  sliding window, one Lua script     admitted %2d of 32%n\",\n                    burstAtOneInstant(redis, WindowDemo::sliding, \"card:9\"));\n        }\n    }\n}\n",
-          "run": "./gradlew :redis:demo -Pmain=sfz.cache.l08.demo.WindowDemo",
-          "file": "labs/redis/src/demo/java/sfz/cache/l08/demo/WindowDemo.java",
-          "alt": {
-            "lang": "kotlin",
-            "title": "WindowDemo.kt",
-            "src": "package sfz.cache.l08.demo\n\nimport redis.clients.jedis.RedisClient\nimport redis.clients.jedis.params.IncrexParams\nimport java.util.UUID\nimport java.util.concurrent.CompletableFuture\nimport java.util.concurrent.CountDownLatch\nimport java.util.concurrent.Executors\n\n/** Limit: 5 requests per card per minute. A fixed window, a sliding window, and a sliding window done without a script. */\nprivate const val LIMIT = 5\nprivate const val MINUTE = 60_000L\nprivate const val BASE = 1_762_500_000_000L                      // a time that starts a new minute (it divides by 60,000)\n\nprivate val SLIDING = \"\"\"\n    local now, window, limit = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3])\n    redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - window)\n    if redis.call('ZCARD', KEYS[1]) >= limit then return 0 end\n    redis.call('ZADD', KEYS[1], now, ARGV[4])\n    redis.call('PEXPIRE', KEYS[1], window)\n    return 1\n\"\"\".trimIndent()\n\nprivate fun fixed(redis: RedisClient, card: String, now: Long): Boolean {\n    val key = \"demo:l08:fixed:$card:${now / MINUTE}\"                 // one counter per card per minute\n    // Redis 8.8: +1 unless that passes 5, and a 60 s TTL set by the same command (ENX: only when there is none)\n    val (_, applied) = redis.increx(key, 1, IncrexParams.increxParams().ubound(LIMIT.toLong()).ex(60).enx())\n    return applied == 1L                                             // [new value, applied increment]\n}\n\nprivate fun sliding(redis: RedisClient, card: String, now: Long): Boolean =\n    redis.eval(SLIDING, listOf(\"demo:l08:sliding:$card\"),\n        listOf(now.toString(), MINUTE.toString(), LIMIT.toString(), UUID.randomUUID().toString())) == 1L\n\nprivate fun slidingWithoutScript(redis: RedisClient, card: String, now: Long): Boolean {\n    val key = \"demo:l08:sliding:$card\"\n    redis.zremrangeByScore(key, Double.NEGATIVE_INFINITY, (now - MINUTE).toDouble())\n    if (redis.zcard(key) >= LIMIT) return false                      // another pod can run between this and the ZADD\n    redis.zadd(key, now.toDouble(), UUID.randomUUID().toString())\n    redis.pexpire(key, MINUTE)\n    return true\n}\n\nprivate fun burstAtOneInstant(redis: RedisClient, card: String, limiter: (RedisClient, String, Long) -> Boolean): Int {\n    val pool = Executors.newFixedThreadPool(32)\n    val start = CountDownLatch(1)\n    val calls = (0 until 32).map { CompletableFuture.supplyAsync({ start.await(); limiter(redis, card, BASE) }, pool) }\n    start.countDown()\n    return calls.count { it.get() }.also { pool.shutdown() }\n}\n\nfun main() {\n    RedisClient.builder().hostAndPort(\"localhost\", 6379).build().use { redis ->\n        redis.del(\"demo:l08:fixed:card:7:${BASE / MINUTE}\", \"demo:l08:fixed:card:7:${BASE / MINUTE + 1}\",\n            \"demo:l08:sliding:card:7\", \"demo:l08:sliding:card:8\", \"demo:l08:sliding:card:9\")    // start clean\n\n        // five requests at 0:59.0 to 0:59.4, then five at 1:00.0 to 1:00.4\n        val times = (0 until 5).map { BASE + 59_000 + it * 100 } + (0 until 5).map { BASE + MINUTE + it * 100 }\n        val f = times.count { fixed(redis, \"card:7\", it) }\n        val s = times.count { sliding(redis, \"card:7\", it) }\n        println(\"Limit: 5 per card per minute. Ten requests within 1.4 s, across a minute boundary:\")\n        println(\"  fixed window, INCREX per minute    admitted %2d of 10\".format(f))\n        println(\"  sliding window, one Lua script     admitted %2d of 10\".format(s))\n\n        println(\"32 requests for card:8 at the same instant, from 32 threads:\")\n        println(\"  sliding window, ZCARD then ZADD    admitted %2d of 32\".format(burstAtOneInstant(redis, \"card:8\", ::slidingWithoutScript)))\n        println(\"  sliding window, one Lua script     admitted %2d of 32\".format(burstAtOneInstant(redis, \"card:9\", ::sliding)))\n    }\n}\n",
-            "run": "./gradlew :redis:demo -Pmain=sfz.cache.l08.demo.WindowDemoKt",
-            "file": "labs/redis/src/demo/kotlin/sfz/cache/l08/demo/WindowDemo.kt"
-          }
-        },
-        "expect": "The fixed window admits `10 of 10`: five in minute 0 and five in minute 1, all within 1.4 seconds. The sliding window admits `5 of 10`. With 32 threads at once, `ZCARD then ZADD` let in between 5 and 18 across the runs made for this lesson, and a different number almost every time. How many slip through depends on how the 32 threads take turns on Jedis's 8 shared connections, since each command borrows a connection and gives it back. It can't go below 5, because every attempt that counts fewer than 5 gets in. The script admits `5 of 32` on every run."
-      },
-      "refs": [
-        {
-          "title": "Sorted sets (Redis docs)",
-          "url": "https://redis.io/docs/latest/develop/data-types/sorted-sets/",
-          "kind": "docs"
-        },
-        {
-          "title": "How we built rate limiting capable of scaling to millions of domains (Cloudflare, 2017)",
-          "url": "https://blog.cloudflare.com/counting-things-a-lot-of-different-things/",
-          "kind": "read"
-        }
-      ]
-    },
-    {
-      "h": "A token bucket, or GCRA, allows a burst and then a steady rate",
-      "body": "Some honest programs send in bursts. Picture a shop's program that sends the hour's refunds all at once: 40 requests in one second at the end of every hour, and nothing in between. A limit of 5 per minute refuses most of that burst. A limit of 40 per second lets a broken program send 40 every second, forever. What you want is \"a burst of up to 10, then 2 per second on average\".\n\nThat's a **token bucket**. Picture a jar on a counter that holds at most 10 tokens and gains one token every 500 ms. Each request takes a token, or is refused if the jar is empty. A program that was quiet finds a full jar and can spend all 10 at once. After that, it gets one request per new token: 2 a second.\n\nYou don't need a timer that drops tokens into the jar. Store two numbers per client, the program sending the requests, in a Redis hash: a small table of named fields under one key. `tokens` is how many were left after its last request, and `ts` is when the jar was last topped up. On each request, work out how many tokens it has earned since `ts`, add them (never above 10) and take one. Do it all in one script, so that two servers never both take the last token. The worked example builds it. The key's TTL is the time the jar takes to fill from empty: after 5 quiet seconds the jar would be full anyway, so Redis may forget it.\n\n**GCRA**, the generic cell rate algorithm, gives the same answers with one number. It comes from ATM, an old network technology for telephone companies (nothing to do with cash machines). Instead of counting tokens, it keeps a schedule: the **theoretical arrival time** (TAT), when this client's next request would be due if it sent at exactly the allowed rate. Each request that gets in pushes the TAT one interval later, 500 ms here. A request is refused if it would push the TAT more than 10 intervals past now, the size of the burst. A quiet client's TAT falls behind the clock and counts as now, which is the same as a full jar. Nothing ever has to top up tokens in the background. The demo below sends the same requests to both, and they agree on every one.\n\nSo which one should you use? A fixed window with INCREX is one key and one command, but its seam lets up to twice the limit through: fine for rough limits against abuse, such as 1,000 requests a minute from one internet address. The sliding log is exact and costs one member per request, so it suits small limits such as attempts per card. The sliding window counter is the cheap estimate for big limits. A token bucket or GCRA suits a cap on how often a customer's program may call your service.\n\nEvery limiter so far stops a request that comes too often, and the thief is handled. The customer who pressed Pay twice isn't a thief, though, and a limit of 5 lets both presses through. Next, we'll learn to recognize a repeat.",
-      "try": {
-        "title": "Spend a burst, then live on the rate, with a bucket and with GCRA",
-        "minutes": 3,
-        "steps": [
-          "Run `TokenBucketDemo` or `TokenBucketDemoKt` from the `labs` folder. It sends the same requests to a token bucket and to GCRA, both set to a burst of 10 and one request per 500 ms. The demo uses a made-up clock, so the output is the same on every run.",
-          "Predict the three counts before you look: a burst of 15 at t = 0, then one request every 250 ms for 5 seconds, then a burst of 15 after 5 quiet seconds. Will the two limiters ever disagree?",
-          "Read the two state lines. What does each limiter keep in Redis? And why are both PTTLs, the time left before Redis deletes the key, just under 5 seconds?"
-        ],
-        "code": {
-          "lang": "java",
-          "title": "TokenBucketDemo.java",
-          "src": "package sfz.cache.l08.demo;\n\nimport redis.clients.jedis.RedisClient;\n\nimport java.util.List;\n\n/** A token bucket and GCRA in Lua: a burst of 10, then one request every 500 ms. The same traffic for both. */\npublic class TokenBucketDemo {\n    // KEYS[1] the bucket (a hash with tokens and ts). ARGV[1] capacity, ARGV[2] ms per new token, ARGV[3] now in ms.\n    static final String TOKEN_BUCKET = \"\"\"\n            local capacity = tonumber(ARGV[1])\n            local interval = tonumber(ARGV[2])\n            local now = tonumber(ARGV[3])\n            local b = redis.call('HMGET', KEYS[1], 'tokens', 'ts')\n            local tokens, ts = tonumber(b[1]), tonumber(b[2])\n            if tokens == nil then                                -- a bucket nobody used yet starts full\n                tokens, ts = capacity, now\n            end\n            local earned = math.floor((now - ts) / interval)     -- whole tokens since ts\n            if earned > 0 then\n                tokens = math.min(capacity, tokens + earned)\n                ts = ts + earned * interval                      -- keep the part of a token not earned yet\n            end\n            local allowed = 0\n            if tokens > 0 then\n                tokens = tokens - 1\n                allowed = 1\n            end\n            redis.call('HSET', KEYS[1], 'tokens', tokens, 'ts', ts)\n            redis.call('PEXPIRE', KEYS[1], capacity * interval)  -- idle that long, it is full again: forget it\n            return allowed\n            \"\"\";\n\n    // KEYS[1] the theoretical arrival time (TAT) in ms. ARGV[1] burst, ARGV[2] ms per request, ARGV[3] now in ms.\n    static final String GCRA = \"\"\"\n            local burst = tonumber(ARGV[1])\n            local interval = tonumber(ARGV[2])\n            local now = tonumber(ARGV[3])\n            local tat = tonumber(redis.call('GET', KEYS[1])) or now\n            if tat < now then tat = now end                      -- a quiet client: its schedule restarts now\n            local next = tat + interval                          -- where this request would push the schedule\n            if next - now > burst * interval then return 0 end   -- too far ahead of the allowed rate\n            redis.call('SET', KEYS[1], next, 'PX', next - now)   -- once the clock catches up, forget it\n            return 1\n            \"\"\";\n\n    static final String BUCKET_KEY = \"demo:l08:bucket:merchant:m-17\";\n    static final String GCRA_KEY = \"demo:l08:gcra:merchant:m-17\";\n\n    interface Limiter { boolean take(long now); }\n\n    static void run(String label, Limiter limiter) {\n        long t0 = 1_762_500_000_000L;                         // a pretend clock, passed in, so every run is the same\n        int burst = 0;\n        for (int i = 0; i < 15; i++) if (limiter.take(t0)) burst++;\n        StringBuilder line = new StringBuilder();\n        int steady = 0;\n        for (int i = 1; i <= 20; i++) {\n            boolean ok = limiter.take(t0 + i * 250L);\n            if (ok) steady++;\n            line.append(ok ? '+' : '.');\n        }\n        int afterRest = 0;\n        for (int i = 0; i < 15; i++) if (limiter.take(t0 + 10_000)) afterRest++;\n        System.out.printf(\"%-13s burst of 15 at t = 0: %2d   every 250 ms for 5 s: %2d of 20 %s   burst after 5 quiet s: %2d%n\",\n                label, burst, steady, line, afterRest);\n    }\n\n    public static void main(String[] args) {\n        try (RedisClient redis = RedisClient.builder().hostAndPort(\"localhost\", 6379).build()) {\n            redis.del(BUCKET_KEY, GCRA_KEY);\n            run(\"token bucket\", now -> Long.valueOf(1).equals(\n                    redis.eval(TOKEN_BUCKET, List.of(BUCKET_KEY), List.of(\"10\", \"500\", String.valueOf(now)))));\n            run(\"GCRA\", now -> Long.valueOf(1).equals(\n                    redis.eval(GCRA, List.of(GCRA_KEY), List.of(\"10\", \"500\", String.valueOf(now)))));\n            System.out.println(\"token bucket state: \" + redis.hgetAll(BUCKET_KEY) + \", PTTL \" + redis.pttl(BUCKET_KEY) + \" ms\");\n            System.out.println(\"GCRA state:         \" + redis.get(GCRA_KEY) + \", PTTL \" + redis.pttl(GCRA_KEY) + \" ms\");\n        }\n    }\n}\n",
-          "run": "./gradlew :redis:demo -Pmain=sfz.cache.l08.demo.TokenBucketDemo",
-          "file": "labs/redis/src/demo/java/sfz/cache/l08/demo/TokenBucketDemo.java",
-          "alt": {
-            "lang": "kotlin",
-            "title": "TokenBucketDemo.kt",
-            "src": "package sfz.cache.l08.demo\n\nimport redis.clients.jedis.RedisClient\n\n/** A token bucket and GCRA in Lua: a burst of 10, then one request every 500 ms. The same traffic for both. */\n// KEYS[1] the bucket (a hash with tokens and ts). ARGV[1] capacity, ARGV[2] ms per new token, ARGV[3] now in ms.\nprivate val TOKEN_BUCKET = \"\"\"\n    local capacity = tonumber(ARGV[1])\n    local interval = tonumber(ARGV[2])\n    local now = tonumber(ARGV[3])\n    local b = redis.call('HMGET', KEYS[1], 'tokens', 'ts')\n    local tokens, ts = tonumber(b[1]), tonumber(b[2])\n    if tokens == nil then                                -- a bucket nobody used yet starts full\n        tokens, ts = capacity, now\n    end\n    local earned = math.floor((now - ts) / interval)     -- whole tokens since ts\n    if earned > 0 then\n        tokens = math.min(capacity, tokens + earned)\n        ts = ts + earned * interval                      -- keep the part of a token not earned yet\n    end\n    local allowed = 0\n    if tokens > 0 then\n        tokens = tokens - 1\n        allowed = 1\n    end\n    redis.call('HSET', KEYS[1], 'tokens', tokens, 'ts', ts)\n    redis.call('PEXPIRE', KEYS[1], capacity * interval)  -- idle that long, it is full again: forget it\n    return allowed\n\"\"\".trimIndent()\n\n// KEYS[1] the theoretical arrival time (TAT) in ms. ARGV[1] burst, ARGV[2] ms per request, ARGV[3] now in ms.\nprivate val GCRA = \"\"\"\n    local burst = tonumber(ARGV[1])\n    local interval = tonumber(ARGV[2])\n    local now = tonumber(ARGV[3])\n    local tat = tonumber(redis.call('GET', KEYS[1])) or now\n    if tat < now then tat = now end                      -- a quiet client: its schedule restarts now\n    local next = tat + interval                          -- where this request would push the schedule\n    if next - now > burst * interval then return 0 end   -- too far ahead of the allowed rate\n    redis.call('SET', KEYS[1], next, 'PX', next - now)   -- once the clock catches up, forget it\n    return 1\n\"\"\".trimIndent()\n\nprivate const val BUCKET_KEY = \"demo:l08:bucket:merchant:m-17\"\nprivate const val GCRA_KEY = \"demo:l08:gcra:merchant:m-17\"\n\nprivate fun run(label: String, take: (Long) -> Boolean) {\n    val t0 = 1_762_500_000_000L                          // a pretend clock, passed in, so every run is the same\n    val burst = (1..15).count { take(t0) }\n    val steady = (1..20).map { take(t0 + it * 250L) }\n    val line = steady.joinToString(\"\") { if (it) \"+\" else \".\" }\n    val afterRest = (1..15).count { take(t0 + 10_000) }\n    println(\"%-13s burst of 15 at t = 0: %2d   every 250 ms for 5 s: %2d of 20 %s   burst after 5 quiet s: %2d\".format(\n        label, burst, steady.count { it }, line, afterRest))\n}\n\nfun main() {\n    RedisClient.builder().hostAndPort(\"localhost\", 6379).build().use { redis ->\n        redis.del(BUCKET_KEY, GCRA_KEY)\n        run(\"token bucket\") { now -> redis.eval(TOKEN_BUCKET, listOf(BUCKET_KEY), listOf(\"10\", \"500\", now.toString())) == 1L }\n        run(\"GCRA\") { now -> redis.eval(GCRA, listOf(GCRA_KEY), listOf(\"10\", \"500\", now.toString())) == 1L }\n        println(\"token bucket state: ${redis.hgetAll(BUCKET_KEY)}, PTTL ${redis.pttl(BUCKET_KEY)} ms\")\n        println(\"GCRA state:         ${redis.get(GCRA_KEY)}, PTTL ${redis.pttl(GCRA_KEY)} ms\")\n    }\n}\n",
-            "run": "./gradlew :redis:demo -Pmain=sfz.cache.l08.demo.TokenBucketDemoKt",
-            "file": "labs/redis/src/demo/kotlin/sfz/cache/l08/demo/TokenBucketDemo.kt"
-          }
-        },
-        "expect": "Both lines print `burst of 15 at t = 0: 10   every 250 ms for 5 s: 10 of 20 .+.+.+.+.+.+.+.+.+.+   burst after 5 quiet s: 10`. Each mark is one request: `+` got in and `.` was refused. The request at 250 ms finds no token, the one at 500 ms finds the first new one, and so on. The bucket keeps a hash, `{tokens=0, ts=1762500010000}`. GCRA keeps one number, `1762500015000`: the time at which its schedule will have caught up with the clock. Both PTTLs are just under 5000 ms (4972 and 4994 in one run): the time to fill from empty, after which forgetting the key changes no answer."
-      },
-      "refs": [
-        {
-          "title": "Scripting with Lua (Redis docs)",
-          "url": "https://redis.io/docs/latest/develop/programmability/eval-intro/",
-          "kind": "docs"
-        },
-        {
-          "title": "Rate Limiting, Cells, and GCRA (Brandur Leach, 2015)",
-          "url": "https://brandur.org/rate-limiting",
-          "kind": "read"
-        }
-      ]
-    },
-    {
-      "h": "Recognizing a payment sent twice: the idempotency key",
-      "body": "Here's the Pay button from the program's side. The checkout program, the client, sends the payment to one of the company's servers, which asks the card's bank to approve it. The bank takes 120 ms. But the checkout program waits at most 100 ms for an answer, its timeout. So it gives up and sends the payment again, and another server charges the card a second time. Nothing was broken. Sending again, a retry, is how programs survive a network that sometimes loses messages, and a client that gives up can't tell whether its request or only the answer was lost.\n\nSo the server has to recognize a retry. Picture ordering a book by post. You fill in the form, write an order number of your own at the top, say 7f3a, and post it. Weeks pass with no reply, so you post a copy with the same number. The shop files every reply it sends in a drawer, by order number. When your copy arrives, the clerk finds 7f3a in the drawer and posts you a copy of the same reply, and no second book.\n\nPrograms do the same. The client makes up one number per payment, usually a UUID, and sends it with every attempt in a header named `Idempotency-Key`. (A header is a labelled line sent in front of a request on the web.) The server stores its answer to the first attempt under that number, and answers every retry with the stored answer instead of doing the work again. The number is an **idempotency key**. Idempotent is a word from mathematics for an action that has the same effect whether you do it once or ten times. The key makes a payment work that way: every attempt after the first changes nothing.\n\nStripe, a company whose service lets shops take card payments, works like this. It saves the status code and body of its first answer, and keeps keys for at least 24 hours. (Every answer on the web starts with a three-digit status code: 200 means OK.) The IETF, the group that writes the internet's standards, has a draft standard for the header, at version 08.\n\nThe simplest version reuses the cache pattern from Caching patterns and stampedes: `GET idem:k-7f3a`, return the stored answer if it's there, otherwise charge and `SET` the answer. It breaks when two copies of the same request are in flight at once, and that's exactly the timeout case. The retry arrives while the first attempt still waits for the bank. Both GETs find nothing, and both servers charge. It's check-then-act again.\n\nSo claim the key before doing the work, in one command, the way the book shop's clerk pins up a note, \"7f3a: being handled\", before she packs anything. `SET idem:k-7f3a <pending> NX PX 30000` succeeds for exactly one request, because `NX` stores only if the key doesn't exist yet. Add `GET`, and the same command also tells the loser what's there. `SET key value NX GET` (allowed since Redis 7.0) returns nil when it stored your value, and the existing value, unchanged, when it didn't. That's one trip to Redis, with no gap between \"is it there?\" and \"it's mine\".\n\nWhile the first attempt works, the value says PENDING. When the charge returns, the server replaces it with DONE plus the exact answer, with a TTL of 24 hours. A retry that finds PENDING gets `409 Conflict`, meaning \"try again shortly\". A retry that finds DONE gets the stored answer, byte for byte. The stepper plays the whole timeout case.\n\nThat's where the book shop picture breaks: a real shop keeps its drawer for years, but Redis forgets each key when its TTL runs out, and a later retry looks new. Next, we'll see what else the record needs.",
-      "stepper": {
-        "title": "A retry that arrives while the first attempt is still running",
-        "intro": "The value in Redis has three parts, separated by `|`: the state (P for PENDING, D for DONE), a fingerprint of the request body (the next section explains it), and either this attempt's random token or the stored answer. That's the format the lab uses.",
-        "frames": [
-          {
-            "svg": "<svg viewBox=\"0 0 640 310\" role=\"img\" aria-label=\"Server A claims the idempotency key\"><rect class=\"box\" x=\"20\" y=\"14\" width=\"193\" height=\"128\" rx=\"8\"/><text class=\"t-s t-m\" x=\"116.5\" y=\"34\" text-anchor=\"middle\">checkout (client)</text><text class=\"t-s t-code\" x=\"34\" y=\"56\" text-anchor=\"start\">POST /payments</text><text class=\"t-s t-code\" x=\"34\" y=\"78\" text-anchor=\"start\">Idempotency-Key:</text><text class=\"t-s t-code\" x=\"34\" y=\"100\" text-anchor=\"start\">  k-7f3a</text><text class=\"t-s t-code\" x=\"34\" y=\"122\" text-anchor=\"start\">timeout 100 ms</text><rect class=\"box-a\" x=\"223\" y=\"14\" width=\"193\" height=\"128\" rx=\"8\"/><text class=\"t-s t-m\" x=\"319.5\" y=\"34\" text-anchor=\"middle\">server A</text><text class=\"t-s t-code\" x=\"237\" y=\"56\" text-anchor=\"start\">SET idem:k-7f3a</text><text class=\"t-s t-code\" x=\"237\" y=\"78\" text-anchor=\"start\">  P|h-4f1c|t-1</text><text class=\"t-s t-code\" x=\"237\" y=\"100\" text-anchor=\"start\">  NX GET PX 30000</text><text class=\"t-s t-code t-ok\" x=\"237\" y=\"122\" text-anchor=\"start\">&gt; (nil): it's mine</text><rect class=\"box\" x=\"426\" y=\"14\" width=\"193\" height=\"128\" rx=\"8\"/><text class=\"t-s t-m\" x=\"522.5\" y=\"34\" text-anchor=\"middle\">server B</text><text class=\"t-s t-code\" x=\"440\" y=\"56\" text-anchor=\"start\">(idle)</text><rect class=\"box-a\" x=\"20\" y=\"154\" width=\"396\" height=\"96\" rx=\"8\"/><text class=\"t-s t-m\" x=\"218.0\" y=\"174\" text-anchor=\"middle\">Redis: idem:k-7f3a</text><text class=\"t-s t-code t-a\" x=\"34\" y=\"196\" text-anchor=\"start\">P|h-4f1c|t-1   PTTL 30000</text><text class=\"t-s\" x=\"34\" y=\"218\" text-anchor=\"start\">PENDING, body hash h-4f1c, attempt t-1</text><rect class=\"box\" x=\"426\" y=\"154\" width=\"193\" height=\"96\" rx=\"8\"/><text class=\"t-s t-m\" x=\"522.5\" y=\"174\" text-anchor=\"middle\">card's bank</text><text class=\"t-s t-code\" x=\"440\" y=\"196\" text-anchor=\"start\">(not called yet)</text><rect class=\"box\" x=\"20\" y=\"262\" width=\"600\" height=\"40\" rx=\"8\"/><text class=\"t-s\" x=\"320.0\" y=\"286.0\" text-anchor=\"middle\">Claim first, in one command: nil means the key was free and now holds our PENDING.</text></svg>",
-            "say": "The checkout sends the payment with `Idempotency-Key: k-7f3a`. Before doing anything, server A claims the key: `SET idem:k-7f3a P|h-4f1c|t-1 NX GET PX 30000`. The value says PENDING, the fingerprint of the request, and a random token for this attempt. The reply is nil: the key was free, and now it's server A's for up to 30 seconds."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 640 310\" role=\"img\" aria-label=\"The bank is slow and the client times out\"><rect class=\"box-bad\" x=\"20\" y=\"14\" width=\"193\" height=\"128\" rx=\"8\"/><text class=\"t-s t-m\" x=\"116.5\" y=\"34\" text-anchor=\"middle\">checkout (client)</text><text class=\"t-s t-bad\" x=\"34\" y=\"56\" text-anchor=\"start\">no answer after</text><text class=\"t-s t-bad\" x=\"34\" y=\"78\" text-anchor=\"start\">100 ms: retry</text><text class=\"t-s t-code\" x=\"34\" y=\"100\" text-anchor=\"start\">same key k-7f3a</text><text class=\"t-s t-code\" x=\"34\" y=\"122\" text-anchor=\"start\">same body</text><rect class=\"box\" x=\"223\" y=\"14\" width=\"193\" height=\"128\" rx=\"8\"/><text class=\"t-s t-m\" x=\"319.5\" y=\"34\" text-anchor=\"middle\">server A</text><text class=\"t-s t-code\" x=\"237\" y=\"56\" text-anchor=\"start\">waiting for the</text><text class=\"t-s t-code\" x=\"237\" y=\"78\" text-anchor=\"start\">bank...</text><text class=\"t-s t-code\" x=\"237\" y=\"100\" text-anchor=\"start\"></text><text class=\"t-s t-code\" x=\"237\" y=\"122\" text-anchor=\"start\"></text><rect class=\"box-a\" x=\"426\" y=\"14\" width=\"193\" height=\"128\" rx=\"8\"/><text class=\"t-s t-m\" x=\"522.5\" y=\"34\" text-anchor=\"middle\">server B</text><text class=\"t-s t-code\" x=\"440\" y=\"56\" text-anchor=\"start\">gets the retry</text><rect class=\"box\" x=\"20\" y=\"154\" width=\"396\" height=\"96\" rx=\"8\"/><text class=\"t-s t-m\" x=\"218.0\" y=\"174\" text-anchor=\"middle\">Redis: idem:k-7f3a</text><text class=\"t-s t-code\" x=\"34\" y=\"196\" text-anchor=\"start\">P|h-4f1c|t-1   PTTL 29890</text><text class=\"t-s\" x=\"34\" y=\"218\" text-anchor=\"start\">still PENDING</text><rect class=\"box-a\" x=\"426\" y=\"154\" width=\"193\" height=\"96\" rx=\"8\"/><text class=\"t-s t-m\" x=\"522.5\" y=\"174\" text-anchor=\"middle\">card's bank</text><text class=\"t-s t-code\" x=\"440\" y=\"196\" text-anchor=\"start\">approving p-981</text><text class=\"t-s t-a\" x=\"440\" y=\"218\" text-anchor=\"start\">takes 120 ms</text><rect class=\"box\" x=\"20\" y=\"262\" width=\"600\" height=\"40\" rx=\"8\"/><text class=\"t-s\" x=\"320.0\" y=\"286.0\" text-anchor=\"middle\">The client can't tell a lost request from a slow one, so it sends the same request again.</text></svg>",
-            "say": "Server A asks the card's bank, which takes 120 ms. The checkout gives up at 100 ms and sends the same request again, with the same key and the same body. The load balancer hands the retry to server B. Without the key, server B would now charge the card a second time."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 640 310\" role=\"img\" aria-label=\"The retry finds PENDING and gets 409\"><rect class=\"box-a\" x=\"20\" y=\"14\" width=\"193\" height=\"128\" rx=\"8\"/><text class=\"t-s t-m\" x=\"116.5\" y=\"34\" text-anchor=\"middle\">checkout (client)</text><text class=\"t-s t-a\" x=\"34\" y=\"56\" text-anchor=\"start\">409 Conflict:</text><text class=\"t-s t-code\" x=\"34\" y=\"78\" text-anchor=\"start\">try again shortly</text><rect class=\"box\" x=\"223\" y=\"14\" width=\"193\" height=\"128\" rx=\"8\"/><text class=\"t-s t-m\" x=\"319.5\" y=\"34\" text-anchor=\"middle\">server A</text><text class=\"t-s t-code\" x=\"237\" y=\"56\" text-anchor=\"start\">waiting for the</text><text class=\"t-s t-code\" x=\"237\" y=\"78\" text-anchor=\"start\">bank...</text><text class=\"t-s t-code\" x=\"237\" y=\"100\" text-anchor=\"start\"></text><text class=\"t-s t-code\" x=\"237\" y=\"122\" text-anchor=\"start\"></text><rect class=\"box-a\" x=\"426\" y=\"14\" width=\"193\" height=\"128\" rx=\"8\"/><text class=\"t-s t-m\" x=\"522.5\" y=\"34\" text-anchor=\"middle\">server B</text><text class=\"t-s t-code\" x=\"440\" y=\"56\" text-anchor=\"start\">SET idem:k-7f3a</text><text class=\"t-s t-code\" x=\"440\" y=\"78\" text-anchor=\"start\">  P|h-4f1c|t-2</text><text class=\"t-s t-code\" x=\"440\" y=\"100\" text-anchor=\"start\">  NX GET PX 30000</text><text class=\"t-s t-code t-bad\" x=\"440\" y=\"122\" text-anchor=\"start\">&gt; \"P|h-4f1c|t-1\"</text><rect class=\"box\" x=\"20\" y=\"154\" width=\"396\" height=\"96\" rx=\"8\"/><text class=\"t-s t-m\" x=\"218.0\" y=\"174\" text-anchor=\"middle\">Redis: idem:k-7f3a</text><text class=\"t-s t-code\" x=\"34\" y=\"196\" text-anchor=\"start\">P|h-4f1c|t-1   unchanged</text><text class=\"t-s\" x=\"34\" y=\"218\" text-anchor=\"start\">NX refused to overwrite it</text><rect class=\"box\" x=\"426\" y=\"154\" width=\"193\" height=\"96\" rx=\"8\"/><text class=\"t-s t-m\" x=\"522.5\" y=\"174\" text-anchor=\"middle\">card's bank</text><text class=\"t-s t-code\" x=\"440\" y=\"196\" text-anchor=\"start\">one charge</text><text class=\"t-s t-code\" x=\"440\" y=\"218\" text-anchor=\"start\">in progress</text><rect class=\"box\" x=\"20\" y=\"262\" width=\"600\" height=\"40\" rx=\"8\"/><text class=\"t-s\" x=\"320.0\" y=\"286.0\" text-anchor=\"middle\">Same hash and PENDING: the first attempt is still working, so server B charges nothing.</text></svg>",
-            "say": "Server B runs the same claim. This time `NX` refuses, and `GET` returns what's there: `P|h-4f1c|t-1`. The fingerprint matches the retry's body and the state is PENDING, so the first attempt is still running. Server B answers `409 Conflict` and charges nothing. The bank still sees one payment."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 640 310\" role=\"img\" aria-label=\"Server A stores the response as DONE\"><rect class=\"box\" x=\"20\" y=\"14\" width=\"193\" height=\"128\" rx=\"8\"/><text class=\"t-s t-m\" x=\"116.5\" y=\"34\" text-anchor=\"middle\">checkout (client)</text><text class=\"t-s t-code\" x=\"34\" y=\"56\" text-anchor=\"start\">(gave up on</text><text class=\"t-s t-code\" x=\"34\" y=\"78\" text-anchor=\"start\">attempt 1)</text><rect class=\"box-ok\" x=\"223\" y=\"14\" width=\"193\" height=\"128\" rx=\"8\"/><text class=\"t-s t-m\" x=\"319.5\" y=\"34\" text-anchor=\"middle\">server A</text><text class=\"t-s t-code\" x=\"237\" y=\"56\" text-anchor=\"start\">approved: SET</text><text class=\"t-s t-code\" x=\"237\" y=\"78\" text-anchor=\"start\">  idem:k-7f3a D|...</text><text class=\"t-s t-code\" x=\"237\" y=\"100\" text-anchor=\"start\">  IFEQ P|h-4f1c|t-1</text><text class=\"t-s t-code t-ok\" x=\"237\" y=\"122\" text-anchor=\"start\">  PX 86400000 &gt; OK</text><rect class=\"box\" x=\"426\" y=\"14\" width=\"193\" height=\"128\" rx=\"8\"/><text class=\"t-s t-m\" x=\"522.5\" y=\"34\" text-anchor=\"middle\">server B</text><text class=\"t-s t-code\" x=\"440\" y=\"56\" text-anchor=\"start\">(done)</text><rect class=\"box-ok\" x=\"20\" y=\"154\" width=\"396\" height=\"96\" rx=\"8\"/><text class=\"t-s t-m\" x=\"218.0\" y=\"174\" text-anchor=\"middle\">Redis: idem:k-7f3a</text><text class=\"t-s t-code t-ok\" x=\"34\" y=\"196\" text-anchor=\"start\">D|h-4f1c|{\"status\":\"approved\"}</text><text class=\"t-s\" x=\"34\" y=\"218\" text-anchor=\"start\">DONE with the exact response, kept 24 h</text><rect class=\"box\" x=\"426\" y=\"154\" width=\"193\" height=\"96\" rx=\"8\"/><text class=\"t-s t-m\" x=\"522.5\" y=\"174\" text-anchor=\"middle\">card's bank</text><text class=\"t-s t-ok\" x=\"440\" y=\"196\" text-anchor=\"start\">approved p-981</text><text class=\"t-s t-code\" x=\"440\" y=\"218\" text-anchor=\"start\">after 120 ms</text><rect class=\"box\" x=\"20\" y=\"262\" width=\"600\" height=\"40\" rx=\"8\"/><text class=\"t-s\" x=\"320.0\" y=\"286.0\" text-anchor=\"middle\">Only the attempt whose token is in the PENDING value may turn it into DONE.</text></svg>",
-            "say": "The bank approves after 120 ms. Server A replaces its PENDING with DONE and the exact answer, kept for 24 hours. It writes only if the key still holds its own PENDING value (`IFEQ`, Redis 8.4), for a reason the next section explains. Its answer goes nowhere: the checkout already gave up on that attempt."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 640 310\" role=\"img\" aria-label=\"A later retry replays the stored response\"><rect class=\"box-ok\" x=\"20\" y=\"14\" width=\"193\" height=\"128\" rx=\"8\"/><text class=\"t-s t-m\" x=\"116.5\" y=\"34\" text-anchor=\"middle\">checkout (client)</text><text class=\"t-s t-code\" x=\"34\" y=\"56\" text-anchor=\"start\">retry after 1 s</text><text class=\"t-s t-ok\" x=\"34\" y=\"78\" text-anchor=\"start\">200 approved</text><text class=\"t-s t-ok\" x=\"34\" y=\"100\" text-anchor=\"start\">the same bytes</text><rect class=\"box\" x=\"223\" y=\"14\" width=\"193\" height=\"128\" rx=\"8\"/><text class=\"t-s t-m\" x=\"319.5\" y=\"34\" text-anchor=\"middle\">server A</text><text class=\"t-s t-code\" x=\"237\" y=\"56\" text-anchor=\"start\">(idle)</text><rect class=\"box-a\" x=\"426\" y=\"14\" width=\"193\" height=\"128\" rx=\"8\"/><text class=\"t-s t-m\" x=\"522.5\" y=\"34\" text-anchor=\"middle\">server B</text><text class=\"t-s t-code\" x=\"440\" y=\"56\" text-anchor=\"start\">SET ... NX GET</text><text class=\"t-s t-code\" x=\"440\" y=\"78\" text-anchor=\"start\">&gt; \"D|h-4f1c|...\"</text><text class=\"t-s t-ok\" x=\"440\" y=\"100\" text-anchor=\"start\">same hash, DONE:</text><text class=\"t-s t-ok\" x=\"440\" y=\"122\" text-anchor=\"start\">send it back</text><rect class=\"box\" x=\"20\" y=\"154\" width=\"396\" height=\"96\" rx=\"8\"/><text class=\"t-s t-m\" x=\"218.0\" y=\"174\" text-anchor=\"middle\">Redis: idem:k-7f3a</text><text class=\"t-s t-code\" x=\"34\" y=\"196\" text-anchor=\"start\">D|h-4f1c|{\"status\":\"approved\"}</text><text class=\"t-s\" x=\"34\" y=\"218\" text-anchor=\"start\">read, not changed</text><rect class=\"box-ok\" x=\"426\" y=\"154\" width=\"193\" height=\"96\" rx=\"8\"/><text class=\"t-s t-m\" x=\"522.5\" y=\"174\" text-anchor=\"middle\">card's bank</text><text class=\"t-s t-code\" x=\"440\" y=\"196\" text-anchor=\"start\">one charge</text><text class=\"t-s t-ok\" x=\"440\" y=\"218\" text-anchor=\"start\">in total</text><rect class=\"box\" x=\"20\" y=\"262\" width=\"600\" height=\"40\" rx=\"8\"/><text class=\"t-s\" x=\"320.0\" y=\"286.0\" text-anchor=\"middle\">The client sees one approval, the card sees one charge, and the retries were harmless.</text></svg>",
-            "say": "A second later, the checkout tries again and reaches server B. The claim finds `D|h-4f1c|...`: same fingerprint, DONE. Server B sends back the stored answer as it is, `200` and the same body. To the checkout, it looks like the first answer arriving late. The card was charged once."
-          }
-        ]
-      },
-      "try": {
-        "title": "Claim a key, collide with a retry, replay the answer",
-        "minutes": 3,
-        "steps": [
-          "At a redis-cli prompt (`docker compose -f env/redis.yml exec redis redis-cli`), run the `DEL`, which clears an earlier run, and the first two `SET`s. The second plays the retry: same key, same body fingerprint, a new attempt token.",
-          "Finish the first attempt with the `XX` SET, which writes only if the key exists. Its value holds the answer in JSON, a common text format for data. Then send a third attempt, and predict its reply.",
-          "Read the TTL. How long will this key answer retries?"
-        ],
-        "code": {
-          "lang": "text",
-          "title": "at the redis-cli prompt",
-          "src": "DEL idem:k-7f3a\nSET idem:k-7f3a P|h-4f1c|t-1 NX GET PX 30000\nSET idem:k-7f3a P|h-4f1c|t-2 NX GET PX 30000\nPTTL idem:k-7f3a\nSET idem:k-7f3a 'D|h-4f1c|{\"payment\":\"p-981\",\"status\":\"approved\"}' XX PX 86400000\nSET idem:k-7f3a P|h-4f1c|t-3 NX GET PX 30000\nTTL idem:k-7f3a"
-        },
-        "expect": "The first `DEL` prints `(integer) 0`, or 1 if an earlier run left the key behind. The first `SET` prints `(nil)`: the key was free, and attempt t-1 owns it now. The second prints `\"P|h-4f1c|t-1\"`: NX refused, and GET showed a PENDING with the same fingerprint, so this retry should get 409. `PTTL`, the time left in milliseconds, is just under 30000. The `XX` SET prints `OK`. The third attempt prints `\"D|h-4f1c|{\\\"payment\\\":\\\"p-981\\\",\\\"status\\\":\\\"approved\\\"}\"` (redis-cli escapes the inner quotes): DONE with the same fingerprint, so the server sends that body back. `TTL` prints `(integer) 86400`: retries are answered for a day."
-      },
-      "refs": [
-        {
-          "title": "Idempotent requests (Stripe API docs)",
-          "url": "https://docs.stripe.com/api/idempotent_requests",
-          "kind": "read"
-        },
-        {
-          "title": "SET: NX, GET and the IFEQ conditions",
-          "url": "https://redis.io/docs/latest/commands/set/",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "The record needs a fingerprint, a deadline and an owner",
-      "body": "Three things go wrong with a record that only says PENDING or DONE, and each one adds a part to it.\n\nThe first is a key reused for a different payment. A bug in the client sends a 40-euro payment with the key of yesterday's 12.50-euro payment. The server finds DONE and replays \"approved, 12.50\". The client believes the 40 euros were paid, and nothing was charged. So the record stores a fingerprint of the request, called a hash. (It's a different thing from Redis's hash type: a short value worked out from the request's bytes. The same bytes always give the same hash, and different bytes almost never do.) A request whose hash differs gets `422 Unprocessable Content`. The IETF draft asks for these status codes: 409 while the first request is still being processed, and 422 for a key reused with a different body. In the book shop, the clerk checks that the copy asks for the same book before she sends the old reply.\n\nThe second is a server that dies while its record says PENDING. Every retry then gets 409, forever. So PENDING gets its own short TTL, longer than the slowest attempt can take. If the bank's answer never takes more than 10 seconds, 30 seconds is enough. After that, a retry can claim the key again.\n\nThat TTL creates the third problem. Attempt 1 is slow, and its PENDING runs out. The retry, attempt 2, claims the key and starts. Then attempt 1 comes back from the bank with a decline and writes DONE over attempt 2's record. Attempt 2 is approved and writes its DONE too, or it finishes first and attempt 1 overwrites it. Either way, the stored answer may not match what happened last. So PENDING carries a random token for its attempt, `P|<hash>|<token>`, and finishing is a compare-and-set: write DONE only if the key still holds exactly this attempt's PENDING. On Redis 8.4 and later, `SET key <done> IFEQ <my pending> PX 86400000` does it in one command; before 8.4 it's a three-line Lua script. A stale attempt's write changes nothing. The lab's `IdempotencyStore` is this record.\n\nOne gap is left, and Redis can't close it alone. If a server charges the card and dies before writing DONE, its PENDING runs out, and the next retry charges again. Redis can't know that the charge happened; only the system that moved the money can. So close the gap there. Send the same key to the payment provider, the outside company that talks to the banks, if it accepts one, as Stripe does. Or write the record in the same database transaction as the payment itself: a group of changes that the database saves all together or not at all.\n\n**Redis can spot a retry, but only the payment itself can refuse a second charge. Give the key to both.**\n\nThat's also the limit of every record in this lesson: it lives only in Redis's memory. A forgotten rate limit lets a thief start over, and a forgotten idempotency key lets a retry charge twice.",
-      "try": {
-        "title": "Refuse a stale attempt and a reused key",
-        "minutes": 3,
-        "steps": [
-          "Clear the key, then claim `k-9c01` as attempt t-1. Then `DEL` it again, which plays the 30-second PENDING TTL running out while attempt 1 is stuck waiting for the bank.",
-          "Let the retry, t-2, claim the key. Now play attempt 1 coming back late with a decline, then attempt 2 finishing with an approval. Predict both replies.",
-          "Last, send the same key with a different body fingerprint, h-9b20."
-        ],
-        "code": {
-          "lang": "text",
-          "title": "at the redis-cli prompt (lines starting with # are notes)",
-          "src": "DEL idem:k-9c01\nSET idem:k-9c01 P|h-4f1c|t-1 NX GET PX 30000\n# 30 s pass: attempt t-1's PENDING expires\nDEL idem:k-9c01\nSET idem:k-9c01 P|h-4f1c|t-2 NX GET PX 30000\nSET idem:k-9c01 'D|h-4f1c|{\"status\":\"declined\"}' IFEQ P|h-4f1c|t-1 PX 86400000\nSET idem:k-9c01 'D|h-4f1c|{\"status\":\"approved\"}' IFEQ P|h-4f1c|t-2 PX 86400000\nSET idem:k-9c01 P|h-9b20|t-3 NX GET PX 30000"
-        },
-        "expect": "The first `DEL` prints `(integer) 0`, or 1 if an earlier run left the key behind. Both claims print `(nil)`, and the second `DEL` prints `(integer) 1`. Attempt 1's late `SET ... IFEQ P|h-4f1c|t-1` prints `(nil)`: the key holds t-2's PENDING, so the stale decline is refused. Attempt 2's prints `OK`. The last `SET` prints `\"D|h-4f1c|{\\\"status\\\":\\\"approved\\\"}\"`. The stored fingerprint is h-4f1c and this request's is h-9b20, so the server answers 422 and must not replay the approval."
-      },
-      "refs": [
-        {
-          "title": "The Idempotency-Key HTTP header field (IETF draft)",
-          "url": "https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/",
-          "kind": "read"
-        }
-      ]
-    }
+  {
+   "id": "cache-05",
+   "idea": "A key with a TTL deletes itself when its time ends, and `TTL` prints -1 for a key with no deadline."
+  }
+ ],
+ "warmup": {
+  "q": "A server sends `INCR rl:card:7`, which returns 1, and then crashes before it sends `EXPIRE rl:card:7 60`. Later attempts send only `INCR`. What does `TTL rl:card:7` print after three attempts?",
+  "options": [
+   "`60`, because Redis adds a default TTL",
+   "`-1`, because no command set a TTL",
+   "`-2`, because Redis deleted the key",
+   "`57`, because the next INCR sets it"
   ],
-  "compare": {
-    "title": "An idempotent charge handler in Java and Kotlin",
-    "java": {
-      "title": "ChargeHandler.java",
-      "src": "record Reply(int status, String body) {}\n\n// POST /payments: the Idempotency-Key header and the raw JSON body\nReply charge(String idemKey, String requestJson) {\n    String hash = sha256(requestJson);                        // same body, same hash\n    IdempotencyStore.Begin begin = store.begin(idemKey, hash);\n    if (begin instanceof IdempotencyStore.Begin.Replay replay) return new Reply(200, replay.getResponse());\n    if (begin instanceof IdempotencyStore.Begin.InProgress) return new Reply(409, \"{\\\"error\\\":\\\"in progress\\\"}\");\n    if (begin instanceof IdempotencyStore.Begin.Mismatch) return new Reply(422, \"{\\\"error\\\":\\\"key reused\\\"}\");\n    IdempotencyStore.Begin.Started started = (IdempotencyStore.Begin.Started) begin;\n    String response = issuer.authorize(requestJson);          // the side effect, once per key\n    store.complete(idemKey, hash, started.getToken(), response);\n    return new Reply(200, response);\n}"
-    },
-    "kotlin": {
-      "title": "ChargeHandler.kt",
-      "src": "data class Reply(val status: Int, val body: String)\n\n// POST /payments: the Idempotency-Key header and the raw JSON body\nfun charge(idemKey: String, requestJson: String): Reply {\n    val hash = sha256(requestJson)                            // same body, same hash\n    return when (val begin = store.begin(idemKey, hash)) {\n        is Begin.Replay -> Reply(200, begin.response)\n        Begin.InProgress -> Reply(409, \"\"\"{\"error\":\"in progress\"}\"\"\")\n        Begin.Mismatch -> Reply(422, \"\"\"{\"error\":\"key reused\"}\"\"\")\n        is Begin.Started -> {\n            val response = issuer.authorize(requestJson)      // the side effect, once per key\n            store.complete(idemKey, hash, begin.token, response)\n            Reply(200, response)\n        }\n    }\n}"
-    },
-    "note": "Both handlers call the lab's Kotlin `IdempotencyStore`, and send Redis the same commands: one `SET ... NX GET` before the charge and one `SET ... IFEQ` after it. They differ in how they handle the four outcomes. Kotlin's `when` over the sealed `Begin` interface, a type whose every kind is known in advance, is checked by the compiler: add a fifth outcome and this function stops compiling until you handle it. Java sees the Kotlin `data object`s as classes with a single instance, so it tests them with `instanceof`, and nothing warns you when a case is missing. A Java version of the store could declare `Begin` as a sealed interface of records, and use a pattern-matching `switch` to get the same check. Neither handler stores the reply's status code. A real one would keep it next to the body, so that a replay of a refusal returns the same status too."
-  },
-  "worked": {
-    "title": "A token bucket in one Lua script",
+  "answer": 1,
+  "why": "On the test Mac, `TTL` printed -1 after the lone INCR, and again after two more INCRs. Only the attempt that saw 1 sets the TTL in this code, and that server died. The key never resets, so the card is refused for good after its fifth attempt."
+ },
+ "sections": [
+  {
+   "h": "One counter per card, with a deadline",
+   "body": "Count the attempts of each card in Redis, and set the count and its deadline in one command. Two commands can stop halfway, and then the counter never ends.\n\nThe example is card testing: a thief tries one stolen card number with many security codes, until one passes. The rule is at most 5 attempts for each card in a minute. A rule that caps how often something may occur is a rate limit.\n\nA counter in the memory of each server fails behind a load balancer. With 20 servers, each allows 5, so the card gets 100 attempts. The count must be shared. `INCR rl:card:7` adds 1 to the key and returns the new value. Redis runs one command at a time, so 20 servers never lose an increment.\n\nThe count must also start again each minute. That is a fixed window. The plain way is two commands: `INCR`, and if the result is 1, `EXPIRE rl:card:7 60`.\n\nWhat if the server dies between the two commands? On the test Mac, the box played it. After the first `INCR`, `TTL` printed `-1`: a key with no deadline. The next attempts got 2 and 3, so none of them set the TTL. The counter never resets, and after the fifth attempt the card is refused for good, thief or owner.\n\nMake it one command. Two ways:\n\n1. A Lua script with `INCR` and `EXPIRE`, sent with `EVAL`. Redis runs a script as one command. In the box, `TTL` printed 60 right after it.\n2. `INCREX rl:card:7 BYINT 1 UBOUND 5 EX 60 ENX`, a command of Redis 8.8. It adds 1 unless the result passes 5, and sets the TTL in the same command. `ENX` sets the TTL only if the key has none, so a busy card does not stretch its own window.\n\n`INCREX` returns two numbers: the new value and the amount that it added. In the box, the sixth call returned `5` and `0`: refused.\n\nEach limiter of this lesson works this way. The server asks Redis one question, and Redis answers and records the answer in one command, with a deadline on the record.\n\nNext action: start Redis, and run the first six lines of the box.",
+   "figure": {
+    "title": "A crash after INCR leaves the key with no TTL",
+    "lead": "The key `rl:card:7` after the first attempt of a minute, in two versions.",
+    "svg": "<svg viewBox=\"0 0 700 180\" role=\"img\" aria-label=\"Two versions of the first attempt of a minute. With INCR and then EXPIRE, the server crashes after INCR, so the key holds 1 with TTL -1 and never resets. With INCREX and EX 60 ENX, one command sets the count and the TTL of 60.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">INCR, then EXPIRE</text><rect class=\"card sky\" x=\"20\" y=\"32\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"53\" text-anchor=\"middle\">INCR: 1</text><text class=\"cap sm\" x=\"90\" y=\"69\" text-anchor=\"middle\">one command</text><rect class=\"card stone\" x=\"180\" y=\"32\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"250\" y=\"53\" text-anchor=\"middle\">crash</text><text class=\"cap sm\" x=\"250\" y=\"69\" text-anchor=\"middle\">no EXPIRE sent</text><rect class=\"card acc\" x=\"80\" y=\"122\" width=\"180\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"143\" text-anchor=\"middle\">count 1, TTL -1</text><text class=\"cap sm on-acc\" x=\"170\" y=\"159\" text-anchor=\"middle\">never resets</text><line class=\"ln\" x1=\"160\" y1=\"55\" x2=\"176\" y2=\"55\"/><path class=\"ah\" d=\"M176 55L168.0 51.4L168.0 58.6Z\"/><line class=\"ln\" x1=\"250\" y1=\"82\" x2=\"205\" y2=\"116\"/><path class=\"ah\" d=\"M205 116L213.6 114.0L209.2 108.3Z\"/><text class=\"lbl\" x=\"530\" y=\"18\" text-anchor=\"middle\">One command</text><rect class=\"card sky\" x=\"380\" y=\"32\" width=\"300\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"530\" y=\"53\" text-anchor=\"middle\">INCREX ... EX 60 ENX</text><text class=\"cap sm\" x=\"530\" y=\"69\" text-anchor=\"middle\">count and TTL together</text><rect class=\"card mint\" x=\"440\" y=\"122\" width=\"180\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"530\" y=\"143\" text-anchor=\"middle\">count 1, TTL 60</text><text class=\"cap sm\" x=\"530\" y=\"159\" text-anchor=\"middle\">resets after 60 s</text><line class=\"ln\" x1=\"530\" y1=\"82\" x2=\"530\" y2=\"116\"/><path class=\"ah\" d=\"M530 116L533.6 108.0L526.4 108.0Z\"/><line class=\"axis\" x1=\"350\" y1=\"8\" x2=\"350\" y2=\"172\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 364\" role=\"img\" aria-label=\"Two versions of the first attempt of a minute. With INCR and then EXPIRE, the server crashes after INCR, so the key holds 1 with TTL -1 and never resets. With INCREX and EX 60 ENX, one command sets the count and the TTL of 60.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">INCR, then EXPIRE</text><rect class=\"card sky\" x=\"20\" y=\"32\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"53\" text-anchor=\"middle\">INCR: 1</text><text class=\"cap sm\" x=\"90\" y=\"69\" text-anchor=\"middle\">one command</text><rect class=\"card stone\" x=\"180\" y=\"32\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"250\" y=\"53\" text-anchor=\"middle\">crash</text><text class=\"cap sm\" x=\"250\" y=\"69\" text-anchor=\"middle\">no EXPIRE sent</text><rect class=\"card acc\" x=\"80\" y=\"122\" width=\"180\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"143\" text-anchor=\"middle\">count 1, TTL -1</text><text class=\"cap sm on-acc\" x=\"170\" y=\"159\" text-anchor=\"middle\">never resets</text><line class=\"ln\" x1=\"160\" y1=\"55\" x2=\"176\" y2=\"55\"/><path class=\"ah\" d=\"M176 55L168.0 51.4L168.0 58.6Z\"/><line class=\"ln\" x1=\"250\" y1=\"82\" x2=\"205\" y2=\"116\"/><path class=\"ah\" d=\"M205 116L213.6 114.0L209.2 108.3Z\"/><text class=\"lbl\" x=\"170\" y=\"202\" text-anchor=\"middle\">One command</text><rect class=\"card sky\" x=\"20\" y=\"216\" width=\"300\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"237\" text-anchor=\"middle\">INCREX ... EX 60 ENX</text><text class=\"cap sm\" x=\"170\" y=\"253\" text-anchor=\"middle\">count and TTL together</text><rect class=\"card mint\" x=\"80\" y=\"306\" width=\"180\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"327\" text-anchor=\"middle\">count 1, TTL 60</text><text class=\"cap sm\" x=\"170\" y=\"343\" text-anchor=\"middle\">resets after 60 s</text><line class=\"ln\" x1=\"170\" y1=\"266\" x2=\"170\" y2=\"300\"/><path class=\"ah\" d=\"M170 300L173.6 292.0L166.4 292.0Z\"/><line class=\"axis\" x1=\"10\" y1=\"178\" x2=\"330\" y2=\"178\"/></svg>",
+    "caption": "Box 1 on the test Mac: `TTL` printed -1 after the lone INCR, and 60 after the script and after INCREX."
+   },
+   "refs": [
+    {
+     "title": "INCREX (Redis docs)",
+     "url": "https://redis.io/docs/latest/commands/increx/",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Leak a counter, then fix it two ways",
+    "minutes": 3,
     "steps": [
-      {
-        "say": "Start with the state. A bucket is a hash with two fields: `tokens`, what was left after the last request, and `ts`, when the bucket was last topped up, in milliseconds. `HMGET` reads both in one call. Missing fields come back as `false`, which `tonumber` turns into nil, Lua's word for nothing. A bucket nobody has used yet starts full.",
-        "code": "local capacity = tonumber(ARGV[1])\nlocal interval = tonumber(ARGV[2])     -- ms per new token: 500 means 2 per second\nlocal now = tonumber(ARGV[3])\nlocal b = redis.call('HMGET', KEYS[1], 'tokens', 'ts')\nlocal tokens, ts = tonumber(b[1]), tonumber(b[2])\nif tokens == nil then                  -- a new bucket starts full\n    tokens, ts = capacity, now\nend",
-        "lang": "text"
-      },
-      {
-        "say": "Top up without a timer. Count the whole tokens earned since `ts`, add them up to the capacity, and move `ts` forward by exactly those intervals. The leftover part of an interval stays in `ts` for the next request, so 250 ms plus 250 ms still earns a token, and whole-number arithmetic never drifts.",
-        "code": "local earned = math.floor((now - ts) / interval)\nif earned > 0 then\n    tokens = math.min(capacity, tokens + earned)\n    ts = ts + earned * interval\nend",
-        "lang": "text"
-      },
-      {
-        "say": "Take one token or refuse, write both fields back, and set the TTL to the time a bucket takes to fill from empty. A bucket that has been quiet that long is full again, so forgetting it changes no answer.",
-        "code": "local allowed = 0\nif tokens > 0 then\n    tokens = tokens - 1\n    allowed = 1\nend\nredis.call('HSET', KEYS[1], 'tokens', tokens, 'ts', ts)\nredis.call('PEXPIRE', KEYS[1], capacity * interval)\nreturn allowed",
-        "lang": "text"
-      },
-      {
-        "say": "Call it with the bucket's key and three arguments. The script's 1 or 0 arrives in Java as a `Long`. This is the demo's call: 10 tokens, one every 500 ms, and the caller's clock.",
-        "code": "boolean take(String merchant, long nowMillis) {\n    Object r = redis.eval(TOKEN_BUCKET, List.of(\"bucket:\" + merchant),\n            List.of(\"10\", \"500\", String.valueOf(nowMillis)));\n    return Long.valueOf(1).equals(r);\n}",
-        "lang": "java",
-        "alt_code": "fun take(merchant: String, nowMillis: Long): Boolean =\n    redis.eval(TOKEN_BUCKET, listOf(\"bucket:$merchant\"),\n        listOf(\"10\", \"500\", nowMillis.toString())) == 1L",
-        "alt_lang": "kotlin"
-      },
-      {
-        "say": "Pick the clock last. Passing `now` in makes the script easy to test and its output the same on every run. NTP, the service that sets computers' clocks over the network, keeps servers within milliseconds of each other. If the servers' clocks can't be trusted, read Redis's own clock inside the script instead: `local t = redis.call('TIME')` returns seconds and microseconds, so `now = t[1] * 1000 + math.floor(t[2] / 1000)`. Since Redis 7.0, a script may read TIME and still write. Copies of Redis on other machines, called replicas, receive the script's writes instead of running it again. Persistence and replication, the next lesson, meets replicas, and Serial execution: Redis MULTI, WATCH and Lua explains the rule.",
-        "code": "",
-        "lang": ""
-      }
-    ]
+     "From `labs`, start Redis: `docker compose -f env/redis.yml up -d --wait`.",
+     "Open its prompt: `docker compose -f env/redis.yml exec redis redis-cli`.",
+     "Run the first six lines. The server died after its INCR, so nobody sends EXPIRE.",
+     "Run the script, then INCREX six times. Write the sixth reply before you send it."
+    ],
+    "code": {
+     "lang": "text",
+     "title": "at the redis-cli prompt",
+     "src": "DEL rl:card:7\nINCR rl:card:7\nTTL rl:card:7\nINCR rl:card:7\nINCR rl:card:7\nTTL rl:card:7\nDEL rl:card:7\nEVAL \"local n = redis.call('INCR', KEYS[1]) if n == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end return n\" 1 rl:card:7 60\nTTL rl:card:7\nDEL rl:card:7\nINCREX rl:card:7 BYINT 1 UBOUND 5 EX 60 ENX\nINCREX rl:card:7 BYINT 1 UBOUND 5 EX 60 ENX\nINCREX rl:card:7 BYINT 1 UBOUND 5 EX 60 ENX\nINCREX rl:card:7 BYINT 1 UBOUND 5 EX 60 ENX\nINCREX rl:card:7 BYINT 1 UBOUND 5 EX 60 ENX\nINCREX rl:card:7 BYINT 1 UBOUND 5 EX 60 ENX\nTTL rl:card:7\n"
+    },
+    "expect": "```text\n(integer) 0\n(integer) 1\n(integer) -1\n(integer) 2\n(integer) 3\n(integer) -1\n(integer) 1\n(integer) 1\n(integer) 60\n(integer) 1\n1) (integer) 1\n2) (integer) 1\n```\n\nThe next INCREX calls print 2, 3, 4 and 5, each with `2) (integer) 1`. The sixth prints `1) (integer) 5` and `2) (integer) 0`: refused. The last TTL prints 60, or 59 if a second passed. The first DEL prints 1 if an earlier run left the key."
+   }
   },
-  "lab": {
-    "title": "A sliding-window limiter in Lua and an idempotency store for payments",
-    "minutes": 15,
-    "needs": [
-      "Docker"
-    ],
-    "files": [
-      "labs/redis/src/main/java/sfz/cache/l08/SlidingWindowLimiter.java",
-      "labs/redis/src/main/kotlin/sfz/cache/l08/IdempotencyStore.kt"
-    ],
-    "run": "./gradlew :redis:test --tests 'sfz.cache.l08.*'",
+  {
+   "h": "A sliding window of the last 60 s",
+   "body": "Keep the time of each attempt in a sorted set, and count only the attempts of the last 60 seconds. A fixed window lets twice the limit through where two minutes meet.\n\nFive attempts at 0:59.0 to 0:59.4 fill minute 0. Five more at 1:00.0 to 1:00.4 fill minute 1, which starts empty. The rule said 5 a minute, and the card got 10 in 1.4 seconds. On the test Mac, `WindowDemo` sent these ten attempts with a fixed clock. The fixed window let in 10, and the sliding window let in 5.\n\nA sliding window counts back 60 seconds from now. It needs the time of each recent attempt, so the record is a log. A Redis sorted set keeps members in order of a number, the score. Each member is one attempt with a random id, and its score is the time in milliseconds. For an attempt at `now`:\n\n1. `ZREMRANGEBYSCORE rl:card:7 -inf <now - 60000>` drops the attempts that are 60 seconds old or older.\n2. `ZCARD rl:card:7` counts the rest.\n3. If fewer than 5 are left, `ZADD` the attempt and `PEXPIRE` the key for 60 seconds. If not, refuse it and record nothing.\n\nSent as separate commands, these steps are check-then-act. Two servers both read 4, both add, and 6 attempts get in. The demo sent 32 attempts at the same instant from 32 threads. In nine runs, the separate commands let in 5 to 22. The same steps in one Lua script let in exactly 5 in each run. The lab's `SlidingWindowLimiter` is that script.\n\nThe price is memory: one member for each attempt that got in. When that is too much, the sliding window counter estimates the count from two fixed windows. Cloudflare gives an example: a limit of 50, 42 requests last minute, and 18 in the 15 seconds of this minute. The estimate is 42 × 45/60 + 18 = 49.5. On 400 million requests, Cloudflare measured 0.003% of requests wrongly allowed or limited. That is a number from its post, not from a run here.\n\nNext action: run `WindowDemo` from the box two times, and compare the third line.",
+   "figure": {
+    "title": "A fixed window let in 10 attempts in 1.4 seconds",
+    "lead": "The same ten attempts of card 7 against a limit of 5 a minute, with each kind of window.",
+    "svg": "<svg viewBox=\"0 0 700 180\" role=\"img\" aria-label=\"Two versions of ten attempts within 1.4 seconds across a minute boundary. The fixed window counts 5 in minute 0 and 5 in minute 1, which started empty, so it lets in 10. The sliding window counts the last 60 seconds from now, so it lets in 5 and refuses 5.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Fixed window</text><rect class=\"card lilac\" x=\"20\" y=\"32\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"53\" text-anchor=\"middle\">minute 0: 5</text><text class=\"cap sm\" x=\"90\" y=\"69\" text-anchor=\"middle\">0:59.0 to 0:59.4</text><rect class=\"card lilac\" x=\"180\" y=\"32\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"250\" y=\"53\" text-anchor=\"middle\">minute 1: 5</text><text class=\"cap sm\" x=\"250\" y=\"69\" text-anchor=\"middle\">1:00.0 to 1:00.4</text><rect class=\"card acc\" x=\"80\" y=\"122\" width=\"180\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"143\" text-anchor=\"middle\">10 let in</text><text class=\"cap sm on-acc\" x=\"170\" y=\"159\" text-anchor=\"middle\">in 1.4 seconds</text><line class=\"ln\" x1=\"90\" y1=\"82\" x2=\"135\" y2=\"116\"/><path class=\"ah\" d=\"M135 116L130.8 108.3L126.4 114.0Z\"/><line class=\"ln\" x1=\"250\" y1=\"82\" x2=\"205\" y2=\"116\"/><path class=\"ah\" d=\"M205 116L213.6 114.0L209.2 108.3Z\"/><text class=\"lbl\" x=\"530\" y=\"18\" text-anchor=\"middle\">Sliding window</text><rect class=\"card lilac\" x=\"380\" y=\"32\" width=\"300\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"530\" y=\"53\" text-anchor=\"middle\">last 60 s: 5</text><text class=\"cap sm\" x=\"530\" y=\"69\" text-anchor=\"middle\">counted back from now</text><rect class=\"card mint\" x=\"440\" y=\"122\" width=\"180\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"530\" y=\"143\" text-anchor=\"middle\">5 let in</text><text class=\"cap sm\" x=\"530\" y=\"159\" text-anchor=\"middle\">5 refused</text><line class=\"ln\" x1=\"530\" y1=\"82\" x2=\"530\" y2=\"116\"/><path class=\"ah\" d=\"M530 116L533.6 108.0L526.4 108.0Z\"/><line class=\"axis\" x1=\"350\" y1=\"8\" x2=\"350\" y2=\"172\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 364\" role=\"img\" aria-label=\"Two versions of ten attempts within 1.4 seconds across a minute boundary. The fixed window counts 5 in minute 0 and 5 in minute 1, which started empty, so it lets in 10. The sliding window counts the last 60 seconds from now, so it lets in 5 and refuses 5.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Fixed window</text><rect class=\"card lilac\" x=\"20\" y=\"32\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"53\" text-anchor=\"middle\">minute 0: 5</text><text class=\"cap sm\" x=\"90\" y=\"69\" text-anchor=\"middle\">0:59.0 to 0:59.4</text><rect class=\"card lilac\" x=\"180\" y=\"32\" width=\"140\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"250\" y=\"53\" text-anchor=\"middle\">minute 1: 5</text><text class=\"cap sm\" x=\"250\" y=\"69\" text-anchor=\"middle\">1:00.0 to 1:00.4</text><rect class=\"card acc\" x=\"80\" y=\"122\" width=\"180\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"143\" text-anchor=\"middle\">10 let in</text><text class=\"cap sm on-acc\" x=\"170\" y=\"159\" text-anchor=\"middle\">in 1.4 seconds</text><line class=\"ln\" x1=\"90\" y1=\"82\" x2=\"135\" y2=\"116\"/><path class=\"ah\" d=\"M135 116L130.8 108.3L126.4 114.0Z\"/><line class=\"ln\" x1=\"250\" y1=\"82\" x2=\"205\" y2=\"116\"/><path class=\"ah\" d=\"M205 116L213.6 114.0L209.2 108.3Z\"/><text class=\"lbl\" x=\"170\" y=\"202\" text-anchor=\"middle\">Sliding window</text><rect class=\"card lilac\" x=\"20\" y=\"216\" width=\"300\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"237\" text-anchor=\"middle\">last 60 s: 5</text><text class=\"cap sm\" x=\"170\" y=\"253\" text-anchor=\"middle\">counted back from now</text><rect class=\"card mint\" x=\"80\" y=\"306\" width=\"180\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"327\" text-anchor=\"middle\">5 let in</text><text class=\"cap sm\" x=\"170\" y=\"343\" text-anchor=\"middle\">5 refused</text><line class=\"ln\" x1=\"170\" y1=\"266\" x2=\"170\" y2=\"300\"/><path class=\"ah\" d=\"M170 300L173.6 292.0L166.4 292.0Z\"/><line class=\"axis\" x1=\"10\" y1=\"178\" x2=\"330\" y2=\"178\"/></svg>",
+    "caption": "`WindowDemo` on the test Mac, with a fixed clock: `admitted 10 of 10` and `admitted 5 of 10`, the same in each run."
+   },
+   "refs": [
+    {
+     "title": "Cloudflare: How we built rate limiting capable of scaling to millions of domains (2017)",
+     "url": "https://blog.cloudflare.com/counting-things-a-lot-of-different-things/",
+     "kind": "read"
+    }
+   ],
+   "try": {
+    "title": "Cross a minute, then race 32 threads",
+    "minutes": 3,
     "steps": [
-      "Run the tests from the `labs` folder. All 14 fail: seven in `SlidingWindowLimiterTest` and seven in `IdempotencyStoreTest`, against a Redis that the tests start in Docker. The limiter takes the time as an argument, so no test has to wait.",
-      "In `SlidingWindowLimiter.java`, replace the `SCRIPT` placeholder with the four steps from the javadoc (the comment above it), then write `tryAcquire` with `redis.eval`. Run `./gradlew :redis:test --tests 'sfz.cache.l08.SlidingWindowLimiterTest'`.",
-      "Read `thirty-two callers at the same instant are admitted exactly five times`. It's the demo's race, and only a single script passes it every time.",
-      "In `IdempotencyStore.kt`, write `begin` with one `SET ... NX GET PX` and a `when` over what came back, then `complete` with `SET ... IFEQ`.",
-      "Run all 14 tests. `a stale attempt cannot complete a key that another attempt took over` is the owner-token rule from the last section."
+     "Keep Redis from part 1. From `labs`, run the Java or the Kotlin command of the box.",
+     "The demo uses port 6379. To use another port, set `REDIS_PORT` before the command.",
+     "Write the first two counts that you expect. Then run the demo two times."
     ],
-    "hints": [
-      "Lua joins strings with `..` and reads numbers with `tonumber(ARGV[1])`. `redis.call('ZCARD', KEYS[1])` returns a number you can compare with `>=` directly.",
-      "Jedis: `redis.eval(SCRIPT, List.of(key(subject)), List.of(String.valueOf(nowMillis), String.valueOf(windowMillis), String.valueOf(limit), UUID.randomUUID().toString()))`, then compare the result with `Long.valueOf(1)`.",
-      "`redis.setGet(prefix + key, value, SetParams.setParams().nx().px(pendingTtl.toMillis()))` returns null when it stored your value. `?: return Begin.Started(token)` handles that case in one line.",
-      "`val (state, hash, rest) = previous.split(\"|\", limit = 3)` keeps any `|` inside the stored response in `rest`."
+    "code": {
+     "lang": "java",
+     "title": "WindowDemo.java",
+     "src": "package sfz.cache.l08.demo;\n\nimport redis.clients.jedis.RedisClient;\nimport redis.clients.jedis.params.IncrexParams;\n\nimport java.util.ArrayList;\nimport java.util.List;\nimport java.util.UUID;\nimport java.util.concurrent.CompletableFuture;\nimport java.util.concurrent.CountDownLatch;\nimport java.util.concurrent.ExecutorService;\nimport java.util.concurrent.Executors;\n\n/** Limit: 5 requests per card per minute. A fixed window, a sliding window, and a sliding window done without a script. */\npublic class WindowDemo {\n    static final int LIMIT = 5;\n    static final long MINUTE = 60_000;\n    static final long BASE = 1_762_500_000_000L;                  // a time that starts a new minute (it divides by 60,000)\n\n    static final String SLIDING = \"\"\"\n            local now, window, limit = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3])\n            redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - window)\n            if redis.call('ZCARD', KEYS[1]) >= limit then return 0 end\n            redis.call('ZADD', KEYS[1], now, ARGV[4])\n            redis.call('PEXPIRE', KEYS[1], window)\n            return 1\n            \"\"\";\n\n    static boolean fixed(RedisClient redis, String card, long now) {\n        String key = \"demo:l08:fixed:\" + card + \":\" + (now / MINUTE);   // one counter per card per minute\n        // Redis 8.8: +1 unless that passes 5, and a 60 s TTL set by the same command (ENX: only when there is none)\n        List<Long> reply = redis.increx(key, 1, IncrexParams.increxParams().ubound(LIMIT).ex(60).enx());\n        return reply.get(1) == 1;                                        // [new value, applied increment]\n    }\n\n    static boolean sliding(RedisClient redis, String card, long now) {\n        Object r = redis.eval(SLIDING, List.of(\"demo:l08:sliding:\" + card),\n                List.of(String.valueOf(now), String.valueOf(MINUTE), String.valueOf(LIMIT), UUID.randomUUID().toString()));\n        return Long.valueOf(1).equals(r);\n    }\n\n    static boolean slidingWithoutScript(RedisClient redis, String card, long now) {\n        String key = \"demo:l08:sliding:\" + card;\n        redis.zremrangeByScore(key, Double.NEGATIVE_INFINITY, now - MINUTE);\n        if (redis.zcard(key) >= LIMIT) return false;                    // another pod can run between this and the ZADD\n        redis.zadd(key, now, UUID.randomUUID().toString());\n        redis.pexpire(key, MINUTE);\n        return true;\n    }\n\n    interface Limiter { boolean tryAcquire(RedisClient redis, String card, long now); }\n\n    static int burstAtOneInstant(RedisClient redis, Limiter limiter, String card) throws Exception {\n        ExecutorService pool = Executors.newFixedThreadPool(32);\n        CountDownLatch start = new CountDownLatch(1);\n        List<CompletableFuture<Boolean>> calls = new ArrayList<>();\n        for (int i = 0; i < 32; i++) {\n            calls.add(CompletableFuture.supplyAsync(() -> {\n                try { start.await(); } catch (InterruptedException e) { throw new RuntimeException(e); }\n                return limiter.tryAcquire(redis, card, BASE);\n            }, pool));\n        }\n        start.countDown();\n        int admitted = 0;\n        for (CompletableFuture<Boolean> c : calls) if (c.get()) admitted++;\n        pool.shutdown();\n        return admitted;\n    }\n\n    public static void main(String[] args) throws Exception {\n        try (RedisClient redis = RedisClient.builder().hostAndPort(\"localhost\", Integer.parseInt(System.getenv().getOrDefault(\"REDIS_PORT\", \"6379\"))).build()) {\n            redis.del(\"demo:l08:fixed:card:7:\" + (BASE / MINUTE), \"demo:l08:fixed:card:7:\" + (BASE / MINUTE + 1),\n                    \"demo:l08:sliding:card:7\", \"demo:l08:sliding:card:8\", \"demo:l08:sliding:card:9\");   // start clean\n\n            // five requests at 0:59.0 to 0:59.4, then five at 1:00.0 to 1:00.4\n            long[] times = new long[10];\n            for (int i = 0; i < 5; i++) {\n                times[i] = BASE + 59_000 + i * 100;\n                times[i + 5] = BASE + MINUTE + i * 100;\n            }\n            int f = 0, s = 0;\n            for (long t : times) {\n                if (fixed(redis, \"card:7\", t)) f++;\n                if (sliding(redis, \"card:7\", t)) s++;\n            }\n            System.out.println(\"Limit: 5 per card per minute. Ten requests within 1.4 s, across a minute boundary:\");\n            System.out.printf(\"  fixed window, INCREX per minute    admitted %2d of 10%n\", f);\n            System.out.printf(\"  sliding window, one Lua script     admitted %2d of 10%n\", s);\n\n            System.out.println(\"32 requests for card:8 at the same instant, from 32 threads:\");\n            System.out.printf(\"  sliding window, ZCARD then ZADD    admitted %2d of 32%n\",\n                    burstAtOneInstant(redis, WindowDemo::slidingWithoutScript, \"card:8\"));\n            System.out.printf(\"  sliding window, one Lua script     admitted %2d of 32%n\",\n                    burstAtOneInstant(redis, WindowDemo::sliding, \"card:9\"));\n        }\n    }\n}\n",
+     "file": "labs/redis/src/demo/java/sfz/cache/l08/demo/WindowDemo.java",
+     "run": "./gradlew :redis:demo -Pmain=sfz.cache.l08.demo.WindowDemo",
+     "alt": {
+      "lang": "kotlin",
+      "title": "WindowDemo.kt",
+      "src": "package sfz.cache.l08.demo\n\nimport redis.clients.jedis.RedisClient\nimport redis.clients.jedis.params.IncrexParams\nimport java.util.UUID\nimport java.util.concurrent.CompletableFuture\nimport java.util.concurrent.CountDownLatch\nimport java.util.concurrent.Executors\n\n/** Limit: 5 requests per card per minute. A fixed window, a sliding window, and a sliding window done without a script. */\nprivate const val LIMIT = 5\nprivate const val MINUTE = 60_000L\nprivate const val BASE = 1_762_500_000_000L                      // a time that starts a new minute (it divides by 60,000)\n\nprivate val SLIDING = \"\"\"\n    local now, window, limit = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3])\n    redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - window)\n    if redis.call('ZCARD', KEYS[1]) >= limit then return 0 end\n    redis.call('ZADD', KEYS[1], now, ARGV[4])\n    redis.call('PEXPIRE', KEYS[1], window)\n    return 1\n\"\"\".trimIndent()\n\nprivate fun fixed(redis: RedisClient, card: String, now: Long): Boolean {\n    val key = \"demo:l08:fixed:$card:${now / MINUTE}\"                 // one counter per card per minute\n    // Redis 8.8: +1 unless that passes 5, and a 60 s TTL set by the same command (ENX: only when there is none)\n    val (_, applied) = redis.increx(key, 1, IncrexParams.increxParams().ubound(LIMIT.toLong()).ex(60).enx())\n    return applied == 1L                                             // [new value, applied increment]\n}\n\nprivate fun sliding(redis: RedisClient, card: String, now: Long): Boolean =\n    redis.eval(SLIDING, listOf(\"demo:l08:sliding:$card\"),\n        listOf(now.toString(), MINUTE.toString(), LIMIT.toString(), UUID.randomUUID().toString())) == 1L\n\nprivate fun slidingWithoutScript(redis: RedisClient, card: String, now: Long): Boolean {\n    val key = \"demo:l08:sliding:$card\"\n    redis.zremrangeByScore(key, Double.NEGATIVE_INFINITY, (now - MINUTE).toDouble())\n    if (redis.zcard(key) >= LIMIT) return false                      // another pod can run between this and the ZADD\n    redis.zadd(key, now.toDouble(), UUID.randomUUID().toString())\n    redis.pexpire(key, MINUTE)\n    return true\n}\n\nprivate fun burstAtOneInstant(redis: RedisClient, card: String, limiter: (RedisClient, String, Long) -> Boolean): Int {\n    val pool = Executors.newFixedThreadPool(32)\n    val start = CountDownLatch(1)\n    val calls = (0 until 32).map { CompletableFuture.supplyAsync({ start.await(); limiter(redis, card, BASE) }, pool) }\n    start.countDown()\n    return calls.count { it.get() }.also { pool.shutdown() }\n}\n\nfun main() {\n    RedisClient.builder().hostAndPort(\"localhost\", System.getenv(\"REDIS_PORT\")?.toInt() ?: 6379).build().use { redis ->\n        redis.del(\"demo:l08:fixed:card:7:${BASE / MINUTE}\", \"demo:l08:fixed:card:7:${BASE / MINUTE + 1}\",\n            \"demo:l08:sliding:card:7\", \"demo:l08:sliding:card:8\", \"demo:l08:sliding:card:9\")    // start clean\n\n        // five requests at 0:59.0 to 0:59.4, then five at 1:00.0 to 1:00.4\n        val times = (0 until 5).map { BASE + 59_000 + it * 100 } + (0 until 5).map { BASE + MINUTE + it * 100 }\n        val f = times.count { fixed(redis, \"card:7\", it) }\n        val s = times.count { sliding(redis, \"card:7\", it) }\n        println(\"Limit: 5 per card per minute. Ten requests within 1.4 s, across a minute boundary:\")\n        println(\"  fixed window, INCREX per minute    admitted %2d of 10\".format(f))\n        println(\"  sliding window, one Lua script     admitted %2d of 10\".format(s))\n\n        println(\"32 requests for card:8 at the same instant, from 32 threads:\")\n        println(\"  sliding window, ZCARD then ZADD    admitted %2d of 32\".format(burstAtOneInstant(redis, \"card:8\", ::slidingWithoutScript)))\n        println(\"  sliding window, one Lua script     admitted %2d of 32\".format(burstAtOneInstant(redis, \"card:9\", ::sliding)))\n    }\n}\n",
+      "file": "labs/redis/src/demo/kotlin/sfz/cache/l08/demo/WindowDemo.kt",
+      "run": "./gradlew :redis:demo -Pmain=sfz.cache.l08.demo.WindowDemoKt"
+     }
+    },
+    "expect": "One Java run on the test Mac:\n\n```text\nLimit: 5 per card per minute. Ten requests within 1.4 s, across a minute boundary:\n  fixed window, INCREX per minute    admitted 10 of 10\n  sliding window, one Lua script     admitted  5 of 10\n32 requests for card:8 at the same instant, from 32 threads:\n  sliding window, ZCARD then ZADD    admitted  6 of 32\n  sliding window, one Lua script     admitted  5 of 32\n```\n\nOnly the third line changes. In nine runs (Java and Kotlin), it gave 5, 6, 9, 13, 13, 15, 17, 17 and 22. It is never below 5, because each thread that reads fewer than 5 adds itself."
+   }
+  },
+  {
+   "h": "A token bucket, or GCRA",
+   "body": "Use a token bucket when a client may send a burst and then a steady rate. GCRA gives the same answers with one number in place of two.\n\nSome honest programs send in bursts. A shop sends the refunds of the hour at once: 40 requests in one second, and nothing in between. A limit of 5 a minute refuses most of the burst. A limit of 40 a second lets a broken program send 40 each second, forever. The rule that you want is a burst of 10, then 2 a second.\n\nPicture a jar of tokens on the coffee counter. It holds at most 10 tokens and gains one token every 500 ms. Each request takes a token, or it is refused when the jar is empty. A quiet client finds a full jar and spends 10 at once. After that, it gets one request for each new token.\n\nNo timer drops the tokens. The bucket is a Redis hash with two fields: `tokens`, the number left after the last request, and `ts`, the time of the last top-up. On each request, one Lua script does the work:\n\n1. It computes the tokens earned since `ts`, and adds them, to 10 at most.\n2. It takes one token, or refuses the request.\n3. It writes `tokens` and `ts`, and sets a TTL of 5 seconds: the time to fill an empty jar.\n\nGCRA, the generic cell rate algorithm, comes from ATM networks. It keeps one time: the theoretical arrival time (TAT), when the next request is due at the allowed rate. Each request that gets in moves the TAT 500 ms later. A request is refused if it moves the TAT more than 10 intervals past now.\n\nOn the test Mac, `TokenBucketDemo` sent the same requests to both, with a fixed clock. Each let in 10 of a burst of 15, then 10 of 20 requests sent every 250 ms. After 5 quiet seconds, each let in 10 of 15. The two agreed on each request.\n\nWhich limit for which job? A fixed window with `INCREX` suits a rough limit against abuse. The sliding log suits a small exact limit, such as attempts for each card. A token bucket or GCRA suits a cap on the calls of a client program.\n\nNext action: before you run the demo, write the three counts that you expect.",
+   "figure": {
+    "title": "The jar allows a burst of 10, then 2 a second",
+    "lead": "The state of one token bucket, from left to right: 10 tokens at most, one new token every 500 ms.",
+    "svg": "<svg viewBox=\"0 0 700 72\" role=\"img\" aria-label=\"Flow in four stages of one token bucket with 10 tokens and one new token every 500 ms. It starts full with 10 tokens. A burst of 15 lets in 10. Requests every 250 ms let in 1 of 2. After 5 quiet seconds it is full again.\"><rect class=\"card butter\" x=\"10\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"82.25\" y=\"34\" text-anchor=\"middle\">Full jar</text><text class=\"cap sm\" x=\"82.25\" y=\"50\" text-anchor=\"middle\">10 tokens</text><rect class=\"card acc\" x=\"188.5\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"260.75\" y=\"34\" text-anchor=\"middle\">Burst of 15</text><text class=\"cap sm on-acc\" x=\"260.75\" y=\"50\" text-anchor=\"middle\">10 let in</text><line class=\"ln\" x1=\"158.5\" y1=\"36\" x2=\"182.5\" y2=\"36\"/><path class=\"ah\" d=\"M182.5 36L174.5 32.4L174.5 39.6Z\"/><rect class=\"card lilac\" x=\"367\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"439.25\" y=\"34\" text-anchor=\"middle\">Every 250 ms</text><text class=\"cap sm\" x=\"439.25\" y=\"50\" text-anchor=\"middle\">1 in 2 let in</text><line class=\"ln\" x1=\"337\" y1=\"36\" x2=\"361\" y2=\"36\"/><path class=\"ah\" d=\"M361 36L353.0 32.4L353.0 39.6Z\"/><rect class=\"card butter\" x=\"545.5\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"617.75\" y=\"34\" text-anchor=\"middle\">5 s quiet</text><text class=\"cap sm\" x=\"617.75\" y=\"50\" text-anchor=\"middle\">full again</text><line class=\"ln\" x1=\"515.5\" y1=\"36\" x2=\"539.5\" y2=\"36\"/><path class=\"ah\" d=\"M539.5 36L531.5 32.4L531.5 39.6Z\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 298\" role=\"img\" aria-label=\"Flow in four stages of one token bucket with 10 tokens and one new token every 500 ms. It starts full with 10 tokens. A burst of 15 lets in 10. Requests every 250 ms let in 1 of 2. After 5 quiet seconds it is full again.\"><rect class=\"card butter\" x=\"10\" y=\"4\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"28\" text-anchor=\"middle\">Full jar</text><text class=\"cap sm\" x=\"170\" y=\"44\" text-anchor=\"middle\">10 tokens</text><rect class=\"card acc\" x=\"10\" y=\"82\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"106\" text-anchor=\"middle\">Burst of 15</text><text class=\"cap sm on-acc\" x=\"170\" y=\"122\" text-anchor=\"middle\">10 let in</text><line class=\"ln\" x1=\"170\" y1=\"60\" x2=\"170\" y2=\"77\"/><path class=\"ah\" d=\"M170 77L173.6 69.0L166.4 69.0Z\"/><rect class=\"card lilac\" x=\"10\" y=\"160\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"184\" text-anchor=\"middle\">One every 250 ms</text><text class=\"cap sm\" x=\"170\" y=\"200\" text-anchor=\"middle\">10 of 20 let in</text><line class=\"ln\" x1=\"170\" y1=\"138\" x2=\"170\" y2=\"155\"/><path class=\"ah\" d=\"M170 155L173.6 147.0L166.4 147.0Z\"/><rect class=\"card butter\" x=\"10\" y=\"238\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"262\" text-anchor=\"middle\">5 quiet seconds</text><text class=\"cap sm\" x=\"170\" y=\"278\" text-anchor=\"middle\">full again</text><line class=\"ln\" x1=\"170\" y1=\"216\" x2=\"170\" y2=\"233\"/><path class=\"ah\" d=\"M170 233L173.6 225.0L166.4 225.0Z\"/></svg>",
+    "caption": "`TokenBucketDemo` on the test Mac. GCRA gave the same answer to each of the 50 requests."
+   },
+   "refs": [
+    {
+     "title": "Brandur Leach: Rate limiting, cells, and GCRA",
+     "url": "https://brandur.org/rate-limiting",
+     "kind": "read"
+    }
+   ],
+   "try": {
+    "title": "Spend a burst, then live on the rate",
+    "minutes": 3,
+    "steps": [
+     "From `labs`, run the Java or the Kotlin command of the box. Its clock is fixed, so each run is the same.",
+     "Write the three counts of the token bucket that you expect.",
+     "Read the two state lines: what does each limiter keep in Redis?"
     ],
-    "done_when": "All 14 tests in `sfz.cache.l08` pass."
+    "code": {
+     "lang": "java",
+     "title": "TokenBucketDemo.java",
+     "src": "package sfz.cache.l08.demo;\n\nimport redis.clients.jedis.RedisClient;\n\nimport java.util.List;\n\n/** A token bucket and GCRA in Lua: a burst of 10, then one request every 500 ms. The same traffic for both. */\npublic class TokenBucketDemo {\n    // KEYS[1] the bucket (a hash with tokens and ts). ARGV[1] capacity, ARGV[2] ms per new token, ARGV[3] now in ms.\n    static final String TOKEN_BUCKET = \"\"\"\n            local capacity = tonumber(ARGV[1])\n            local interval = tonumber(ARGV[2])\n            local now = tonumber(ARGV[3])\n            local b = redis.call('HMGET', KEYS[1], 'tokens', 'ts')\n            local tokens, ts = tonumber(b[1]), tonumber(b[2])\n            if tokens == nil then                                -- a bucket nobody used yet starts full\n                tokens, ts = capacity, now\n            end\n            local earned = math.floor((now - ts) / interval)     -- whole tokens since ts\n            if earned > 0 then\n                tokens = math.min(capacity, tokens + earned)\n                ts = ts + earned * interval                      -- keep the part of a token not earned yet\n            end\n            local allowed = 0\n            if tokens > 0 then\n                tokens = tokens - 1\n                allowed = 1\n            end\n            redis.call('HSET', KEYS[1], 'tokens', tokens, 'ts', ts)\n            redis.call('PEXPIRE', KEYS[1], capacity * interval)  -- idle that long, it is full again: forget it\n            return allowed\n            \"\"\";\n\n    // KEYS[1] the theoretical arrival time (TAT) in ms. ARGV[1] burst, ARGV[2] ms per request, ARGV[3] now in ms.\n    static final String GCRA = \"\"\"\n            local burst = tonumber(ARGV[1])\n            local interval = tonumber(ARGV[2])\n            local now = tonumber(ARGV[3])\n            local tat = tonumber(redis.call('GET', KEYS[1])) or now\n            if tat < now then tat = now end                      -- a quiet client: its schedule restarts now\n            local next = tat + interval                          -- where this request would push the schedule\n            if next - now > burst * interval then return 0 end   -- too far ahead of the allowed rate\n            redis.call('SET', KEYS[1], next, 'PX', next - now)   -- once the clock catches up, forget it\n            return 1\n            \"\"\";\n\n    static final String BUCKET_KEY = \"demo:l08:bucket:merchant:m-17\";\n    static final String GCRA_KEY = \"demo:l08:gcra:merchant:m-17\";\n\n    interface Limiter { boolean take(long now); }\n\n    static void run(String label, Limiter limiter) {\n        long t0 = 1_762_500_000_000L;                         // a pretend clock, passed in, so every run is the same\n        int burst = 0;\n        for (int i = 0; i < 15; i++) if (limiter.take(t0)) burst++;\n        StringBuilder line = new StringBuilder();\n        int steady = 0;\n        for (int i = 1; i <= 20; i++) {\n            boolean ok = limiter.take(t0 + i * 250L);\n            if (ok) steady++;\n            line.append(ok ? '+' : '.');\n        }\n        int afterRest = 0;\n        for (int i = 0; i < 15; i++) if (limiter.take(t0 + 10_000)) afterRest++;\n        System.out.printf(\"%-13s burst of 15 at t = 0: %2d   every 250 ms for 5 s: %2d of 20 %s   burst after 5 quiet s: %2d%n\",\n                label, burst, steady, line, afterRest);\n    }\n\n    public static void main(String[] args) {\n        try (RedisClient redis = RedisClient.builder().hostAndPort(\"localhost\", Integer.parseInt(System.getenv().getOrDefault(\"REDIS_PORT\", \"6379\"))).build()) {\n            redis.del(BUCKET_KEY, GCRA_KEY);\n            run(\"token bucket\", now -> Long.valueOf(1).equals(\n                    redis.eval(TOKEN_BUCKET, List.of(BUCKET_KEY), List.of(\"10\", \"500\", String.valueOf(now)))));\n            run(\"GCRA\", now -> Long.valueOf(1).equals(\n                    redis.eval(GCRA, List.of(GCRA_KEY), List.of(\"10\", \"500\", String.valueOf(now)))));\n            System.out.println(\"token bucket state: \" + redis.hgetAll(BUCKET_KEY) + \", PTTL \" + redis.pttl(BUCKET_KEY) + \" ms\");\n            System.out.println(\"GCRA state:         \" + redis.get(GCRA_KEY) + \", PTTL \" + redis.pttl(GCRA_KEY) + \" ms\");\n        }\n    }\n}\n",
+     "file": "labs/redis/src/demo/java/sfz/cache/l08/demo/TokenBucketDemo.java",
+     "run": "./gradlew :redis:demo -Pmain=sfz.cache.l08.demo.TokenBucketDemo",
+     "alt": {
+      "lang": "kotlin",
+      "title": "TokenBucketDemo.kt",
+      "src": "package sfz.cache.l08.demo\n\nimport redis.clients.jedis.RedisClient\n\n/** A token bucket and GCRA in Lua: a burst of 10, then one request every 500 ms. The same traffic for both. */\n// KEYS[1] the bucket (a hash with tokens and ts). ARGV[1] capacity, ARGV[2] ms per new token, ARGV[3] now in ms.\nprivate val TOKEN_BUCKET = \"\"\"\n    local capacity = tonumber(ARGV[1])\n    local interval = tonumber(ARGV[2])\n    local now = tonumber(ARGV[3])\n    local b = redis.call('HMGET', KEYS[1], 'tokens', 'ts')\n    local tokens, ts = tonumber(b[1]), tonumber(b[2])\n    if tokens == nil then                                -- a bucket nobody used yet starts full\n        tokens, ts = capacity, now\n    end\n    local earned = math.floor((now - ts) / interval)     -- whole tokens since ts\n    if earned > 0 then\n        tokens = math.min(capacity, tokens + earned)\n        ts = ts + earned * interval                      -- keep the part of a token not earned yet\n    end\n    local allowed = 0\n    if tokens > 0 then\n        tokens = tokens - 1\n        allowed = 1\n    end\n    redis.call('HSET', KEYS[1], 'tokens', tokens, 'ts', ts)\n    redis.call('PEXPIRE', KEYS[1], capacity * interval)  -- idle that long, it is full again: forget it\n    return allowed\n\"\"\".trimIndent()\n\n// KEYS[1] the theoretical arrival time (TAT) in ms. ARGV[1] burst, ARGV[2] ms per request, ARGV[3] now in ms.\nprivate val GCRA = \"\"\"\n    local burst = tonumber(ARGV[1])\n    local interval = tonumber(ARGV[2])\n    local now = tonumber(ARGV[3])\n    local tat = tonumber(redis.call('GET', KEYS[1])) or now\n    if tat < now then tat = now end                      -- a quiet client: its schedule restarts now\n    local next = tat + interval                          -- where this request would push the schedule\n    if next - now > burst * interval then return 0 end   -- too far ahead of the allowed rate\n    redis.call('SET', KEYS[1], next, 'PX', next - now)   -- once the clock catches up, forget it\n    return 1\n\"\"\".trimIndent()\n\nprivate const val BUCKET_KEY = \"demo:l08:bucket:merchant:m-17\"\nprivate const val GCRA_KEY = \"demo:l08:gcra:merchant:m-17\"\n\nprivate fun run(label: String, take: (Long) -> Boolean) {\n    val t0 = 1_762_500_000_000L                          // a pretend clock, passed in, so every run is the same\n    val burst = (1..15).count { take(t0) }\n    val steady = (1..20).map { take(t0 + it * 250L) }\n    val line = steady.joinToString(\"\") { if (it) \"+\" else \".\" }\n    val afterRest = (1..15).count { take(t0 + 10_000) }\n    println(\"%-13s burst of 15 at t = 0: %2d   every 250 ms for 5 s: %2d of 20 %s   burst after 5 quiet s: %2d\".format(\n        label, burst, steady.count { it }, line, afterRest))\n}\n\nfun main() {\n    RedisClient.builder().hostAndPort(\"localhost\", System.getenv(\"REDIS_PORT\")?.toInt() ?: 6379).build().use { redis ->\n        redis.del(BUCKET_KEY, GCRA_KEY)\n        run(\"token bucket\") { now -> redis.eval(TOKEN_BUCKET, listOf(BUCKET_KEY), listOf(\"10\", \"500\", now.toString())) == 1L }\n        run(\"GCRA\") { now -> redis.eval(GCRA, listOf(GCRA_KEY), listOf(\"10\", \"500\", now.toString())) == 1L }\n        println(\"token bucket state: ${redis.hgetAll(BUCKET_KEY)}, PTTL ${redis.pttl(BUCKET_KEY)} ms\")\n        println(\"GCRA state:         ${redis.get(GCRA_KEY)}, PTTL ${redis.pttl(GCRA_KEY)} ms\")\n    }\n}\n",
+      "file": "labs/redis/src/demo/kotlin/sfz/cache/l08/demo/TokenBucketDemo.kt",
+      "run": "./gradlew :redis:demo -Pmain=sfz.cache.l08.demo.TokenBucketDemoKt"
+     }
+    },
+    "expect": "```text\ntoken bucket  burst of 15 at t = 0: 10   every 250 ms for 5 s: 10 of 20 .+.+.+.+.+.+.+.+.+.+   burst after 5 quiet s: 10\nGCRA          burst of 15 at t = 0: 10   every 250 ms for 5 s: 10 of 20 .+.+.+.+.+.+.+.+.+.+   burst after 5 quiet s: 10\ntoken bucket state: {tokens=0, ts=1762500010000}, PTTL 4973 ms\nGCRA state:         1762500015000, PTTL 4995 ms\n```\n\nThe bucket keeps two numbers in a hash, and GCRA keeps one time. Each PTTL is just under 5 seconds, the time to fill an empty jar. The PTTL values can change by some milliseconds between runs."
+   }
   },
-  "drill": {
-    "title": "The fixed-window limiter from memory",
-    "minutes": 4,
-    "prompt": "Close the lab. Write `allow(card)` for 5 attempts per card per 60 seconds as one Lua script, called through Jedis: INCR, set the TTL only on the first attempt, and return the count. Then name the Redis 8.8 command that replaces the script, with its options.",
-    "answer": {
-      "lang": "java",
-      "src": "static final String FIXED_WINDOW = \"\"\"\n        local n = redis.call('INCR', KEYS[1])\n        if n == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end\n        return n\n        \"\"\";\n\nboolean allow(String card) {\n    long n = (Long) redis.eval(FIXED_WINDOW, List.of(\"rl:\" + card), List.of(\"60\"));   // one command: never TTL-less\n    return n <= 5;\n}\n// Redis 8.8: INCREX rl:<card> BYINT 1 UBOUND 5 EX 60 ENX; allowed when the applied increment (2nd reply) is 1",
-      "alt": {
-        "lang": "kotlin",
-        "src": "val FIXED_WINDOW = \"\"\"\n    local n = redis.call('INCR', KEYS[1])\n    if n == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end\n    return n\n\"\"\".trimIndent()\n\nfun allow(card: String): Boolean {\n    val n = redis.eval(FIXED_WINDOW, listOf(\"rl:$card\"), listOf(\"60\")) as Long   // one command: never TTL-less\n    return n <= 5\n}\n// Redis 8.8: INCREX rl:<card> BYINT 1 UBOUND 5 EX 60 ENX; allowed when the applied increment (2nd reply) is 1"
-      }
+  {
+   "h": "The idempotency key",
+   "body": "Give each payment an idempotency key, and claim the key in Redis before the charge with `SET ... NX GET`. A retry then finds the claim and does not charge again.\n\nThe checkout program sends a payment, and the server asks the bank. The bank takes 120 ms, and the checkout program waits only 100 ms. So it sends the payment again, and a second server charges the card again. A client that times out cannot tell if its request or only the answer was lost.\n\nPicture the coffee counter. A customer who hears nothing orders again. The slip number from the first order is the key: the barista finds that number on the rail and makes no second coffee. In a program, the client makes one random value for each payment, usually a UUID, and sends it with each attempt in the header `Idempotency-Key`. The server stores its first answer under the key, and answers each retry with the stored answer.\n\nStripe works this way. Its docs say that it saves the status code and the body of the first answer, and removes a key after at least 24 hours. The IETF draft for the header is at version 09, and it is not an RFC yet.\n\nA plain `GET`, then the charge, then a `SET`, fails in the timeout case. The retry arrives while the first attempt still waits for the bank. Both GETs find nothing, and both servers charge.\n\nClaim the key first, in one command: `SET idem:k-7f3a <pending> NX GET PX 30000`. `NX` stores the value only if the key does not exist, so one attempt wins. `GET` returns the value that was there before, or nil. So the winner gets nil, and each loser sees the claim.\n\nThe value says PENDING while the first attempt works. When the charge returns, the server writes DONE and the answer, with a TTL of 24 hours. A retry that finds PENDING gets `409 Conflict`. A retry that finds DONE gets the stored answer. On the test Mac, the box showed the three cases: nil, then the PENDING of `t-1`, then the DONE answer with 86400 seconds left.\n\nNext action: run the box, and write which HTTP status each `SET` gives the client.",
+   "figure": {
+    "title": "The retry finds the claim, so it does not charge",
+    "lead": "Two attempts of one payment with the key `k-7f3a`, from the top to the bottom. The client timed out after 100 ms.",
+    "svg": "<svg viewBox=\"0 0 700 347\" role=\"img\" aria-label=\"Sequence with four parties. Attempt 1 sends SET NX GET to Redis and gets nil, so it owns the key and calls the bank. The client times out and attempt 2 sends the same SET NX GET, and Redis returns the PENDING value, so attempt 2 answers 409. Attempt 1 writes DONE with the answer.\"><line class=\"axis\" x1=\"87.5\" y1=\"46\" x2=\"87.5\" y2=\"343\"/><line class=\"axis\" x1=\"262.5\" y1=\"46\" x2=\"262.5\" y2=\"57\"/><line class=\"axis\" x1=\"262.5\" y1=\"77\" x2=\"262.5\" y2=\"89\"/><line class=\"axis\" x1=\"262.5\" y1=\"109\" x2=\"262.5\" y2=\"235\"/><line class=\"axis\" x1=\"262.5\" y1=\"265\" x2=\"262.5\" y2=\"308\"/><line class=\"axis\" x1=\"262.5\" y1=\"328\" x2=\"262.5\" y2=\"343\"/><line class=\"axis\" x1=\"437.5\" y1=\"46\" x2=\"437.5\" y2=\"343\"/><line class=\"axis\" x1=\"612.5\" y1=\"46\" x2=\"612.5\" y2=\"343\"/><rect class=\"card sky\" x=\"12\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"87.5\" y=\"31.5\" text-anchor=\"middle\">Attempt 1</text><rect class=\"card sky\" x=\"187\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"262.5\" y=\"31.5\" text-anchor=\"middle\">Attempt 2</text><rect class=\"card butter\" x=\"362\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"437.5\" y=\"31.5\" text-anchor=\"middle\">Redis</text><rect class=\"card stone\" x=\"537\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"612.5\" y=\"31.5\" text-anchor=\"middle\">Bank</text><text class=\"cap\" x=\"262.5\" y=\"71\" text-anchor=\"middle\">SET k NX GET PX 30000</text><line class=\"ln\" x1=\"90.5\" y1=\"79\" x2=\"433.5\" y2=\"79\"/><path class=\"ah\" d=\"M433.5 79L425.5 75.4L425.5 82.6Z\"/><text class=\"cap\" x=\"262.5\" y=\"103\" text-anchor=\"middle\">nil</text><line class=\"ln-r\" x1=\"434.5\" y1=\"111\" x2=\"91.5\" y2=\"111\"/><path class=\"ah\" d=\"M91.5 111L99.5 114.6L99.5 107.4Z\"/><text class=\"cap\" x=\"350\" y=\"135\" text-anchor=\"middle\">charge, 120 ms</text><line class=\"ln\" x1=\"90.5\" y1=\"143\" x2=\"608.5\" y2=\"143\"/><path class=\"ah\" d=\"M608.5 143L600.5 139.4L600.5 146.6Z\"/><text class=\"cap\" x=\"350\" y=\"167\" text-anchor=\"middle\">SET k NX GET PX 30000</text><line class=\"ln\" x1=\"265.5\" y1=\"175\" x2=\"433.5\" y2=\"175\"/><path class=\"ah\" d=\"M433.5 175L425.5 171.4L425.5 178.6Z\"/><rect class=\"card acc\" x=\"289.25\" y=\"186\" width=\"121.5\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"350\" y=\"204.5\" text-anchor=\"middle\">P|h-4f1c|t-1</text><line class=\"ln-r\" x1=\"434.5\" y1=\"222\" x2=\"266.5\" y2=\"222\"/><path class=\"ah\" d=\"M266.5 222L274.5 225.6L274.5 218.4Z\"/><rect class=\"card stone\" x=\"210.375\" y=\"235\" width=\"104.25\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"262.5\" y=\"254.5\" text-anchor=\"middle\">answer 409</text><text class=\"cap\" x=\"350\" y=\"290\" text-anchor=\"middle\">approved</text><line class=\"ln-r\" x1=\"609.5\" y1=\"298\" x2=\"91.5\" y2=\"298\"/><path class=\"ah\" d=\"M91.5 298L99.5 301.6L99.5 294.4Z\"/><text class=\"cap\" x=\"262.5\" y=\"322\" text-anchor=\"middle\">SET k DONE PX 86400000</text><line class=\"ln\" x1=\"90.5\" y1=\"330\" x2=\"433.5\" y2=\"330\"/><path class=\"ah\" d=\"M433.5 330L425.5 326.4L425.5 333.6Z\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 347\" role=\"img\" aria-label=\"Sequence with four parties. Attempt 1 sends SET NX GET to Redis and gets nil, so it owns the key and calls the bank. The client times out and attempt 2 sends the same SET NX GET, and Redis returns the PENDING value, so attempt 2 answers 409. Attempt 1 writes DONE with the answer.\"><line class=\"axis\" x1=\"42.5\" y1=\"46\" x2=\"42.5\" y2=\"343\"/><line class=\"axis\" x1=\"127.5\" y1=\"46\" x2=\"127.5\" y2=\"57\"/><line class=\"axis\" x1=\"127.5\" y1=\"77\" x2=\"127.5\" y2=\"89\"/><line class=\"axis\" x1=\"127.5\" y1=\"109\" x2=\"127.5\" y2=\"235\"/><line class=\"axis\" x1=\"127.5\" y1=\"265\" x2=\"127.5\" y2=\"308\"/><line class=\"axis\" x1=\"127.5\" y1=\"328\" x2=\"127.5\" y2=\"343\"/><line class=\"axis\" x1=\"212.5\" y1=\"46\" x2=\"212.5\" y2=\"343\"/><line class=\"axis\" x1=\"297.5\" y1=\"46\" x2=\"297.5\" y2=\"343\"/><rect class=\"card sky\" x=\"3.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"42.5\" y=\"31.5\" text-anchor=\"middle\">Try 1</text><rect class=\"card sky\" x=\"88.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"127.5\" y=\"31.5\" text-anchor=\"middle\">Try 2</text><rect class=\"card butter\" x=\"173.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"212.5\" y=\"31.5\" text-anchor=\"middle\">Redis</text><rect class=\"card stone\" x=\"258.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"297.5\" y=\"31.5\" text-anchor=\"middle\">Bank</text><text class=\"cap\" x=\"127.5\" y=\"71\" text-anchor=\"middle\">SET NX GET</text><line class=\"ln\" x1=\"45.5\" y1=\"79\" x2=\"208.5\" y2=\"79\"/><path class=\"ah\" d=\"M208.5 79L200.5 75.4L200.5 82.6Z\"/><text class=\"cap\" x=\"127.5\" y=\"103\" text-anchor=\"middle\">nil</text><line class=\"ln-r\" x1=\"209.5\" y1=\"111\" x2=\"46.5\" y2=\"111\"/><path class=\"ah\" d=\"M46.5 111L54.5 114.6L54.5 107.4Z\"/><text class=\"cap\" x=\"170\" y=\"135\" text-anchor=\"middle\">charge</text><line class=\"ln\" x1=\"45.5\" y1=\"143\" x2=\"293.5\" y2=\"143\"/><path class=\"ah\" d=\"M293.5 143L285.5 139.4L285.5 146.6Z\"/><text class=\"cap\" x=\"170\" y=\"167\" text-anchor=\"middle\">SET NX GET</text><line class=\"ln\" x1=\"130.5\" y1=\"175\" x2=\"208.5\" y2=\"175\"/><path class=\"ah\" d=\"M208.5 175L200.5 171.4L200.5 178.6Z\"/><rect class=\"card acc\" x=\"130.812\" y=\"186\" width=\"78.375\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"204.5\" text-anchor=\"middle\">PENDING</text><line class=\"ln-r\" x1=\"209.5\" y1=\"222\" x2=\"131.5\" y2=\"222\"/><path class=\"ah\" d=\"M131.5 222L139.5 225.6L139.5 218.4Z\"/><rect class=\"card stone\" x=\"105.562\" y=\"235\" width=\"43.875\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"127.5\" y=\"254.5\" text-anchor=\"middle\">409</text><text class=\"cap\" x=\"170\" y=\"290\" text-anchor=\"middle\">approved</text><line class=\"ln-r\" x1=\"294.5\" y1=\"298\" x2=\"46.5\" y2=\"298\"/><path class=\"ah\" d=\"M46.5 298L54.5 301.6L54.5 294.4Z\"/><text class=\"cap\" x=\"127.5\" y=\"322\" text-anchor=\"middle\">SET DONE</text><line class=\"ln\" x1=\"45.5\" y1=\"330\" x2=\"208.5\" y2=\"330\"/><path class=\"ah\" d=\"M208.5 330L200.5 326.4L200.5 333.6Z\"/></svg>",
+    "caption": "Box 4 on the test Mac: the first SET returned nil, the second returned `\"P|h-4f1c|t-1\"`. The bank is not run."
+   },
+   "refs": [
+    {
+     "title": "Idempotent requests (Stripe API docs)",
+     "url": "https://docs.stripe.com/api/idempotent_requests",
+     "kind": "docs"
+    },
+    {
+     "title": "The Idempotency-Key HTTP header field (IETF draft 09)",
+     "url": "https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/",
+     "kind": "docs"
+    },
+    {
+     "title": "SET (Redis docs)",
+     "url": "https://redis.io/docs/latest/commands/set/",
+     "kind": "docs"
     }
+   ],
+   "try": {
+    "title": "Claim a key, then replay the answer",
+    "minutes": 3,
+    "steps": [
+     "At the redis-cli prompt, run the DEL and the first two SETs. The second is the retry.",
+     "Run PTTL, then the `XX` SET, which finishes the first attempt.",
+     "Run the third attempt and the TTL. Write the HTTP status that the client gets."
+    ],
+    "code": {
+     "lang": "text",
+     "title": "at the redis-cli prompt",
+     "src": "DEL idem:k-7f3a\nSET idem:k-7f3a P|h-4f1c|t-1 NX GET PX 30000\nSET idem:k-7f3a P|h-4f1c|t-2 NX GET PX 30000\nPTTL idem:k-7f3a\nSET idem:k-7f3a 'D|h-4f1c|{\"payment\":\"p-981\",\"status\":\"approved\"}' XX PX 86400000\nSET idem:k-7f3a P|h-4f1c|t-3 NX GET PX 30000\nTTL idem:k-7f3a\n"
+    },
+    "expect": "```text\n(integer) 0\n(nil)\n\"P|h-4f1c|t-1\"\n(integer) 30000\nOK\n\"D|h-4f1c|{\\\"payment\\\":\\\"p-981\\\",\\\"status\\\":\\\"approved\\\"}\"\n(integer) 86400\n```\n\nThe first SET claims the key. The retry sees PENDING with the same fingerprint, so it gets 409. The third attempt sees DONE, so it gets the stored answer. PTTL can be some milliseconds under 30000."
+   }
   },
-  "recap": [
-    "A limiter's check and its record must be one command. INCR and EXPIRE sent as two commands can leave a counter with no deadline, which never starts over.",
-    "A Lua script, or `INCREX ... EX 60 ENX` on Redis 8.8, fixes the fixed window. Even then, up to twice the limit gets through where two minutes meet.",
-    "A sliding window log is a sorted set of times that one script trims, counts and adds to: exact, at one member per request. The sliding window counter estimates it with two counts (Cloudflare: 0.003% wrong decisions).",
-    "A token bucket stores two numbers per client and allows a burst up to its size, then a steady rate. GCRA gives the same answers with one number, a schedule.",
-    "An idempotency key is claimed with `SET ... NX GET` before the work. PENDING holds a fingerprint of the request, an owner token and a short TTL; DONE holds the exact answer for 24 hours.",
-    "The limit: these records live only in Redis's memory, and a server that charges and dies before DONE still needs the payment provider's own idempotency, or the database transaction, to stop a second charge."
-  ],
-  "closing": "We started with a Pay button pressed twice and a thief guessing codes. Both came down to one question that every server asks Redis, answered and recorded in one command. The thief meets a counter with a deadline. A second press, sent with the same idempotency key, meets the stored answer to the first.\n\nIf you write programs, open the developer documentation of a payment service, such as Stripe's, and search for \"idempotency\". You'll find the header from this lesson, and how long a key lasts.\n\nNext, we'll ask what Redis loses when it restarts, since these records live only in its memory, and how it keeps a copy safe.",
-  "quiz": [
+  {
+   "h": "Fingerprint, deadline and owner",
+   "body": "Store three things in the claim: the state, a fingerprint of the request, and a random token of the attempt. Write DONE only if the key still holds your own PENDING.\n\nThree faults show why each part is there:\n\n1. A client bug sends a 40.00 payment with the key of yesterday's 12.50 payment. Without a fingerprint, the server replays \"approved, 12.50\", and nothing charges the 40.00. So the claim stores a hash of the request body. A different hash gets `422 Unprocessable Content`, as the IETF draft says.\n2. A server dies while its claim says PENDING. Without a deadline, each retry gets 409 forever. So PENDING has its own TTL, 30 seconds here, longer than the slowest charge.\n3. That TTL makes a third fault. Attempt 1 is slow, and its PENDING expires. Attempt 2 claims the key. Then attempt 1 comes back with a decline and writes DONE over the claim of attempt 2.\n\nThe token fixes the third fault. PENDING is `P|<hash>|<token>`, and the finish is a compare-and-set: `SET key <done> IFEQ <my pending> PX 86400000`. `IFEQ` writes only if the current value equals the given value. It exists since Redis 8.4.\n\nOn the test Mac, the last box played the third fault. The late `SET ... IFEQ P|h-4f1c|t-1` of attempt 1 returned `(nil)`: refused. The finish of attempt 2 returned `OK`. Then a request with the same key and the hash `h-9b20` got the stored DONE with `h-4f1c`, so the server answers 422. The lab's `IdempotencyStore` is this record.\n\nOne gap stays open. A server charges the card and dies before DONE, so its PENDING expires and the next retry charges again. Redis cannot know that the charge occurred. Only the system that moved the money knows. So send the same key to the payment provider, if it accepts one, as Stripe does. Or write the record in the same database transaction as the payment.\n\nThese records live only in the memory of Redis. A lost rate limit lets a thief start again, and a lost key lets a retry charge twice. The lesson \"Persistence and replication\" asks what Redis keeps after a restart.\n\nNext action: run the last box, and find the reply that refuses the late decline.",
+   "figure": {
+    "title": "The claim holds a state, a hash and an owner",
+    "lead": "The PENDING value of attempt 1, as box 4 stores it. The `|` joins the parts. DONE puts the answer in place of the token.",
+    "svg": "<svg viewBox=\"0 0 700 150\" role=\"img\" aria-label=\"The PENDING value P|h-4f1c|t-1 in three parts: the state P, the fingerprint h-4f1c, which is a hash of the request body, and the token t-1 of the attempt that owns the claim.\"><text class=\"cap mute\" x=\"350\" y=\"18\" text-anchor=\"middle\">the value of idem:k-7f3a</text><rect class=\"card stone\" x=\"130\" y=\"34\" width=\"80\" height=\"44\" rx=\"6\"/><text class=\"code\" x=\"170\" y=\"60.5\" text-anchor=\"middle\">P</text><text class=\"lbl\" x=\"170\" y=\"104\" text-anchor=\"middle\">state</text><text class=\"cap sm mute\" x=\"170\" y=\"124\" text-anchor=\"middle\">P or D</text><text class=\"code\" x=\"225\" y=\"61\" text-anchor=\"middle\">|</text><rect class=\"card lilac\" x=\"240\" y=\"34\" width=\"150\" height=\"44\" rx=\"6\"/><text class=\"code\" x=\"315\" y=\"60.5\" text-anchor=\"middle\">h-4f1c</text><text class=\"lbl\" x=\"315\" y=\"104\" text-anchor=\"middle\">fingerprint</text><text class=\"cap sm mute\" x=\"315\" y=\"124\" text-anchor=\"middle\">hash of the body</text><text class=\"code\" x=\"405\" y=\"61\" text-anchor=\"middle\">|</text><rect class=\"card acc\" x=\"420\" y=\"34\" width=\"150\" height=\"44\" rx=\"6\"/><text class=\"code on-acc\" x=\"495\" y=\"60.5\" text-anchor=\"middle\">t-1</text><text class=\"lbl\" x=\"495\" y=\"104\" text-anchor=\"middle\">owner token</text><text class=\"cap sm mute\" x=\"495\" y=\"124\" text-anchor=\"middle\">one attempt</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 196\" role=\"img\" aria-label=\"The PENDING value P|h-4f1c|t-1 in three parts: the state P, the fingerprint h-4f1c, which is a hash of the request body, and the token t-1 of the attempt that owns the claim.\"><text class=\"cap mute\" x=\"170\" y=\"16\" text-anchor=\"middle\">the value of idem:k-7f3a</text><rect class=\"card stone\" x=\"40\" y=\"28\" width=\"130\" height=\"44\" rx=\"6\"/><text class=\"code\" x=\"105\" y=\"54.5\" text-anchor=\"middle\">P</text><text class=\"lbl\" x=\"186\" y=\"47\">state</text><text class=\"cap sm mute\" x=\"186\" y=\"64\">P or D</text><rect class=\"card lilac\" x=\"40\" y=\"84\" width=\"130\" height=\"44\" rx=\"6\"/><text class=\"code\" x=\"105\" y=\"110.5\" text-anchor=\"middle\">h-4f1c</text><text class=\"lbl\" x=\"186\" y=\"103\">fingerprint</text><text class=\"cap sm mute\" x=\"186\" y=\"120\">hash of the body</text><rect class=\"card acc\" x=\"40\" y=\"140\" width=\"130\" height=\"44\" rx=\"6\"/><text class=\"code on-acc\" x=\"105\" y=\"166.5\" text-anchor=\"middle\">t-1</text><text class=\"lbl\" x=\"186\" y=\"159\">owner token</text><text class=\"cap sm mute\" x=\"186\" y=\"176\">one attempt</text></svg>",
+    "caption": "The format of the lab's `IdempotencyStore`. Only the attempt with token `t-1` can turn this value into DONE."
+   },
+   "refs": [
     {
-      "q": "A token bucket holds at most 10 tokens and gains one every 500 ms. A shop's program was quiet for 10 minutes, then sends 30 requests at once. How many get through?",
-      "options": [
-        "10",
-        "30: it earned 1,200 tokens while it was quiet",
-        "2: the rate is 2 per second",
-        "None: its key expired, so Redis doesn't know the client"
-      ],
-      "answer": 0,
-      "why": "Tokens stop piling up at the jar's size, so ten quiet minutes buy at most 10. That cap is what lets a bucket allow a burst without letting a quiet client save up an endless one. An expired key means a new, full bucket, not an empty one."
+     "title": "The Idempotency-Key HTTP header field (IETF draft 09)",
+     "url": "https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/",
+     "kind": "docs"
     },
     {
-      "q": "A client pays 12.50 euros with key k-7f3a and gets `approved`. Later, because of a bug, it sends a 40-euro payment with the same key. The record stores a fingerprint (hash) of the request body. What should the client get?",
-      "options": [
-        "The stored 12.50 answer, because the key matches",
-        "A new 40-euro charge, because the body is different",
-        "422: the key was already used for a different request",
-        "409: the key is busy"
-      ],
-      "answer": 2,
-      "why": "The key says \"this is the same request\", and a different body breaks that promise, so the server refuses it; the IETF draft asks for 422. Replaying the stored answer is the dangerous option: the client would believe the 40 euros were approved when nothing was charged. 409 is for a key whose first request is still running."
-    },
-    {
-      "q": "A limit of 100 requests per minute uses a sliding window counter. Last minute had 80 requests. The current minute began 45 seconds ago and has 30 so far. What is the estimate, and is the next request allowed?",
-      "options": [
-        "110, so it's refused: both minutes count in full",
-        "50, so it's allowed: 80 × 15/60 + 30",
-        "30, so it's allowed: only the current minute counts",
-        "80, so it's allowed: the busier minute counts"
-      ],
-      "answer": 1,
-      "why": "Only the last 15 seconds of last minute still lie inside the past 60 seconds, so its 80 requests count for 80 × 15/60 = 20, plus this minute's 30: 50. Counting both minutes in full would count 45 seconds twice. The estimate assumes last minute's requests were spread evenly; Cloudflare found that assumption 6% off on average, and wrong for 0.003% of requests."
-    },
-    {
-      "q": "From Expiry, eviction and memory: each attempt that gets in on card 7 runs `PEXPIRE rl:card:7 60000`. The card goes quiet, and nobody touches the key again. When is its memory freed?",
-      "options": [
-        "Exactly 60 seconds after the last attempt, by a timer Redis set for the key",
-        "Never: sorted sets don't expire",
-        "Only when a later ZREMRANGEBYSCORE empties the set",
-        "Some time after its deadline, when Redis's regular sweep of keys with a TTL finds it, since no command will touch it"
-      ],
-      "answer": 3,
-      "why": "Redis sets no timer per key. An expired key goes either when a command touches it, or when Redis's background sweep, ten times a second, samples keys with a TTL and deletes the expired ones. Nobody touches this one, so the sweep reclaims it, usually soon after the deadline. Any type of key can have a TTL, and no ZREMRANGEBYSCORE is coming for a quiet card.",
-      "from": "cache-05"
-    },
-    {
-      "q": "Server A claims k-7f3a (PENDING, 30-second TTL), charges the card, and crashes before it writes DONE. The client retries 45 seconds later. What happens, and what closes the gap?",
-      "options": [
-        "The retry gets 409 forever; lower the PENDING TTL",
-        "The retry gets the stored answer, because Redis saved it with the PENDING value",
-        "The PENDING has expired, so the retry charges again; pass the same key to the payment provider, or record it in the payment's database transaction",
-        "Redis keeps the PENDING until server A restarts and finishes the request"
-      ],
-      "answer": 2,
-      "why": "After 30 seconds the PENDING is gone, so the retry claims the key afresh and charges again. Redis can't know the charge happened; only the system that moved the money can. An idempotency key on the provider's side, or the record written in the same transaction as the payment, closes the gap. A longer PENDING TTL only delays the retry."
+     "title": "SET, the IFEQ option (Redis docs)",
+     "url": "https://redis.io/docs/latest/commands/set/",
+     "kind": "docs"
     }
-  ],
-  "flashcards": [
-    {
-      "front": "Why is INCR followed by a separate EXPIRE unsafe for a rate limit?",
-      "back": "If the server dies between them, the key has no TTL, no later request sets one, and the counter never starts over. Use one Lua script, or `INCREX ... EX 60 ENX` on Redis 8.8."
+   ],
+   "try": {
+    "title": "Refuse a late attempt and a reused key",
+    "minutes": 3,
+    "steps": [
+     "Run the first three lines. The second DEL plays the 30 s PENDING TTL that ran out.",
+     "Run the claim of `t-2`, then the late decline of `t-1` and the approval of `t-2`.",
+     "Run the last line: the same key with the fingerprint `h-9b20`."
+    ],
+    "code": {
+     "lang": "text",
+     "title": "at the redis-cli prompt",
+     "src": "DEL idem:k-9c01\nSET idem:k-9c01 P|h-4f1c|t-1 NX GET PX 30000\nDEL idem:k-9c01\nSET idem:k-9c01 P|h-4f1c|t-2 NX GET PX 30000\nSET idem:k-9c01 'D|h-4f1c|{\"status\":\"declined\"}' IFEQ P|h-4f1c|t-1 PX 86400000\nSET idem:k-9c01 'D|h-4f1c|{\"status\":\"approved\"}' IFEQ P|h-4f1c|t-2 PX 86400000\nSET idem:k-9c01 P|h-9b20|t-3 NX GET PX 30000\n"
     },
-    {
-      "front": "What does the sliding window counter estimate, and how accurate was it at Cloudflare?",
-      "back": "Last window's count × the share of it still inside the window, plus the current count. On 400 million requests: 0.003% wrong decisions, 6% off on average."
-    },
-    {
-      "front": "What is the weakness of a fixed window?",
-      "back": "Its seam: up to twice the limit can pass where two windows meet, such as 5 at 0:59 and 5 at 1:00."
-    },
-    {
-      "front": "How is a sliding window log stored in Redis?",
-      "back": "A sorted set per card: score = time in ms, member = a unique id. One script runs ZREMRANGEBYSCORE, ZCARD, then ZADD and PEXPIRE."
-    },
-    {
-      "front": "How does GCRA rate-limit with one number?",
-      "back": "It stores the theoretical arrival time. Each request that gets in moves it one interval later; a request that would push it more than burst × interval past now is refused."
-    },
-    {
-      "front": "What does `SET key value NX GET` return?",
-      "back": "Nil if the key was free (and it now holds your value); otherwise the value already there, which it leaves unchanged. One command, Redis 7.0 and later."
-    },
-    {
-      "front": "Why does a PENDING idempotency record carry a random token?",
-      "back": "So that only the attempt that owns it can turn it into DONE (`SET ... IFEQ <my pending>`), and a stale attempt whose PENDING expired changes nothing."
-    }
-  ],
-  "terms": [
-    {
-      "term": "Rate limit",
-      "plain": "A rule that caps how often something may happen, such as 5 attempts per card per minute."
-    },
-    {
-      "term": "Fixed window",
-      "plain": "A counter that starts over every N seconds. Up to twice the limit can pass where two windows meet."
-    },
-    {
-      "term": "Sliding window log",
-      "plain": "One entry with a time for each request that got in; the limit counts the entries in the last N seconds."
-    },
-    {
-      "term": "Sliding window counter",
-      "plain": "Two fixed-window counts, with the previous one weighted by how much of it still overlaps the window."
-    },
-    {
-      "term": "Token bucket",
-      "plain": "Up to C tokens, topped up at a fixed rate, and each request spends one. It allows a burst of C, then the rate."
-    },
-    {
-      "term": "Idempotency key",
-      "plain": "A number the client chooses and sends with every attempt of one request, so the server can recognize retries."
-    },
-    {
-      "term": "Request fingerprint",
-      "plain": "A hash of the request body stored with the key, to catch a key reused for a different request."
-    },
-    {
-      "term": "Owner token",
-      "plain": "A random value in the PENDING record that names the attempt allowed to finish it."
-    }
-  ],
-  "explain_back": {
-    "prompt": "A teammate proposes: `GET idem:<key>`, charge the card if nothing is there, then `SET idem:<key> <answer> EX 86400`. Explain what goes wrong, and what the record needs instead.",
-    "answer": "Two copies of the same payment are often in flight at once. The client gives up after 100 ms and retries while the first attempt still waits for the bank. Both GETs find nothing, and both servers charge. The check and the claim have to be one command, so the record is written before the charge: `SET key PENDING NX GET PX 30000` stores it for exactly one request, and tells every other request what's there. Then the record needs more than a state. It needs a fingerprint of the body, so a key reused for another payment gets 422 instead of somebody else's answer. It needs a short TTL on PENDING, so a crashed server doesn't block the key forever. And it needs a random owner token, so a slow attempt that comes back after its PENDING ran out can't overwrite the new owner's record; finishing is `SET ... IFEQ <my pending>`. DONE holds the exact answer for 24 hours, and retries get it back byte for byte. A server that charges and dies before DONE still leaves a gap, which the payment provider's own idempotency key or the database transaction has to close."
+    "expect": "```text\n(integer) 0\n(nil)\n(integer) 1\n(nil)\n(nil)\nOK\n\"D|h-4f1c|{\\\"status\\\":\\\"approved\\\"}\"\n```\n\nThe late decline of `t-1` returns nil: the key holds the PENDING of `t-2`. The approval of `t-2` returns OK. The last request has the fingerprint `h-9b20`, and the record has `h-4f1c`, so the server answers 422."
+   }
+  }
+ ],
+ "analogy": "Picture the coffee counter with slips on a rail. The barista keeps a tally card for each customer card and bins it at the end of the minute: a fixed window. A jar of 10 tokens on the counter gains one token every 500 ms, and each order takes one: a token bucket. A customer who hears nothing orders again with the same slip number, and the barista gives the same receipt: the idempotency key. The picture breaks at the rail: the barista remembers a slip all day, and Redis forgets a key when its TTL ends.",
+ "in_your_world": "You meet these records in each payment API and each public endpoint. Search your code for an `incr` followed by an `expire`, and make it one command. Check what your payment client sends as `Idempotency-Key`: it must be one value for each payment, the same on each retry. A new UUID for each attempt makes each retry look new.",
+ "mistake": "The usual mistake is to check and then act in two commands: `GET` the key, charge, then `SET` it, or `ZCARD` and then `ZADD`. Two attempts at the same moment both pass the check. Claim or count in one command (`SET ... NX GET`, a Lua script, `INCREX`). Then add the fingerprint, the PENDING TTL and the owner token to the claim.",
+ "compare": {
+  "title": "Two limiters of WindowDemo, in Java and Kotlin",
+  "java": {
+   "title": "WindowDemo.java",
+   "src": "static boolean fixed(RedisClient redis, String card, long now) {\n    String key = \"demo:l08:fixed:\" + card + \":\" + (now / MINUTE);   // one counter per card per minute\n    // Redis 8.8: +1 unless that passes 5, and a 60 s TTL set by the same command (ENX: only when there is none)\n    List<Long> reply = redis.increx(key, 1, IncrexParams.increxParams().ubound(LIMIT).ex(60).enx());\n    return reply.get(1) == 1;                                        // [new value, applied increment]\n}\n\nstatic boolean slidingWithoutScript(RedisClient redis, String card, long now) {\n    String key = \"demo:l08:sliding:\" + card;\n    redis.zremrangeByScore(key, Double.NEGATIVE_INFINITY, now - MINUTE);\n    if (redis.zcard(key) >= LIMIT) return false;                    // another pod can run between this and the ZADD\n    redis.zadd(key, now, UUID.randomUUID().toString());\n    redis.pexpire(key, MINUTE);\n    return true;\n}\n"
   },
-  "deeper": {
-    "minutes": 10,
-    "body": "**Where the limiter runs.** A limit kept in Redis costs one trip over the network per request, about 0.2 ms on the lab laptop (Inside an in-memory store: how Redis executes commands). If a limit only protects your own service from too much traffic, a limiter inside each server needs no network at all, such as the one in Resilience4j, a Java library of tools like this. Set it to the total divided by the number of servers. It drifts when the number of servers changes. Limits that are business rules, such as attempts per card, need the shared count.\n\n**Choosing the idempotency key.** The key must be the same on every retry of one payment, and different for different payments. For a program calling a web service, that's a UUID made once per payment and kept across retries. For a program reading from Kafka, a program that keeps logs of messages for others to read, it's the payment id, or the message's place in the log (its topic, partition and offset). For a workflow engine such as Temporal, which retries steps for you, it's the workflow's id plus the step's id. A fresh UUID per attempt is the classic mistake: every retry looks new.\n\n**Storing the status code.** The lab stores only the answer's body. A real record also keeps the status code and any headers the client depends on, so that a replay of a refusal, such as a 402 (payment required) or a 422, is the same answer as the original.\n\n**Redis Cluster.** Every script here touches one key, so limiter and idempotency keys spread across the machines of a Redis Cluster without hash tags, the curly braces in names like `merchant:{m-17}` (Redis Cluster and production operations).\n\n**INCREX for the counter.** The sliding window counter needs two counters per card, each with a TTL of two windows. Redis 8.8's `INCREX ... EX 120 ENX` adds to the current one and sets its TTL in one command, and a `GET` of the previous one completes the estimate. Cloudflare's version did the same with one `INCR` and one `GET`.\n\n**More on the estimates.** In Cloudflare's measurement, the only sources the sliding window counter got wrong were 3 that it let through at less than 15% over their limit. Brandur Leach's 2015 write-up on GCRA names the background job that tops up tokens as the great weakness of the leaky bucket, an older design that GCRA does without.\n\n**Ready-made limiters.** If you'd rather not write Lua, Redisson, another Java library for Redis, keeps a limiter in Redis for you: `trySetRate(RateType.OVERALL, 2, Duration.ofSeconds(1))`, then `tryAcquire()`. Its documentation says it doesn't guarantee fairness. The Encoding, APIs and workflows track, later in this part, comes back to how idempotency keys travel between programs."
+  "kotlin": {
+   "title": "WindowDemo.kt",
+   "src": "private fun fixed(redis: RedisClient, card: String, now: Long): Boolean {\n    val key = \"demo:l08:fixed:$card:${now / MINUTE}\"                 // one counter per card per minute\n    // Redis 8.8: +1 unless that passes 5, and a 60 s TTL set by the same command (ENX: only when there is none)\n    val (_, applied) = redis.increx(key, 1, IncrexParams.increxParams().ubound(LIMIT.toLong()).ex(60).enx())\n    return applied == 1L                                             // [new value, applied increment]\n}\n\nprivate fun slidingWithoutScript(redis: RedisClient, card: String, now: Long): Boolean {\n    val key = \"demo:l08:sliding:$card\"\n    redis.zremrangeByScore(key, Double.NEGATIVE_INFINITY, (now - MINUTE).toDouble())\n    if (redis.zcard(key) >= LIMIT) return false                      // another pod can run between this and the ZADD\n    redis.zadd(key, now.toDouble(), UUID.randomUUID().toString())\n    redis.pexpire(key, MINUTE)\n    return true\n}\n"
   },
-  "sources": [
-    {
-      "title": "INCR, with the rate limiter patterns (Redis docs)",
-      "url": "https://redis.io/docs/latest/commands/incr/"
-    },
-    {
-      "title": "How we built rate limiting capable of scaling to millions of domains (Cloudflare, 2017)",
-      "url": "https://blog.cloudflare.com/counting-things-a-lot-of-different-things/"
-    },
-    {
-      "title": "Rate Limiting, Cells, and GCRA (Brandur Leach, 2015)",
-      "url": "https://brandur.org/rate-limiting"
-    },
-    {
-      "title": "Idempotent requests (Stripe API docs)",
-      "url": "https://docs.stripe.com/api/idempotent_requests"
-    },
-    {
-      "title": "The Idempotency-Key HTTP header field (IETF draft)",
-      "url": "https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/"
-    }
+  "note": "The two versions send the same commands. `fixed` sends one INCREX, and the second number of its reply is the amount that it added. `slidingWithoutScript` sends four commands, so another thread can run between ZCARD and ZADD: in the demo it let in 5 to 22 of 32. Kotlin takes the reply of `increx` apart with `val (_, applied)`."
+ },
+ "worked": {
+  "title": "A token bucket in one Lua script",
+  "steps": [
+   {
+    "say": "Read the state. A bucket is a hash with `tokens` and `ts`. `HMGET` reads both. A bucket that nobody used yet starts full.",
+    "lang": "text",
+    "code": "local capacity = tonumber(ARGV[1])\nlocal interval = tonumber(ARGV[2])\nlocal now = tonumber(ARGV[3])\nlocal b = redis.call('HMGET', KEYS[1], 'tokens', 'ts')\nlocal tokens, ts = tonumber(b[1]), tonumber(b[2])\nif tokens == nil then                                -- a bucket nobody used yet starts full\n    tokens, ts = capacity, now\nend"
+   },
+   {
+    "say": "Add the tokens earned since `ts`, to 10 at most. Move `ts` forward only by whole tokens, so the part of a token not earned yet stays.",
+    "lang": "text",
+    "code": "local earned = math.floor((now - ts) / interval)     -- whole tokens since ts\nif earned > 0 then\n    tokens = math.min(capacity, tokens + earned)\n    ts = ts + earned * interval                      -- keep the part of a token not earned yet\nend"
+   },
+   {
+    "say": "Take one token if there is one. Write the state, and let Redis forget the key after the time that fills an empty jar: 10 × 500 ms.",
+    "lang": "text",
+    "code": "local allowed = 0\nif tokens > 0 then\n    tokens = tokens - 1\n    allowed = 1\nend\nredis.call('HSET', KEYS[1], 'tokens', tokens, 'ts', ts)\nredis.call('PEXPIRE', KEYS[1], capacity * interval)  -- idle that long, it is full again: forget it\nreturn allowed"
+   },
+   {
+    "say": "Replay with small numbers. At t = 0, a burst takes all 10 tokens. At t = 250 ms, nothing is earned. At t = 500 ms, one token is earned and taken.",
+    "lang": "text",
+    "code": "t = 0      tokens 10 -> 0   10 let in, 5 refused\nt = 250    earned 0         refused\nt = 500    earned 1 -> 0    let in\nt = 10000  earned 10 -> 10  a burst of 15 lets in 10"
+   }
   ]
+ },
+ "lab": {
+  "title": "A sliding window in Lua and an idempotency store",
+  "minutes": 15,
+  "needs": [
+   "Docker"
+  ],
+  "files": [
+   "labs/redis/src/main/java/sfz/cache/l08/SlidingWindowLimiter.java",
+   "labs/redis/src/main/kotlin/sfz/cache/l08/IdempotencyStore.kt"
+  ],
+  "run": "./gradlew :redis:test --tests 'sfz.cache.l08.*'",
+  "steps": [
+   "Run the tests from the `labs` folder. On the test Mac, all 14 failed: 7 in `SlidingWindowLimiterTest` and 7 in `IdempotencyStoreTest`.",
+   "In `SlidingWindowLimiter.java`, write `SCRIPT` from its comment, then `tryAcquire` with `redis.eval`.",
+   "Read the test `thirty-two callers at the same instant are admitted exactly five times`. Only one script passes it each time.",
+   "In `IdempotencyStore.kt`, write `begin` with one `SET ... NX GET PX`, then `complete` with `SET ... IFEQ`.",
+   "Run all 14 tests. The test of a stale attempt checks the owner token."
+  ],
+  "hints": [
+   "Pass a new `UUID.randomUUID().toString()` as the member: two attempts in the same millisecond must count as two.",
+   "`redis.setGet(prefix + key, value, SetParams.setParams().nx().px(pendingTtl.toMillis()))` returns null when it stored your value.",
+   "`previous.split(\"|\", limit = 3)` keeps each `|` of the stored answer in the third part."
+  ],
+  "done_when": "All 14 tests in `sfz.cache.l08` pass."
+ },
+ "drill": {
+  "title": "The sliding window from memory",
+  "minutes": 5,
+  "prompt": "Close the lab. Write the Lua script of a sliding window: drop old members, count, add, set the TTL. Then write the call that runs it with a random member. Compare with the answer. Why must the member be random?",
+  "answer": {
+   "lang": "java",
+   "src": "static final String SLIDING = \"\"\"\n        local now, window, limit = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3])\n        redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - window)\n        if redis.call('ZCARD', KEYS[1]) >= limit then return 0 end\n        redis.call('ZADD', KEYS[1], now, ARGV[4])\n        redis.call('PEXPIRE', KEYS[1], window)\n        return 1\n        \"\"\";\n\nstatic boolean sliding(RedisClient redis, String card, long now) {\n    Object r = redis.eval(SLIDING, List.of(\"demo:l08:sliding:\" + card),\n            List.of(String.valueOf(now), String.valueOf(MINUTE), String.valueOf(LIMIT), UUID.randomUUID().toString()));\n    return Long.valueOf(1).equals(r);\n}\n",
+   "alt": {
+    "lang": "kotlin",
+    "src": "private val SLIDING = \"\"\"\n    local now, window, limit = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3])\n    redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - window)\n    if redis.call('ZCARD', KEYS[1]) >= limit then return 0 end\n    redis.call('ZADD', KEYS[1], now, ARGV[4])\n    redis.call('PEXPIRE', KEYS[1], window)\n    return 1\n\"\"\".trimIndent()\n\nprivate fun sliding(redis: RedisClient, card: String, now: Long): Boolean =\n    redis.eval(SLIDING, listOf(\"demo:l08:sliding:$card\"),\n        listOf(now.toString(), MINUTE.toString(), LIMIT.toString(), UUID.randomUUID().toString())) == 1L\n"
+   }
+  }
+ },
+ "recap": [
+  "A limit must check and record in one command: INCR and EXPIRE as two commands can leave a counter with no deadline.",
+  "A fixed window lets twice the limit through at a minute boundary; a sliding window in one script counts the last 60 s exactly.",
+  "A token bucket keeps two numbers and allows a burst, then a steady rate; GCRA gives the same answers with one time.",
+  "An idempotency key is claimed with `SET ... NX GET` before the charge, and a retry gets 409 or the stored answer.",
+  "The claim holds a fingerprint, a short PENDING TTL and an owner token, and the payment provider or the database closes the last gap."
+ ],
+ "quiz": [
+  {
+   "q": "A token bucket holds 10 tokens and gains one every 500 ms. A client is quiet for 10 minutes and then sends 30 requests at once. How many get in?",
+   "options": [
+    "30, because it earned 1,200 tokens",
+    "10, because the jar holds 10 at most",
+    "2, because the rate is 2 a second",
+    "None, because its key expired"
+   ],
+   "answer": 1,
+   "why": "Tokens stop at the size of the jar. An expired key is a new, full bucket, not an empty one. The demo let in 10 of 15 after 5 quiet seconds."
+  },
+  {
+   "q": "A client pays 12.50 with key `k-7f3a` and gets `approved`. A bug then sends a 40.00 payment with the same key. The record stores a fingerprint of the body. What must the client get?",
+   "options": [
+    "The stored 12.50 answer, because the key matches",
+    "A new charge of 40.00",
+    "422, because the key belongs to another request",
+    "409, because the key is busy"
+   ],
+   "answer": 2,
+   "why": "A different fingerprint means a different request, so the IETF draft asks for 422. A replay tells the client that 40.00 was approved when nothing was charged. 409 is for a key whose first attempt still runs."
+  },
+  {
+   "q": "A limit of 100 a minute uses a sliding window counter. Last minute had 80 requests. This minute began 45 seconds ago and has 30. What is the estimate?",
+   "options": [
+    "110, so refuse",
+    "30, so allow",
+    "80, so allow",
+    "50, so allow"
+   ],
+   "answer": 3,
+   "why": "15 seconds of last minute are still in the window: 80 × 15/60 = 20, plus 30 is 50. This is the formula of the Cloudflare example."
+  },
+  {
+   "q": "Two servers each run `ZREMRANGEBYSCORE`, `ZCARD` and `ZADD` as separate commands for one card with a limit of 5. What can occur?",
+   "options": [
+    "More than 5 get in, because both read the count before either adds",
+    "Exactly 5 get in, because Redis runs one command at a time",
+    "Fewer than 5 get in, because one ZADD erases the other",
+    "Redis refuses the second ZCARD"
+   ],
+   "answer": 0,
+   "why": "Each command is atomic, and the sequence is not. In the demo, 32 threads let in 5 to 22 with separate commands, and exactly 5 with one script.",
+   "from": "cache-02"
+  },
+  {
+   "q": "A server claims a key, charges the card, and dies before it writes DONE. The PENDING TTL is 30 s. The client retries after one minute. What occurs?",
+   "options": [
+    "The retry gets 409",
+    "The retry claims the key and can charge again",
+    "The retry gets the stored answer",
+    "Redis keeps the PENDING until the server returns"
+   ],
+   "answer": 1,
+   "why": "The PENDING expired, so the next claim wins and charges. Redis cannot know that the first charge occurred. Send the same key to the payment provider, or write the record in the payment transaction."
+  }
+ ],
+ "terms": [
+  {
+   "term": "Rate limit",
+   "plain": "A rule that caps how often something may occur, such as 5 attempts for each card in a minute."
+  },
+  {
+   "term": "Fixed window",
+   "plain": "A counter that starts again every N seconds. Up to twice the limit gets through where two windows meet."
+  },
+  {
+   "term": "Sliding window",
+   "plain": "A count of the requests of the last N seconds, from a log of their times."
+  },
+  {
+   "term": "Token bucket",
+   "plain": "Up to C tokens, refilled at a fixed rate; each request takes one. It allows a burst of C, then the rate."
+  },
+  {
+   "term": "GCRA",
+   "plain": "The generic cell rate algorithm: a token bucket kept as one time, the theoretical arrival time."
+  },
+  {
+   "term": "Idempotency key",
+   "plain": "A value that the client sends with each attempt of one request, so the server can find a retry."
+  },
+  {
+   "term": "Owner token",
+   "plain": "A random value in the PENDING record that names the one attempt that may finish it."
+  }
+ ],
+ "explain_back": {
+  "prompt": "A teammate proposes: `GET idem:<key>`, charge if nothing is there, then `SET idem:<key> <answer> EX 86400`. Explain what goes wrong and what the record needs.",
+  "answer": "A retry often arrives while the first attempt still waits for the bank. Both GETs find nothing, and both servers charge. So claim the key before the charge with `SET ... NX GET PX 30000`: one attempt wins, and the others see the claim. The claim needs a fingerprint of the body for 422, a short PENDING TTL for a crashed server, and an owner token so that only the owner writes DONE with IFEQ. A charge followed by a crash before DONE still needs the key at the payment provider."
+ },
+ "deeper": {
+  "minutes": 10,
+  "body": "Where the limit runs: a limit in Redis costs one network round trip for each request. A limit that only protects your own service can run inside each server, with the total divided by the number of servers. A business rule, such as attempts for each card, needs the shared count.\n\nThe key of a consumer: a program that reads payments from Kafka can use the payment id as its key. A workflow engine such as Temporal can use the workflow id and the step id. A new UUID for each attempt is the classic mistake.\n\nThe status code: the lab stores only the body of the answer. Stripe saves the status code and the body, so a replay of a refusal gives the same refusal."
+ },
+ "sources": [
+  {
+   "title": "INCREX and SET (Redis docs)",
+   "url": "https://redis.io/docs/latest/commands/increx/"
+  },
+  {
+   "title": "Cloudflare: How we built rate limiting capable of scaling to millions of domains (2017)",
+   "url": "https://blog.cloudflare.com/counting-things-a-lot-of-different-things/"
+  },
+  {
+   "title": "Brandur Leach: Rate limiting, cells, and GCRA",
+   "url": "https://brandur.org/rate-limiting"
+  },
+  {
+   "title": "Idempotent requests (Stripe API docs)",
+   "url": "https://docs.stripe.com/api/idempotent_requests"
+  },
+  {
+   "title": "The Idempotency-Key HTTP header field (IETF draft 09)",
+   "url": "https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/"
+  }
+ ]
 }
