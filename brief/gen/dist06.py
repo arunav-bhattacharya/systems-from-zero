@@ -395,6 +395,9 @@ L = {
   {"title": "TimeStamp Oracle (TiDB docs)", "url": TSO}
  ]
 }
+# the stage: the lesson in five steps, at the top of the page (brief/gen/dist06_stage.py)
+from dist06_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/dist-06.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

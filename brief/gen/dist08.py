@@ -381,6 +381,9 @@ L = {
   {"title": "Jepsen: MariaDB Galera Cluster 12.1.2", "url": GALERA}
  ]
 }
+# the stage: the lesson in five steps, at the top of the page (brief/gen/dist08_stage.py)
+from dist08_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/dist-08.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

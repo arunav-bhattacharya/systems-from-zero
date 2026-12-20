@@ -390,6 +390,9 @@ L = {
   {"title": "Cloudflare: A Byzantine failure in the real world", "url": CF}
  ]
 }
+# the stage: the lesson in five steps, at the top of the page (brief/gen/dist07_stage.py)
+from dist07_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/dist-07.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

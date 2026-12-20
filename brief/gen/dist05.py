@@ -539,6 +539,9 @@ L = {
   {"title": "Locks and synchronizers (Redisson docs)", "url": REDISSON}
  ]
 }
+# the stage: the lesson in five steps, at the top of the page (brief/gen/dist05_stage.py)
+from dist05_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/dist-05.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)
