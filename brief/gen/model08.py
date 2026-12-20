@@ -564,6 +564,9 @@ L = {
  ]
 }
 
+# the stage: the lesson in steps, at the top of the page (brief/gen/model08_stage.py)
+from model08_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/model-08.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print("wrote", out)
