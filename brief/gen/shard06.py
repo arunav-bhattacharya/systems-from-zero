@@ -483,6 +483,9 @@ L = {
   {"title": "Cassandra 5.0 source: StorageService.java", "url": "https://github.com/apache/cassandra/blob/cassandra-5.0/src/java/org/apache/cassandra/service/StorageService.java"}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/shard06_stage.py)
+from shard06_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/shard-06.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

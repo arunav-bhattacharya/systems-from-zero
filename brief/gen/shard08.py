@@ -459,6 +459,9 @@ L = {
   {"title": "AWS: Troubleshooting throttling", "url": DOC + "TroubleshootingThrottling.html"}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/shard08_stage.py)
+from shard08_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/shard-08.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

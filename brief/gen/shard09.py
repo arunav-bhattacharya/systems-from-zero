@@ -461,6 +461,9 @@ L = {
   {"title": "OpenSearch: Index settings", "url": DOCS + "install-and-configure/configuring-opensearch/index-settings/"}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/shard09_stage.py)
+from shard09_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/shard-09.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

@@ -503,6 +503,9 @@ L = {
   {"title": "DeCandia et al.: Dynamo, Amazon's highly available key-value store (2007)", "url": "https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf"}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/shard05_stage.py)
+from shard05_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/shard-05.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

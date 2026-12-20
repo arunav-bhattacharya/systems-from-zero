@@ -491,6 +491,9 @@ L = {
   {"title": "MongoDB: moveCollection", "url": MDOC + "reference/command/moveCollection/"}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/shard07_stage.py)
+from shard07_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/shard-07.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)
