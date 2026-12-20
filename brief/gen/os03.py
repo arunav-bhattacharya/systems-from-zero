@@ -466,6 +466,9 @@ L = {
   {"title": "Linux kernel docs: Control Group v2", "url": "https://docs.kernel.org/admin-guide/cgroup-v2.html"}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/os03_stage.py)
+from os03_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/os-03.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

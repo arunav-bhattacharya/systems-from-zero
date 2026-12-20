@@ -438,6 +438,9 @@ L = {
   {"title": "Java 25 troubleshooting guide: diagnostic tools (NMT)", "url": NMT}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/os08_stage.py)
+from os08_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/os-08.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

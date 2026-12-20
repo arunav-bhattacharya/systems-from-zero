@@ -431,6 +431,9 @@ L = {
   {"title": "Kubernetes: Resource Management for Pods and Containers", "url": K8S}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/os04_stage.py)
+from os04_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/os-04.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

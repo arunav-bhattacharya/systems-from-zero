@@ -499,6 +499,9 @@ L = {
   {"title": "Docker docs: Seccomp security profiles", "url": "https://docs.docker.com/engine/security/seccomp/"}
  ]
 }
+# the stage: the lesson in six steps, at the top of the page (brief/gen/os01_stage.py)
+from os01_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/os-01.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

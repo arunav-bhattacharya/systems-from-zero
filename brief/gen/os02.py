@@ -484,6 +484,9 @@ L = {
   {"title": "Kubernetes docs: Pod lifecycle", "url": "https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/"}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/os02_stage.py)
+from os02_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/os-02.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

@@ -440,6 +440,9 @@ L = {
   {"title": "mmap(2), Linux manual page", "url": "https://man7.org/linux/man-pages/man2/mmap.2.html"}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/os07_stage.py)
+from os07_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/os-07.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

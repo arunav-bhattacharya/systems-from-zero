@@ -451,6 +451,9 @@ L = {
   {"title": "PostgreSQL 18: Lock management (deadlock_timeout)", "url": "https://www.postgresql.org/docs/18/runtime-config-locks.html"}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/os05_stage.py)
+from os05_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/os-05.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)
