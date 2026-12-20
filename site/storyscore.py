@@ -46,7 +46,7 @@ def mood(i, n, st):
     if st.get("music"): return st["music"]
     if i == 0: return "QUESTION"
     if i == n - 1: return "MORAL"
-    if PAIN.search(st.get("title", "")) or (st.get("callout") or {}).get("kind") == "warn": return "PAIN"
+    if PAIN.search(st.get("title", "")) or any(isinstance(c, dict) and c.get("kind") == "warn" for c in (lambda x: x if isinstance(x, list) else [x])(st.get("callout") or {})): return "PAIN"
     if st.get("flat"): return "MAP"
     if st.get("code"): return "SHOW"
     return "ANALOGY" if i < n / 3 else "NAME"
