@@ -404,6 +404,9 @@ L = {
   {"title": "PostgreSQL 18: Planner method configuration", "url": PG + "runtime-config-query.html"}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/sql03_stage.py), added by another agent
+from sql03_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/sql-03.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

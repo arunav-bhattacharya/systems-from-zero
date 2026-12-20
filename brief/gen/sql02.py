@@ -573,6 +573,9 @@ L = {
   {"title": "Database normalization (Wikipedia)", "url": "https://en.wikipedia.org/wiki/Database_normalization"}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/sql02_stage.py), added by another agent
+from sql02_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/sql-02.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)
