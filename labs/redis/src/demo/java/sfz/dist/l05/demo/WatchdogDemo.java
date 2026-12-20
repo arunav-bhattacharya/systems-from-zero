@@ -12,14 +12,15 @@ import java.util.concurrent.TimeUnit;
 /** Watch Redisson's lock watchdog renew a lease, then a lock with a fixed lease run out, then fencing tokens. */
 public class WatchdogDemo {
     static final String LOCK = "demo:dist05:lock:settle";
+    static final int PORT = Integer.parseInt(System.getenv().getOrDefault("REDIS_PORT", "6379"));   // the port of env/redis.yml
 
     public static void main(String[] args) throws Exception {
         Config config = new Config();
-        config.useSingleServer().setAddress("redis://localhost:6379");
+        config.useSingleServer().setAddress("redis://localhost:" + PORT);
         config.setLockWatchdogTimeout(3_000);                   // the default is 30 s; 3 s keeps the demo short
         RedissonClient redisson = Redisson.create(config);
 
-        try (RedisClient redis = RedisClient.builder().hostAndPort("localhost", 6379).build()) {
+        try (RedisClient redis = RedisClient.builder().hostAndPort("localhost", PORT).build()) {
             redis.del(LOCK);
             RLock lock = redisson.getLock(LOCK);
 

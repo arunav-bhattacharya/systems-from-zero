@@ -7,15 +7,16 @@ import java.util.concurrent.TimeUnit
 
 /** Watch Redisson's lock watchdog renew a lease, then a lock with a fixed lease run out, then fencing tokens. */
 private const val LOCK = "demo:dist05:lock:settle"
+private val PORT = System.getenv("REDIS_PORT")?.toInt() ?: 6379   // the port of env/redis.yml
 
 fun main() {
     val config = Config().apply {
-        useSingleServer().setAddress("redis://localhost:6379")
+        useSingleServer().setAddress("redis://localhost:$PORT")
         setLockWatchdogTimeout(3_000)                        // the default is 30 s; 3 s keeps the demo short
     }
     val redisson = Redisson.create(config)
     try {
-        RedisClient.builder().hostAndPort("localhost", 6379).build().use { redis ->
+        RedisClient.builder().hostAndPort("localhost", PORT).build().use { redis ->
             redis.del(LOCK)
             val lock = redisson.getLock(LOCK)
             fun pttlEvery500ms(times: Int) = (1..times).joinToString(" ") { Thread.sleep(500); redis.pttl(LOCK).toString() }
