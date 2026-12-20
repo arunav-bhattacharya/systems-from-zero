@@ -1,408 +1,366 @@
 {
-  "id": "store-01",
-  "title": "Bytes, pages and durability: a log-structured store",
-  "minutes": 40,
-  "goal": "By the end, you can explain when a saved write is really on the drive, build a store that adds every change to the end of one file and finds it again through a map in memory, and bring that store back after a crash cuts its last record short.",
-  "opening": "Picture a café. You tap your card to pay for a coffee, the reader beeps, and its screen says Approved. Behind that beep, a program saved a line about your payment in a file, then told the reader yes.\n\nA second later, the computer running that program loses power. When it starts again, your payment isn't in the file. The reader said yes, and the program has no record you paid.\n\nThe program did save it, as far as it could tell. It called `write`, the function that adds bytes to a file, and `write` returned with no error. Careful programmers fall into this trap, because tests don't pull the plug.\n\nTriples, Datalog and GraphQL, the last lesson of the Data models track, closed a tour of ways to shape data. It left one question open: how do the bytes reach a drive and stay there? In this lesson, we'll build the smallest store that could work, time a safe write, cut the power during one, and bring the store back. Before we start, make a guess, and keep it in mind.",
-  "warmup": {
-    "q": "A program saves a payment by calling `write` on a file. The call returns with no error, and one millisecond later the computer loses power. Is the payment on the drive?",
-    "options": [
-      "Yes: `write` returned with no error, so the bytes are in the file",
-      "Only if the program had also closed the file before the power failed",
-      "Not for sure: `write` copied the bytes into memory that the operating system manages, and only a separate call, which the program never made, waits for the drive",
-      "Yes, because a modern drive (an SSD) has no moving parts and stores data at once"
-    ],
-    "answer": 2,
-    "why": "When `write` returns, the bytes sit in the page cache, a copy of file data that the operating system keeps in memory. It copies them to the drive later, often seconds later. In Java the call that waits for the drive is `FileChannel.force()`, which uses `fsync` underneath: it returns only when the drive reports the data stored. Closing the file is the tempting answer, but closing doesn't wait for the drive either. It only says the program is done with the file. And an SSD is fast, but nothing reaches it until the operating system sends it there."
+ "id": "store-01",
+ "format": 2,
+ "title": "Bytes, pages and durability: a log-structured store",
+ "minutes": 55,
+ "goal": "By the end, you can say when a saved write is on the drive. You can build a store that appends to one file, finds each key through a map in memory, and survives a torn last record.",
+ "before": [
+  {
+   "id": "found-01",
+   "idea": "The log of payments is the truth, and an index or a cache is derived data that you can build again from it."
   },
-  "sections": [
-    {
-      "h": "Saving one payment, and when it's really on the drive",
-      "body": "Let's set up the smallest program that could record card payments. When you tap your card, the reader asks your bank whether the card can pay. The bank's yes is called an authorization. Our program stores it under a key, a name to look it up by, such as `auth:9001` for payment 9001, with the status `AUTHORIZED`. Later, when the money really moves to the shop, the status becomes `CAPTURED`. A payment must survive a crash, so the program adds one line to the end of a file, then replies OK to the card reader with `Response.ok()`:\n\n```kotlin\nchannel.write(ByteBuffer.wrap(\"auth:9001=AUTHORIZED\\n\".encodeToByteArray()))\nreturn Response.ok()\n```\n\nA few words first. A byte is the smallest piece of data a computer stores: room for one letter, or a number from 0 to 255. A file is a named row of bytes kept on a drive, usually an SSD (a solid-state drive, the chip-based storage inside a laptop). The drive keeps its bytes when the power goes off. The computer's memory, its RAM, is far faster, and loses everything. `channel` is a `FileChannel`, Java's handle on one open file, and `write` adds the line's bytes at the end.\n\nThat `write` returns within microseconds (millionths of a second), and it isn't safe. The operating system is the program that runs all the others and manages the hardware, and its core is called the kernel. The kernel keeps a copy of file data in RAM, in fixed-size blocks called pages, and `write` only changes that copy. This copy is the **page cache**. (The page cache, writeback and fsync, lesson 9 of the Operating systems track, opens it up.) The kernel copies changed pages to the drive later, usually within seconds. If the power fails first, the payment is gone, and the card reader was already told OK. That's the café from the opening.\n\nSo version 2 asks the kernel to wait for the drive. In Java that's `FileChannel.force`. On Linux, the operating system most servers run, `force(false)` calls `fdatasync` and `force(true)` calls `fsync`. Both are system calls, requests a program makes to the kernel. Both wait until the drive reports the data stored (`fdatasync` can skip saving details about the file, such as the time it last changed). On macOS the JDK, Java's standard toolkit, calls `fcntl(F_FULLFSYNC)`, which also makes the drive empty its own small memory of pending writes. A write is **durable** once force has returned: a power cut can no longer lose it.\n\nVersion 2 is correct, and slow. The demo for this section adds 1,000 records of 100 bytes to a file three ways. On a MacBook with an Apple chip it printed:\n\n```text\nwrite only              1,000 records in      7.0 ms  =    141,893 records/s\nforce every record      1,000 records in   4324.6 ms  =        231 records/s\nforce every 50          1,000 records in    102.2 ms  =      9,782 records/s\n```\n\nEach force waits about 4.3 ms (thousandths of a second). So one thread, one path of work through a program, can make at most about 230 records a second durable, 600 times fewer than it can write. A busy payments program that takes 2,000 card payments a second can't wait 4 ms for each one in turn.\n\nVersion 3 keeps the rule and shares the cost. One force makes durable every byte written before it. So let several payments write, force once, then reply to all of them. Forcing once per 50 records needs 20 forces instead of 1,000, and reaches about 10,000 records a second. This is **group commit**. PostgreSQL, a free database program that many companies run, does it too: one force of its log can make many payments durable at once.\n\n**A reply tells the card reader the payment is safe. Force before you reply.**\n\nTwo facts about the hardware sit under these numbers. The kernel and the drive never move single bytes; they move whole pages. `getconf PAGESIZE` prints 16384 on a Mac with an Apple chip, and 4096 in the Linux machine where this course runs PostgreSQL. PostgreSQL itself reads and writes its tables in pages of 8 KB (8,192 bytes). And adding to the end is the cheapest write there is. Every record goes after the last one, so the drive gets one steady stream and never has to change bytes it already holds.\n\nThat gives the picture for the whole lesson, in the figure. The store is one file that only grows at the end, forced before every reply. Beside it sits a map in the JVM heap, the memory where Java and Kotlin programs keep their objects (the JVM is the program that runs their code). The map remembers where each key's newest value sits in the file. The file is the truth; the map lives in RAM, so after a crash the store rebuilds it from the file.\n\nEvery database from the Data models track ends up as bytes in files like this one. The part of a database that puts the bytes there and finds them again is its **storage engine**. This track builds one, from this single file up to pages, indexes and crash recovery, and then turns those bytes into answers to questions. Next, we'll build the map, and find a payment again without reading the whole file.",
-      "aside": {
-        "title": "If `write` is so unsafe, why does it return early at all?",
-        "body": "Because waiting for the drive on every write would slow down every program on the computer. Copying a folder, saving a photo or building code makes thousands of small writes, and most of them can be redone if a crash loses them. By holding writes in memory, the kernel answers at once and later sends many small writes to the drive as one big one. So the fast path is the default, and a program that makes promises, like our payments store, asks for force when it needs it."
-      },
-      "figure": {
-        "svg": "<svg viewBox=\"0 0 680 256\" role=\"img\" aria-label=\"The store&#x27;s two parts: records go through write() into the kernel&#x27;s page cache and through force() onto the SSD; the keydir lives in the JVM heap and is rebuilt from the file after a crash.\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t\" x=\"20\" y=\"46\" text-anchor=\"start\">JVM heap</text><text class=\"t-s t-m\" x=\"20\" y=\"64\" text-anchor=\"start\">gone after a crash</text><text class=\"t\" x=\"20\" y=\"130\" text-anchor=\"start\">kernel RAM</text><text class=\"t-s t-m\" x=\"20\" y=\"148\" text-anchor=\"start\">gone after power loss</text><text class=\"t\" x=\"20\" y=\"214\" text-anchor=\"start\">SSD</text><text class=\"t-s t-ok\" x=\"20\" y=\"232\" text-anchor=\"start\">survives</text><rect class=\"box\" x=\"170\" y=\"20\" width=\"210\" height=\"56\" rx=\"8\"/><text class=\"t t-code\" x=\"275\" y=\"44\" text-anchor=\"middle\">put(key, value)</text><text class=\"t-s t-m\" x=\"275\" y=\"64\" text-anchor=\"middle\">the record&#x27;s bytes</text><rect class=\"box-a\" x=\"420\" y=\"20\" width=\"220\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"530\" y=\"44\" text-anchor=\"middle\">keydir</text><text class=\"t-s t-m\" x=\"530\" y=\"64\" text-anchor=\"middle\">key to file offset</text><rect class=\"box-b\" x=\"170\" y=\"104\" width=\"210\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"275\" y=\"128\" text-anchor=\"middle\">page cache</text><text class=\"t-s t-m\" x=\"275\" y=\"148\" text-anchor=\"middle\">a copy of data.log</text><rect class=\"box\" x=\"170\" y=\"188\" width=\"210\" height=\"56\" rx=\"8\"/><text class=\"t t-code\" x=\"275\" y=\"212\" text-anchor=\"middle\">data.log</text><text class=\"t-s t-m\" x=\"275\" y=\"232\" text-anchor=\"middle\">records, appended at the end</text><line class=\"ln\" x1=\"275\" y1=\"78\" x2=\"275\" y2=\"102\" marker-end=\"url(#arr)\"/><text class=\"t-s\" x=\"287\" y=\"95\" text-anchor=\"start\">write(): about a microsecond</text><line class=\"ln\" x1=\"275\" y1=\"162\" x2=\"275\" y2=\"186\" marker-end=\"url(#arr)\"/><text class=\"t-s\" x=\"287\" y=\"179\" text-anchor=\"start\">force(): about 4 ms on a MacBook</text><path class=\"ln-d\" d=\"M382 216 L530 216 L530 80\" marker-end=\"url(#arr)\"/><text class=\"t-s t-m\" x=\"542\" y=\"140\" text-anchor=\"start\">rebuilt by a scan</text><text class=\"t-s t-m\" x=\"542\" y=\"158\" text-anchor=\"start\">after a crash</text></svg>",
-        "caption": "The picture for this lesson: records reach the SSD only through force(), and the keydir in memory can always be rebuilt from the file."
-      },
-      "try": {
-        "title": "Time write against force",
-        "minutes": 4,
-        "steps": [
-          "Predict: if one force takes about 4 ms, how long do 1,000 forced records take?",
-          "From the `labs` folder of the course, run the demo with the command below. Gradle, the build tool the labs use, compiles it and runs it.",
-          "Change `val batch = 50` to `10`, run it again, then try `200`. Watch the third line.",
-          "Optional, PostgreSQL's own measurement: Docker is a program that runs other programs in containers, and on a Mac it runs them inside a small Linux computer simulated in software, a virtual machine (VM). Start the database there with `docker compose -f env/postgres.yml up -d --wait`, then run `docker compose -f env/postgres.yml exec -u postgres db pg_test_fsync -s 2 -f /tmp/fsync.test`. `pg_test_fsync` is a tool that comes with PostgreSQL and times force calls. Leave the database running for the next Try it."
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "FsyncDemo.kt",
-          "src": "package sfz.store.l01.demo\n\nimport java.nio.ByteBuffer\nimport java.nio.channels.FileChannel\nimport java.nio.file.Files\nimport java.nio.file.StandardOpenOption.CREATE\nimport java.nio.file.StandardOpenOption.WRITE\n\n/** Appends 1,000 records of 100 bytes three ways and times each: no force, force per record, force per batch. */\nfun main(args: Array<String>) {\n    val records = args.firstOrNull()?.toInt() ?: 1_000\n    val batch = 50\n    val dir = Files.createTempDirectory(\"sfz-fsync\")\n    val record = ByteArray(100) { 'x'.code.toByte() }\n\n    fun run(label: String, forceEvery: Int) {\n        val file = dir.resolve(\"$label.log\")\n        FileChannel.open(file, CREATE, WRITE).use { ch ->\n            val t0 = System.nanoTime()\n            for (i in 1..records) {\n                ch.write(ByteBuffer.wrap(record))                      // lands in the OS page cache\n                if (forceEvery > 0 && i % forceEvery == 0) ch.force(false) // waits for the disk\n            }\n            val ms = (System.nanoTime() - t0) / 1e6\n            println(\"%-22s %,6d records in %8.1f ms  = %,10.0f records/s\".format(label, records, ms, records / (ms / 1000)))\n        }\n    }\n\n    run(\"write only\", 0)\n    run(\"force every record\", 1)\n    run(\"force every $batch\", batch)\n    dir.toFile().deleteRecursively()\n}\n",
-          "run": "./gradlew :internals:demo -Pmain=sfz.store.l01.demo.FsyncDemoKt",
-          "file": "labs/internals/src/demo/kotlin/sfz/store/l01/demo/FsyncDemo.kt"
-        },
-        "expect": "On a MacBook with an Apple chip, write only takes a few milliseconds, force every record takes about 4.2 to 4.4 seconds (about 230 records a second), and force every 50 takes 100 to 160 ms. A batch of 10 lands in between, and 200 is faster again: the cost follows the number of forces, not the number of bytes. Your numbers depend on the drive and the operating system. `pg_test_fsync` reported about 12,000 to 13,000 `fdatasync` calls a second inside the VM here. The VM's simulated disk doesn't necessarily wait for the Mac's real drive, so don't read that number as what the SSD can really do."
-      },
-      "refs": [
-        {
-          "title": "PostgreSQL wiki: Fsync Errors",
-          "url": "https://wiki.postgresql.org/wiki/Fsync_Errors",
-          "kind": "read"
-        },
-        {
-          "title": "FileChannel (Java SE 25 API)",
-          "url": "https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/nio/channels/FileChannel.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Finding a payment again: a file we only add to, and a map in memory",
-      "body": "The file keeps payments safe, but how do we read `auth:9001` back? The simplest answer is a scan: read the file from the start and keep the last value we see for that key. With a million records of about 40 bytes, every lookup reads 40 MB (megabytes, millions of bytes). Even from the page cache that takes milliseconds per lookup, and it grows with every payment.\n\nThe next idea is to update in place: give each key a fixed spot in the file and write over it. That breaks twice. Values have different lengths (`PENDING`, still waiting for the bank, is 7 bytes; `CAPTURED` is 8), so a fixed spot is either too small or wastes room. And a crash in the middle of an overwrite leaves a value that's half old and half new, with no copy of either.\n\nA café's paper notebook shows a better way. The owner writes each sale on the next empty line, in pen, and never rubs anything out. A correction is a new line at the bottom. A slip of paper at the front lists, for each customer, the line that holds their latest entry. To look someone up, she reads the slip, then turns to one line.\n\n**Bitcask** works the same way. It's a storage engine that the company Basho built in 2010 for Riak, its database. The notebook is the file, which Bitcask only ever adds to: an **append-only log**. Every `put`, the call that stores a value under a key, appends a **record**: a 20-byte header, then the key, then the value. The figure shows the exact layout your lab uses. The slip is a hash map in memory, called the **keydir**, and it's this store's index: a lookup table from a key to where its record lives. (A hash map turns each key into a number, its hash, that says where to look, so it finds a key in one step.) The keydir maps each key to where its newest value starts in the file, and how many bytes it has.\n\nSo `get`, the call that reads a key's value, is one map lookup and one read of exactly the value's bytes at that position, `channel.read(buffer, position)`. A missing key costs no trip to the drive at all. The Bitcask paper says a read never needs more than one disk seek, one trip to the drive, and that holds by construction.\n\nAn overwrite never touches the old record. `put(\"auth:9001\", \"CAPTURED\")` appends a new record and moves the keydir entry to it, and the old `AUTHORIZED` record stays behind as dead bytes. A delete can't erase anything either, so it appends a **tombstone**: a record with the key and no value (a value size of -1). The keydir drops the key. When the store later rebuilds the keydir from the file, the tombstone tells it the key is gone.\n\nThe picture breaks at the slip. Paper survives the night, but the keydir lives only in RAM, so after a crash the store rebuilds it by reading the whole file.\n\nThis design has two hard limits, and you should know them before you pick it. The keydir must hold every key in RAM: 50 million keys of 40 bytes, plus the map's own bookkeeping for each, is several gigabytes of memory. And a hash map keeps no order, so \"every payment on card 4242 between 9:00 and 10:00\" means checking every key. B+trees (lesson 4 of this track) and LSM trees (lesson 5) are indexes that keep their keys in order, and they exist to fix exactly that.\n\nPostgreSQL uses the same append-first idea to keep its data safe. Before it changes a table, it appends a record that describes the change to its **write-ahead log** (WAL): an append-only file of changes, written ahead of the table itself. When a change is final, PostgreSQL appends a commit record that says so, and the payment is durable once the log has been forced past that record. The table's own pages are written later. Every position in the WAL is a byte offset, a count of bytes from the start of the log, called an **LSN** (log sequence number), and you can watch it move.\n\nAppending and forcing keep every finished payment safe. But what about one that's half written when the power goes? Next, we'll cut the power in the middle of an append.",
-      "figure": {
-        "svg": "<svg viewBox=\"0 0 680 186\" role=\"img\" aria-label=\"One log record: a 20-byte header (crc, tstamp, ksz, vsz) followed by the key and the value. The CRC covers every byte after it.\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-a\" x=\"20\" y=\"50\" width=\"80\" height=\"50\" rx=\"8\"/><text class=\"t t-code\" x=\"60.0\" y=\"72\" text-anchor=\"middle\">crc</text><text class=\"t-s t-m\" x=\"60.0\" y=\"90\" text-anchor=\"middle\">4 B</text><rect class=\"box\" x=\"104\" y=\"50\" width=\"130\" height=\"50\" rx=\"8\"/><text class=\"t t-code\" x=\"169.0\" y=\"72\" text-anchor=\"middle\">tstamp</text><text class=\"t-s t-m\" x=\"169.0\" y=\"90\" text-anchor=\"middle\">8 B</text><rect class=\"box\" x=\"238\" y=\"50\" width=\"80\" height=\"50\" rx=\"8\"/><text class=\"t t-code\" x=\"278.0\" y=\"72\" text-anchor=\"middle\">ksz</text><text class=\"t-s t-m\" x=\"278.0\" y=\"90\" text-anchor=\"middle\">4 B</text><rect class=\"box\" x=\"322\" y=\"50\" width=\"80\" height=\"50\" rx=\"8\"/><text class=\"t t-code\" x=\"362.0\" y=\"72\" text-anchor=\"middle\">vsz</text><text class=\"t-s t-m\" x=\"362.0\" y=\"90\" text-anchor=\"middle\">4 B</text><rect class=\"box-b\" x=\"406\" y=\"50\" width=\"110\" height=\"50\" rx=\"8\"/><text class=\"t t-code\" x=\"461.0\" y=\"72\" text-anchor=\"middle\">key</text><text class=\"t-s t-m\" x=\"461.0\" y=\"90\" text-anchor=\"middle\">ksz B</text><rect class=\"box-b\" x=\"520\" y=\"50\" width=\"140\" height=\"50\" rx=\"8\"/><text class=\"t t-code\" x=\"590.0\" y=\"72\" text-anchor=\"middle\">value</text><text class=\"t-s t-m\" x=\"590.0\" y=\"90\" text-anchor=\"middle\">vsz B</text><text class=\"t-s t-m\" x=\"20\" y=\"40\" text-anchor=\"start\">0</text><text class=\"t-s t-m\" x=\"104\" y=\"40\" text-anchor=\"start\">4</text><text class=\"t-s t-m\" x=\"238\" y=\"40\" text-anchor=\"start\">12</text><text class=\"t-s t-m\" x=\"322\" y=\"40\" text-anchor=\"start\">16</text><text class=\"t-s t-m\" x=\"406\" y=\"40\" text-anchor=\"start\">20</text><line class=\"ln-a\" x1=\"104\" y1=\"124\" x2=\"660\" y2=\"124\"/><line class=\"ln-a\" x1=\"104\" y1=\"116\" x2=\"104\" y2=\"132\"/><line class=\"ln-a\" x1=\"660\" y1=\"116\" x2=\"660\" y2=\"132\"/><path class=\"ln-d\" d=\"M60 100 L60 124 L98 124\" marker-end=\"url(#arr)\"/><text class=\"t-s t-a\" x=\"382\" y=\"146\" text-anchor=\"middle\">the CRC-32C is computed over these bytes</text><text class=\"t-s t-m\" x=\"20\" y=\"172\" text-anchor=\"start\">a delete writes vsz = -1 (a tombstone) and no value bytes</text></svg>",
-        "caption": "One record in the lab's log: a 20-byte header, then the key and the value. The checksum at the front (the CRC) lets recovery tell a whole record from a torn one."
-      },
-      "try": {
-        "title": "Watch PostgreSQL append to its log",
-        "minutes": 5,
-        "steps": [
-          "If PostgreSQL isn't running yet, start it from the `labs` folder with `docker compose -f env/postgres.yml up -d --wait`. Then open psql, a small program that comes with PostgreSQL, where you type commands and read the answers: `docker compose -f env/postgres.yml exec db psql -U sfz`.",
-          "Create a table, a named set of rows like one sheet of a spreadsheet, and insert one row: `CREATE TABLE auth_log (id bigint, card text, status text);` then `INSERT INTO auth_log VALUES (1, 'card-4242', 'AUTHORIZED');`. Here `bigint` is a whole number and `text` is a string.",
-          "Paste the block below. It notes the WAL position, inserts one row, notes the position again, and runs `pg_waldump`, PostgreSQL's tool for printing WAL records, on exactly the bytes in between. (`\\gset` saves a query's answer in a psql variable, `\\setenv` copies it to where shell commands can read it, and `\\!` runs a shell command inside the container.)",
-          "Paste the block a second time. Soon after it starts, PostgreSQL writes a few records of its own bookkeeping, and the first run can show those too. Read the second run."
-        ],
-        "code": {
-          "lang": "postgresql",
-          "title": "psql",
-          "src": "SELECT pg_current_wal_lsn() AS before \\gset\nINSERT INTO auth_log VALUES (2, 'card-4242', 'CAPTURED');\nSELECT pg_current_wal_lsn() AS after \\gset\nSELECT :'before' AS before, :'after' AS after, pg_wal_lsn_diff(:'after', :'before') AS bytes;\n\\setenv B :before\n\\setenv E :after\n\\! pg_waldump -p /var/lib/postgresql/18/docker/pg_wal -s $B -e $E"
-        },
-        "expect": "The row costs 128 bytes of WAL. `pg_waldump` shows exactly two records:\n\n```text\n  before   |   after   | bytes\n-----------+-----------+-------\n 0/22AB178 | 0/22AB1F8 |   128\n\nrmgr: Heap        len (rec/tot):     82/    82, tx:        867, lsn: 0/022AB178, ... desc: INSERT off: 3, ... blk 0\nrmgr: Transaction len (rec/tot):     34/    34, tx:        867, lsn: 0/022AB1D0, ... desc: COMMIT 2026-11-07 17:54:44.732723 UTC\n```\n\n(output trimmed). `rmgr` names the part of PostgreSQL a record belongs to: `Heap` is the table itself, and `Transaction` holds the commit. That's an 82-byte INSERT record and a 34-byte COMMIT record, each padded to a multiple of 8 bytes, 88 and 40, which makes 128. LSNs are written in hexadecimal, base 16. Your LSNs and transaction numbers (`tx`) differ. Run the block again, and the new `before` equals the old `after`: the log is one stream with no gaps, and it only moves forward."
-      },
-      "refs": [
-        {
-          "title": "Bitcask: A Log-Structured Hash Table for Fast Key/Value Data (Sheehy and Smith, 2010)",
-          "url": "https://riak.com/assets/bitcask-intro.pdf",
-          "kind": "read"
-        },
-        {
-          "title": "pg_waldump (PostgreSQL 18)",
-          "url": "https://www.postgresql.org/docs/18/pgwaldump.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Pulling the plug: a torn last record, and the checksum that finds it",
-      "body": "Now cut the power. A crash can stop an append halfway, so the file may end with part of a record. That's a **torn write**. Every earlier record was forced before its `put` returned, so the damage can only be in the last record: the **torn tail**. On restart the keydir is empty, and the store rebuilds it by reading the file record by record from offset 0, its first byte. The hard part is knowing where the good records stop.\n\nVersion 1 trusts the header. Read 20 bytes, take the key and value sizes from them, read that many bytes, and repeat to the end of the file. It breaks at once. If the crash cut the last record after 13 bytes, there isn't even a whole header. Worse, a half-written header can hold any bytes at all, such as a key size of 2,147,483,647. The scan would then try to set aside 2 GB (about 2 billion bytes) of memory to read it.\n\nVersion 2 checks the sizes. It stops if fewer than 20 bytes are left, if a size is negative, or if the record claims more bytes than the file has. That catches every record that was cut short. It still believes bytes that are there but wrong. A crash can leave zeros at the end of a file, and a damaged spot on the drive can change a byte inside a value without touching the sizes.\n\nVersion 3 adds a checksum: a number worked out from a record's bytes and stored with it, so a reader can work it out again and compare. When the store writes a record, it computes a **CRC-32C**, a checksum of every byte after the CRC field. It's a 32-bit number, made of 32 ones and zeros, so it has about 4 billion possible values. It stores it in the record's first 4 bytes. Changing any single byte always changes the CRC, and random damage slips past it only about once in four billion tries. The scan works it out again, so the full check for each record is:\n\n1. If fewer than 20 bytes are left, the header is torn. Stop.\n2. Read the header. If a size is impossible (negative, or longer than what's left of the file), stop.\n3. Read the whole record and compute its CRC-32C. If it doesn't match the stored one, stop.\n4. Otherwise apply it to the keydir (a tombstone removes the key) and move on.\n\nWhere the scan stops, the store **truncates** the file: it cuts it back to the end of the last good record. This step is easy to forget. Without it, the next append lands after the garbage, the next restart stops at the garbage again, and every record written in between disappears.\n\nThrowing the torn record away loses nothing anyone was promised. Its `put` never returned, so the card reader was never told OK. The reader sees a timeout or an error and tries again. With every try it sends the same idempotency key, a unique name for this one payment, so the program can tell a repeat from a new payment and records it once. This is the payoff of \"force, then reply\". **A crash can lose a payment the reader knows has failed, never one it was told had gone through.**\n\nPostgreSQL ends its crash recovery the same way. Every WAL record carries a CRC-32C. After a crash, the server replays WAL records: it applies their changes to the tables again. It starts from its last checkpoint, a recent point by which all earlier changes had reached the table files. It goes on until a record fails its checks, and that failure is how it finds the end of the log. The stepper walks through the lab's version, and the Try it makes PostgreSQL do it for real.\n\nThe store now survives a crash with nothing lost that was promised, but its file never shrinks. Next, we'll clean it up without risking a single record.",
-      "stepper": {
-        "title": "Append, crash, recover",
-        "intro": "Four puts, a power cut in the middle of the fourth, and a restart. Use Next and Back, or the arrow keys.",
-        "frames": [
-          {
-            "svg": "<svg viewBox=\"0 0 680 256\" role=\"img\" aria-label=\"An empty data.log and an empty keydir.\"><text class=\"t-s t-m\" x=\"20\" y=\"28\" text-anchor=\"start\">data.log on disk</text><rect class=\"box\" x=\"20\" y=\"40\" width=\"630\" height=\"54\" rx=\"8\"/><text class=\"t-s t-m\" x=\"335\" y=\"72\" text-anchor=\"middle\">empty file</text><rect class=\"box\" x=\"20\" y=\"132\" width=\"300\" height=\"112\" rx=\"8\"/><text class=\"t-s t-m\" x=\"36\" y=\"154\" text-anchor=\"start\">keydir (a HashMap in RAM)</text><text class=\"t-s t-m\" x=\"36\" y=\"180\" text-anchor=\"start\">(empty)</text><rect class=\"box\" x=\"340\" y=\"132\" width=\"310\" height=\"112\" rx=\"8\"/><text class=\"t-s t-m\" x=\"356\" y=\"154\" text-anchor=\"start\">what happened</text><text class=\"t-s t-code\" x=\"356\" y=\"180\" text-anchor=\"start\">LogStore.open(dir)</text><text class=\"t-s\" x=\"356\" y=\"204\" text-anchor=\"start\">file is 0 bytes: nothing to scan</text><text class=\"t-s t-code\" x=\"356\" y=\"228\" text-anchor=\"start\">end = 0</text></svg>",
-            "say": "The store opens an empty `data.log`. The keydir, a plain `HashMap` in the JVM heap, is empty. The next record will go at offset 0."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 256\" role=\"img\" aria-label=\"The first record, auth:1 PENDING, is appended at offset 0 and indexed in the keydir.\"><text class=\"t-s t-m\" x=\"20\" y=\"28\" text-anchor=\"start\">data.log on disk</text><rect class=\"box-a\" x=\"20\" y=\"40\" width=\"150\" height=\"54\" rx=\"8\"/><text class=\"t t-code\" x=\"95\" y=\"62\" text-anchor=\"middle\">auth:1</text><text class=\"t-s\" x=\"95\" y=\"82\" text-anchor=\"middle\">PENDING</text><text class=\"t-s t-m\" x=\"95\" y=\"112\" text-anchor=\"middle\">at 0, 33 bytes</text><rect class=\"box\" x=\"20\" y=\"132\" width=\"300\" height=\"112\" rx=\"8\"/><text class=\"t-s t-m\" x=\"36\" y=\"154\" text-anchor=\"start\">keydir (a HashMap in RAM)</text><text class=\"t-s t-code t-a\" x=\"36\" y=\"180\" text-anchor=\"start\">auth:1   value at 26, 7 bytes</text><rect class=\"box\" x=\"340\" y=\"132\" width=\"310\" height=\"112\" rx=\"8\"/><text class=\"t-s t-m\" x=\"356\" y=\"154\" text-anchor=\"start\">what happened</text><text class=\"t-s t-code\" x=\"356\" y=\"180\" text-anchor=\"start\">put(auth:1, PENDING)</text><text class=\"t-s\" x=\"356\" y=\"204\" text-anchor=\"start\">write 33 bytes at 0, then force</text><text class=\"t-s t-ok\" x=\"356\" y=\"228\" text-anchor=\"start\">force returned: reply OK</text></svg>",
-            "say": "`put(\"auth:1\", \"PENDING\")` builds a 33-byte record (a 20-byte header, a 6-byte key, a 7-byte value), writes it at offset 0 and forces it. Only then does it update the keydir and return. The value starts at byte 26, right after the header and the key."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 256\" role=\"img\" aria-label=\"A second record for auth:2 is appended right after the first.\"><text class=\"t-s t-m\" x=\"20\" y=\"28\" text-anchor=\"start\">data.log on disk</text><rect class=\"box\" x=\"20\" y=\"40\" width=\"150\" height=\"54\" rx=\"8\"/><text class=\"t t-code\" x=\"95\" y=\"62\" text-anchor=\"middle\">auth:1</text><text class=\"t-s\" x=\"95\" y=\"82\" text-anchor=\"middle\">PENDING</text><text class=\"t-s t-m\" x=\"95\" y=\"112\" text-anchor=\"middle\">at 0, 33 bytes</text><rect class=\"box-a\" x=\"180\" y=\"40\" width=\"150\" height=\"54\" rx=\"8\"/><text class=\"t t-code\" x=\"255\" y=\"62\" text-anchor=\"middle\">auth:2</text><text class=\"t-s\" x=\"255\" y=\"82\" text-anchor=\"middle\">PENDING</text><text class=\"t-s t-m\" x=\"255\" y=\"112\" text-anchor=\"middle\">at 33, 33 bytes</text><rect class=\"box\" x=\"20\" y=\"132\" width=\"300\" height=\"112\" rx=\"8\"/><text class=\"t-s t-m\" x=\"36\" y=\"154\" text-anchor=\"start\">keydir (a HashMap in RAM)</text><text class=\"t-s t-code\" x=\"36\" y=\"180\" text-anchor=\"start\">auth:1   value at 26, 7 bytes</text><text class=\"t-s t-code t-a\" x=\"36\" y=\"204\" text-anchor=\"start\">auth:2   value at 59, 7 bytes</text><rect class=\"box\" x=\"340\" y=\"132\" width=\"310\" height=\"112\" rx=\"8\"/><text class=\"t-s t-m\" x=\"356\" y=\"154\" text-anchor=\"start\">what happened</text><text class=\"t-s t-code\" x=\"356\" y=\"180\" text-anchor=\"start\">put(auth:2, PENDING)</text><text class=\"t-s\" x=\"356\" y=\"204\" text-anchor=\"start\">append at 33, then force</text><text class=\"t-s t-ok\" x=\"356\" y=\"228\" text-anchor=\"start\">reply OK</text></svg>",
-            "say": "A second payment goes right after the first. Nothing is ever written in the middle of the file, so the drive sees one steady stream of writes."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 256\" role=\"img\" aria-label=\"An overwrite of auth:1 appends a new record; the old one is dead but still in the file.\"><text class=\"t-s t-m\" x=\"20\" y=\"28\" text-anchor=\"start\">data.log on disk</text><rect class=\"box-dim\" x=\"20\" y=\"40\" width=\"150\" height=\"54\" rx=\"8\"/><text class=\"t t-code\" x=\"95\" y=\"62\" text-anchor=\"middle\">auth:1</text><text class=\"t-s\" x=\"95\" y=\"82\" text-anchor=\"middle\">PENDING</text><text class=\"t-s t-m\" x=\"95\" y=\"112\" text-anchor=\"middle\">at 0, 33 bytes</text><rect class=\"box\" x=\"180\" y=\"40\" width=\"150\" height=\"54\" rx=\"8\"/><text class=\"t t-code\" x=\"255\" y=\"62\" text-anchor=\"middle\">auth:2</text><text class=\"t-s\" x=\"255\" y=\"82\" text-anchor=\"middle\">PENDING</text><text class=\"t-s t-m\" x=\"255\" y=\"112\" text-anchor=\"middle\">at 33, 33 bytes</text><rect class=\"box-a\" x=\"340\" y=\"40\" width=\"150\" height=\"54\" rx=\"8\"/><text class=\"t t-code\" x=\"415\" y=\"62\" text-anchor=\"middle\">auth:1</text><text class=\"t-s\" x=\"415\" y=\"82\" text-anchor=\"middle\">CAPTURED</text><text class=\"t-s t-m\" x=\"415\" y=\"112\" text-anchor=\"middle\">at 66, 34 bytes</text><rect class=\"box\" x=\"20\" y=\"132\" width=\"300\" height=\"112\" rx=\"8\"/><text class=\"t-s t-m\" x=\"36\" y=\"154\" text-anchor=\"start\">keydir (a HashMap in RAM)</text><text class=\"t-s t-code t-a\" x=\"36\" y=\"180\" text-anchor=\"start\">auth:1   value at 92, 8 bytes</text><text class=\"t-s t-code\" x=\"36\" y=\"204\" text-anchor=\"start\">auth:2   value at 59, 7 bytes</text><rect class=\"box\" x=\"340\" y=\"132\" width=\"310\" height=\"112\" rx=\"8\"/><text class=\"t-s t-m\" x=\"356\" y=\"154\" text-anchor=\"start\">what happened</text><text class=\"t-s t-code\" x=\"356\" y=\"180\" text-anchor=\"start\">put(auth:1, CAPTURED)</text><text class=\"t-s\" x=\"356\" y=\"204\" text-anchor=\"start\">append at 66, then force</text><text class=\"t-s t-m\" x=\"356\" y=\"228\" text-anchor=\"start\">the record at 0 is now dead</text></svg>",
-            "say": "The capture for `auth:1` doesn't touch the old record. It appends a new one and moves the keydir entry to byte 92. The `PENDING` record at offset 0 is now dead bytes, and only a merge will remove it."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 256\" role=\"img\" aria-label=\"A crash during the fourth append leaves a torn 13-byte tail and wipes the keydir.\"><text class=\"t-s t-m\" x=\"20\" y=\"28\" text-anchor=\"start\">data.log on disk</text><rect class=\"box-dim\" x=\"20\" y=\"40\" width=\"150\" height=\"54\" rx=\"8\"/><text class=\"t t-code\" x=\"95\" y=\"62\" text-anchor=\"middle\">auth:1</text><text class=\"t-s\" x=\"95\" y=\"82\" text-anchor=\"middle\">PENDING</text><text class=\"t-s t-m\" x=\"95\" y=\"112\" text-anchor=\"middle\">at 0, 33 bytes</text><rect class=\"box\" x=\"180\" y=\"40\" width=\"150\" height=\"54\" rx=\"8\"/><text class=\"t t-code\" x=\"255\" y=\"62\" text-anchor=\"middle\">auth:2</text><text class=\"t-s\" x=\"255\" y=\"82\" text-anchor=\"middle\">PENDING</text><text class=\"t-s t-m\" x=\"255\" y=\"112\" text-anchor=\"middle\">at 33, 33 bytes</text><rect class=\"box\" x=\"340\" y=\"40\" width=\"150\" height=\"54\" rx=\"8\"/><text class=\"t t-code\" x=\"415\" y=\"62\" text-anchor=\"middle\">auth:1</text><text class=\"t-s\" x=\"415\" y=\"82\" text-anchor=\"middle\">CAPTURED</text><text class=\"t-s t-m\" x=\"415\" y=\"112\" text-anchor=\"middle\">at 66, 34 bytes</text><rect class=\"box-bad\" x=\"500\" y=\"40\" width=\"150\" height=\"54\" rx=\"8\"/><text class=\"t t-code\" x=\"575\" y=\"62\" text-anchor=\"middle\">auth:2</text><text class=\"t-s t-bad\" x=\"575\" y=\"82\" text-anchor=\"middle\">torn: 13 of 34 B</text><text class=\"t-s t-m\" x=\"575\" y=\"112\" text-anchor=\"middle\">at 100, cut short</text><rect class=\"box-dim\" x=\"20\" y=\"132\" width=\"300\" height=\"112\" rx=\"8\"/><text class=\"t-s t-m\" x=\"36\" y=\"154\" text-anchor=\"start\">keydir (a HashMap in RAM)</text><text class=\"t-s t-bad\" x=\"36\" y=\"180\" text-anchor=\"start\">gone: it lived in RAM</text><rect class=\"box-bad\" x=\"340\" y=\"132\" width=\"310\" height=\"112\" rx=\"8\"/><text class=\"t-s t-m\" x=\"356\" y=\"154\" text-anchor=\"start\">what happened</text><text class=\"t-s t-code\" x=\"356\" y=\"180\" text-anchor=\"start\">put(auth:2, CAPTURED)</text><text class=\"t-s t-bad\" x=\"356\" y=\"204\" text-anchor=\"start\">power fails after 13 bytes</text><text class=\"t-s\" x=\"356\" y=\"228\" text-anchor=\"start\">no reply was ever sent</text></svg>",
-            "say": "`put(\"auth:2\", \"CAPTURED\")` starts writing at offset 100, and the power fails. Only 13 of its 34 bytes reached the drive, not even a whole header. The program and its keydir are gone. The card reader never got an OK, because `put` hadn't returned."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 256\" role=\"img\" aria-label=\"On restart the scan checks the first three records and rebuilds the keydir from them.\"><text class=\"t-s t-m\" x=\"20\" y=\"28\" text-anchor=\"start\">data.log on disk</text><rect class=\"box-ok\" x=\"20\" y=\"40\" width=\"150\" height=\"54\" rx=\"8\"/><text class=\"t t-code\" x=\"95\" y=\"62\" text-anchor=\"middle\">auth:1</text><text class=\"t-s\" x=\"95\" y=\"82\" text-anchor=\"middle\">PENDING</text><text class=\"t-s t-m\" x=\"95\" y=\"112\" text-anchor=\"middle\">at 0, 33 bytes</text><rect class=\"box-ok\" x=\"180\" y=\"40\" width=\"150\" height=\"54\" rx=\"8\"/><text class=\"t t-code\" x=\"255\" y=\"62\" text-anchor=\"middle\">auth:2</text><text class=\"t-s\" x=\"255\" y=\"82\" text-anchor=\"middle\">PENDING</text><text class=\"t-s t-m\" x=\"255\" y=\"112\" text-anchor=\"middle\">at 33, 33 bytes</text><rect class=\"box-ok\" x=\"340\" y=\"40\" width=\"150\" height=\"54\" rx=\"8\"/><text class=\"t t-code\" x=\"415\" y=\"62\" text-anchor=\"middle\">auth:1</text><text class=\"t-s\" x=\"415\" y=\"82\" text-anchor=\"middle\">CAPTURED</text><text class=\"t-s t-m\" x=\"415\" y=\"112\" text-anchor=\"middle\">at 66, 34 bytes</text><rect class=\"box-bad\" x=\"500\" y=\"40\" width=\"150\" height=\"54\" rx=\"8\"/><text class=\"t t-code\" x=\"575\" y=\"62\" text-anchor=\"middle\">auth:2</text><text class=\"t-s t-bad\" x=\"575\" y=\"82\" text-anchor=\"middle\">torn: 13 of 34 B</text><text class=\"t-s t-m\" x=\"575\" y=\"112\" text-anchor=\"middle\">at 100, cut short</text><rect class=\"box\" x=\"20\" y=\"132\" width=\"300\" height=\"112\" rx=\"8\"/><text class=\"t-s t-m\" x=\"36\" y=\"154\" text-anchor=\"start\">keydir (a HashMap in RAM)</text><text class=\"t-s t-code t-a\" x=\"36\" y=\"180\" text-anchor=\"start\">auth:1   value at 92, 8 bytes</text><text class=\"t-s t-code t-a\" x=\"36\" y=\"204\" text-anchor=\"start\">auth:2   value at 59, 7 bytes</text><rect class=\"box-a\" x=\"340\" y=\"132\" width=\"310\" height=\"112\" rx=\"8\"/><text class=\"t-s t-m\" x=\"356\" y=\"154\" text-anchor=\"start\">what happened</text><text class=\"t-s t-code\" x=\"356\" y=\"180\" text-anchor=\"start\">restart: open() scans from 0</text><text class=\"t-s t-ok\" x=\"356\" y=\"204\" text-anchor=\"start\">0, 33, 66: sizes fit, CRC ok</text><text class=\"t-s\" x=\"356\" y=\"228\" text-anchor=\"start\">apply in order: later wins</text></svg>",
-            "say": "On restart, `open` rebuilds the keydir by reading the file from offset 0. For each record, it checks that the sizes fit in the file and that the CRC-32C matches, then applies it. `auth:1` points at byte 26 first, then at 92 when the scan reaches the newer record."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 256\" role=\"img\" aria-label=\"The scan stops at offset 100 because fewer bytes remain than a header needs, and the file is truncated there.\"><text class=\"t-s t-m\" x=\"20\" y=\"28\" text-anchor=\"start\">data.log on disk</text><rect class=\"box-ok\" x=\"20\" y=\"40\" width=\"150\" height=\"54\" rx=\"8\"/><text class=\"t t-code\" x=\"95\" y=\"62\" text-anchor=\"middle\">auth:1</text><text class=\"t-s\" x=\"95\" y=\"82\" text-anchor=\"middle\">PENDING</text><text class=\"t-s t-m\" x=\"95\" y=\"112\" text-anchor=\"middle\">at 0, 33 bytes</text><rect class=\"box-ok\" x=\"180\" y=\"40\" width=\"150\" height=\"54\" rx=\"8\"/><text class=\"t t-code\" x=\"255\" y=\"62\" text-anchor=\"middle\">auth:2</text><text class=\"t-s\" x=\"255\" y=\"82\" text-anchor=\"middle\">PENDING</text><text class=\"t-s t-m\" x=\"255\" y=\"112\" text-anchor=\"middle\">at 33, 33 bytes</text><rect class=\"box-ok\" x=\"340\" y=\"40\" width=\"150\" height=\"54\" rx=\"8\"/><text class=\"t t-code\" x=\"415\" y=\"62\" text-anchor=\"middle\">auth:1</text><text class=\"t-s\" x=\"415\" y=\"82\" text-anchor=\"middle\">CAPTURED</text><text class=\"t-s t-m\" x=\"415\" y=\"112\" text-anchor=\"middle\">at 66, 34 bytes</text><rect class=\"box-dim\" x=\"500\" y=\"40\" width=\"150\" height=\"54\" rx=\"8\"/><text class=\"t-s t-bad\" x=\"575\" y=\"72\" text-anchor=\"middle\">cut off</text><rect class=\"box\" x=\"20\" y=\"132\" width=\"300\" height=\"112\" rx=\"8\"/><text class=\"t-s t-m\" x=\"36\" y=\"154\" text-anchor=\"start\">keydir (a HashMap in RAM)</text><text class=\"t-s t-code\" x=\"36\" y=\"180\" text-anchor=\"start\">auth:1   value at 92, 8 bytes</text><text class=\"t-s t-code\" x=\"36\" y=\"204\" text-anchor=\"start\">auth:2   value at 59, 7 bytes</text><rect class=\"box-bad\" x=\"340\" y=\"132\" width=\"310\" height=\"112\" rx=\"8\"/><text class=\"t-s t-m\" x=\"356\" y=\"154\" text-anchor=\"start\">what happened</text><text class=\"t-s t-bad\" x=\"356\" y=\"180\" text-anchor=\"start\">at 100: 13 bytes left, header is 20</text><text class=\"t-s\" x=\"356\" y=\"204\" text-anchor=\"start\">stop: this is the torn tail</text><text class=\"t-s t-code\" x=\"356\" y=\"228\" text-anchor=\"start\">truncate to 100, end = 100</text></svg>",
-            "say": "At offset 100, only 13 bytes are left, fewer than a header needs. That's the torn tail. Recovery stops, truncates the file to 100 bytes and sets `end = 100`. The half-written put is gone, which is correct: nobody was told it succeeded."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 256\" role=\"img\" aria-label=\"The client retries; the new record lands right after the last good one.\"><text class=\"t-s t-m\" x=\"20\" y=\"28\" text-anchor=\"start\">data.log on disk</text><rect class=\"box-dim\" x=\"20\" y=\"40\" width=\"150\" height=\"54\" rx=\"8\"/><text class=\"t t-code\" x=\"95\" y=\"62\" text-anchor=\"middle\">auth:1</text><text class=\"t-s\" x=\"95\" y=\"82\" text-anchor=\"middle\">PENDING</text><text class=\"t-s t-m\" x=\"95\" y=\"112\" text-anchor=\"middle\">at 0, 33 bytes</text><rect class=\"box-dim\" x=\"180\" y=\"40\" width=\"150\" height=\"54\" rx=\"8\"/><text class=\"t t-code\" x=\"255\" y=\"62\" text-anchor=\"middle\">auth:2</text><text class=\"t-s\" x=\"255\" y=\"82\" text-anchor=\"middle\">PENDING</text><text class=\"t-s t-m\" x=\"255\" y=\"112\" text-anchor=\"middle\">at 33, 33 bytes</text><rect class=\"box\" x=\"340\" y=\"40\" width=\"150\" height=\"54\" rx=\"8\"/><text class=\"t t-code\" x=\"415\" y=\"62\" text-anchor=\"middle\">auth:1</text><text class=\"t-s\" x=\"415\" y=\"82\" text-anchor=\"middle\">CAPTURED</text><text class=\"t-s t-m\" x=\"415\" y=\"112\" text-anchor=\"middle\">at 66, 34 bytes</text><rect class=\"box-a\" x=\"500\" y=\"40\" width=\"150\" height=\"54\" rx=\"8\"/><text class=\"t t-code\" x=\"575\" y=\"62\" text-anchor=\"middle\">auth:2</text><text class=\"t-s\" x=\"575\" y=\"82\" text-anchor=\"middle\">CAPTURED</text><text class=\"t-s t-m\" x=\"575\" y=\"112\" text-anchor=\"middle\">at 100, 34 bytes</text><rect class=\"box\" x=\"20\" y=\"132\" width=\"300\" height=\"112\" rx=\"8\"/><text class=\"t-s t-m\" x=\"36\" y=\"154\" text-anchor=\"start\">keydir (a HashMap in RAM)</text><text class=\"t-s t-code\" x=\"36\" y=\"180\" text-anchor=\"start\">auth:1   value at 92, 8 bytes</text><text class=\"t-s t-code t-a\" x=\"36\" y=\"204\" text-anchor=\"start\">auth:2   value at 126, 8 bytes</text><rect class=\"box\" x=\"340\" y=\"132\" width=\"310\" height=\"112\" rx=\"8\"/><text class=\"t-s t-m\" x=\"356\" y=\"154\" text-anchor=\"start\">what happened</text><text class=\"t-s\" x=\"356\" y=\"180\" text-anchor=\"start\">client retries the capture</text><text class=\"t-s\" x=\"356\" y=\"204\" text-anchor=\"start\">same idempotency key</text><text class=\"t-s t-ok\" x=\"356\" y=\"228\" text-anchor=\"start\">append at 100, force, reply OK</text></svg>",
-            "say": "The card reader never saw an OK, so it sends the capture again with the same idempotency key. The record lands right after the last good one. Without the truncate, it would have landed at 113, behind the garbage, and the next restart would have stopped at the garbage and lost it."
-          }
-        ]
-      },
-      "try": {
-        "title": "Pull the plug on PostgreSQL",
-        "minutes": 4,
-        "steps": [
-          "From the `labs` folder, with PostgreSQL still running from the previous Try it, add 1,000 rows and note the count: `docker compose -f env/postgres.yml exec db psql -U sfz -c \"INSERT INTO auth_log SELECT g, 'card-' || g, 'AUTHORIZED' FROM generate_series(3, 1002) g;\" -c \"SELECT count(*) FROM auth_log;\"`. `generate_series(3, 1002)` makes the numbers 3 to 1,002, one row each.",
-          "Stop the server the way a power cut would, with no chance to finish cleanly, then start it again (the first two commands below). `SIGKILL` is a signal, a message from the kernel, that ends a program on the spot.",
-          "Read the recovery lines in the server's log, and count the rows again.",
-          "When you're done with this lesson, stop and delete the database with `docker compose -f env/postgres.yml down -v`."
-        ],
-        "code": {
-          "lang": "bash",
-          "title": "terminal, in labs/",
-          "src": "docker compose -f env/postgres.yml kill -s SIGKILL db\ndocker compose -f env/postgres.yml up -d --wait\ndocker compose -f env/postgres.yml logs db | grep -E 'not properly|redo (starts|done)|invalid'\ndocker compose -f env/postgres.yml exec db psql -U sfz -c \"SELECT count(*) FROM auth_log;\""
-        },
-        "expect": "The log shows a crash recovery that ends at the first bad record:\n\n```text\nLOG:  database system was not properly shut down; automatic recovery in progress\nLOG:  redo starts at 0/21DFD80\nLOG:  invalid record length at 0/221EE20: expected at least 24, got 0\nLOG:  redo done at 0/221EDF8 ...\n```\n\n(timestamps trimmed). Redo is PostgreSQL's word for replaying the log. The `invalid record` line isn't an error: it's the scan reaching bytes that aren't a whole record, exactly like the lab's torn tail. On another run it said `invalid magic number 0000 in WAL segment ...`, because the log ended where one of its pages ended. The count is the same as before the kill, because every committed row was in the WAL before its COMMIT returned."
-      },
-      "refs": [
-        {
-          "title": "PostgreSQL 18: Reliability (WAL CRCs, write caches)",
-          "url": "https://www.postgresql.org/docs/18/wal-reliability.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "The file only grows: merging away dead records",
-      "body": "Look at the file after a busy day. In the lab's merge test, ten card balances updated 100 times each leave 1,000 records: about 36 KB (kilobytes, thousands of bytes) of file for 370 bytes of live data. Every overwrite and every tombstone added bytes, and the dead ones stay forever. File size divided by live data is the **space amplification**, here about 100.\n\nThe first fix that comes to mind is to tidy the file in place, sliding live records down over dead ones. A crash halfway through would destroy records that haven't been moved yet, so that's out.\n\nThe safe fix is a **merge** (other systems call it compaction). It's what the café owner does when the notebook fills up: she copies the latest line for each customer into a new notebook, then throws the old one away. In code, the store reads the keydir, writes one record per live key into a new file, forces the new file, then renames it over the old one. A rename on one drive is atomic, which means all or nothing: after a crash you find either the old file or the new one, never half of each. The store swaps in a keydir with the new offsets, and the dead records are gone, tombstones included.\n\nReal Bitcask merges without stopping writers. It closes the file it's writing once it reaches a size limit and starts a new one, so older files never change again. A merge runs in the background and reads only those closed files. Next to each merged file, it writes a **hint file**: only keys and positions, no values. On restart, reading the hint files rebuilds the keydir without reading every value. Your lab keeps one file and merges it whole, which is enough to see the mechanism. With one file, a tombstone can be dropped at once. With many files, it must stay until every older file that holds that key has been merged, or the old value would come back.\n\nMerging costs writes. A live value is written once by its `put`, and again by every merge that copies it. Bytes written to the drive divided by bytes the program asked to write is the **write amplification**. Every design that only appends trades it against space. Merge often and the file stays small, but the drive writes more; merge rarely and the reverse. RocksDB is a storage engine that Facebook started and many databases now build on. Its documentation says its default way of merging, leveled compaction, often has write amplification above 10. Lesson 5 of this track measures it.\n\nThat's where today's design stops. It needs every key in memory, it can't list keys in order, and it pays for its cheap appends with merges. It belongs to the first of the two families of storage engines in this track: log-structured ones, built on a log that they only ever append to and clean up later. The other family keeps data in fixed-size pages and writes over them where they lie. The next lesson starts that family, and lessons 4 and 5 put the two side by side.",
-      "refs": [
-        {
-          "title": "RocksDB wiki: Compaction",
-          "url": "https://github.com/facebook/rocksdb/wiki/Compaction",
-          "kind": "read"
-        }
-      ]
-    }
+  {
+   "id": "os-09",
+   "idea": "`write` puts the bytes in the page cache, and only `fsync` waits until the drive stores them."
+  }
+ ],
+ "warmup": {
+  "q": "`FsyncDemo` appends 1,000 records of 100 bytes and calls `force` after each record. On an Apple M2 Max, how long does that take?",
+  "options": [
+   "About 6 ms, the same as with no force",
+   "About 4 seconds",
+   "About 85 ms",
+   "About 40 seconds"
   ],
-  "compare": {
-    "title": "Replying too early vs replying after force",
-    "a": {
-      "label": "Too early",
-      "lang": "kotlin",
-      "title": "loses payments it already approved",
-      "src": "fun capture(req: CaptureRequest): Response {\n    channel.write(Record.encode(req.key, req.body))\n    return Response.ok()            // in RAM only: a power cut loses it\n}"
+  "answer": 1,
+  "why": "On the test Mac, three runs took 4,075 to 5,237 ms: about 4 ms for each force. Write only took 6.0 to 6.5 ms, and a force after each 50 records took 81 to 113 ms. The time follows the number of forces, not the number of bytes."
+ },
+ "sections": [
+  {
+   "h": "Force before you reply",
+   "body": "Call `force` after `write` and before you reply OK. `write` returns when the bytes are in memory. Only `force` waits for the drive.\n\nThe example of this lesson is a small store for card payments. Each payment has a key, such as `auth:9001`, and a status, such as `AUTHORIZED` or `CAPTURED`. The store appends one record for each change to the end of one file. Then it replies OK to the card reader.\n\n`FileChannel.write` copies the bytes into the page cache, the copy of file data that the kernel keeps in RAM. The kernel writes that page to the drive later. If the power fails first, the payment is gone, and the card reader already showed Approved.\n\n`FileChannel.force` returns when the drive reports the bytes stored. The OpenJDK source shows the system call under it:\n\n- On Linux, `force(false)` calls `fdatasync`, and `force(true)` calls `fsync`.\n- On macOS, `force` calls `fcntl(F_FULLFSYNC)`, which also empties the write cache inside the drive.\n\nA write is durable when `force` returns: a power cut can no longer lose it. The price is time. `FsyncDemo` appends 1,000 records of 100 bytes. On the test Mac, an Apple M2 Max with JDK 25, three runs gave:\n\n1. Write only: 6.0 to 6.5 ms for the 1,000 records.\n2. A force after each record: 4,075 to 5,237 ms, so one force took about 4 ms.\n3. A force after each 50 records: 81 to 113 ms.\n\nSo one thread that forces each record makes about 200 to 250 records durable in a second.\n\nGroup commit shares one force. Several requests write, one force makes each byte before it durable, and then each request gets its reply. A batch of 50 needs 20 forces in place of 1,000. PostgreSQL does the same with its log.\n\nNext action: run `FsyncDemo`, and write the time that you expect for line 2 before you read it.",
+   "figure": {
+    "title": "The time follows the number of forces",
+    "lead": "Time to append 1,000 records of 100 bytes, the middle run of three for each way.",
+    "svg": "<svg viewBox=\"0 0 700 190\" role=\"img\" aria-label=\"Bar chart: time to append 1,000 records. Write only 6.4 ms, a force every 200 records 25 ms, every 50 records 85 ms, every 10 records 419 ms, a force after each record 4,255 ms.\"><line class=\"axis\" x1=\"162.625\" y1=\"12\" x2=\"162.625\" y2=\"182\"/><text class=\"lbl\" x=\"10\" y=\"33\">write only</text><rect class=\"bar stone\" x=\"162.625\" y=\"17\" width=\"2\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"33\" text-anchor=\"end\">6.4 ms</text><text class=\"lbl\" x=\"10\" y=\"67\">force every 200</text><rect class=\"bar lilac\" x=\"162.625\" y=\"51\" width=\"2.61597\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"67\" text-anchor=\"end\">25 ms</text><text class=\"lbl\" x=\"10\" y=\"101\">force every 50</text><rect class=\"bar lilac\" x=\"162.625\" y=\"85\" width=\"8.86522\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"101\" text-anchor=\"end\">85 ms</text><text class=\"lbl\" x=\"10\" y=\"135\">force every 10</text><rect class=\"bar lilac\" x=\"162.625\" y=\"119\" width=\"43.4956\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"135\" text-anchor=\"end\">419 ms</text><text class=\"lbl\" x=\"10\" y=\"169\">force each record</text><rect class=\"bar acc\" x=\"162.625\" y=\"153\" width=\"441.735\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"169\" text-anchor=\"end\">4,255 ms</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 240\" role=\"img\" aria-label=\"Bar chart: write only 6.4 ms, a force every 200 records 25 ms, every 50 records 85 ms, every 10 records 419 ms, a force after each record 4,255 ms.\"><text class=\"lbl\" x=\"10\" y=\"21\">write only</text><rect class=\"bar stone\" x=\"10\" y=\"26\" width=\"2\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"40\" text-anchor=\"end\">6.4 ms</text><text class=\"lbl\" x=\"10\" y=\"67\">force every 200</text><rect class=\"bar lilac\" x=\"10\" y=\"72\" width=\"2\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"86\" text-anchor=\"end\">25 ms</text><text class=\"lbl\" x=\"10\" y=\"113\">force every 50</text><rect class=\"bar lilac\" x=\"10\" y=\"118\" width=\"4.74665\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"132\" text-anchor=\"end\">85 ms</text><text class=\"lbl\" x=\"10\" y=\"159\">force every 10</text><rect class=\"bar lilac\" x=\"10\" y=\"164\" width=\"23.2886\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"178\" text-anchor=\"end\">419 ms</text><text class=\"lbl\" x=\"10\" y=\"205\">force each record</text><rect class=\"bar acc\" x=\"10\" y=\"210\" width=\"236.516\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"224\" text-anchor=\"end\">4,255 ms</text></svg>",
+    "caption": "`FsyncDemo` on the test Mac (Apple M2 Max, macOS, JDK 25), with `val batch` set to 10, 50 and 200. The times change with the drive and with the load of the computer."
+   },
+   "refs": [
+    {
+     "title": "OpenJDK source: FileDispatcherImpl.c for macOS (F_FULLFSYNC)",
+     "url": "https://github.com/openjdk/jdk/blob/master/src/java.base/macosx/native/libnio/ch/FileDispatcherImpl.c",
+     "kind": "read"
     },
-    "b": {
-      "label": "After force",
-      "lang": "kotlin",
-      "title": "safe before the reply",
-      "src": "fun capture(req: CaptureRequest): Response {\n    channel.write(Record.encode(req.key, req.body))\n    channel.force(false)            // fdatasync: wait for the drive\n    return Response.ok()            // now a crash cannot lose it\n}"
-    },
-    "note": "The two functions differ by one line, and by about 4 ms on a MacBook. The first one passes every test you'll write, and loses payments it already approved when the computer dies. If the 4 ms hurts, share it: let several requests write, force once, then reply to all of them."
-  },
-  "worked": {
-    "title": "Walk a recovery scan over a torn file",
-    "steps": [
-      {
-        "say": "After a crash, `data.log` is 113 bytes long, and the keydir is empty. Start the scan at offset 0 and keep two numbers: `pos`, where the next record should start, and `size`, the length of the file.",
-        "code": "size = 113, pos = 0\nrecord length = 20 (header) + ksz + max(vsz, 0)",
-        "lang": "text"
-      },
-      {
-        "say": "Check the header at 0. At least 20 bytes are left, so read it: the key size `ksz = 6` and the value size `vsz = 7`, so the record is 33 bytes long, and it fits in the file. Read all 33 bytes, compute the CRC-32C over bytes 4 to 32, and compare it with the first 4 bytes. It matches, so apply the record and move on.",
-        "code": "// 1. enough bytes for a header?\nif (size - pos < Record.HEADER_SIZE) stop()\n// 2. sizes possible and inside the file?\nif (ksz < 0 || vsz < Record.TOMBSTONE || pos + Record.length(ksz, vsz) > size) stop()\n// 3. CRC over everything after the crc field\nif (Record.crc(bytes, Record.TSTAMP_AT, len - Record.TSTAMP_AT) != storedCrc) stop()",
-        "lang": "kotlin"
-      },
-      {
-        "say": "Repeat at 33 (`auth:2`, 33 bytes) and at 66 (`auth:1` again, 34 bytes). The second `auth:1` record replaces the first in the keydir, because the scan applies records in file order, and the later one is newer.",
-        "code": "pos = 0    auth:1 -> value at 26, 7 bytes\npos = 33   auth:2 -> value at 59, 7 bytes\npos = 66   auth:1 -> value at 92, 8 bytes   (replaces the entry above)\npos = 100",
-        "lang": "text"
-      },
-      {
-        "say": "At 100, only 13 bytes are left. Check 1 fails, so the scan stops. Truncate the file to 100 bytes and set `end = 100`. If instead all 34 bytes had been there but one byte of the value had changed, checks 1 and 2 would pass, and check 3 would stop the scan at the same place.",
-        "code": "channel.truncate(100)\nchannel.force(true)\nend = 100",
-        "lang": "kotlin"
-      }
-    ]
-  },
-  "lab": {
-    "title": "Build a store that only appends, and survives a torn tail",
-    "minutes": 15,
-    "files": [
-      "labs/internals/src/main/kotlin/sfz/store/l01/LogStore.kt",
-      "labs/internals/src/main/kotlin/sfz/store/l01/LogFormat.kt"
-    ],
-    "run": "./gradlew :internals:test --tests 'sfz.store.l01.*'",
-    "steps": [
-      "Read `LogFormat.kt`. It's complete: `Record.encode` builds a record, `Record.crc` computes a CRC-32C, and the `*_AT` constants say where each header field starts.",
-      "Run the tests once. All 12 fail, because `open` calls `recover`, which is still a `TODO`.",
-      "Write `put`: append `Record.encode(key, value)` at `end` with the `writeFully` helper, call `channel.force(false)`, then point the keydir at the value (`end + HEADER_SIZE` plus the key's length in bytes) and move `end` on. Write `delete` the same way, with a tombstone.",
-      "Write `get`: one keydir lookup, then one `readFully` of `valueSize` bytes at `valuePos`.",
-      "Write `recover` with the three checks from the worked example, then truncate the file at the first bad record. The torn-tail test cuts the last record at every possible byte, so every check gets used.",
-      "Write `merge`. Run the tests until all 12 pass."
-    ],
-    "hints": [
-      "The tests use a channel that counts calls. If \"get does exactly one read\" fails, you're probably reading the header before the value. The keydir already knows where the value starts and how long it is.",
-      "If \"put and delete force the file\" fails, the last thing `put` does to the channel must be `force`. Update the keydir after the force, not before.",
-      "Read header fields at fixed positions, such as `header.getInt(Record.KEY_SIZE_AT)`, so the buffer's current position doesn't matter.",
-      "In `merge`, read each live value from the old channel before you close it. Then call `Files.move(tmp, path, ATOMIC_MOVE, REPLACE_EXISTING)` and reopen with `channels.open(path)`."
-    ],
-    "done_when": "All 12 tests in `LogStoreTest` pass."
-  },
-  "drill": {
-    "title": "Write a safe append from memory",
+    {
+     "title": "OpenJDK source: UnixFileDispatcherImpl.c (fdatasync and fsync)",
+     "url": "https://github.com/openjdk/jdk/blob/master/src/java.base/unix/native/libnio/ch/UnixFileDispatcherImpl.c",
+     "kind": "read"
+    }
+   ],
+   "try": {
+    "title": "Time write against force",
     "minutes": 4,
-    "prompt": "Close the lab. In a blank file, write `fun append(ch: FileChannel, rec: ByteBuffer, at: Long): Long`. It writes the whole record at offset `at`, makes it durable, and returns the offset where the next record goes. Then write, as comments, the three checks recovery makes on each record before it trusts it.",
-    "answer": {
-      "lang": "kotlin",
-      "src": "fun append(ch: FileChannel, rec: ByteBuffer, at: Long): Long {\n    var pos = at\n    while (rec.hasRemaining()) pos += ch.write(rec, pos)   // positional writes until it is all out\n    ch.force(false)                                       // fdatasync: only now may the caller reply OK\n    return pos\n}\n\n// recovery, for each record starting at pos:\n// 1. at least HEADER_SIZE bytes left, or the header is torn\n// 2. ksz >= 0, vsz >= -1, and pos + record length <= file size\n// 3. the CRC-32C of the bytes after the crc field equals the stored crc\n// the first record that fails ends the log: truncate the file there"
-    }
+    "steps": [
+     "Write the time that you expect for 1,000 forced records, if one force takes 4 ms.",
+     "From the `labs` folder, run the demo with the command of the box.",
+     "Set `val batch = 10`, run it again, and then try `200`. Read the third line."
+    ],
+    "code": {
+     "lang": "kotlin",
+     "title": "FsyncDemo.kt",
+     "src": "package sfz.store.l01.demo\n\nimport java.nio.ByteBuffer\nimport java.nio.channels.FileChannel\nimport java.nio.file.Files\nimport java.nio.file.StandardOpenOption.CREATE\nimport java.nio.file.StandardOpenOption.WRITE\n\n/** Appends 1,000 records of 100 bytes three ways and times each: no force, force per record, force per batch. */\nfun main(args: Array<String>) {\n    val records = args.firstOrNull()?.toInt() ?: 1_000\n    val batch = 50\n    val dir = Files.createTempDirectory(\"sfz-fsync\")\n    val record = ByteArray(100) { 'x'.code.toByte() }\n\n    fun run(label: String, forceEvery: Int) {\n        val file = dir.resolve(\"$label.log\")\n        FileChannel.open(file, CREATE, WRITE).use { ch ->\n            val t0 = System.nanoTime()\n            for (i in 1..records) {\n                ch.write(ByteBuffer.wrap(record))                      // lands in the OS page cache\n                if (forceEvery > 0 && i % forceEvery == 0) ch.force(false) // waits for the disk\n            }\n            val ms = (System.nanoTime() - t0) / 1e6\n            println(\"%-22s %,6d records in %8.1f ms  = %,10.0f records/s\".format(label, records, ms, records / (ms / 1000)))\n        }\n    }\n\n    run(\"write only\", 0)\n    run(\"force every record\", 1)\n    run(\"force every $batch\", batch)\n    dir.toFile().deleteRecursively()\n}\n",
+     "file": "labs/internals/src/demo/kotlin/sfz/store/l01/demo/FsyncDemo.kt",
+     "run": "./gradlew :internals:demo -Pmain=sfz.store.l01.demo.FsyncDemoKt"
+    },
+    "expect": "On the test Mac, one run printed:\n\n```text\nwrite only              1,000 records in      6.4 ms  =    156,294 records/s\nforce every record      1,000 records in   4074.8 ms  =        245 records/s\nforce every 50          1,000 records in     81.1 ms  =     12,328 records/s\n```\n\nThree runs of `force every 10` took 410 to 480 ms, and three runs of `force every 200` took 25 to 32 ms. The cost follows the number of forces. Your times depend on the drive and on the load of the computer."
+   }
   },
-  "recap": [
-    "`write` puts bytes in the kernel's page cache, in RAM. Only `force` (`fsync` on Linux, `F_FULLFSYNC` on macOS) waits for the drive, so reply OK only after it returns.",
-    "A force costs milliseconds, about 4 ms on a MacBook. Appending to one file and sharing one force among many writes (group commit) makes safety affordable.",
-    "Bitcask appends every put and delete to one file and keeps a keydir in RAM, so a lookup is one map lookup and one read at a known position.",
-    "A crash can only tear the last record. Recovery scans from the start, checks each record's sizes and CRC, stops at the first bad one and truncates the file there.",
-    "Overwrites and tombstones pile up. A merge copies the live records into a new file and renames it into place, paying for the space it saves with extra writes.",
-    "The limit: the keydir must hold every key in RAM and keeps no order, so a range of keys means checking all of them. Indexes that keep keys in order, B+trees and LSM trees, come later in this track."
-  ],
-  "closing": "We started with a card reader that said Approved for a payment the program then lost. The file was fine; the bytes had never left memory. One call, force before the reply, closes that gap, and group commit shares its 4 ms among many payments.\n\nOn a Mac or Linux computer, open a terminal and run `getconf PAGESIZE`. That's the size of the blocks your operating system moves between memory and the drive. And in any program that saves something and then says OK, look for the force between the two.\n\nNext, we'll give the engine a table too big for memory, and find out why databases cut their files into pages of exactly 8 KB.",
-  "quiz": [
+  {
+   "h": "Append to a log, keep a map",
+   "body": "Append each change to the end of the file, and keep a hash map in memory from each key to its newest value. Then a read is one map lookup and one read of the drive.\n\nWhy not something simpler? A scan reads the file from the start and keeps the last value of the key. With a million records of about 40 bytes, each lookup reads 40 MB, and the file grows with each payment. An update in place gives each key a fixed spot. That fails when `CAPTURED` (8 bytes) replaces `PENDING` (7 bytes), and a crash in the middle of an overwrite leaves half of each value.\n\nBitcask, the storage engine that Basho wrote for the Riak database, appends. The paper by Sheehy and Smith (2010) gives the design:\n\n1. One file takes all writes, and only at its end: an append-only log.\n2. A `put` appends a record with a header, the key and the value.\n3. The keydir, a hash table in memory, maps each key to the file, the offset and the size of its newest record.\n4. A delete appends a tombstone, a record that marks the key as gone.\n\nThe paper says that a read never needs more than one disk seek. Look the key up in the keydir, and read the bytes at that offset.\n\nThe figure shows the file of the lab after three puts. `auth:1` has two records, and the keydir points at the newer one, at byte 92. The record at byte 0 stays in the file, and nothing points at it. Those are dead bytes. A key that is not in the keydir costs no read at all. The lab test `get does exactly one read, and a missing key does none` counts the reads.\n\nThe keydir lives in RAM, so a restart loses it. The store rebuilds it from the file, which is the truth.\n\nPostgreSQL also appends first. Each change goes to its write-ahead log (WAL) before the table pages, and a position in the WAL is a byte offset, the LSN.\n\nNext action: run the box, and read the two records that one INSERT appends to the WAL.",
+   "figure": {
+    "title": "The keydir points at the newest record only",
+    "lead": "The file of the lab after three puts, with the byte offset of each record, and the keydir in memory.",
+    "svg": "<svg viewBox=\"0 0 700 196\" role=\"img\" aria-label=\"The file data.log with three records: auth:1 PENDING at offset 0, dead; auth:2 PENDING at offset 33; auth:1 CAPTURED at offset 66, the newest. The keydir in RAM points auth:2 at byte 59, 7 bytes, and auth:1 at byte 92, 8 bytes.\"><text class=\"cap mute\" x=\"350\" y=\"18\" text-anchor=\"middle\">data.log on the drive, 100 bytes</text><rect class=\"card stone\" x=\"45\" y=\"30\" width=\"190\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"140\" y=\"54\" text-anchor=\"middle\">auth:1 = PENDING</text><text class=\"cap sm\" x=\"140\" y=\"70\" text-anchor=\"middle\">offset 0, dead</text><rect class=\"card lilac\" x=\"255\" y=\"30\" width=\"190\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"350\" y=\"54\" text-anchor=\"middle\">auth:2 = PENDING</text><text class=\"cap sm\" x=\"350\" y=\"70\" text-anchor=\"middle\">offset 33</text><rect class=\"card acc\" x=\"465\" y=\"30\" width=\"190\" height=\"52\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"560\" y=\"54\" text-anchor=\"middle\">auth:1 = CAPTURED</text><text class=\"cap sm on-acc\" x=\"560\" y=\"70\" text-anchor=\"middle\">offset 66, newest</text><text class=\"lbl\" x=\"140\" y=\"160\" text-anchor=\"middle\">keydir in RAM</text><rect class=\"card butter\" x=\"255\" y=\"132\" width=\"190\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"350\" y=\"156\" text-anchor=\"middle\">auth:2</text><text class=\"cap sm\" x=\"350\" y=\"172\" text-anchor=\"middle\">byte 59, 7 bytes</text><line class=\"ln\" x1=\"350\" y1=\"128\" x2=\"350\" y2=\"90\"/><path class=\"ah\" d=\"M350 90L346.4 98.0L353.6 98.0Z\"/><rect class=\"card butter\" x=\"465\" y=\"132\" width=\"190\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"560\" y=\"156\" text-anchor=\"middle\">auth:1</text><text class=\"cap sm\" x=\"560\" y=\"172\" text-anchor=\"middle\">byte 92, 8 bytes</text><line class=\"ln\" x1=\"560\" y1=\"128\" x2=\"560\" y2=\"90\"/><path class=\"ah\" d=\"M560 90L556.4 98.0L563.6 98.0Z\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 212\" role=\"img\" aria-label=\"The file data.log with three records: auth:1 PENDING at offset 0, dead; auth:2 PENDING at offset 33; auth:1 CAPTURED at offset 66. The keydir points auth:2 at byte 59 and auth:1 at byte 92.\"><text class=\"cap mute\" x=\"85\" y=\"18\" text-anchor=\"middle\">data.log</text><text class=\"cap mute\" x=\"265\" y=\"18\" text-anchor=\"middle\">keydir in RAM</text><rect class=\"card stone\" x=\"10\" y=\"30\" width=\"160\" height=\"50\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"53\" text-anchor=\"middle\">PENDING</text><text class=\"cap sm\" x=\"90\" y=\"69\" text-anchor=\"middle\">auth:1 at 0, dead</text><rect class=\"card lilac\" x=\"10\" y=\"90\" width=\"160\" height=\"50\" rx=\"6\"/><text class=\"lbl\" x=\"90\" y=\"113\" text-anchor=\"middle\">PENDING</text><text class=\"cap sm\" x=\"90\" y=\"129\" text-anchor=\"middle\">auth:2 at 33</text><rect class=\"card acc\" x=\"10\" y=\"150\" width=\"160\" height=\"50\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"90\" y=\"173\" text-anchor=\"middle\">CAPTURED</text><text class=\"cap sm on-acc\" x=\"90\" y=\"189\" text-anchor=\"middle\">auth:1 at 66</text><rect class=\"card butter\" x=\"200\" y=\"90\" width=\"130\" height=\"50\" rx=\"6\"/><text class=\"lbl\" x=\"265\" y=\"113\" text-anchor=\"middle\">byte 59</text><text class=\"cap sm\" x=\"265\" y=\"129\" text-anchor=\"middle\">auth:2, 7 bytes</text><line class=\"ln\" x1=\"196\" y1=\"115\" x2=\"178\" y2=\"115\"/><path class=\"ah\" d=\"M178 115L186.0 118.6L186.0 111.4Z\"/><rect class=\"card butter\" x=\"200\" y=\"150\" width=\"130\" height=\"50\" rx=\"6\"/><text class=\"lbl\" x=\"265\" y=\"173\" text-anchor=\"middle\">byte 92</text><text class=\"cap sm\" x=\"265\" y=\"189\" text-anchor=\"middle\">auth:1, 8 bytes</text><line class=\"ln\" x1=\"196\" y1=\"175\" x2=\"178\" y2=\"175\"/><path class=\"ah\" d=\"M178 175L186.0 178.6L186.0 171.4Z\"/></svg>",
+    "caption": "Offsets from the record layout of `LogFormat.kt`: a 20-byte header, then the key, then the value. `get(\"auth:1\")` reads the 8 bytes at byte 92 and nothing else."
+   },
+   "refs": [
     {
-      "q": "To save time, a payments program appends each payment to its log with `write`, replies OK at once, and a separate thread calls `force` every 100 ms. What happens if the computer loses power?",
-      "options": [
-        "Nothing is lost, because the separate thread forces the file soon after",
-        "Up to about 100 ms of payments that card readers were already told were approved can disappear",
-        "Only the payment being written at that moment can be lost",
-        "The log can't be read any more, so every payment is lost"
-      ],
-      "answer": 1,
-      "why": "Every record written since the last force may still be only in the page cache, in RAM, and the program already said OK for all of them. The third option describes the safe design, where the reply waits for the force. And the log is still readable: recovery keeps everything up to the torn tail."
+     "title": "Sheehy and Smith: Bitcask, a Log-Structured Hash Table for Fast Key/Value Data (Basho, 2010)",
+     "url": "https://riak.com/assets/bitcask-intro.pdf",
+     "kind": "read"
     },
     {
-      "q": "You plan a Bitcask-style store for 200 million keys of about 40 bytes each, one per payment, with values of 300 bytes. What runs out first?",
-      "options": [
-        "Drive space, because the values are large",
-        "RAM, because the keydir holds every key and its position in memory",
-        "Processor time, because every get computes a CRC",
-        "Files, because each key needs its own file"
-      ],
-      "answer": 1,
-      "why": "200 million keys at 40 bytes is 8 GB before any of the map's own bookkeeping, and the keydir must hold all of it in RAM. The values, 60 GB, sit on the drive, where space is cheap. A get doesn't need to check the CRC every time, and Bitcask keeps a few large files, not one per key."
-    },
-    {
-      "q": "On restart, the scan finds that the last record in the file has sizes that fit, but a CRC that doesn't match. What should recovery do?",
-      "options": [
-        "Keep the record, since the sizes prove it was completely written",
-        "Repair the bytes using the CRC, then apply the record",
-        "Skip that record and keep scanning for more records after it",
-        "Stop there and truncate the file at the start of that record"
-      ],
-      "answer": 3,
-      "why": "A CRC that doesn't match means the bytes aren't what was written, so the record can't be trusted. And its put never returned, so dropping it loses nothing that was promised. A CRC can spot damage but can't repair it. Skipping ahead is the trap: the sizes of a damaged record can't be trusted to say where the next record starts."
-    },
-    {
-      "q": "One `force` takes 4 ms on your drive, and one thread writes the log. Roughly how many durable payments a second can it manage with one force per payment, and with one force per batch of 20 payments?",
-      "options": [
-        "About 250, and about 5,000",
-        "About 250 in both cases, because the drive is the limit",
-        "About 4,000, and about 80,000",
-        "About 5,000 in both cases, because appends go one after another"
-      ],
-      "answer": 0,
-      "why": "One second divided by 4 ms is 250 forces a second. If each force covers 20 payments, the same 250 forces make 5,000 payments durable. The drive limits forces, not payments, which is why group commit works. The price is that each payment in a batch waits a little longer, up to one batch's worth of time."
-    },
-    {
-      "q": "A shop owner wants every payment on card 4242 between 09:00 and 10:00 from the Bitcask store, where keys look like `card:4242:2026-11-07T09:15:03`. What does the store have to do?",
-      "options": [
-        "One read at a known position, because the keydir knows where every key is",
-        "Check every key in the keydir, because a hash map keeps no order",
-        "Read only the newest part of the file, because the log is in time order",
-        "Use the hint file, which stores keys in sorted order"
-      ],
-      "answer": 1,
-      "why": "A hash map answers \"where is exactly this key\" and nothing else, so a range means checking every key. The log is in the order things were written, but one card's payments are mixed with every other card's, and old values may be dead. Hint files list keys and positions, not sorted ranges. Indexes that keep keys in order (B+trees, LSM trees) come later in this track for this reason."
+     "title": "PostgreSQL 18: pg_waldump",
+     "url": "https://www.postgresql.org/docs/18/pgwaldump.html",
+     "kind": "docs"
     }
-  ],
-  "flashcards": [
-    {
-      "front": "When `FileChannel.write` returns, where are your bytes?",
-      "back": "In the kernel's page cache, in RAM. They reach the drive later, unless you call `force`."
+   ],
+   "try": {
+    "title": "Watch PostgreSQL append to its WAL",
+    "minutes": 5,
+    "steps": [
+     "From the `labs` folder, start PostgreSQL: `docker compose -f env/postgres.yml up -d --wait`.",
+     "Open psql: `docker compose -f env/postgres.yml exec db psql -U sfz`.",
+     "Run the box. Then run the block from `SELECT pg_current_wal_lsn()` again, until `bytes` reads 128."
+    ],
+    "code": {
+     "lang": "postgresql",
+     "title": "psql",
+     "src": "CREATE TABLE auth_log (id bigint, card text, status text);\nINSERT INTO auth_log VALUES (1, 'card-4242', 'AUTHORIZED');\n\nSELECT pg_current_wal_lsn() AS before \\gset\nINSERT INTO auth_log VALUES (2, 'card-4242', 'CAPTURED');\nSELECT pg_current_wal_lsn() AS after \\gset\nSELECT :'before' AS before, :'after' AS after, pg_wal_lsn_diff(:'after', :'before') AS bytes;\n\\setenv B :before\n\\setenv E :after\n\\! pg_waldump -p /var/lib/postgresql/18/docker/pg_wal -s $B -e $E\n"
     },
-    {
-      "front": "What does `FileChannel.force(false)` call on Linux, and on macOS?",
-      "back": "`fdatasync` on Linux. On macOS the JDK calls `fcntl(F_FULLFSYNC)`, which also makes the drive empty its own memory of pending writes."
-    },
-    {
-      "front": "What is Bitcask's keydir?",
-      "back": "A hash map in memory from each live key to the position and size of its newest value in the file. A get is one map lookup plus one read at that position."
-    },
-    {
-      "front": "What is a torn tail, and how does recovery spot it?",
-      "back": "A last record that was only partly written when the computer crashed. Recovery spots it because too few bytes are left, the sizes don't fit the file, or the CRC doesn't match."
-    },
-    {
-      "front": "What goes wrong if recovery doesn't truncate the torn tail?",
-      "back": "The next append lands after the garbage. The next restart stops at the garbage and drops every record written since."
-    },
-    {
-      "front": "What is group commit?",
-      "back": "Making many writes durable with one force. A force covers every byte written before it, so payments that arrive together share the cost of one `fsync`."
-    },
-    {
-      "front": "What does a merge (compaction) trade?",
-      "back": "It saves space by copying only live records into a new file, and pays for it in write amplification: the same values get written to the drive again."
-    }
-  ],
-  "terms": [
-    {
-      "term": "Storage engine",
-      "plain": "The part of a database that puts its bytes in files on a drive and finds them again."
-    },
-    {
-      "term": "Page cache",
-      "plain": "The kernel's copy of file data in memory. A `write` changes this copy first."
-    },
-    {
-      "term": "fsync / force",
-      "plain": "The call that waits until the drive reports your written data stored."
-    },
-    {
-      "term": "Durable",
-      "plain": "Safe from a power cut: the drive has reported the data stored."
-    },
-    {
-      "term": "Keydir",
-      "plain": "Bitcask's hash map in memory, from each key to where its newest value sits in the file."
-    },
-    {
-      "term": "Tombstone",
-      "plain": "A record that marks a key as deleted, because a file you only add to can't erase."
-    },
-    {
-      "term": "Torn tail",
-      "plain": "A last record cut short by a crash, so only part of it reached the drive."
-    },
-    {
-      "term": "CRC-32C",
-      "plain": "A 32-bit checksum stored with each record, so a reader can tell whether the bytes are still the ones written."
-    }
-  ],
-  "explain_back": {
-    "prompt": "A friend is writing a small program that keeps a log of events in a file. They say: \"The write call returns success, so after a crash we can't lose an event we've told someone about.\" Explain what can still go wrong, and what the program must do when it writes and when it restarts.",
-    "answer": "A successful write only means the operating system has the bytes in its page cache, in memory. If the computer loses power before the bytes reach the drive, events you already confirmed disappear. So the program must call force (fsync) before it tells anyone the event is saved. To keep that affordable, it can let several events write and then force once for all of them. A crash can also leave the last record half written. So on restart the program reads the file from the start, checks each record's sizes and checksum, stops at the first record that fails, and cuts the file off there. Dropping that record is safe, because nobody was told it was saved. Cutting the file matters too: otherwise new records land behind the garbage, and the next restart would stop at the garbage and lose them."
+    "expect": "On the test Mac (PostgreSQL 18.7), the first two runs also showed records of the server itself, 8352 and 5320 bytes. The third run showed only the two records of the INSERT:\n\n```text\n  before   |   after   | bytes\n-----------+-----------+-------\n 0/236B4C8 | 0/236B548 |   128\n\nrmgr: Heap        len (rec/tot):     82/    82, tx:        881, lsn: 0/0236B4C8, ... desc: INSERT off: 4, ...\nrmgr: Transaction len (rec/tot):     34/    34, tx:        881, lsn: 0/0236B520, ... desc: COMMIT 2026-12-20 13:55:32.502676 UTC\n```\n\n`Heap` is the table, and `Transaction` holds the commit. The 82 and 34 bytes are padded to 88 and 40, which is 128. The new `before` of each run equals the old `after`: the log only grows. Your LSNs and `tx` numbers are different."
+   }
   },
-  "deeper": {
-    "minutes": 10,
-    "body": "Five details that matter once a store like this runs for real.\n\n**The folder needs a force too.** A merge creates a file and renames it. Forcing the file makes its contents durable, but the rename is recorded in the folder (the directory), which the file system keeps as a separate file. On Linux you open the directory itself and fsync it, or a crash right after the rename can bring back the old name. The JDK lets you open a directory as a read-only `FileChannel` and force it on Linux and macOS. That doesn't work on every operating system, which is one reason the lab skips it.\n\n**Damage in the middle is a different failure.** The lab stops at the first bad record, wherever it is. At the tail that's right. A bad record in the middle of a forced file means the drive or the file system damaged data later, and stopping there throws away good records behind it. Real systems react differently. PostgreSQL ends WAL replay at the first invalid record, while its data page checksums (on by default for new databases since PostgreSQL 18) report a damaged table page with an error instead of quietly dropping it. Bitcask's merge and hint files also carry CRCs, so damage is spotted, though never repaired.\n\n**Torn pages, not only torn records.** A database that writes over 8 KB pages in place can be left with a page that's half old and half new after a crash, because drives write in pieces of 512 bytes or 4 KB. PostgreSQL guards against this by writing a full copy of each page into the WAL the first time the page changes after a checkpoint (`full_page_writes`). InnoDB, the storage engine inside the MySQL database, writes each page twice, first to a doublewrite buffer. A store that only appends sidesteps the problem: it never writes over a page that holds live data. Lesson 6 of this track comes back to torn pages.\n\n**fsync can fail quietly.** In 2018 PostgreSQL developers found that Linux before version 4.13 could mark pages as written after a failed write to the drive, so a second fsync returned success for data that never arrived. PostgreSQL now stops with a PANIC when an fsync fails, and recovers from its log on restart. Do the same in your code: if `force` throws, don't retry and carry on.\n\n**Databases let you choose to reply early.** PostgreSQL's `synchronous_commit = off` makes COMMIT return before its WAL record is forced. That's this lesson's early reply, made on purpose: a crash can lose the last few hundred milliseconds of commits (at most three times `wal_writer_delay`, which is 200 ms by default), though it never damages the database. Some data can live with that. Payments can't."
-  },
-  "sources": [
+  {
+   "h": "A torn tail and the checksum",
+   "body": "After a crash, read the file from byte 0, check each record, and cut the file off at the first record that fails. A crash can tear only the last record, because each earlier `put` forced its record before it returned.\n\nA torn tail is that last record, cut short by the crash. The scan finds it with three checks:\n\n1. Fewer than 20 bytes are left. The header is torn: stop.\n2. A size in the header is negative, or longer than the rest of the file. Stop.\n3. The CRC-32C of the record does not match the stored one. Stop.\n\nWhy the second and third checks? A torn header can hold any bytes. A key size of 2,147,483,647 makes a scan with no checks try to read 2 GB. Bytes can also be present and wrong: a value with one changed byte has sizes that fit. The CRC-32C is a 32-bit checksum of each byte after the CRC field. The lab stores it in the first 4 bytes of each record.\n\nAt the first failed check, the store truncates the file to the end of the last good record. Do not skip this step. Without it, the next `put` lands after the garbage, and the next restart stops at the garbage again and loses that `put`. The lab test `recovery truncates the torn tail so the next put survives the next restart` checks it.\n\nIs the dropped record a loss? No. Its `put` never returned, so the card reader got no OK. The reader gets a timeout and sends the payment again with the same idempotency key, the slip number of the coffee counter. A crash can lose a payment that the reader saw fail, never one that it saw succeed.\n\nPostgreSQL finds the end of its WAL in the same way. The PostgreSQL 18 docs say that each WAL record has a CRC-32C, checked in crash recovery. On the test Mac, after `SIGKILL`, recovery stopped at a record of length 0, and each committed row was still there.\n\nNext action: insert 1,000 rows with the box, kill the server, and count the rows again.",
+   "figure": {
+    "title": "Three checks decide where the log ends",
+    "lead": "One record of the scan, from left to right. The first check that fails ends the log there.",
+    "svg": "<svg viewBox=\"0 0 700 72\" role=\"img\" aria-label=\"Flow in four stages: is a whole header of 20 bytes left; do the sizes fit the file; does the CRC-32C match; then apply the record to the keydir. A no at any check stops the scan and truncates the file there.\"><rect class=\"card lilac\" x=\"10\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"82.25\" y=\"34\" text-anchor=\"middle\">header whole?</text><text class=\"cap sm\" x=\"82.25\" y=\"50\" text-anchor=\"middle\">no: truncate here</text><rect class=\"card lilac\" x=\"188.5\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"260.75\" y=\"34\" text-anchor=\"middle\">sizes fit?</text><text class=\"cap sm\" x=\"260.75\" y=\"50\" text-anchor=\"middle\">no: truncate here</text><line class=\"ln\" x1=\"158.5\" y1=\"36\" x2=\"182.5\" y2=\"36\"/><path class=\"ah\" d=\"M182.5 36L174.5 32.4L174.5 39.6Z\"/><rect class=\"card acc\" x=\"367\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"439.25\" y=\"34\" text-anchor=\"middle\">CRC matches?</text><text class=\"cap sm on-acc\" x=\"439.25\" y=\"50\" text-anchor=\"middle\">no: truncate here</text><line class=\"ln\" x1=\"337\" y1=\"36\" x2=\"361\" y2=\"36\"/><path class=\"ah\" d=\"M361 36L353.0 32.4L353.0 39.6Z\"/><rect class=\"card mint\" x=\"545.5\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"617.75\" y=\"34\" text-anchor=\"middle\">apply record</text><text class=\"cap sm\" x=\"617.75\" y=\"50\" text-anchor=\"middle\">then the next one</text><line class=\"ln\" x1=\"515.5\" y1=\"36\" x2=\"539.5\" y2=\"36\"/><path class=\"ah\" d=\"M539.5 36L531.5 32.4L531.5 39.6Z\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 298\" role=\"img\" aria-label=\"Flow: header whole, sizes fit, CRC matches, then apply the record. A no at any check truncates the file there.\"><rect class=\"card lilac\" x=\"10\" y=\"4\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"28\" text-anchor=\"middle\">header whole?</text><text class=\"cap sm\" x=\"170\" y=\"44\" text-anchor=\"middle\">no: truncate here</text><rect class=\"card lilac\" x=\"10\" y=\"82\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"106\" text-anchor=\"middle\">sizes fit?</text><text class=\"cap sm\" x=\"170\" y=\"122\" text-anchor=\"middle\">no: truncate here</text><line class=\"ln\" x1=\"170\" y1=\"60\" x2=\"170\" y2=\"77\"/><path class=\"ah\" d=\"M170 77L173.6 69.0L166.4 69.0Z\"/><rect class=\"card acc\" x=\"10\" y=\"160\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"184\" text-anchor=\"middle\">CRC matches?</text><text class=\"cap sm on-acc\" x=\"170\" y=\"200\" text-anchor=\"middle\">no: truncate here</text><line class=\"ln\" x1=\"170\" y1=\"138\" x2=\"170\" y2=\"155\"/><path class=\"ah\" d=\"M170 155L173.6 147.0L166.4 147.0Z\"/><rect class=\"card mint\" x=\"10\" y=\"238\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"262\" text-anchor=\"middle\">apply record</text><text class=\"cap sm\" x=\"170\" y=\"278\" text-anchor=\"middle\">then the next one</text><line class=\"ln\" x1=\"170\" y1=\"216\" x2=\"170\" y2=\"233\"/><path class=\"ah\" d=\"M170 233L173.6 225.0L166.4 225.0Z\"/></svg>",
+    "caption": "The checks of `recover` in the lab. The test `recovery drops a torn last record wherever the crash cut it` cuts the last record at each byte."
+   },
+   "refs": [
     {
-      "title": "Sheehy and Smith, Bitcask: A Log-Structured Hash Table for Fast Key/Value Data (Basho, 2010)",
-      "url": "https://riak.com/assets/bitcask-intro.pdf"
-    },
-    {
-      "title": "PostgreSQL 18: Write-Ahead Logging (WAL)",
-      "url": "https://www.postgresql.org/docs/18/wal-intro.html"
-    },
-    {
-      "title": "PostgreSQL 18: Reliability",
-      "url": "https://www.postgresql.org/docs/18/wal-reliability.html"
-    },
-    {
-      "title": "PostgreSQL wiki: Fsync Errors",
-      "url": "https://wiki.postgresql.org/wiki/Fsync_Errors"
-    },
-    {
-      "title": "Designing Data-Intensive Applications, 2nd edition, chapter 4 (Storage and Retrieval)",
-      "url": "https://dataintensive.net/"
+     "title": "PostgreSQL 18: Reliability (WAL CRCs)",
+     "url": "https://www.postgresql.org/docs/18/wal-reliability.html",
+     "kind": "docs"
     }
+   ],
+   "try": {
+    "title": "Pull the plug on PostgreSQL",
+    "minutes": 4,
+    "steps": [
+     "Keep PostgreSQL and the table `auth_log` of the box above.",
+     "Run the first command: it adds 1,000 rows and counts them.",
+     "Run the other commands: kill the server, start it, read the recovery lines, and count again.",
+     "When you finish the lesson, run `docker compose -f env/postgres.yml down -v`."
+    ],
+    "code": {
+     "lang": "bash",
+     "title": "terminal, in labs/",
+     "src": "docker compose -f env/postgres.yml exec db psql -U sfz -c \"INSERT INTO auth_log SELECT g, 'card-' || g, 'AUTHORIZED' FROM generate_series(3, 1002) g;\" -c \"SELECT count(*) FROM auth_log;\"\ndocker compose -f env/postgres.yml kill -s SIGKILL db\ndocker compose -f env/postgres.yml up -d --wait\ndocker compose -f env/postgres.yml logs db | grep -E 'not properly|redo (starts|done)|invalid'\ndocker compose -f env/postgres.yml exec db psql -U sfz -c \"SELECT count(*) FROM auth_log;\"\n"
+    },
+    "expect": "On the test Mac, the count was 1004 before the kill and 1004 after it. That is 1,000 rows, the first row, and three runs of the WAL block. The log showed:\n\n```text\nLOG:  database system was not properly shut down; automatic recovery in progress\nLOG:  redo starts at 0/221DD20\nLOG:  invalid record length at 0/2382E50: expected at least 24, got 0\nLOG:  redo done at 0/2382E28 ...\n```\n\nRedo is the replay of the log. The `invalid record length` line is not an error. The scan reached bytes that are not a whole record, as the scan of the lab does. Your positions are different."
+   }
+  },
+  {
+   "h": "Merge away the dead records",
+   "body": "Merge the file when dead records fill it. Write one record for each live key to a new file, force it, and rename it over the old file.\n\nThe lab test of the merge updates 10 card balances 100 times each. That gives 1,000 records and a file of 35,920 bytes, for 370 bytes of live data. File size divided by live data is the space amplification: here about 97. The numbers come from the record layout of the lab, and the test asserts the 370 bytes after the merge.\n\nWhy not move the live records down over the dead ones, inside the same file? A crash in the middle destroys records that are not moved yet. The merge never changes the old file until the new file is complete:\n\n1. Read the keydir, and write the newest value of each key to `data.log.merge`.\n2. Force the new file.\n3. Rename it over `data.log` with `ATOMIC_MOVE`. After a crash, you find the old file or the new file, never half of each.\n4. Open the new file, and set the keydir to the new offsets.\n\nA tombstone goes away in the merge too, because no older record of its key is left.\n\nReal Bitcask does more, the paper says. It closes the active file at a size limit and starts a new one, so a closed file never changes again. The merge reads only closed files, and it writes a hint file next to each new data file. A hint file holds each key with the position and size of its value. So a restart builds the keydir without a read of each value.\n\nA merge writes each live value again. Bytes that the drive writes, divided by bytes that the program asked to write, is the write amplification. Merge often, and the file stays small and the drive writes more. Merge seldom, and you get the opposite.\n\nThis design keeps each key in RAM, and a hash map has no order. So \"each payment of card 4242 between 9:00 and 10:00\" reads each key. The B+tree and the LSM tree keep their keys in order.\n\nNext action: open the merge test in `LogStoreTest.kt`, and find the line that checks the 370 bytes.",
+   "figure": {
+    "title": "A merge keeps one record for each live key",
+    "lead": "The records of one key in the lab file, and the size of the full file of 10 keys.",
+    "svg": "<svg viewBox=\"0 0 700 166\" role=\"img\" aria-label=\"Two versions of the lab file. Before the merge, each of the 10 keys has 100 records: round 1, 98 more, and round 100, the only live one, and the file is 35,920 bytes. After the merge, only the round 100 record of each key is left, and the file is 370 bytes.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Before the merge</text><rect class=\"card stone\" x=\"20\" y=\"38\" width=\"96\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"68\" y=\"59\" text-anchor=\"middle\">round 1</text><text class=\"cap sm\" x=\"68\" y=\"75\" text-anchor=\"middle\">dead</text><rect class=\"card stone\" x=\"124\" y=\"38\" width=\"96\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"172\" y=\"59\" text-anchor=\"middle\">98 more</text><text class=\"cap sm\" x=\"172\" y=\"75\" text-anchor=\"middle\">dead</text><rect class=\"card lilac\" x=\"228\" y=\"38\" width=\"96\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"276\" y=\"59\" text-anchor=\"middle\">round 100</text><text class=\"cap sm\" x=\"276\" y=\"75\" text-anchor=\"middle\">live</text><rect class=\"card stone\" x=\"70\" y=\"110\" width=\"200\" height=\"40\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"134.5\" text-anchor=\"middle\">35,920 bytes</text><text class=\"lbl\" x=\"530\" y=\"18\" text-anchor=\"middle\">After the merge</text><text class=\"cap mute\" x=\"428\" y=\"62\" text-anchor=\"middle\">gone</text><text class=\"cap mute\" x=\"532\" y=\"62\" text-anchor=\"middle\">gone</text><rect class=\"card lilac\" x=\"588\" y=\"38\" width=\"96\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"636\" y=\"59\" text-anchor=\"middle\">round 100</text><text class=\"cap sm\" x=\"636\" y=\"75\" text-anchor=\"middle\">live</text><rect class=\"card acc\" x=\"430\" y=\"110\" width=\"200\" height=\"40\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"530\" y=\"134.5\" text-anchor=\"middle\">370 bytes</text><line class=\"axis\" x1=\"350\" y1=\"8\" x2=\"350\" y2=\"158\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 336\" role=\"img\" aria-label=\"Two versions of the lab file. Before the merge, each of the 10 keys has 100 records: round 1, 98 more, and round 100, the only live one, and the file is 35,920 bytes. After the merge, only the round 100 record of each key is left, and the file is 370 bytes.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Before the merge</text><rect class=\"card stone\" x=\"20\" y=\"38\" width=\"96\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"68\" y=\"59\" text-anchor=\"middle\">round 1</text><text class=\"cap sm\" x=\"68\" y=\"75\" text-anchor=\"middle\">dead</text><rect class=\"card stone\" x=\"124\" y=\"38\" width=\"96\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"172\" y=\"59\" text-anchor=\"middle\">98 more</text><text class=\"cap sm\" x=\"172\" y=\"75\" text-anchor=\"middle\">dead</text><rect class=\"card lilac\" x=\"228\" y=\"38\" width=\"96\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"276\" y=\"59\" text-anchor=\"middle\">round 100</text><text class=\"cap sm\" x=\"276\" y=\"75\" text-anchor=\"middle\">live</text><rect class=\"card stone\" x=\"70\" y=\"110\" width=\"200\" height=\"40\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"134.5\" text-anchor=\"middle\">35,920 bytes</text><text class=\"lbl\" x=\"170\" y=\"188\" text-anchor=\"middle\">After the merge</text><text class=\"cap mute\" x=\"68\" y=\"232\" text-anchor=\"middle\">gone</text><text class=\"cap mute\" x=\"172\" y=\"232\" text-anchor=\"middle\">gone</text><rect class=\"card lilac\" x=\"228\" y=\"208\" width=\"96\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"276\" y=\"229\" text-anchor=\"middle\">round 100</text><text class=\"cap sm\" x=\"276\" y=\"245\" text-anchor=\"middle\">live</text><rect class=\"card acc\" x=\"70\" y=\"280\" width=\"200\" height=\"40\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"304.5\" text-anchor=\"middle\">370 bytes</text><line class=\"axis\" x1=\"10\" y1=\"164\" x2=\"330\" y2=\"164\"/></svg>",
+    "caption": "Sizes from the record layout of `LogFormat.kt`. The merge test of the lab asserts the 370 bytes after the merge."
+   },
+   "refs": [
+    {
+     "title": "Sheehy and Smith: Bitcask (merge and hint files)",
+     "url": "https://riak.com/assets/bitcask-intro.pdf",
+     "kind": "read"
+    }
+   ]
+  }
+ ],
+ "analogy": "Picture the café notebook again. Each sale goes on the next empty line in pen, and nobody rubs a line out: that is the append-only log. The index at the back says on which line the newest entry of each card is: that is the keydir.\n\nThe lights go out while the owner writes, and a half line stays. She crosses it out before she writes again: the torn tail. When the notebook is full, she copies the newest line of each card into a new notebook: the merge.\n\nThe picture breaks at the index. Paper survives the night, and the keydir in RAM does not, so the store builds it again from the file.",
+ "in_your_world": "You meet this each time code writes a file and then says OK: an outbox, a local queue, an audit log. Look for the `force` (or `fsync`) between the write and the reply. In PostgreSQL, `synchronous_commit = off` replies before the WAL is forced, on purpose. Bitcask itself is a storage engine of Riak, and the same append-then-index idea is in the WAL of each database in this course.",
+ "mistake": "The usual mistake is to reply OK after `write` returns. Each test passes, because no test pulls the plug, and a power cut later loses payments that the card readers showed as approved. The fix is one line: call `force` before the reply. If 4 ms for each request is too slow, let several requests write, force one time, and then reply to all of them.",
+ "compare": {
+  "title": "A reply before force and a reply after force",
+  "a": {
+   "label": "Reply too early",
+   "lang": "kotlin",
+   "title": "loses approved payments",
+   "src": "fun capture(req: CaptureRequest): Response {\n    channel.write(Record.encode(req.key, req.body))\n    return Response.ok()            // in RAM only: a power cut loses it\n}"
+  },
+  "b": {
+   "label": "Reply after force",
+   "lang": "kotlin",
+   "title": "durable before the reply",
+   "src": "fun capture(req: CaptureRequest): Response {\n    channel.write(Record.encode(req.key, req.body))\n    channel.force(false)            // fdatasync on Linux: wait for the drive\n    return Response.ok()            // now a crash cannot lose it\n}"
+  },
+  "note": "The two functions differ by one line, and by about 4 ms on the test Mac. The first one passes each test, and loses payments that it already approved when the computer loses power."
+ },
+ "worked": {
+  "title": "Walk a recovery scan over a torn file",
+  "steps": [
+   {
+    "say": "After a crash, `data.log` is 113 bytes long, and the keydir is empty. Start at offset 0. Keep `pos`, where the next record starts, and `size`, the length of the file.",
+    "lang": "text",
+    "code": "size = 113, pos = 0\nrecord length = 20 (header) + ksz + max(vsz, 0)"
+   },
+   {
+    "say": "At 0, 113 bytes are left, so read the header: `ksz = 6`, `vsz = 7`. The record is 33 bytes, and it fits. Compute the CRC-32C over bytes 4 to 32. It matches, so apply the record.",
+    "lang": "kotlin",
+    "code": "// 1. enough bytes for a header?\nif (size - pos < Record.HEADER_SIZE) stop()\n// 2. sizes possible and inside the file?\nif (ksz < 0 || vsz < Record.TOMBSTONE || pos + Record.length(ksz, vsz) > size) stop()\n// 3. CRC over each byte after the crc field\nif (Record.crc(bytes, Record.TSTAMP_AT, len - Record.TSTAMP_AT) != storedCrc) stop()"
+   },
+   {
+    "say": "Do the same at 33 (`auth:2`, 33 bytes) and at 66 (`auth:1` again, 34 bytes). The second `auth:1` record replaces the first in the keydir, because the scan applies records in file order.",
+    "lang": "text",
+    "code": "pos = 0    auth:1 -> value at 26, 7 bytes\npos = 33   auth:2 -> value at 59, 7 bytes\npos = 66   auth:1 -> value at 92, 8 bytes   (replaces the entry above)\npos = 100"
+   },
+   {
+    "say": "At 100, only 13 bytes are left. Check 1 fails, so the scan stops. Truncate the file to 100 bytes, and set `end = 100`.",
+    "lang": "kotlin",
+    "code": "channel.truncate(100)\nchannel.force(true)\nend = 100"
+   }
   ]
+ },
+ "lab": {
+  "title": "Build a store that appends, and survives a torn tail",
+  "minutes": 15,
+  "needs": [
+   "JDK 21"
+  ],
+  "files": [
+   "labs/internals/src/main/kotlin/sfz/store/l01/LogStore.kt",
+   "labs/internals/src/main/kotlin/sfz/store/l01/LogFormat.kt"
+  ],
+  "run": "./gradlew :internals:test --tests 'sfz.store.l01.*'",
+  "steps": [
+   "Run the tests from the `labs` folder. On the test Mac, all 12 failed, because `open` calls `recover`, which is a `TODO`.",
+   "Read `LogFormat.kt`. It is complete: `Record.encode`, `Record.crc` and the `*_AT` offsets of the header.",
+   "Write `put`, `delete` and `get` from their KDoc: append, force, then update the keydir.",
+   "Write `recover` with the three checks of the worked example, and truncate at the first bad record.",
+   "Write `merge`. Run the tests until all 12 pass."
+  ],
+  "hints": [
+   "If `get does exactly one read` fails, you read the header before the value. The keydir already knows where the value starts and its size.",
+   "If `put and delete force the file` fails, the last call on the channel in `put` must be `force`. Update the keydir after the force.",
+   "In `merge`, read each live value from the old channel before you close it. Then call `Files.move(tmp, path, ATOMIC_MOVE, REPLACE_EXISTING)` and reopen with `channels.open(path)`."
+  ],
+  "done_when": "All 12 tests in `LogStoreTest` pass."
+ },
+ "drill": {
+  "title": "Write a safe append from memory",
+  "minutes": 4,
+  "prompt": "Close the lab. Write `fun append(ch: FileChannel, rec: ByteBuffer, at: Long): Long`. It writes the full record at offset `at`, makes it durable, and returns the offset of the next record. Then write, as comments, the three checks of recovery.",
+  "answer": {
+   "lang": "kotlin",
+   "src": "fun append(ch: FileChannel, rec: ByteBuffer, at: Long): Long {\n    var pos = at\n    while (rec.hasRemaining()) pos += ch.write(rec, pos)   // positional writes until all bytes are out\n    ch.force(false)                                       // only now can the caller reply OK\n    return pos\n}\n\n// recovery, for each record at pos:\n// 1. at least HEADER_SIZE bytes left, or the header is torn\n// 2. ksz >= 0, vsz >= -1, and pos + record length <= file size\n// 3. the CRC-32C of the bytes after the crc field equals the stored crc\n// the first record that fails ends the log: truncate the file there\n"
+  }
+ },
+ "recap": [
+  "`write` puts the bytes in the page cache, and only `force` waits for the drive (about 4 ms), so force before you reply.",
+  "Bitcask appends each put and delete to one file, and its keydir in RAM makes a read one lookup and one drive read.",
+  "A crash tears only the last record, and recovery stops at the first failed check of size or CRC-32C and truncates the file there.",
+  "A merge copies the newest record of each live key to a new file and renames it into place, at the price of more writes."
+ ],
+ "quiz": [
+  {
+   "q": "A service appends each payment with `write`, replies OK at once, and a second thread calls `force` every 100 ms. The power fails. What is lost?",
+   "options": [
+    "Nothing, because the second thread forces the file soon after",
+    "Up to about 100 ms of payments that already got an OK",
+    "Only the one payment that was in the middle of its write",
+    "The full log, because the file is now torn"
+   ],
+   "answer": 1,
+   "why": "Each record written after the last force can still be only in the page cache, and the service already replied OK to each of them. Only the payment in the middle of its write is lost in the safe design, where the reply waits for the force. The log is still readable: recovery keeps each record up to the torn tail.",
+   "from": "os-09"
+  },
+  {
+   "q": "Each force takes 4 ms, and one thread writes the log. How many durable payments a second does it give with a force for each payment, and with a force for each batch of 20?",
+   "options": [
+    "About 250, and about 5,000",
+    "About 250 in each case",
+    "About 4,000, and about 80,000",
+    "About 5,000 in each case"
+   ],
+   "answer": 0,
+   "why": "One second divided by 4 ms is 250 forces. If each force covers 20 payments, the same 250 forces make 5,000 payments durable. The drive limits the forces, not the payments. The price is that each payment of a batch waits until the batch is forced."
+  },
+  {
+   "q": "On restart, the last record of the file has sizes that fit, and a CRC that does not match. What does recovery do?",
+   "options": [
+    "Keep it, because the sizes show that the record is whole",
+    "Repair the bytes with the CRC, then apply the record",
+    "Truncate the file at the start of that record",
+    "Skip the record and scan on after it"
+   ],
+   "answer": 2,
+   "why": "A wrong CRC means that the bytes are not the bytes that were written, so the record cannot be trusted. Its `put` never returned, so nothing that was promised is lost. A CRC finds damage, and it cannot repair it. Skipping is the trap: the sizes of a damaged record cannot say where the next record starts."
+  },
+  {
+   "q": "You plan a Bitcask-style store for 200 million payment keys of about 40 bytes each, with values of 300 bytes. What runs out first?",
+   "options": [
+    "Drive space, because the values are large",
+    "RAM, because the keydir holds each key in memory",
+    "CPU, because each get computes a CRC",
+    "Files, because each key needs a file"
+   ],
+   "answer": 1,
+   "why": "200 million keys of 40 bytes is 8 GB of key bytes alone, before the cost of each map entry. The keydir holds all of it in RAM. The 60 GB of values sit on the drive. Bitcask keeps a few large files, not one file for each key."
+  },
+  {
+   "q": "The keys are `card:4242:2026-11-07T09:15:03`. A shop wants each payment of card 4242 between 09:00 and 10:00. What does the Bitcask store do?",
+   "options": [
+    "One read at a known offset, from the keydir",
+    "Read only the newest part of the file",
+    "Check each key of the keydir",
+    "Read the hint file, which keeps the keys in order"
+   ],
+   "answer": 2,
+   "why": "A hash map answers \"where is exactly this key\" and nothing else, so a range reads each key. The file is in the order of the writes, and other cards and dead values sit between the payments of card 4242. A hint file holds keys and positions, not a sorted range."
+  }
+ ],
+ "terms": [
+  {
+   "term": "Page cache",
+   "plain": "The copy of file data that the kernel keeps in RAM. `write` changes this copy first."
+  },
+  {
+   "term": "force (fsync, fdatasync)",
+   "plain": "The call that returns when the drive reports the written data stored."
+  },
+  {
+   "term": "Group commit",
+   "plain": "One force that makes the writes of many requests durable."
+  },
+  {
+   "term": "Append-only log",
+   "plain": "A file that takes new records only at its end, and never changes an old byte."
+  },
+  {
+   "term": "Keydir",
+   "plain": "The hash map of Bitcask in memory, from each key to the offset and size of its newest value."
+  },
+  {
+   "term": "Tombstone",
+   "plain": "A record that marks a key as deleted, because an append-only file cannot erase."
+  },
+  {
+   "term": "Torn tail",
+   "plain": "A last record that a crash cut short."
+  },
+  {
+   "term": "Merge (compaction)",
+   "plain": "Copy the newest record of each live key to a new file, and replace the old file."
+  }
+ ],
+ "explain_back": {
+  "prompt": "A teammate writes events to a local file and says: \"`write` returns success, so after a crash we cannot lose an event that we confirmed.\" Explain what can still go wrong, and what the code must do when it writes and when it restarts.",
+  "answer": "When `write` returns, the bytes are in the page cache in RAM. A power cut before the kernel writes them loses events that we already confirmed. So the code must call `force` (fsync) before it confirms, and it can share one force among several events to keep the cost low. A crash can also leave the last record half written. On restart, the code reads the file from the start, checks the sizes and the checksum of each record, and stops at the first record that fails. It must truncate the file there, or new records land behind the garbage and the next restart loses them. The dropped record is safe to lose, because nobody got a confirmation for it."
+ },
+ "deeper": {
+  "minutes": 10,
+  "body": "A rename needs a force of the folder too. The merge renames a file, and the new name lives in the directory, which the file system keeps separately. On Linux, open the directory and fsync it, or a crash right after the rename can bring back the old name. The lab skips this step.\n\nDamage in the middle of a file is a different failure. At the tail, stopping at the first bad record is correct. A bad record in the middle of a forced file means that the drive damaged data later. A stop there throws away good records behind it. The PostgreSQL 18 docs say that data pages have checksums by default, so a damaged table page gives an error.\n\nA database that writes over 8 KB pages in place can get a page that is half old and half new. The PostgreSQL docs explain how it writes full page images to the WAL to repair such a torn page. The lesson on write-ahead logging and crash recovery opens this.\n\nPostgreSQL can also reply early on purpose. With `synchronous_commit = off`, COMMIT returns before its WAL record is forced. The docs on asynchronous commit say that a crash then loses up to three times `wal_writer_delay` of commits. It does not corrupt the database. On the test Mac, `SHOW wal_writer_delay` printed 200ms."
+ },
+ "sources": [
+  {
+   "title": "Sheehy and Smith: Bitcask, a Log-Structured Hash Table for Fast Key/Value Data (Basho, 2010)",
+   "url": "https://riak.com/assets/bitcask-intro.pdf"
+  },
+  {
+   "title": "PostgreSQL 18: Reliability",
+   "url": "https://www.postgresql.org/docs/18/wal-reliability.html"
+  },
+  {
+   "title": "OpenJDK source: FileDispatcherImpl.c for macOS",
+   "url": "https://github.com/openjdk/jdk/blob/master/src/java.base/macosx/native/libnio/ch/FileDispatcherImpl.c"
+  },
+  {
+   "title": "OpenJDK source: UnixFileDispatcherImpl.c",
+   "url": "https://github.com/openjdk/jdk/blob/master/src/java.base/unix/native/libnio/ch/UnixFileDispatcherImpl.c"
+  },
+  {
+   "title": "PostgreSQL 18: Asynchronous Commit",
+   "url": "https://www.postgresql.org/docs/18/wal-async-commit.html"
+  }
+ ]
 }
