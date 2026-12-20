@@ -1,393 +1,372 @@
 {
-  "id": "shard-03",
-  "title": "Rebalancing and request routing",
-  "minutes": 40,
-  "goal": "By the end, you can count how much data each way of moving shards copies when a machine joins, explain how moving shards automatically can turn one overloaded machine into an outage, and follow a request to its shard through any node, a router, or a client that keeps its own map.",
-  "opening": "The payments company keeps its payments on ten machines, each payment on machine number `hash mod 10`. The busiest shopping day of the year is a week away, and an eleventh machine has just arrived. The plan fits on one line: switch to `hash mod 11`, and copy every payment whose answer changed to its new machine.\n\nIt's easy to think one new machine disturbs one machine's worth of payments, since that's all it needs. The formula doesn't know what the new machine needs. Change 10 to 11, and the answer changes for whichever payments the arithmetic picks. And once payments move, every program that sends a request has to find them again.\n\nPartitioning: consistent hashing and hot keys counted the keys that move when a node joins a ring, and left the copying for later. In this lesson, we'll count what moves under four designs, move whole partitions, and watch an automatic mover take a cluster down. Then we'll follow a request to a payment that moved a minute ago. Before we start, make a guess, and keep it in mind.",
-  "warmup": {
-    "q": "Ten machines hold 100,000 payments, each on machine number `hash mod 10`, the remainder when the payment's hash is divided by 10. You add an eleventh machine and switch to `hash mod 11`. About how many payments now belong on a different machine?",
-    "options": [
-      "About 9,100: the new machine's fair share",
-      "About 50,000: half of them",
-      "About 91,000: almost all of them",
-      "None, until a job runs to move them"
-    ],
-    "answer": 2,
-    "why": "A payment stays put only if its hash leaves the same remainder for 10 and for 11. The two remainders repeat every 110 numbers and agree only for 0 to 9, so 10 payments in 110 stay and about 91% move. The demo in the first section counts 91,032. About 9,100 is the tempting answer, because it's the least that has to move, and it's what every other design in this lesson moves. `hash mod N` isn't one of them."
+ "id": "shard-03",
+ "format": 2,
+ "title": "Rebalancing and request routing",
+ "minutes": 50,
+ "goal": "By the end, you can add a node with fixed partitions and move only its fair share, and say when a range splits. You can also say why an automatic move can cascade, and build a client that follows MOVED and ASK.",
+ "before": [
+  {
+   "id": "shard-01",
+   "idea": "A sharded store keeps two maps: partition key to shard, and shard to the nodes that hold it."
   },
-  "sections": [
-    {
-      "h": "Adding one machine to hash mod N moves almost every payment",
-      "body": "Splitting data: key ranges, hashes and tenants placed payments with `hash mod N`. Hash the payment's key into a big random-looking number, divide by N, the number of machines, and keep the remainder. But N doesn't stay put. You add machines before a busy season, replace one whose disk failed, and retire old ones. Each change of N changes the answer for most keys.\n\nWork it out for 10 machines going to 11. Call a key's hash h. The key stays where it is only if `h mod 10` equals `h mod 11`. Both remainders repeat every 110 numbers, and they agree only for the first 10 numbers of each run of 110, 0 to 9. So 10 keys in 110 stay put, and the other 100 in 110, about 91%, move. The demo below counts 91,032 of 100,000.\n\nMoving a key isn't free. Its bytes cross the network from the old machine to the new one, while both keep answering card payments. Say the cluster, the group of machines working as one store, holds 3 TB. Then 91% is 2.7 TB of copying to add one machine. The new machine only needs its fair share, 1/11 of the data, about 270 GB. That's the least any design can move, and everything above it is waste: payments going from machine 3 to machine 7 when neither of them is new.\n\nThat sets the target for this lesson. Moving data between machines so that each holds a fair share is called **rebalancing**, and a good design rebalances like this when a machine joins:\n\n- it moves about 1/(N+1) of the data, the new machine's fair share;\n- everything that moves goes to the new machine;\n- many old machines share the sending, so no single disk or network link does all of it.\n\nThe ring from the last lesson gets close. A node is one machine in the group, and a token is one of its places on the ring. With 16 tokens per node, the demo moves 10.2% of the keys, all to the new node, from 9 senders. With one token per node, it moves 9.2%, all from a single sender. A partition is another word for a shard. The next two sections cover the designs real stores use: a fixed number of partitions, partitions that split as they grow, and partition counts that grow with the nodes. The last section asks the question that moving raises: once a payment has moved, how does a request find it?",
-      "try": {
-        "title": "Count what moves when an eleventh node joins",
-        "minutes": 3,
-        "steps": [
-          "Read `RebalanceDemo.kt`. It places 100,000 payment keys on 10 nodes four ways: `hash mod N`, 1,000 fixed partitions (the next section), a ring with 1 token per node and a ring with 16. Then it adds `node-11` and counts the keys whose owner changed, how many of them went to the new node, and how many old nodes sent them.",
-          "Predict the percentage for `hash mod N`, and which design has a single sender.",
-          "Run it from the `labs` folder. No Docker needed."
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "RebalanceDemo.kt",
-          "src": "package sfz.shard.l03.demo\n\nimport java.nio.ByteBuffer\nimport java.security.MessageDigest\nimport java.util.TreeMap\n\nfun md5(key: String): Long = ByteBuffer.wrap(MessageDigest.getInstance(\"MD5\").digest(key.toByteArray())).long\n\n/** Ten nodes hold 100,000 payment keys. An eleventh joins. How many keys move, and who sends them? */\nfun main() {\n    val ten = (1..10).map { \"node-%02d\".format(it) }\n    val eleven = ten + \"node-11\"\n    val keys = (0 until 100_000).map { \"pay-$it\" }\n\n    fun report(name: String, before: (String) -> String, after: (String) -> String) {\n        val moved = keys.filter { before(it) != after(it) }\n        val senders = moved.map(before).toSet().size\n        val toNew = moved.count { after(it) == \"node-11\" }\n        println(\"%-26s %,6d keys move (%4.1f%%), %,6d of them to node-11, sent by %2d %s\"\n            .format(name, moved.size, moved.size / 1_000.0, toNew, senders, if (senders == 1) \"node\" else \"nodes\"))\n    }\n\n    // lesson 1: node = hash mod N\n    report(\"hash mod N\", { ten[Math.floorMod(md5(it), 10L).toInt()] }, { eleven[Math.floorMod(md5(it), 11L).toInt()] })\n\n    // fixed partitions: 1,000 of them; a key's partition never changes, whole partitions change node\n    val owner = Array(1_000) { ten[it % 10] }\n    val before = owner.copyOf()\n    var given = 0\n    while (given < 1_000 / 11) { // node-11 takes 90 partitions, one at a time from the busiest node\n        val donor = ten.maxBy { n -> owner.count { it == n } }\n        owner[owner.indices.last { owner[it] == donor }] = \"node-11\"\n        given++\n    }\n    val partition = { key: String -> Math.floorMod(md5(key), 1_000L).toInt() }\n    report(\"1,000 fixed partitions\", { before[partition(it)] }, { owner[partition(it)] })\n\n    // lesson 2: a ring with T tokens per node\n    for (t in listOf(1, 16)) {\n        fun ring(nodes: List<String>) = TreeMap<Long, String>().apply { nodes.forEach { n -> repeat(t) { put(md5(\"$n#$it\"), n) } } }\n        val r10 = ring(ten)\n        val r11 = ring(eleven)\n        val owner = { r: TreeMap<Long, String>, k: String -> (r.ceilingEntry(md5(k)) ?: r.firstEntry()).value }\n        report(\"ring, $t token(s) per node\", { owner(r10, it) }, { owner(r11, it) })\n    }\n}\n",
-          "run": "./gradlew :sim:demo -Pmain=sfz.shard.l03.demo.RebalanceDemoKt",
-          "file": "labs/sim/src/demo/kotlin/sfz/shard/l03/demo/RebalanceDemo.kt"
-        },
-        "expect": "```text\nhash mod N                 91,032 keys move (91.0%),  9,150 of them to node-11, sent by 10 nodes\n1,000 fixed partitions      8,955 keys move ( 9.0%),  8,955 of them to node-11, sent by 10 nodes\nring, 1 token(s) per node   9,212 keys move ( 9.2%),  9,212 of them to node-11, sent by  1 node\nring, 16 token(s) per node 10,230 keys move (10.2%), 10,230 of them to node-11, sent by  9 nodes\n```\n\n`hash mod N` moves 91% of the keys, and only 9,150 of those 91,032 go to the new node: the rest trade places between old nodes. The other three move close to the ideal 9.1%, all of it to `node-11`. One token per node puts all the sending on one neighbour. Fixed partitions spread it over all ten old nodes, and the 16-token ring over nine."
-      }
-    },
-    {
-      "h": "Fixed partitions: far more partitions than machines, moved whole",
-      "body": "Picture the left-luggage office at a big station, with 1,000 numbered lockers and ten attendants, each looking after 100 lockers. A traveller's locker number is stamped on their key and never changes. When an eleventh attendant starts, the manager hands her the keys to 90 lockers, about nine from each of the others. No locker moves, and no traveller gets a new number.\n\nLet's build that. Splitting data had a first map, from a key to its shard. Split it into two steps. First, hash each key to one of P partitions with `hash mod P`. P is chosen once, when the system is created, and it's much bigger than the number of nodes: say 1,000 partitions for 10 nodes. Second, keep a table from partition to node, 100 partitions each. A key's partition never changes, because P never changes. When an eleventh node joins, it takes whole partitions from the others until it holds its share, 90 of them, about nine from each old node. Only the keys in those 90 partitions move: 8,955 of 100,000 in the demo, the minimum, sent by all ten old nodes.\n\nA partition is a natural unit to move. It's a set of files, or a log, that the old node can copy across while it keeps serving. Then the table changes the partition's owner to the new node. The stepper walks through one join. Here the lockers picture breaks: handing over a key takes a second, while moving a partition copies gigabytes between machines that are busy serving, and the copying itself loads the nodes it's meant to relieve.\n\nThis is the most common design. Kafka, a program that keeps logs of messages, splits each topic, a named log, into a fixed number of partitions. A producer, the program that writes messages, picks a key's partition by hashing the key mod that number, and Kafka moves whole partitions between its servers. Elasticsearch and OpenSearch, two search engines, keep documents in indexes, and fix an index's number of primary shards (the main copy of each shard) when you create it. They send each document to `hash(_routing) % number_of_primary_shards`, where `_routing` is the document's id unless you set it. Redis, a fast store that keeps its data in memory, spreads keys over a cluster in 16,384 hash slots. Those are fixed partitions too (Redis Cluster and production operations, in the Caching track). And Notion, the notes app from Splitting data, runs 480 logical shards: fixed partitions over PostgreSQL, a free database program. Going from 32 machines to 96 moved whole shards between machines, and no workspace changed shard.\n\nNotion chose 480 because it divides evenly by many numbers, for the same reason an hour has 60 minutes. With P partitions on N nodes, the busiest node holds P/N, rounded up. 480 spreads perfectly over 32, 40, 48 or 96 machines. 512 spreads perfectly only over powers of two (2, 4, 8 and so on). On 96 machines, some hold 6 and some hold 5, and the busiest carries 13% more than the average.\n\nThe price is that P is chosen once. Too few, and you hit a wall: with 12 partitions, a 13th node has nothing to hold, and more nodes stop helping. Too many, and every partition's fixed cost adds up, as the box below explains. And changing P later means rehashing keys. In Kafka, adding partitions changes `hash mod P` for most keys. A key's new messages then go to a different partition from its old ones, and the order of one key's messages breaks. Elasticsearch makes you split, shrink or reindex, which means copying every document into a new index. **Pick P once, for the size you expect years from now, with plenty of divisors.** Next, we'll meet stores that can't fix P at all.",
-      "stepper": {
-        "title": "Node D joins: whole partitions move",
-        "intro": "Click Next. Only the table from partition to node changes.",
-        "frames": [
-          {
-            "svg": "<svg viewBox=\"0 0 680 238\" role=\"img\" aria-label=\"Twelve fixed partitions on three nodes, four each\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"340\" y=\"26\" text-anchor=\"middle\">partition = hash(key) mod 12, fixed forever; the table maps partition to node</text><rect class=\"box\" x=\"16\" y=\"44\" width=\"148\" height=\"128\" rx=\"8\"/><text class=\"t\" x=\"90\" y=\"68\" text-anchor=\"middle\">node A</text><rect class=\"box\" x=\"32\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"58\" y=\"106\" text-anchor=\"middle\">p0</text><rect class=\"box\" x=\"96\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"122\" y=\"106\" text-anchor=\"middle\">p3</text><rect class=\"box\" x=\"32\" y=\"128\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"58\" y=\"148\" text-anchor=\"middle\">p6</text><rect class=\"box\" x=\"96\" y=\"128\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"122\" y=\"148\" text-anchor=\"middle\">p9</text><rect class=\"box\" x=\"184\" y=\"44\" width=\"148\" height=\"128\" rx=\"8\"/><text class=\"t\" x=\"258\" y=\"68\" text-anchor=\"middle\">node B</text><rect class=\"box\" x=\"200\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"226\" y=\"106\" text-anchor=\"middle\">p1</text><rect class=\"box\" x=\"264\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"290\" y=\"106\" text-anchor=\"middle\">p4</text><rect class=\"box\" x=\"200\" y=\"128\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"226\" y=\"148\" text-anchor=\"middle\">p7</text><rect class=\"box\" x=\"264\" y=\"128\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"290\" y=\"148\" text-anchor=\"middle\">p10</text><rect class=\"box\" x=\"352\" y=\"44\" width=\"148\" height=\"128\" rx=\"8\"/><text class=\"t\" x=\"426\" y=\"68\" text-anchor=\"middle\">node C</text><rect class=\"box\" x=\"368\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"394\" y=\"106\" text-anchor=\"middle\">p2</text><rect class=\"box\" x=\"432\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"458\" y=\"106\" text-anchor=\"middle\">p5</text><rect class=\"box\" x=\"368\" y=\"128\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"394\" y=\"148\" text-anchor=\"middle\">p8</text><rect class=\"box\" x=\"432\" y=\"128\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"458\" y=\"148\" text-anchor=\"middle\">p11</text><rect class=\"box-dim\" x=\"520\" y=\"44\" width=\"148\" height=\"128\" rx=\"8\"/><text class=\"t\" x=\"594\" y=\"68\" text-anchor=\"middle\">node D, not yet</text><text class=\"t-s t-code\" x=\"340\" y=\"198\" text-anchor=\"middle\">pay-7 is in p9 on A; pay-81701 is in p2 on C</text><text class=\"t-s t-m\" x=\"340\" y=\"224\" text-anchor=\"middle\">3 nodes, 4 partitions each, round robin</text></svg>",
-            "say": "Twelve partitions on three nodes. A key's partition is `hash(key) mod 12`, chosen once: `pay-7` is in partition 9 and `pay-81701` in partition 2, forever. A table says which node holds each partition. Here they were dealt out in turn, four each."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 238\" role=\"img\" aria-label=\"Node D joins with no partitions\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"340\" y=\"26\" text-anchor=\"middle\">partition = hash(key) mod 12, fixed forever; the table maps partition to node</text><rect class=\"box\" x=\"16\" y=\"44\" width=\"148\" height=\"128\" rx=\"8\"/><text class=\"t\" x=\"90\" y=\"68\" text-anchor=\"middle\">node A</text><rect class=\"box\" x=\"32\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"58\" y=\"106\" text-anchor=\"middle\">p0</text><rect class=\"box\" x=\"96\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"122\" y=\"106\" text-anchor=\"middle\">p3</text><rect class=\"box\" x=\"32\" y=\"128\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"58\" y=\"148\" text-anchor=\"middle\">p6</text><rect class=\"box\" x=\"96\" y=\"128\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"122\" y=\"148\" text-anchor=\"middle\">p9</text><rect class=\"box\" x=\"184\" y=\"44\" width=\"148\" height=\"128\" rx=\"8\"/><text class=\"t\" x=\"258\" y=\"68\" text-anchor=\"middle\">node B</text><rect class=\"box\" x=\"200\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"226\" y=\"106\" text-anchor=\"middle\">p1</text><rect class=\"box\" x=\"264\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"290\" y=\"106\" text-anchor=\"middle\">p4</text><rect class=\"box\" x=\"200\" y=\"128\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"226\" y=\"148\" text-anchor=\"middle\">p7</text><rect class=\"box\" x=\"264\" y=\"128\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"290\" y=\"148\" text-anchor=\"middle\">p10</text><rect class=\"box\" x=\"352\" y=\"44\" width=\"148\" height=\"128\" rx=\"8\"/><text class=\"t\" x=\"426\" y=\"68\" text-anchor=\"middle\">node C</text><rect class=\"box\" x=\"368\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"394\" y=\"106\" text-anchor=\"middle\">p2</text><rect class=\"box\" x=\"432\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"458\" y=\"106\" text-anchor=\"middle\">p5</text><rect class=\"box\" x=\"368\" y=\"128\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"394\" y=\"148\" text-anchor=\"middle\">p8</text><rect class=\"box\" x=\"432\" y=\"128\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"458\" y=\"148\" text-anchor=\"middle\">p11</text><rect class=\"box-a\" x=\"520\" y=\"44\" width=\"148\" height=\"128\" rx=\"8\"/><text class=\"t\" x=\"594\" y=\"68\" text-anchor=\"middle\">node D</text><text class=\"t-s t-m\" x=\"340\" y=\"224\" text-anchor=\"middle\">D's fair share: 12 / 4 = 3 partitions</text></svg>",
-            "say": "Node D joins. Its fair share is 12 / 4 = 3 partitions. No key is rehashed: the partition count didn't change, so `hash mod 12` gives every key the same partition as before. Only the second map, from partition to node, is about to change."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 238\" role=\"img\" aria-label=\"Partition 9 moves from A to D\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"340\" y=\"26\" text-anchor=\"middle\">partition = hash(key) mod 12, fixed forever; the table maps partition to node</text><rect class=\"box\" x=\"16\" y=\"44\" width=\"148\" height=\"128\" rx=\"8\"/><text class=\"t\" x=\"90\" y=\"68\" text-anchor=\"middle\">node A</text><rect class=\"box\" x=\"32\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"58\" y=\"106\" text-anchor=\"middle\">p0</text><rect class=\"box\" x=\"96\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"122\" y=\"106\" text-anchor=\"middle\">p3</text><rect class=\"box\" x=\"32\" y=\"128\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"58\" y=\"148\" text-anchor=\"middle\">p6</text><rect class=\"box-dim\" x=\"96\" y=\"128\" width=\"52\" height=\"30\" rx=\"8\"/><rect class=\"box\" x=\"184\" y=\"44\" width=\"148\" height=\"128\" rx=\"8\"/><text class=\"t\" x=\"258\" y=\"68\" text-anchor=\"middle\">node B</text><rect class=\"box\" x=\"200\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"226\" y=\"106\" text-anchor=\"middle\">p1</text><rect class=\"box\" x=\"264\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"290\" y=\"106\" text-anchor=\"middle\">p4</text><rect class=\"box\" x=\"200\" y=\"128\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"226\" y=\"148\" text-anchor=\"middle\">p7</text><rect class=\"box\" x=\"264\" y=\"128\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"290\" y=\"148\" text-anchor=\"middle\">p10</text><rect class=\"box\" x=\"352\" y=\"44\" width=\"148\" height=\"128\" rx=\"8\"/><text class=\"t\" x=\"426\" y=\"68\" text-anchor=\"middle\">node C</text><rect class=\"box\" x=\"368\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"394\" y=\"106\" text-anchor=\"middle\">p2</text><rect class=\"box\" x=\"432\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"458\" y=\"106\" text-anchor=\"middle\">p5</text><rect class=\"box\" x=\"368\" y=\"128\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"394\" y=\"148\" text-anchor=\"middle\">p8</text><rect class=\"box\" x=\"432\" y=\"128\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"458\" y=\"148\" text-anchor=\"middle\">p11</text><rect class=\"box-a\" x=\"520\" y=\"44\" width=\"148\" height=\"128\" rx=\"8\"/><text class=\"t\" x=\"594\" y=\"68\" text-anchor=\"middle\">node D</text><rect class=\"box-a\" x=\"536\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"562\" y=\"106\" text-anchor=\"middle\">p9</text><text class=\"t-s t-m\" x=\"340\" y=\"224\" text-anchor=\"middle\">A copies p9 to D, keeps serving it, then the table flips p9 to D</text></svg>",
-            "say": "The busiest node gives first. A, B and C hold four each, so the tie goes to A, first by name, and A gives up its highest partition, p9. A copies p9's data to D while it keeps serving p9. When D has caught up, the table changes p9's owner to D. `pay-7` moved with it, as part of a whole partition."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 238\" role=\"img\" aria-label=\"Partitions 10 and 11 move from B and C; every node now holds three\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"340\" y=\"26\" text-anchor=\"middle\">partition = hash(key) mod 12, fixed forever; the table maps partition to node</text><rect class=\"box\" x=\"16\" y=\"44\" width=\"148\" height=\"128\" rx=\"8\"/><text class=\"t\" x=\"90\" y=\"68\" text-anchor=\"middle\">node A</text><rect class=\"box\" x=\"32\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"58\" y=\"106\" text-anchor=\"middle\">p0</text><rect class=\"box\" x=\"96\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"122\" y=\"106\" text-anchor=\"middle\">p3</text><rect class=\"box\" x=\"32\" y=\"128\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"58\" y=\"148\" text-anchor=\"middle\">p6</text><rect class=\"box-dim\" x=\"96\" y=\"128\" width=\"52\" height=\"30\" rx=\"8\"/><rect class=\"box\" x=\"184\" y=\"44\" width=\"148\" height=\"128\" rx=\"8\"/><text class=\"t\" x=\"258\" y=\"68\" text-anchor=\"middle\">node B</text><rect class=\"box\" x=\"200\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"226\" y=\"106\" text-anchor=\"middle\">p1</text><rect class=\"box\" x=\"264\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"290\" y=\"106\" text-anchor=\"middle\">p4</text><rect class=\"box\" x=\"200\" y=\"128\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"226\" y=\"148\" text-anchor=\"middle\">p7</text><rect class=\"box-dim\" x=\"264\" y=\"128\" width=\"52\" height=\"30\" rx=\"8\"/><rect class=\"box\" x=\"352\" y=\"44\" width=\"148\" height=\"128\" rx=\"8\"/><text class=\"t\" x=\"426\" y=\"68\" text-anchor=\"middle\">node C</text><rect class=\"box\" x=\"368\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"394\" y=\"106\" text-anchor=\"middle\">p2</text><rect class=\"box\" x=\"432\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"458\" y=\"106\" text-anchor=\"middle\">p5</text><rect class=\"box\" x=\"368\" y=\"128\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"394\" y=\"148\" text-anchor=\"middle\">p8</text><rect class=\"box-dim\" x=\"432\" y=\"128\" width=\"52\" height=\"30\" rx=\"8\"/><rect class=\"box-a\" x=\"520\" y=\"44\" width=\"148\" height=\"128\" rx=\"8\"/><text class=\"t\" x=\"594\" y=\"68\" text-anchor=\"middle\">node D</text><rect class=\"box-a\" x=\"536\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"562\" y=\"106\" text-anchor=\"middle\">p9</text><rect class=\"box-a\" x=\"600\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"626\" y=\"106\" text-anchor=\"middle\">p10</text><rect class=\"box-a\" x=\"536\" y=\"128\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"562\" y=\"148\" text-anchor=\"middle\">p11</text><text class=\"t-s t-m\" x=\"340\" y=\"224\" text-anchor=\"middle\">3 of 12 partitions moved: a quarter of the keys, all to D, from 3 senders</text></svg>",
-            "say": "B gives p10 and C gives p11. Every node holds three. A quarter of the partitions moved, which is D's fair share and the least any design can move, and three nodes did the sending. The lab's `addNode` follows exactly this rule."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 238\" role=\"img\" aria-label=\"pay-81701 is still in partition 2 on node C\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"340\" y=\"26\" text-anchor=\"middle\">partition = hash(key) mod 12, fixed forever; the table maps partition to node</text><rect class=\"box\" x=\"16\" y=\"44\" width=\"148\" height=\"128\" rx=\"8\"/><text class=\"t\" x=\"90\" y=\"68\" text-anchor=\"middle\">node A</text><rect class=\"box\" x=\"32\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"58\" y=\"106\" text-anchor=\"middle\">p0</text><rect class=\"box\" x=\"96\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"122\" y=\"106\" text-anchor=\"middle\">p3</text><rect class=\"box\" x=\"32\" y=\"128\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"58\" y=\"148\" text-anchor=\"middle\">p6</text><rect class=\"box-dim\" x=\"96\" y=\"128\" width=\"52\" height=\"30\" rx=\"8\"/><rect class=\"box\" x=\"184\" y=\"44\" width=\"148\" height=\"128\" rx=\"8\"/><text class=\"t\" x=\"258\" y=\"68\" text-anchor=\"middle\">node B</text><rect class=\"box\" x=\"200\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"226\" y=\"106\" text-anchor=\"middle\">p1</text><rect class=\"box\" x=\"264\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"290\" y=\"106\" text-anchor=\"middle\">p4</text><rect class=\"box\" x=\"200\" y=\"128\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"226\" y=\"148\" text-anchor=\"middle\">p7</text><rect class=\"box-dim\" x=\"264\" y=\"128\" width=\"52\" height=\"30\" rx=\"8\"/><rect class=\"box\" x=\"352\" y=\"44\" width=\"148\" height=\"128\" rx=\"8\"/><text class=\"t\" x=\"426\" y=\"68\" text-anchor=\"middle\">node C</text><rect class=\"box-b\" x=\"368\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"394\" y=\"106\" text-anchor=\"middle\">p2</text><rect class=\"box\" x=\"432\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"458\" y=\"106\" text-anchor=\"middle\">p5</text><rect class=\"box\" x=\"368\" y=\"128\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"394\" y=\"148\" text-anchor=\"middle\">p8</text><rect class=\"box-dim\" x=\"432\" y=\"128\" width=\"52\" height=\"30\" rx=\"8\"/><rect class=\"box\" x=\"520\" y=\"44\" width=\"148\" height=\"128\" rx=\"8\"/><text class=\"t\" x=\"594\" y=\"68\" text-anchor=\"middle\">node D</text><rect class=\"box-b\" x=\"536\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"562\" y=\"106\" text-anchor=\"middle\">p9</text><rect class=\"box\" x=\"600\" y=\"86\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"626\" y=\"106\" text-anchor=\"middle\">p10</text><rect class=\"box\" x=\"536\" y=\"128\" width=\"52\" height=\"30\" rx=\"8\"/><text class=\"t-s t-code\" x=\"562\" y=\"148\" text-anchor=\"middle\">p11</text><text class=\"t-s t-code\" x=\"340\" y=\"198\" text-anchor=\"middle\">pay-7: p9, now on D; pay-81701: p2, still on C</text><text class=\"t-s t-m\" x=\"340\" y=\"224\" text-anchor=\"middle\">a key never changes partition; only the partition-to-node table changed</text></svg>",
-            "say": "Check both keys. `pay-81701` is still in p2, and p2 never left C, so nothing about it changed. `pay-7` is still in p9, which now lives on D. Compare `hash mod N` from the first section, which would have moved three keys in four, between every pair of nodes."
-          }
-        ]
-      },
-      "try": {
-        "title": "See why 480 beats 512",
-        "minutes": 2,
-        "steps": [
-          "Read `PartitionCountDemo.kt`. For 12, 480 and 512 partitions spread over 5 to 96 nodes, it prints the fewest and the most partitions a node holds, and how much more the busiest node carries than the average.",
-          "Predict: on 96 nodes, which of 480 and 512 comes out even?",
-          "Run it from the `labs` folder."
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "PartitionCountDemo.kt",
-          "src": "package sfz.shard.l03.demo\n\n/** Fixed partitions spread over N nodes: the busiest node holds ceil(P / N), the quietest floor(P / N). */\nfun main() {\n    println(\"partitions  nodes  per node (min to max)  busiest node vs average\")\n    for (p in listOf(12, 480, 512)) {\n        for (n in listOf(5, 13, 32, 40, 48, 96)) {\n            val min = p / n\n            val max = (p + n - 1) / n\n            val ratio = max / (p.toDouble() / n)\n            val note = if (min == 0) \"  <- some nodes hold nothing\" else \"\"\n            println(\"%10d  %5d  %9d to %-9d  %22.2f%s\".format(p, n, min, max, ratio, note))\n        }\n    }\n}\n",
-          "run": "./gradlew :sim:demo -Pmain=sfz.shard.l03.demo.PartitionCountDemoKt",
-          "file": "labs/sim/src/demo/kotlin/sfz/shard/l03/demo/PartitionCountDemo.kt"
-        },
-        "expect": "```text\npartitions  nodes  per node (min to max)  busiest node vs average\n        12      5          2 to 3                            1.25\n        12     13          0 to 1                            1.08  <- some nodes hold nothing\n        12     32          0 to 1                            2.67  <- some nodes hold nothing\n        12     40          0 to 1                            3.33  <- some nodes hold nothing\n        12     48          0 to 1                            4.00  <- some nodes hold nothing\n        12     96          0 to 1                            8.00  <- some nodes hold nothing\n       480      5         96 to 96                           1.00\n       480     13         36 to 37                           1.00\n       480     32         15 to 15                           1.00\n       480     40         12 to 12                           1.00\n       480     48         10 to 10                           1.00\n       480     96          5 to 5                            1.00\n       512      5        102 to 103                          1.01\n       512     13         39 to 40                           1.02\n       512     32         16 to 16                           1.00\n       512     40         12 to 13                           1.02\n       512     48         10 to 11                           1.03\n       512     96          5 to 6                            1.13\n```\n\nWith 12 partitions, past 12 nodes some nodes hold nothing, and the last column shows each node that does hold one carrying up to 8 times its fair share. 480 is perfectly even at Notion's 32 and 96 machines, and at 40 and 48 too. 512 is even only at 32. At 13 nodes neither divides evenly, but with many partitions per node the difference is under 3%: a big P hides bad divisors."
-      },
-      "refs": [
-        {
-          "title": "The Great Re-shard: adding Postgres capacity (again) with zero downtime (Notion)",
-          "url": "https://www.notion.com/blog/the-great-re-shard",
-          "kind": "read"
-        },
-        {
-          "title": "Elastic docs: size your shards",
-          "url": "https://www.elastic.co/docs/deploy-manage/production-guidance/optimize-performance/size-shards",
-          "kind": "docs"
-        }
-      ],
-      "aside": {
-        "title": "Why not pick a huge number, like a million partitions?",
-        "body": "Every partition costs something even when it's nearly empty: its own files, a line in every copy of the map, and often its own leader to keep alive. Elastic's sizing guidance aims for shards of 10 to 50 GB, because each shard runs its part of a search on one thread, one path of work, so thousands of tiny shards use up the threads that all searches share. A million partitions also make a map that every router has to hold and keep up to date. So stores pick a number that is large but not huge. Redis Cluster's 16,384 slots are one example, and they also cap a Redis Cluster at 16,384 primaries."
-      }
-    },
-    {
-      "h": "Partitions that split as they grow, and the danger of moving them automatically",
-      "body": "Stores that keep keys in sorted ranges, like the key-range shards of Splitting data, can't fix their partition count in advance. A range holds whatever keys fall into it, and nobody knows that ahead of time. So these stores split. A range that grows past a size limit is cut in two at its middle key. HBase, a database that keeps rows in sorted ranges, splits at 10 GiB. CockroachDB, a database that spreads its tables over many machines, splits at 512 MiB. It also merges neighbours that shrink below 128 MiB, and splits a range that gets too busy, so two nodes can share a busy range. MongoDB, a popular database that stores records as documents, works in ranges of about 128 MB, which its balancer, the part that evens out data between shards, splits and moves.\n\nThe number of partitions now follows the data: a small table has a few, and a big one has thousands. A split moves nothing between machines by itself. It makes a new unit that can move, and a new node takes whole ranges, just as with fixed partitions.\n\nCassandra, the ring-based database from the last lesson, takes a third path: the number of partitions grows with the nodes. Each node owns 16 token ranges, so 10 nodes make 160 ranges, and an 11th node adds 16 more by splitting existing ones (Partitioning: consistent hashing and hot keys). A partition's size grows with the data per node, not with the data in total.\n\nWho decides when to move a partition? The store can do it on its own, or it can propose a plan for a person to approve. Moving on its own is convenient, and it fails in one particular way. Every node sends a short \"I'm alive\" message, a heartbeat, every second or so. A failure detector declares a node dead when its heartbeats stop arriving in time.\n\nNow suppose a node is overloaded, by a hot partition, say. Its replies slow down, its heartbeats arrive late, and the failure detector decides it's dead. The rebalancer moves its partitions to the others, which were already busy. Now they're overloaded, their heartbeats slip, and they're declared dead too. That's a **cascading failure**: the fix spreads the overload. The Try it runs it on five nodes, each at 88% of what it can handle. One partition triples. Two seconds later the automatic cluster serves nothing, while the cluster that only alerted a person still serves 4,520 of 4,840 requests a second.\n\nSo many systems keep a person in the loop when nodes join or leave. Dynamo, Amazon's 2007 design that Cassandra copied, made adding or removing a node an explicit command from an operator, the person running the system. Then a node that drops out for a few minutes doesn't start a flood of copying. Couchbase and Riak, two other databases, propose a new plan and wait for an administrator to approve it. MongoDB's balancer moves on its own, but carefully: a shard takes part in only one move at a time, and you can limit balancing to a window of quiet hours. For a peak you can see coming, the busiest shopping day or a big ticket sale, rebalance by hand beforehand, while the cluster is quiet.\n\nMoving is only half the job. Next, every request has to find the partition's new home.",
-      "try": {
-        "title": "Watch automatic rebalancing take a cluster down",
-        "minutes": 3,
-        "steps": [
-          "Read `CascadeDemo.kt`. Five nodes hold 20 partitions of 220 requests a second each: 880 per node, against a limit of 1,000. At second 1, partition 7 on node-3 jumps to 660. A node over its limit misses its health checks and is called dead. One policy moves a dead node's partitions to the least busy survivors; the other only alerts a person.",
-          "Predict how many seconds the automatic cluster lasts.",
-          "Run it from the `labs` folder."
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "CascadeDemo.kt",
-          "src": "package sfz.shard.l03.demo\n\n/**\n * Five nodes, 20 partitions of 220 requests a second each: 880 a second per node, against a capacity\n * of 1,000. At second 1, one merchant in partition 7 (on node-3) triples that partition's traffic.\n * A node over capacity answers health checks late, so the failure detector calls it dead.\n */\nfun main() {\n    val capacity = 1_000.0\n    for (automatic in listOf(true, false)) {\n        val load = MutableList(20) { 220.0 }\n        val owner = MutableList(20) { \"node-${it % 5 + 1}\" }\n        val alive = (1..5).map { \"node-$it\" }.toSortedSet()\n        println(if (automatic) \"automatic: move a dead node's partitions to the others\" else \"manual: alert a person, move nothing\")\n        for (second in 0..3) {\n            if (second == 1) load[7] = 660.0 // the hot merchant\n            val perNode = alive.associateWith { n -> owner.indices.filter { owner[it] == n }.sumOf { load[it] } }\n            val served = perNode.values.sumOf { minOf(it, capacity) }\n            println(\"  second $second: %s  served %,.0f of %,.0f a second\".format(\n                perNode.entries.joinToString(\" \") { \"${it.key}=%.0f\".format(it.value) }.ifEmpty { \"no nodes left\" }, served, load.sum()))\n            if (!automatic) continue\n            val dead = perNode.filter { it.value > capacity }.keys\n            alive -= dead\n            if (alive.isEmpty()) continue\n            // the \"fix\": hand every partition of a dead node to the least loaded survivor, one at a time\n            for (p in owner.indices.filter { owner[it] in dead }) {\n                owner[p] = alive.minBy { n -> owner.indices.filter { owner[it] == n }.sumOf { load[it] } }\n            }\n        }\n    }\n}\n",
-          "run": "./gradlew :sim:demo -Pmain=sfz.shard.l03.demo.CascadeDemoKt",
-          "file": "labs/sim/src/demo/kotlin/sfz/shard/l03/demo/CascadeDemo.kt"
-        },
-        "expect": "```text\nautomatic: move a dead node's partitions to the others\n  second 0: node-1=880 node-2=880 node-3=880 node-4=880 node-5=880  served 4,400 of 4,400 a second\n  second 1: node-1=880 node-2=880 node-3=1320 node-4=880 node-5=880  served 4,520 of 4,840 a second\n  second 2: node-1=1100 node-2=1540 node-4=1100 node-5=1100  served 4,000 of 4,840 a second\n  second 3: no nodes left  served 0 of 4,840 a second\nmanual: alert a person, move nothing\n  second 0: node-1=880 node-2=880 node-3=880 node-4=880 node-5=880  served 4,400 of 4,400 a second\n  second 1: node-1=880 node-2=880 node-3=1320 node-4=880 node-5=880  served 4,520 of 4,840 a second\n  second 2: node-1=880 node-2=880 node-3=1320 node-4=880 node-5=880  served 4,520 of 4,840 a second\n  second 3: node-1=880 node-2=880 node-3=1320 node-4=880 node-5=880  served 4,520 of 4,840 a second\n```\n\nAt second 1, node-3 is over its limit and drops 320 requests a second. The automatic policy calls it dead and hands its four partitions (1,320 a second) to the other four nodes. Each was at 880, so every one of them goes over 1,000, and at second 3 the whole cluster is \"dead\". The manual policy keeps losing 320 a second on one node, 7% of traffic, until a person moves or splits partition 7. The model is crude: real failure detectors wait several seconds, and real moves take minutes of copying, which adds load. But real cascades have the same shape."
-      },
-      "refs": [
-        {
-          "title": "MongoDB manual: data partitioning with chunks (range size and the balancer)",
-          "url": "https://www.mongodb.com/docs/manual/core/sharding-data-partitioning/",
-          "kind": "docs"
-        },
-        {
-          "title": "CockroachDB docs: load-based splitting",
-          "url": "https://docs.cockroachlabs.com/docs/stable/load-based-splitting",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Finding the shard: ask any node, ask a router, or keep the map yourself",
-      "body": "Partitions move, so a program can't hard-code where a key lives. Something has to hold the second map, from partition to node, and every request has to use it. At the left-luggage office, a traveller can ask any attendant, who walks them to the right one. They can ask at a front desk that knows every locker. Or they can carry a map of their own. Stores use all three, as the figure shows.\n\nAsk any node. The client, the program sending the request, sends it to any node, and that node forwards it to the right one. Cassandra works this way. Whichever node receives a request becomes its coordinator, and every node keeps the whole token map. The nodes spread changes to that map by gossip, passing news to a few others each second until everyone knows; lesson 5 of this track covers it.\n\nAsk a router. The client talks to a routing tier, a router that knows the map and stores no data. MongoDB's router, `mongos`, keeps a copy of the map of ranges from the config servers, a small group of machines that stores the cluster's own information. It sends each query to the shards that hold its ranges, and a query without the shard key goes to all of them. Figma, the design-tool company from Splitting data, built DBProxy. It reads each SQL query, a request in the language most databases speak, and sends it on by its shard key. Vitess does the same for MySQL, another popular free database.\n\nKeep the map yourself. A partition-aware client's library keeps its own copy of the map and goes straight to the owner, which saves a hop. Cassandra's drivers, the libraries programs use to talk to it, can work out a key's token and pick a node that holds it. A Kafka producer fetches the cluster's metadata, its information about itself, which names the leader of each partition, the server that takes its writes. It fetches it again when a server answers that it's no longer the leader. A Redis Cluster client keeps the slot map, the table of which server owns each slot.\n\nWherever the lookups happen, the true map has to live somewhere everyone agrees on, or two routers can each believe a different node owns a partition. Many systems keep it in a consensus store, a small group of machines that changes its data only when most of them agree. ZooKeeper and etcd are two well-known ones, and Kafka and several newer databases build one in. The Consistency and consensus track builds these.\n\nEvery copy of the map goes stale the moment a partition moves. So the real design question is what a node does with a request for a key it no longer owns. Redis Cluster's answer, from the Caching track, is the cleanest to study. A node that doesn't own the key's slot answers `MOVED <slot> <node>`: the slot lives there now, so update your map and try there. While a slot is being moved, its old owner still answers for the keys it has. For keys already copied, it answers `ASK <slot> <node>`. The client sends that one request to the new node, after the command `ASKING`, and leaves its map alone, because most of the slot is still on the old owner. When the move ends, the old owner answers `MOVED`, once per client, and the maps catch up. **No request fails during a move: each one costs at most one extra hop.** The lab builds that client.\n\nEvery request in this lesson carried its key, so the map could send it to one shard. Not every question names the key the data was split by.",
-      "figure": {
-        "svg": "<svg viewBox=\"0 0 700 302\" role=\"img\" aria-label=\"Three ways a request finds the node that owns its key: any node forwards it, a routing tier sends it on, or the client keeps the map and goes straight to the owner\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-a\" x=\"120\" y=\"32\" text-anchor=\"middle\">1. any node forwards</text><rect class=\"box\" x=\"70\" y=\"46\" width=\"100\" height=\"40\" rx=\"8\"/><text class=\"t\" x=\"120.0\" y=\"71.0\" text-anchor=\"middle\">client</text><rect class=\"box\" x=\"24\" y=\"184\" width=\"86\" height=\"40\" rx=\"8\"/><text class=\"t\" x=\"67.0\" y=\"209.0\" text-anchor=\"middle\">node B</text><rect class=\"box-a\" x=\"130\" y=\"184\" width=\"86\" height=\"40\" rx=\"8\"/><text class=\"t\" x=\"173.0\" y=\"209.0\" text-anchor=\"middle\">node A</text><line class=\"ln\" x1=\"108\" y1=\"86\" x2=\"74\" y2=\"182\" marker-end=\"url(#arr)\"/><line class=\"ln-a\" x1=\"110\" y1=\"204\" x2=\"128\" y2=\"204\" marker-end=\"url(#arr)\"/><text class=\"t-s t-m\" x=\"175\" y=\"150\" text-anchor=\"middle\">B forwards</text><text class=\"t-s t-m\" x=\"175\" y=\"166\" text-anchor=\"middle\">to A</text><text class=\"t-s\" x=\"120\" y=\"250\" text-anchor=\"middle\">Cassandra coordinator</text><text class=\"t-s\" x=\"120\" y=\"268\" text-anchor=\"middle\">(token map by gossip)</text><line class=\"ln-d\" x1=\"235\" y1=\"14\" x2=\"235\" y2=\"288\"/><text class=\"t-s t-a\" x=\"350\" y=\"32\" text-anchor=\"middle\">2. a routing tier</text><rect class=\"box\" x=\"300\" y=\"46\" width=\"100\" height=\"40\" rx=\"8\"/><text class=\"t\" x=\"350.0\" y=\"71.0\" text-anchor=\"middle\">client</text><rect class=\"box\" x=\"254\" y=\"184\" width=\"86\" height=\"40\" rx=\"8\"/><text class=\"t\" x=\"297.0\" y=\"209.0\" text-anchor=\"middle\">node B</text><rect class=\"box-a\" x=\"360\" y=\"184\" width=\"86\" height=\"40\" rx=\"8\"/><text class=\"t\" x=\"403.0\" y=\"209.0\" text-anchor=\"middle\">node A</text><rect class=\"box-b\" x=\"290\" y=\"112\" width=\"120\" height=\"40\" rx=\"8\"/><text class=\"t\" x=\"350.0\" y=\"137.0\" text-anchor=\"middle\">router</text><line class=\"ln\" x1=\"350\" y1=\"86\" x2=\"350\" y2=\"110\" marker-end=\"url(#arr)\"/><line class=\"ln-a\" x1=\"370\" y1=\"152\" x2=\"398\" y2=\"182\" marker-end=\"url(#arr)\"/><text class=\"t-s\" x=\"350\" y=\"250\" text-anchor=\"middle\">MongoDB mongos, Vitess,</text><text class=\"t-s\" x=\"350\" y=\"268\" text-anchor=\"middle\">Figma's DBProxy</text><line class=\"ln-d\" x1=\"465\" y1=\"14\" x2=\"465\" y2=\"288\"/><text class=\"t-s t-a\" x=\"580\" y=\"32\" text-anchor=\"middle\">3. a partition-aware client</text><rect class=\"box-b\" x=\"520\" y=\"46\" width=\"120\" height=\"46\" rx=\"8\"/><text class=\"t\" x=\"580.0\" y=\"65.0\" text-anchor=\"middle\">client</text><text class=\"t-s t-m\" x=\"580.0\" y=\"83.0\" text-anchor=\"middle\">keeps the map</text><rect class=\"box\" x=\"484\" y=\"184\" width=\"86\" height=\"40\" rx=\"8\"/><text class=\"t\" x=\"527.0\" y=\"209.0\" text-anchor=\"middle\">node B</text><rect class=\"box-a\" x=\"590\" y=\"184\" width=\"86\" height=\"40\" rx=\"8\"/><text class=\"t\" x=\"633.0\" y=\"209.0\" text-anchor=\"middle\">node A</text><line class=\"ln-a\" x1=\"600\" y1=\"92\" x2=\"630\" y2=\"182\" marker-end=\"url(#arr)\"/><text class=\"t-s t-m\" x=\"530\" y=\"150\" text-anchor=\"middle\">straight to A</text><text class=\"t-s\" x=\"580\" y=\"250\" text-anchor=\"middle\">token-aware drivers, Kafka</text><text class=\"t-s\" x=\"580\" y=\"268\" text-anchor=\"middle\">clients, Redis Cluster clients</text></svg>",
-        "caption": "Three places to look up which node holds a partition: any node forwards the request, a router sends it on, or the client keeps the map and goes straight to the owner."
-      },
-      "try": {
-        "title": "Trace three reads through a slot migration",
-        "minutes": 3,
-        "steps": [
-          "Read `RedirectDemo.kt`. Three nodes share 16 slots; slot 0 starts on A and holds three keys. The client reads all three before the move, after one key has been copied to C, and after the move ends. Each line prints every hop and the client's map entry for slot 0.",
-          "Predict which reads get `ASK`, which get `MOVED`, and when the client's map changes.",
-          "Run it from the `labs` folder."
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "RedirectDemo.kt",
-          "src": "package sfz.shard.l03.demo\n\n/** Three nodes, 16 slots. Slot 0 moves from A to C while a client keeps reading it. */\nfun main() {\n    val slotOf = { key: String -> Math.floorMod(md5(key), 16L).toInt() }\n    val owner = Array(16) { listOf(\"A\", \"B\", \"C\")[it * 3 / 16] }\n    val stores = mapOf(\"A\" to HashMap<String, String>(), \"B\" to HashMap(), \"C\" to HashMap())\n    val keys = (0 until 300).map { \"pay-$it\" }.filter { slotOf(it) == 0 }.sorted().take(3)\n    keys.forEach { stores.getValue(owner[0])[it] = \"value of $it\" }\n    var migratingTo: String? = null\n\n    // the server side: what node answers to GET key\n    fun serve(node: String, key: String, asking: Boolean): String {\n        val slot = slotOf(key)\n        return when {\n            owner[slot] == node && migratingTo != null && key !in stores.getValue(node) -> \"ASK $slot $migratingTo\"\n            owner[slot] == node -> \"\\\"${stores.getValue(node)[key]}\\\"\"\n            migratingTo == node && asking -> \"\\\"${stores.getValue(node)[key]}\\\"\"\n            else -> \"MOVED $slot ${owner[slot]}\"\n        }\n    }\n\n    // the client: its own slot map; MOVED updates it, ASK doesn't\n    val slotMap = owner.copyOf()\n    fun get(key: String) {\n        var node = slotMap[slotOf(key)]\n        var asking = false\n        val trace = StringBuilder(\"GET $key\")\n        while (true) {\n            val reply = serve(node, key, asking)\n            trace.append(\" -> ${if (asking) \"ASKING, \" else \"\"}$node: $reply\")\n            val parts = reply.split(\" \")\n            when (parts[0]) {\n                \"MOVED\" -> { slotMap[parts[1].toInt()] = parts[2]; node = parts[2]; asking = false }\n                \"ASK\" -> { node = parts[2]; asking = true }\n                else -> break\n            }\n        }\n        println(\"  $trace   (client map: slot 0 on ${slotMap[0]})\")\n    }\n\n    println(\"before the migration\")\n    keys.forEach(::get)\n    println(\"slot 0 starts moving to C; ${keys[0]} has been copied\")\n    migratingTo = \"C\"\n    stores.getValue(\"C\")[keys[0]] = stores.getValue(\"A\").remove(keys[0])!!\n    keys.forEach(::get)\n    println(\"the rest are copied, and C owns slot 0\")\n    keys.drop(1).forEach { stores.getValue(\"C\")[it] = stores.getValue(\"A\").remove(it)!! }\n    owner[0] = \"C\"\n    migratingTo = null\n    keys.forEach(::get)\n}\n",
-          "run": "./gradlew :sim:demo -Pmain=sfz.shard.l03.demo.RedirectDemoKt",
-          "file": "labs/sim/src/demo/kotlin/sfz/shard/l03/demo/RedirectDemo.kt"
-        },
-        "expect": "```text\nbefore the migration\n  GET pay-103 -> A: \"value of pay-103\"   (client map: slot 0 on A)\n  GET pay-117 -> A: \"value of pay-117\"   (client map: slot 0 on A)\n  GET pay-159 -> A: \"value of pay-159\"   (client map: slot 0 on A)\nslot 0 starts moving to C; pay-103 has been copied\n  GET pay-103 -> A: ASK 0 C -> ASKING, C: \"value of pay-103\"   (client map: slot 0 on A)\n  GET pay-117 -> A: \"value of pay-117\"   (client map: slot 0 on A)\n  GET pay-159 -> A: \"value of pay-159\"   (client map: slot 0 on A)\nthe rest are copied, and C owns slot 0\n  GET pay-103 -> A: MOVED 0 C -> C: \"value of pay-103\"   (client map: slot 0 on C)\n  GET pay-117 -> C: \"value of pay-117\"   (client map: slot 0 on C)\n  GET pay-159 -> C: \"value of pay-159\"   (client map: slot 0 on C)\n```\n\nDuring the move, only the copied key costs a hop, and the client's map still says A, which is right for the two keys A still holds. After the move, the first read gets `MOVED`, the map flips to C, and the next two reads go straight there. Every read returned its value. The model uses 16 slots and MD5; Redis uses 16,384 slots and a checksum called CRC16, with the same replies."
-      },
-      "refs": [
-        {
-          "title": "Redis Cluster specification: MOVED and ASK redirection",
-          "url": "https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/",
-          "kind": "docs"
-        },
-        {
-          "title": "MongoDB manual: sharded cluster query routing (mongos)",
-          "url": "https://www.mongodb.com/docs/manual/core/sharded-cluster-query-router/",
-          "kind": "docs"
-        }
-      ]
-    }
+  {
+   "id": "shard-02",
+   "idea": "On a ring with many tokens per node, a new node takes slices from several old nodes."
+  },
+  {
+   "id": "cache-10",
+   "idea": "Redis Cluster puts each key in one of 16,384 slots, and a node that does not own the slot answers MOVED."
+  }
+ ],
+ "warmup": {
+  "q": "Ten nodes hold 100,000 keys with `hash mod 10`. You add an eleventh node and switch to `hash mod 11`. How many keys changed owner on the test Mac?",
+  "options": [
+   "About 9,100, the fair share of the new node",
+   "About 50,000",
+   "91,032",
+   "None, until a job moves them"
   ],
-  "worked": {
-    "title": "Choose the number of logical shards for a sharded payments table",
+  "answer": 2,
+  "why": "A key stays only if its two remainders agree, which is true for 10 numbers of each 110. So about 91% move: `RebalanceDemo` counted 91,032. The fair share, about 9,100, is what the other designs of the lesson move."
+ },
+ "sections": [
+  {
+   "h": "One more node moves 91% of keys",
+   "body": "Do not place keys with `hash mod N` if N can change. One more node moves almost each key.\n\nA key stays only if `h mod 10` equals `h mod 11`. The two remainders repeat each 110 numbers, and they agree only for 0 to 9. So 10 keys of each 110 stay, and about 91% move. On the test Mac, the demo moved 91,032 of 100,000 keys when an eleventh node joined.\n\nA move is not free. The bytes of each moved key cross the network, and the old and new owners serve requests during the copy. The new node needs only its fair share, 1/11 of the data. That is the least that any design can move. Each key above it goes from one old node to another old node, and that is waste.\n\nRebalancing is a move that gives each node a fair share. A good design meets three goals when a node joins:\n\n1. It moves about 1/(N+1) of the data, the fair share of the new node.\n2. Each moved key goes to the new node.\n3. Many old nodes share the sending, so no single disk or link does all of it.\n\nThe demo also tries three better designs. 1,000 fixed partitions moved 8,955 keys (9.0%) from all 10 old nodes. The ring of the lesson on consistent hashing moved 9,212 keys with 1 token per node, all from 1 sender. With 16 tokens per node, it moved 10,230 keys from 9 senders. Each one sent all moved keys to `node-11`.\n\nThe next parts cover the designs that real stores use: fixed partitions, ranges that split, and who decides a move. The last part asks how a request finds a key after a move.\n\nNext action: run the box, and guess the share of `hash mod N` first.",
+   "figure": {
+    "title": "hash mod N moves 91,032 of 100,000 keys",
+    "lead": "Keys that change owner when an eleventh node joins ten, out of 100,000.",
+    "svg": "<svg viewBox=\"0 0 700 174\" role=\"img\" aria-label=\"Bar chart of keys moved when node-11 joins: hash mod N 91,032, the ring with 16 tokens 10,230, the ring with 1 token 9,212, 1,000 fixed partitions 8,955. The fair share is about 9,091.\"><line class=\"ln-r\" x1=\"200.164\" y1=\"22\" x2=\"200.164\" y2=\"166\"/><text class=\"cap mute\" x=\"200.164\" y=\"14\" text-anchor=\"middle\">fair share 9,091</text><line class=\"axis\" x1=\"154\" y1=\"30\" x2=\"154\" y2=\"166\"/><text class=\"lbl\" x=\"10\" y=\"51\">hash mod N</text><rect class=\"bar acc\" x=\"154\" y=\"35\" width=\"462.257\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"51\" text-anchor=\"end\">91,032</text><text class=\"lbl\" x=\"10\" y=\"85\">ring, 16 tokens</text><rect class=\"bar mint\" x=\"154\" y=\"69\" width=\"51.9475\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"85\" text-anchor=\"end\">10,230</text><text class=\"lbl\" x=\"10\" y=\"119\">ring, 1 token</text><rect class=\"bar mint\" x=\"154\" y=\"103\" width=\"46.7781\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"119\" text-anchor=\"end\">9,212</text><text class=\"lbl\" x=\"10\" y=\"153\">1,000 partitions</text><rect class=\"bar mint\" x=\"154\" y=\"137\" width=\"45.4731\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"153\" text-anchor=\"end\">8,955</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 194\" role=\"img\" aria-label=\"Bar chart of keys moved: hash mod N 91,032, ring with 16 tokens 10,230, ring with 1 token 9,212, 1,000 partitions 8,955.\"><text class=\"lbl\" x=\"10\" y=\"21\">hash mod N</text><rect class=\"bar acc\" x=\"10\" y=\"26\" width=\"250.827\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"40\" text-anchor=\"end\">91,032</text><text class=\"lbl\" x=\"10\" y=\"67\">ring, 16 tokens</text><rect class=\"bar mint\" x=\"10\" y=\"72\" width=\"28.1875\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"86\" text-anchor=\"end\">10,230</text><text class=\"lbl\" x=\"10\" y=\"113\">ring, 1 token</text><rect class=\"bar mint\" x=\"10\" y=\"118\" width=\"25.3825\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"132\" text-anchor=\"end\">9,212</text><text class=\"lbl\" x=\"10\" y=\"159\">1,000 partitions</text><rect class=\"bar mint\" x=\"10\" y=\"164\" width=\"24.6744\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"178\" text-anchor=\"end\">8,955</text></svg>",
+    "caption": "Run of `RebalanceDemo` on the test Mac. The ring with 1 token got all its keys from 1 sender."
+   },
+   "try": {
+    "title": "Count what moves when node-11 joins",
+    "minutes": 3,
     "steps": [
-      {
-        "say": "Start from the growth, not from today's machines. The payments table holds 3 TB, grows by 40 GB a day, and each PostgreSQL machine should hold at most 500 GB.",
-        "lang": "text",
-        "code": "today        3 TB                       -> 6 machines at 500 GB\nin 3 years   3 TB + 40 GB x 1,095 days  = about 46.8 TB\n             46.8 TB / 500 GB          -> about 94 machines"
-      },
-      {
-        "say": "So the count has to spread evenly over anything from 6 to about 100 machines, with a few shards per machine even at the top. Then one busy machine can be relieved by moving one or two shards. Compare the candidates by how much more the busiest machine holds than the average.",
-        "lang": "kotlin",
-        "code": "fun busiestVsAverage(partitions: Int, machines: Int): Double {\n    val busiest = (partitions + machines - 1) / machines // ceil(P / N)\n    return busiest / (partitions.toDouble() / machines)\n}\n\nfor (p in listOf(256, 480, 512, 720))\n    println(\"$p: \" + listOf(6, 8, 12, 16, 24, 32, 48, 96).map { \"%.2f\".format(busiestVsAverage(p, it)) })"
-      },
-      {
-        "say": "Read the result. 480 is perfectly even at every count from 6 to 96 machines. 720 is uneven at 32 and 96 (720 / 96 = 7.5, so some machines hold 8 and some 7). 256 and 512 are even only at powers of two, and at 96 machines the busiest carries 13% more than the average. Pick 480.",
-        "lang": "text",
-        "code": "256: [1.01, 1.00, 1.03, 1.00, 1.03, 1.00, 1.13, 1.13]\n480: [1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00]\n512: [1.01, 1.00, 1.01, 1.00, 1.03, 1.00, 1.03, 1.13]\n720: [1.00, 1.00, 1.00, 1.00, 1.00, 1.02, 1.00, 1.07]"
-      },
-      {
-        "say": "Keep the routing table small and in one place. Each logical shard is a schema, a named group of tables, and the table maps each shard number to a database machine. Moving a shard goes like this: copy the schema to the new machine, catch up on the changes made since then from the old machine's stream of changes, pause writes to that one shard for a moment, flip the table entry, and carry on. Every other shard keeps working.",
-        "lang": "kotlin",
-        "code": "const val LOGICAL_SHARDS = 480\n\nfun logicalShard(merchantId: String): Int =\n    Math.floorMod(stableHash(merchantId), LOGICAL_SHARDS.toLong()).toInt() // never changes\n\n// the second map: logical shard -> host, kept in one store every router reads\nval hostOf: Map<Int, String> = (0 until LOGICAL_SHARDS).associateWith { \"payments-db-%02d\".format(it % 6) }"
-      }
-    ]
-  },
-  "lab": {
-    "title": "Rebalance two ways, then follow MOVED and ASK",
-    "minutes": 15,
-    "files": [
-      "labs/sim/src/main/kotlin/sfz/shard/l03/Placement.kt",
-      "labs/sim/src/main/kotlin/sfz/shard/l03/DynamicRanges.kt",
-      "labs/sim/src/main/kotlin/sfz/shard/l03/Redirects.kt"
+     "Read `RebalanceDemo.kt`. It places 100,000 keys on 10 nodes in four ways, adds `node-11`, and counts the moves.",
+     "Guess the share of `hash mod N`, and which design has a single sender.",
+     "Run it from the `labs` folder. No Docker is needed."
     ],
-    "run": "./gradlew :sim:test --tests 'sfz.shard.l03.*'",
+    "code": {
+     "lang": "kotlin",
+     "title": "RebalanceDemo.kt",
+     "src": "package sfz.shard.l03.demo\n\nimport java.nio.ByteBuffer\nimport java.security.MessageDigest\nimport java.util.TreeMap\n\nfun md5(key: String): Long = ByteBuffer.wrap(MessageDigest.getInstance(\"MD5\").digest(key.toByteArray())).long\n\n/** Ten nodes hold 100,000 payment keys. An eleventh joins. How many keys move, and who sends them? */\nfun main() {\n    val ten = (1..10).map { \"node-%02d\".format(it) }\n    val eleven = ten + \"node-11\"\n    val keys = (0 until 100_000).map { \"pay-$it\" }\n\n    fun report(name: String, before: (String) -> String, after: (String) -> String) {\n        val moved = keys.filter { before(it) != after(it) }\n        val senders = moved.map(before).toSet().size\n        val toNew = moved.count { after(it) == \"node-11\" }\n        println(\"%-26s %,6d keys move (%4.1f%%), %,6d of them to node-11, sent by %2d %s\"\n            .format(name, moved.size, moved.size / 1_000.0, toNew, senders, if (senders == 1) \"node\" else \"nodes\"))\n    }\n\n    // lesson 1: node = hash mod N\n    report(\"hash mod N\", { ten[Math.floorMod(md5(it), 10L).toInt()] }, { eleven[Math.floorMod(md5(it), 11L).toInt()] })\n\n    // fixed partitions: 1,000 of them; a key's partition never changes, whole partitions change node\n    val owner = Array(1_000) { ten[it % 10] }\n    val before = owner.copyOf()\n    var given = 0\n    while (given < 1_000 / 11) { // node-11 takes 90 partitions, one at a time from the busiest node\n        val donor = ten.maxBy { n -> owner.count { it == n } }\n        owner[owner.indices.last { owner[it] == donor }] = \"node-11\"\n        given++\n    }\n    val partition = { key: String -> Math.floorMod(md5(key), 1_000L).toInt() }\n    report(\"1,000 fixed partitions\", { before[partition(it)] }, { owner[partition(it)] })\n\n    // lesson 2: a ring with T tokens per node\n    for (t in listOf(1, 16)) {\n        fun ring(nodes: List<String>) = TreeMap<Long, String>().apply { nodes.forEach { n -> repeat(t) { put(md5(\"$n#$it\"), n) } } }\n        val r10 = ring(ten)\n        val r11 = ring(eleven)\n        val owner = { r: TreeMap<Long, String>, k: String -> (r.ceilingEntry(md5(k)) ?: r.firstEntry()).value }\n        report(\"ring, $t token(s) per node\", { owner(r10, it) }, { owner(r11, it) })\n    }\n}\n",
+     "file": "labs/sim/src/demo/kotlin/sfz/shard/l03/demo/RebalanceDemo.kt",
+     "run": "./gradlew :sim:demo -Pmain=sfz.shard.l03.demo.RebalanceDemoKt"
+    },
+    "expect": "```text\nhash mod N                 91,032 keys move (91.0%),  9,150 of them to node-11, sent by 10 nodes\n1,000 fixed partitions      8,955 keys move ( 9.0%),  8,955 of them to node-11, sent by 10 nodes\nring, 1 token(s) per node   9,212 keys move ( 9.2%),  9,212 of them to node-11, sent by  1 node\nring, 16 token(s) per node 10,230 keys move (10.2%), 10,230 of them to node-11, sent by  9 nodes\n```\n\n`hash mod N` moves 91% and sends most keys between old nodes. The other three move about 9% to 10%, all to `node-11`."
+   }
+  },
+  {
+   "h": "Fixed partitions, moved whole",
+   "body": "Hash each key to one of P fixed partitions, with P far above the node count, and move whole partitions. A key never changes its partition, so a join moves only the partitions that change owner.\n\nThe first map of the lesson on splitting data becomes two steps:\n\n1. Key to partition: `hash mod P`. P is chosen one time, when the system is created, for example 1,000 for 10 nodes.\n2. Partition to node: a table, 100 partitions for each node.\n\nWhen `node-11` joins, it takes whole partitions from the busiest nodes until it holds its share: 1,000 / 11, rounded down, is 90 partitions. Only the keys of those 90 partitions move. In the demo, that was 8,955 keys, sent by all 10 old nodes.\n\nA partition is a good unit to move. It is a set of files that the old owner copies while it still serves. Then the table names the new owner, and the old owner drops its copy, as the figure shows.\n\nRedis Cluster uses this design with 16,384 hash slots, as the lesson on Redis Cluster showed. Notion runs 480 logical shards on PostgreSQL. When it went from 32 to 96 machines, whole shards moved, and the count of 480 stayed.\n\nWhy 480? With P partitions on N nodes, the busiest node holds P/N rounded up. The demo prints both counts. On the test Mac, 480 partitions spread exactly over each node count of the demo but 13. With 512 partitions on 96 nodes, the demo gave 5 to 6 per node, so the busiest node carried 1.13 times the average.\n\nP is chosen one time, and that is the price. With 12 partitions, a thirteenth node holds nothing, so more nodes stop helping. A change of P changes `hash mod P` for most keys, so it is a full move of the data. Choose P for the size of the system in some years, with many divisors.\n\nNext action: run the box, and find the node counts where 512 is not even.",
+   "figure": {
+    "title": "Whole partitions move, then the map switches",
+    "lead": "One partition moves to the new node, from the top to the bottom. 89 more go the same way.",
+    "svg": "<svg viewBox=\"0 0 700 283\" role=\"img\" aria-label=\"Sequence with three parties: node-11 joins and the partition map assigns it 90 partitions. node-11 copies the files of partition 7 from node-3. Then the map names node-11 as the owner of partition 7, and node-3 drops its copy.\"><line class=\"axis\" x1=\"116.667\" y1=\"46\" x2=\"116.667\" y2=\"279\"/><line class=\"axis\" x1=\"350\" y1=\"46\" x2=\"350\" y2=\"57\"/><line class=\"axis\" x1=\"350\" y1=\"77\" x2=\"350\" y2=\"89\"/><line class=\"axis\" x1=\"350\" y1=\"109\" x2=\"350\" y2=\"185\"/><line class=\"axis\" x1=\"350\" y1=\"220\" x2=\"350\" y2=\"235\"/><line class=\"axis\" x1=\"350\" y1=\"265\" x2=\"350\" y2=\"279\"/><line class=\"axis\" x1=\"583.333\" y1=\"46\" x2=\"583.333\" y2=\"279\"/><rect class=\"card mint\" x=\"12\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"116.667\" y=\"31.5\" text-anchor=\"middle\">node-11</text><rect class=\"card lilac\" x=\"245.333\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"350\" y=\"31.5\" text-anchor=\"middle\">node-3</text><rect class=\"card butter\" x=\"478.667\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"583.333\" y=\"31.5\" text-anchor=\"middle\">Partition map</text><text class=\"cap\" x=\"350\" y=\"71\" text-anchor=\"middle\">join</text><line class=\"ln\" x1=\"119.667\" y1=\"79\" x2=\"579.333\" y2=\"79\"/><path class=\"ah\" d=\"M579.333 79L571.3 75.4L571.3 82.6Z\"/><text class=\"cap\" x=\"350\" y=\"103\" text-anchor=\"middle\">take 90 partitions</text><line class=\"ln-r\" x1=\"580.333\" y1=\"111\" x2=\"120.667\" y2=\"111\"/><path class=\"ah\" d=\"M120.667 111L128.7 114.6L128.7 107.4Z\"/><text class=\"cap\" x=\"233.333\" y=\"135\" text-anchor=\"middle\">copy partition 7</text><line class=\"ln\" x1=\"119.667\" y1=\"143\" x2=\"346\" y2=\"143\"/><path class=\"ah\" d=\"M346 143L338.0 139.4L338.0 146.6Z\"/><text class=\"cap\" x=\"233.333\" y=\"167\" text-anchor=\"middle\">files of partition 7</text><line class=\"ln-r\" x1=\"347\" y1=\"175\" x2=\"120.667\" y2=\"175\"/><path class=\"ah\" d=\"M120.667 175L128.7 178.6L128.7 171.4Z\"/><rect class=\"card acc\" x=\"259.062\" y=\"186\" width=\"181.875\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"350\" y=\"204.5\" text-anchor=\"middle\">partition 7 is mine</text><line class=\"ln\" x1=\"119.667\" y1=\"222\" x2=\"579.333\" y2=\"222\"/><path class=\"ah\" d=\"M579.333 222L571.3 218.4L571.3 225.6Z\"/><rect class=\"card stone\" x=\"267.688\" y=\"235\" width=\"164.625\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"350\" y=\"254.5\" text-anchor=\"middle\">drops partition 7</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 283\" role=\"img\" aria-label=\"Sequence with three parties: node-11 joins and the partition map assigns it 90 partitions. node-11 copies the files of partition 7 from node-3. Then the map names node-11 as the owner of partition 7, and node-3 drops its copy.\"><line class=\"axis\" x1=\"56.6667\" y1=\"46\" x2=\"56.6667\" y2=\"279\"/><line class=\"axis\" x1=\"170\" y1=\"46\" x2=\"170\" y2=\"57\"/><line class=\"axis\" x1=\"170\" y1=\"77\" x2=\"170\" y2=\"89\"/><line class=\"axis\" x1=\"170\" y1=\"109\" x2=\"170\" y2=\"185\"/><line class=\"axis\" x1=\"170\" y1=\"220\" x2=\"170\" y2=\"235\"/><line class=\"axis\" x1=\"170\" y1=\"265\" x2=\"170\" y2=\"279\"/><line class=\"axis\" x1=\"283.333\" y1=\"46\" x2=\"283.333\" y2=\"279\"/><rect class=\"card mint\" x=\"3.5\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"56.6667\" y=\"31.5\" text-anchor=\"middle\">node-11</text><rect class=\"card lilac\" x=\"116.833\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"170\" y=\"31.5\" text-anchor=\"middle\">node-3</text><rect class=\"card butter\" x=\"230.167\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"283.333\" y=\"31.5\" text-anchor=\"middle\">Map</text><text class=\"cap\" x=\"170\" y=\"71\" text-anchor=\"middle\">join</text><line class=\"ln\" x1=\"59.6667\" y1=\"79\" x2=\"279.333\" y2=\"79\"/><path class=\"ah\" d=\"M279.333 79L271.3 75.4L271.3 82.6Z\"/><text class=\"cap\" x=\"170\" y=\"103\" text-anchor=\"middle\">take 90</text><line class=\"ln-r\" x1=\"280.333\" y1=\"111\" x2=\"60.6667\" y2=\"111\"/><path class=\"ah\" d=\"M60.6667 111L68.7 114.6L68.7 107.4Z\"/><text class=\"cap\" x=\"113.333\" y=\"135\" text-anchor=\"middle\">copy p7</text><line class=\"ln\" x1=\"59.6667\" y1=\"143\" x2=\"166\" y2=\"143\"/><path class=\"ah\" d=\"M166 143L158.0 139.4L158.0 146.6Z\"/><text class=\"cap\" x=\"113.333\" y=\"167\" text-anchor=\"middle\">files of p7</text><line class=\"ln-r\" x1=\"167\" y1=\"175\" x2=\"60.6667\" y2=\"175\"/><path class=\"ah\" d=\"M60.6667 175L68.7 178.6L68.7 171.4Z\"/><rect class=\"card acc\" x=\"117.875\" y=\"186\" width=\"104.25\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"204.5\" text-anchor=\"middle\">p7 is mine</text><line class=\"ln\" x1=\"59.6667\" y1=\"222\" x2=\"279.333\" y2=\"222\"/><path class=\"ah\" d=\"M279.333 222L271.3 218.4L271.3 225.6Z\"/><rect class=\"card stone\" x=\"126.5\" y=\"235\" width=\"87\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"254.5\" text-anchor=\"middle\">drops p7</text></svg>",
+    "caption": "The order of `FixedPartitions.addNode` in the lab, one partition at a time from the busiest node."
+   },
+   "refs": [
+    {
+     "title": "Notion: The Great Re-shard",
+     "url": "https://www.notion.com/blog/the-great-re-shard",
+     "kind": "read"
+    },
+    {
+     "title": "Notion: Herding elephants (why 480 shards)",
+     "url": "https://www.notion.com/blog/sharding-postgres-at-notion",
+     "kind": "read"
+    }
+   ],
+   "try": {
+    "title": "See why 480 beats 512",
+    "minutes": 2,
     "steps": [
-      "Run the tests from the `labs` folder. No Docker needed. 13 of 15 fail with `NotImplementedError`, Kotlin's error for code that isn't written yet. Two pass already: the `hash mod N` count, which uses the given `ModN`, and the new owner's reply to a request without `ASKING`, which tests the given `Cluster`.",
-      "In `Placement.kt`, write `FixedPartitions.addNode`: move one partition at a time from the busiest node to the new one, until the new one holds its fair share. Watch the property test, which tries many node and partition counts: every node must end with the fair share, rounded down or up.",
-      "In `DynamicRanges.kt`, write `insert`: add the key to its range, and split a range that passes `maxKeys` at its median key, the middle one. The test with time-ordered keys checks that every insert lands in the last range, however often it splits.",
-      "In `Redirects.kt`, write `RoutingClient.get`: follow `MOVED` (update the map) and `ASK` (one request with `asking = true`, map unchanged). All 15 pass.",
-      "Experiment: change your `Ask` branch so it also writes the new node into `slotMap`. Run the tests and read which one fails, and why. The client now sends the keys still on A to C, which bounces them back with `MOVED`. Put it back."
+     "Read `PartitionCountDemo.kt`. For 12, 480 and 512 partitions on 5 to 96 nodes, it prints the fewest and the most partitions on a node.",
+     "Guess: on 96 nodes, which of 480 and 512 is even?",
+     "Run it from the `labs` folder."
     ],
-    "hints": [
-      "`addNode`: count the partitions per node first (`owner.forEach { counts.merge(it, 1, Int::plus) }`), then loop while the new node holds fewer than `partitionCount / nodes.size`. The giver is the node with the most, and on a tie the one whose name sorts first: `compareBy<Map.Entry<String, Int>> { it.value }.thenByDescending { it.key }`.",
-      "The giver's highest partition is `owner.indices.last { owner[it] == donor }`.",
-      "`insert`: `range.keys.elementAt(range.keys.size / 2)` is the median. `range.keys.tailSet(median, true)` is a live view of the upper half: copy it into the new range's keys, then `clear()` the view to remove those keys from the old range. Put the new range in `byStart` under the median.",
-      "`get`: loop at most six times. Keep `node` and `asking` in local variables. On `Moved`, set `slotMap[reply.slot] = reply.node` and `asking = false`; on `Ask`, set `asking = true` and touch nothing else."
+    "code": {
+     "lang": "kotlin",
+     "title": "PartitionCountDemo.kt",
+     "src": "package sfz.shard.l03.demo\n\n/** Fixed partitions spread over N nodes: the busiest node holds ceil(P / N), the quietest floor(P / N). */\nfun main() {\n    println(\"partitions  nodes  per node (min to max)  busiest node vs average\")\n    for (p in listOf(12, 480, 512)) {\n        for (n in listOf(5, 13, 32, 40, 48, 96)) {\n            val min = p / n\n            val max = (p + n - 1) / n\n            val ratio = max / (p.toDouble() / n)\n            val note = if (min == 0) \"  <- some nodes hold nothing\" else \"\"\n            println(\"%10d  %5d  %9d to %-9d  %22.2f%s\".format(p, n, min, max, ratio, note))\n        }\n    }\n}\n",
+     "file": "labs/sim/src/demo/kotlin/sfz/shard/l03/demo/PartitionCountDemo.kt",
+     "run": "./gradlew :sim:demo -Pmain=sfz.shard.l03.demo.PartitionCountDemoKt"
+    },
+    "expect": "```text\npartitions  nodes  per node (min to max)  busiest node vs average\n        12      5          2 to 3                            1.25\n        12     13          0 to 1                            1.08  <- some nodes hold nothing\n        ...\n       480      5         96 to 96                           1.00\n       480     13         36 to 37                           1.00\n       480     32         15 to 15                           1.00\n       480     40         12 to 12                           1.00\n       480     48         10 to 10                           1.00\n       480     96          5 to 5                            1.00\n       512      5        102 to 103                          1.01\n       512     13         39 to 40                           1.02\n       512     32         16 to 16                           1.00\n       512     40         12 to 13                           1.02\n       512     48         10 to 11                           1.03\n       512     96          5 to 6                            1.13\n```\n\nFour lines of 12 partitions are left out here. 480 is even on each node count but 13. 512 is even only on 32 nodes."
+   }
+  },
+  {
+   "h": "Ranges split as they grow",
+   "body": "In a store with sorted key ranges, let a range split in two when it grows past a size limit. Then the number of partitions follows the data.\n\nA range store cannot fix P in advance. A range holds the keys that fall into it, and nobody knows that ahead of time. So the store splits. A range that passes its limit is cut at its median key, and each half is a range of its own. MongoDB uses ranges of 128 MB by default, and you can change the size.\n\nA split moves nothing between machines. It makes a new unit that can move. A new node then takes whole ranges, as with fixed partitions. A small table has a few ranges, and a big table has thousands.\n\nThe lab builds this in `DynamicRanges.kt`. Its tests check three facts:\n\n1. A range splits at its median when it passes `maxKeys`.\n2. The number of ranges follows the amount of data.\n3. Time-ordered keys always land in the last range, however often it splits.\n\nThe third fact is the hot spot of the lesson on splitting data. A split makes a new last range, and each new key goes there.\n\nCassandra takes a third path: the number of ranges grows with the nodes. Each node has 16 tokens, so 10 nodes make 160 ranges, and an eleventh node cuts 16 more out of the ranges of others.\n\nMongoDB moves ranges with a balancer. When the gap between the largest and the smallest shard passes a threshold, the balancer migrates ranges. A single shard takes part in only one migration at a time, so a move does not swamp one node.\n\nNext action: open `DynamicRanges.kt`, and read the KDoc of `insert`.",
+   "figure": {
+    "title": "A range splits at its median, then moves whole",
+    "lead": "One key range from its first key to a move, from left to right.",
+    "svg": "<svg viewBox=\"0 0 700 72\" role=\"img\" aria-label=\"Flow in four stages: one range holds up to maxKeys keys; one more key passes the limit; the range splits at its median key into two ranges; a new node takes one whole range.\"><rect class=\"card lilac\" x=\"10\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"82.25\" y=\"34\" text-anchor=\"middle\">one range</text><text class=\"cap sm\" x=\"82.25\" y=\"50\" text-anchor=\"middle\">up to maxKeys</text><rect class=\"card peach\" x=\"188.5\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"260.75\" y=\"34\" text-anchor=\"middle\">one key more</text><text class=\"cap sm\" x=\"260.75\" y=\"50\" text-anchor=\"middle\">passes the limit</text><line class=\"ln\" x1=\"158.5\" y1=\"36\" x2=\"182.5\" y2=\"36\"/><path class=\"ah\" d=\"M182.5 36L174.5 32.4L174.5 39.6Z\"/><rect class=\"card acc\" x=\"367\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"439.25\" y=\"34\" text-anchor=\"middle\">split</text><text class=\"cap sm on-acc\" x=\"439.25\" y=\"50\" text-anchor=\"middle\">at the median key</text><line class=\"ln\" x1=\"337\" y1=\"36\" x2=\"361\" y2=\"36\"/><path class=\"ah\" d=\"M361 36L353.0 32.4L353.0 39.6Z\"/><rect class=\"card mint\" x=\"545.5\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"617.75\" y=\"34\" text-anchor=\"middle\">new node</text><text class=\"cap sm\" x=\"617.75\" y=\"50\" text-anchor=\"middle\">takes one range</text><line class=\"ln\" x1=\"515.5\" y1=\"36\" x2=\"539.5\" y2=\"36\"/><path class=\"ah\" d=\"M539.5 36L531.5 32.4L531.5 39.6Z\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 298\" role=\"img\" aria-label=\"Flow in four stages: one range, one key more passes the limit, a split at the median gives two ranges, a new node takes one whole range.\"><rect class=\"card lilac\" x=\"10\" y=\"4\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"28\" text-anchor=\"middle\">one range</text><text class=\"cap sm\" x=\"170\" y=\"44\" text-anchor=\"middle\">up to maxKeys keys</text><rect class=\"card peach\" x=\"10\" y=\"82\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"106\" text-anchor=\"middle\">one key more</text><text class=\"cap sm\" x=\"170\" y=\"122\" text-anchor=\"middle\">passes the limit</text><line class=\"ln\" x1=\"170\" y1=\"60\" x2=\"170\" y2=\"77\"/><path class=\"ah\" d=\"M170 77L173.6 69.0L166.4 69.0Z\"/><rect class=\"card acc\" x=\"10\" y=\"160\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"184\" text-anchor=\"middle\">split</text><text class=\"cap sm on-acc\" x=\"170\" y=\"200\" text-anchor=\"middle\">at the median key</text><line class=\"ln\" x1=\"170\" y1=\"138\" x2=\"170\" y2=\"155\"/><path class=\"ah\" d=\"M170 155L173.6 147.0L166.4 147.0Z\"/><rect class=\"card mint\" x=\"10\" y=\"238\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"262\" text-anchor=\"middle\">new node</text><text class=\"cap sm\" x=\"170\" y=\"278\" text-anchor=\"middle\">takes a whole range</text><line class=\"ln\" x1=\"170\" y1=\"216\" x2=\"170\" y2=\"233\"/><path class=\"ah\" d=\"M170 233L173.6 225.0L166.4 225.0Z\"/></svg>",
+    "caption": "The rules of `DynamicRanges` in the lab. MongoDB splits at 128 MB by default."
+   },
+   "refs": [
+    {
+     "title": "MongoDB manual: data partitioning with chunks",
+     "url": "https://www.mongodb.com/docs/manual/core/sharding-data-partitioning/",
+     "kind": "docs"
+    }
+   ]
+  },
+  {
+   "h": "Automatic moves can cascade",
+   "body": "Let a person approve a move that a failure detector starts. An automatic move of the partitions of a slow node can take the full cluster down.\n\nA store can decide a move alone, or it can propose a plan for a person to approve. Moving alone is easy, and it fails in one known way. Each node sends a heartbeat, a short \"I am alive\" message, at a fixed interval. A failure detector calls a node dead when its heartbeats are late.\n\nNow one node is overloaded, by a hot partition. Its answers slow down, its heartbeats are late, and the detector calls it dead. The rebalancer moves its partitions to the others, which were busy already. Now they are overloaded too, and the detector calls them dead. That is a cascading failure: the fix spreads the overload.\n\nThe demo runs it. Five nodes hold 20 partitions of 220 requests a second, so each node carries 880 against a limit of 1,000. At second 1, partition 7 on `node-3` jumps to 660, and `node-3` carries 1,320. On the test Mac:\n\n- With automatic moves, the cluster served 4,520 of 4,840 requests a second at second 1, then 4,000, then 0 at second 3.\n- With an alert to a person and no move, it served 4,520 of 4,840 in each second.\n\nDynamo, the Amazon design of 2007, used an explicit mechanism: an administrator adds or removes a node with a command. A node that drops out for some minutes then starts no flood of copying. MongoDB moves alone, with the limit of one migration for each shard at a time. For a peak that you can see, such as a big sale, move the partitions by hand before it, while the cluster is quiet.\n\nNext action: run the box, and find the second where the automatic cluster stops.",
+   "figure": {
+    "title": "Only the alert keeps 4,520 requests a second",
+    "lead": "Requests served a second, out of 4,840, after one partition triples at second 1.",
+    "svg": "<svg viewBox=\"0 0 700 174\" role=\"img\" aria-label=\"Bar chart of requests served a second. With automatic moves: 4,520 at second 1, 4,000 at second 2 and 0 at second 3. With an alert only: 4,520 at second 3.\"><line class=\"ln-r\" x1=\"634.875\" y1=\"22\" x2=\"634.875\" y2=\"166\"/><text class=\"cap mute\" x=\"634.875\" y=\"14\" text-anchor=\"middle\">offered 4,840</text><line class=\"axis\" x1=\"188.5\" y1=\"30\" x2=\"188.5\" y2=\"166\"/><text class=\"lbl\" x=\"10\" y=\"51\">Automatic, second 1</text><rect class=\"bar lilac\" x=\"188.5\" y=\"35\" width=\"416.863\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"51\" text-anchor=\"end\">4,520</text><text class=\"lbl\" x=\"10\" y=\"85\">Automatic, second 2</text><rect class=\"bar lilac\" x=\"188.5\" y=\"69\" width=\"368.905\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"85\" text-anchor=\"end\">4,000</text><text class=\"lbl\" x=\"10\" y=\"119\">Automatic, second 3</text><rect class=\"bar lilac\" x=\"188.5\" y=\"103\" width=\"2\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"119\" text-anchor=\"end\">0</text><text class=\"lbl\" x=\"10\" y=\"153\">Alert only, second 3</text><rect class=\"bar acc\" x=\"188.5\" y=\"137\" width=\"416.863\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"153\" text-anchor=\"end\">4,520</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 194\" role=\"img\" aria-label=\"Bar chart of requests served: automatic 4,520, 4,000, then 0 at second 3. Alert only: 4,520 at second 3.\"><text class=\"lbl\" x=\"10\" y=\"21\">Automatic, second 1</text><rect class=\"bar lilac\" x=\"10\" y=\"26\" width=\"247.363\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"40\" text-anchor=\"end\">4,520</text><text class=\"lbl\" x=\"10\" y=\"67\">Automatic, second 2</text><rect class=\"bar lilac\" x=\"10\" y=\"72\" width=\"218.905\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"86\" text-anchor=\"end\">4,000</text><text class=\"lbl\" x=\"10\" y=\"113\">Automatic, second 3</text><rect class=\"bar lilac\" x=\"10\" y=\"118\" width=\"2\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"132\" text-anchor=\"end\">0</text><text class=\"lbl\" x=\"10\" y=\"159\">Alert only, second 3</text><rect class=\"bar acc\" x=\"10\" y=\"164\" width=\"247.363\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"178\" text-anchor=\"end\">4,520</text></svg>",
+    "caption": "Run of `CascadeDemo` on the test Mac. A node over 1,000 requests a second misses its health checks."
+   },
+   "refs": [
+    {
+     "title": "DeCandia et al.: Dynamo (SOSP 2007), section 4.8, membership",
+     "url": "https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf",
+     "kind": "read"
+    }
+   ],
+   "try": {
+    "title": "Watch a cluster rebalance itself to 0",
+    "minutes": 3,
+    "steps": [
+     "Read `CascadeDemo.kt`. Five nodes carry 880 requests a second each, against a limit of 1,000.",
+     "At second 1, partition 7 triples. Guess how many seconds the automatic cluster lasts.",
+     "Run it from the `labs` folder."
     ],
-    "done_when": "All 15 tests in `RebalanceTest` and `RedirectsTest` pass."
+    "code": {
+     "lang": "kotlin",
+     "title": "CascadeDemo.kt",
+     "src": "package sfz.shard.l03.demo\n\n/**\n * Five nodes, 20 partitions of 220 requests a second each: 880 a second per node, against a capacity\n * of 1,000. At second 1, one merchant in partition 7 (on node-3) triples that partition's traffic.\n * A node over capacity answers health checks late, so the failure detector calls it dead.\n */\nfun main() {\n    val capacity = 1_000.0\n    for (automatic in listOf(true, false)) {\n        val load = MutableList(20) { 220.0 }\n        val owner = MutableList(20) { \"node-${it % 5 + 1}\" }\n        val alive = (1..5).map { \"node-$it\" }.toSortedSet()\n        println(if (automatic) \"automatic: move a dead node's partitions to the others\" else \"manual: alert a person, move nothing\")\n        for (second in 0..3) {\n            if (second == 1) load[7] = 660.0 // the hot merchant\n            val perNode = alive.associateWith { n -> owner.indices.filter { owner[it] == n }.sumOf { load[it] } }\n            val served = perNode.values.sumOf { minOf(it, capacity) }\n            println(\"  second $second: %s  served %,.0f of %,.0f a second\".format(\n                perNode.entries.joinToString(\" \") { \"${it.key}=%.0f\".format(it.value) }.ifEmpty { \"no nodes left\" }, served, load.sum()))\n            if (!automatic) continue\n            val dead = perNode.filter { it.value > capacity }.keys\n            alive -= dead\n            if (alive.isEmpty()) continue\n            // the \"fix\": hand every partition of a dead node to the least loaded survivor, one at a time\n            for (p in owner.indices.filter { owner[it] in dead }) {\n                owner[p] = alive.minBy { n -> owner.indices.filter { owner[it] == n }.sumOf { load[it] } }\n            }\n        }\n    }\n}\n",
+     "file": "labs/sim/src/demo/kotlin/sfz/shard/l03/demo/CascadeDemo.kt",
+     "run": "./gradlew :sim:demo -Pmain=sfz.shard.l03.demo.CascadeDemoKt"
+    },
+    "expect": "```text\nautomatic: move a dead node's partitions to the others\n  second 0: node-1=880 node-2=880 node-3=880 node-4=880 node-5=880  served 4,400 of 4,400 a second\n  second 1: node-1=880 node-2=880 node-3=1320 node-4=880 node-5=880  served 4,520 of 4,840 a second\n  second 2: node-1=1100 node-2=1540 node-4=1100 node-5=1100  served 4,000 of 4,840 a second\n  second 3: no nodes left  served 0 of 4,840 a second\nmanual: alert a person, move nothing\n  second 0: node-1=880 node-2=880 node-3=880 node-4=880 node-5=880  served 4,400 of 4,400 a second\n  second 1: node-1=880 node-2=880 node-3=1320 node-4=880 node-5=880  served 4,520 of 4,840 a second\n  second 2: node-1=880 node-2=880 node-3=1320 node-4=880 node-5=880  served 4,520 of 4,840 a second\n  second 3: node-1=880 node-2=880 node-3=1320 node-4=880 node-5=880  served 4,520 of 4,840 a second\n```\n\nThe automatic cluster moves the partitions of `node-3` to the others, they pass 1,000, and at second 3 no node is left. The manual cluster keeps serving 4,520 a second."
+   }
   },
-  "drill": {
-    "title": "The redirect loop from memory",
-    "minutes": 4,
-    "prompt": "Without looking, write `get(key)` for a client that has a `slotMap: Array<String>` and a `send(node, key, asking): Reply`, where `Reply` is `Value(v)`, `Moved(slot, node)` or `Ask(slot, node)`. Then say in one sentence why `Ask` must not update the map.",
-    "answer": {
-      "lang": "kotlin",
-      "src": "fun get(key: String): String? {\n    var node = slotMap[slotOf(key)]\n    var asking = false\n    repeat(6) {\n        when (val r = send(node, key, asking)) {\n            is Reply.Value -> return r.value\n            is Reply.Moved -> { slotMap[r.slot] = r.node; node = r.node; asking = false } // the slot moved for good\n            is Reply.Ask -> { node = r.node; asking = true }                              // this key, this once\n        }\n    }\n    throw IllegalStateException(\"too many redirects for $key\")\n}\n// During a migration most of the slot's keys are still on the old owner;\n// pointing the map at the new owner would bounce all of them back with MOVED."
+  {
+   "h": "Find the shard: MOVED and ASK",
+   "body": "Send each request to the node that your map names, and follow the redirect when the map is old. In Redis Cluster, a request costs at most one extra hop during a move.\n\nPartitions move, so a program cannot hard-code where a key lives. Something holds the map from partition to node. The Dynamo paper names two ways for a client, and stores use three:\n\n1. Ask any node. It forwards the request to the owner. Cassandra works this way: each node keeps the full token map.\n2. Ask a router that knows the map and stores no data. MongoDB has `mongos`.\n3. Keep the map in the client library, and go straight to the owner. That saves a hop. A Redis Cluster client keeps the slot map.\n\nEach copy of the map goes stale when a partition moves. So the real question is what a node does with a request for a key that it does not own. The Redis Cluster specification gives two answers:\n\n- `MOVED <slot> <node>`: the slot lives there now. The client updates its slot map and sends the request again.\n- `ASK <slot> <node>`: during a move, this key is on the new node already. The client sends this one request to the new node, after the command `ASKING`. It does not update its map, because most of the slot is still on the old node.\n\nThe demo moves slot 0 from node A to node C while a client reads three keys. On the test Mac, `pay-103` got `ASK 0 C` after its copy, and the client map still said A. After the move, `pay-103` got `MOVED 0 C`, the map switched to C, and the next two reads went to C with no redirect. Each read returned its value.\n\nNext action: run the box, and mark each line where the client map changes.",
+   "figure": {
+    "title": "ASK sends one request; MOVED changes the map",
+    "lead": "Two reads of `pay-103`, during the move of slot 0 and after it, from the top to the bottom.",
+    "svg": "<svg viewBox=\"0 0 700 423\" role=\"img\" aria-label=\"Sequence with three parties: the client sends GET pay-103 to node A and gets ASK 0 C. It sends ASKING and the GET to node C and gets the value, and its map still says A. After the move, A answers MOVED 0 C, the client map switches to C, and C returns the value.\"><line class=\"axis\" x1=\"116.667\" y1=\"46\" x2=\"116.667\" y2=\"188\"/><line class=\"axis\" x1=\"116.667\" y1=\"218\" x2=\"116.667\" y2=\"311\"/><line class=\"axis\" x1=\"116.667\" y1=\"341\" x2=\"116.667\" y2=\"419\"/><line class=\"axis\" x1=\"350\" y1=\"46\" x2=\"350\" y2=\"121\"/><line class=\"axis\" x1=\"350\" y1=\"141\" x2=\"350\" y2=\"153\"/><line class=\"axis\" x1=\"350\" y1=\"173\" x2=\"350\" y2=\"352\"/><line class=\"axis\" x1=\"350\" y1=\"372\" x2=\"350\" y2=\"384\"/><line class=\"axis\" x1=\"350\" y1=\"404\" x2=\"350\" y2=\"419\"/><line class=\"axis\" x1=\"583.333\" y1=\"46\" x2=\"583.333\" y2=\"419\"/><rect class=\"card sky\" x=\"12\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"116.667\" y=\"31.5\" text-anchor=\"middle\">Client</text><rect class=\"card lilac\" x=\"245.333\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"350\" y=\"31.5\" text-anchor=\"middle\">Node A</text><rect class=\"card lilac\" x=\"478.667\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"583.333\" y=\"31.5\" text-anchor=\"middle\">Node C</text><text class=\"cap\" x=\"233.333\" y=\"71\" text-anchor=\"middle\">GET pay-103</text><line class=\"ln\" x1=\"119.667\" y1=\"79\" x2=\"346\" y2=\"79\"/><path class=\"ah\" d=\"M346 79L338.0 75.4L338.0 82.6Z\"/><text class=\"cap\" x=\"233.333\" y=\"103\" text-anchor=\"middle\">ASK 0 C</text><line class=\"ln-r\" x1=\"347\" y1=\"111\" x2=\"120.667\" y2=\"111\"/><path class=\"ah\" d=\"M120.667 111L128.7 114.6L128.7 107.4Z\"/><text class=\"cap\" x=\"350\" y=\"135\" text-anchor=\"middle\">ASKING, GET pay-103</text><line class=\"ln\" x1=\"119.667\" y1=\"143\" x2=\"579.333\" y2=\"143\"/><path class=\"ah\" d=\"M579.333 143L571.3 139.4L571.3 146.6Z\"/><text class=\"cap\" x=\"350\" y=\"167\" text-anchor=\"middle\">value</text><line class=\"ln-r\" x1=\"580.333\" y1=\"175\" x2=\"120.667\" y2=\"175\"/><path class=\"ah\" d=\"M120.667 175L128.7 178.6L128.7 171.4Z\"/><rect class=\"card stone\" x=\"38.6667\" y=\"188\" width=\"156\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"116.667\" y=\"207.5\" text-anchor=\"middle\">map: slot 0 on A</text><text class=\"cap\" x=\"233.333\" y=\"243\" text-anchor=\"middle\">GET pay-103</text><line class=\"ln\" x1=\"119.667\" y1=\"251\" x2=\"346\" y2=\"251\"/><path class=\"ah\" d=\"M346 251L338.0 247.4L338.0 254.6Z\"/><rect class=\"card acc\" x=\"185.521\" y=\"262\" width=\"95.625\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"233.333\" y=\"280.5\" text-anchor=\"middle\">MOVED 0 C</text><line class=\"ln-r\" x1=\"347\" y1=\"298\" x2=\"120.667\" y2=\"298\"/><path class=\"ah\" d=\"M120.667 298L128.7 301.6L128.7 294.4Z\"/><rect class=\"card sky\" x=\"38.6667\" y=\"311\" width=\"156\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"116.667\" y=\"330.5\" text-anchor=\"middle\">map: slot 0 on C</text><text class=\"cap\" x=\"350\" y=\"366\" text-anchor=\"middle\">GET pay-103</text><line class=\"ln\" x1=\"119.667\" y1=\"374\" x2=\"579.333\" y2=\"374\"/><path class=\"ah\" d=\"M579.333 374L571.3 370.4L571.3 377.6Z\"/><text class=\"cap\" x=\"350\" y=\"398\" text-anchor=\"middle\">value</text><line class=\"ln-r\" x1=\"580.333\" y1=\"406\" x2=\"120.667\" y2=\"406\"/><path class=\"ah\" d=\"M120.667 406L128.7 409.6L128.7 402.4Z\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 423\" role=\"img\" aria-label=\"Sequence with three parties: the client sends GET pay-103 to node A and gets ASK 0 C. It sends ASKING and the GET to node C and gets the value, and its map still says A. After the move, A answers MOVED 0 C, the client map switches to C, and C returns the value.\"><line class=\"axis\" x1=\"56.6667\" y1=\"46\" x2=\"56.6667\" y2=\"188\"/><line class=\"axis\" x1=\"56.6667\" y1=\"218\" x2=\"56.6667\" y2=\"311\"/><line class=\"axis\" x1=\"56.6667\" y1=\"341\" x2=\"56.6667\" y2=\"419\"/><line class=\"axis\" x1=\"170\" y1=\"46\" x2=\"170\" y2=\"121\"/><line class=\"axis\" x1=\"170\" y1=\"141\" x2=\"170\" y2=\"153\"/><line class=\"axis\" x1=\"170\" y1=\"173\" x2=\"170\" y2=\"352\"/><line class=\"axis\" x1=\"170\" y1=\"372\" x2=\"170\" y2=\"384\"/><line class=\"axis\" x1=\"170\" y1=\"404\" x2=\"170\" y2=\"419\"/><line class=\"axis\" x1=\"283.333\" y1=\"46\" x2=\"283.333\" y2=\"419\"/><rect class=\"card sky\" x=\"3.5\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"56.6667\" y=\"31.5\" text-anchor=\"middle\">Client</text><rect class=\"card lilac\" x=\"116.833\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"170\" y=\"31.5\" text-anchor=\"middle\">Node A</text><rect class=\"card lilac\" x=\"230.167\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"283.333\" y=\"31.5\" text-anchor=\"middle\">Node C</text><text class=\"cap\" x=\"113.333\" y=\"71\" text-anchor=\"middle\">GET pay-103</text><line class=\"ln\" x1=\"59.6667\" y1=\"79\" x2=\"166\" y2=\"79\"/><path class=\"ah\" d=\"M166 79L158.0 75.4L158.0 82.6Z\"/><text class=\"cap\" x=\"113.333\" y=\"103\" text-anchor=\"middle\">ASK 0 C</text><line class=\"ln-r\" x1=\"167\" y1=\"111\" x2=\"60.6667\" y2=\"111\"/><path class=\"ah\" d=\"M60.6667 111L68.7 114.6L68.7 107.4Z\"/><text class=\"cap\" x=\"170\" y=\"135\" text-anchor=\"middle\">ASKING, GET</text><line class=\"ln\" x1=\"59.6667\" y1=\"143\" x2=\"279.333\" y2=\"143\"/><path class=\"ah\" d=\"M279.333 143L271.3 139.4L271.3 146.6Z\"/><text class=\"cap\" x=\"170\" y=\"167\" text-anchor=\"middle\">value</text><line class=\"ln-r\" x1=\"280.333\" y1=\"175\" x2=\"60.6667\" y2=\"175\"/><path class=\"ah\" d=\"M60.6667 175L68.7 178.6L68.7 171.4Z\"/><rect class=\"card stone\" x=\"21.7917\" y=\"188\" width=\"69.75\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"56.6667\" y=\"207.5\" text-anchor=\"middle\">map: A</text><text class=\"cap\" x=\"113.333\" y=\"243\" text-anchor=\"middle\">GET pay-103</text><line class=\"ln\" x1=\"59.6667\" y1=\"251\" x2=\"166\" y2=\"251\"/><path class=\"ah\" d=\"M166 251L158.0 247.4L158.0 254.6Z\"/><rect class=\"card acc\" x=\"65.5208\" y=\"262\" width=\"95.625\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"113.333\" y=\"280.5\" text-anchor=\"middle\">MOVED 0 C</text><line class=\"ln-r\" x1=\"167\" y1=\"298\" x2=\"60.6667\" y2=\"298\"/><path class=\"ah\" d=\"M60.6667 298L68.7 301.6L68.7 294.4Z\"/><rect class=\"card sky\" x=\"21.7917\" y=\"311\" width=\"69.75\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"56.6667\" y=\"330.5\" text-anchor=\"middle\">map: C</text><text class=\"cap\" x=\"170\" y=\"366\" text-anchor=\"middle\">GET pay-103</text><line class=\"ln\" x1=\"59.6667\" y1=\"374\" x2=\"279.333\" y2=\"374\"/><path class=\"ah\" d=\"M279.333 374L271.3 370.4L271.3 377.6Z\"/><text class=\"cap\" x=\"170\" y=\"398\" text-anchor=\"middle\">value</text><line class=\"ln-r\" x1=\"280.333\" y1=\"406\" x2=\"60.6667\" y2=\"406\"/><path class=\"ah\" d=\"M60.6667 406L68.7 409.6L68.7 402.4Z\"/></svg>",
+    "caption": "The hops of `RedirectDemo` on the test Mac. The rules are from the Redis Cluster specification."
+   },
+   "refs": [
+    {
+     "title": "Redis Cluster specification: MOVED and ASK redirection",
+     "url": "https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/",
+     "kind": "docs"
     }
-  },
-  "recap": [
-    "`hash mod N` moves about N/(N+1) of the keys when a machine joins: 91% going from 10 to 11. A good design moves about 1/(N+1), all of it to the new machine, from many senders.",
-    "Fixed partitions (Kafka, Elasticsearch and OpenSearch, Redis Cluster's 16,384 slots, Notion's 480) hash keys to P partitions once and move whole partitions. Choose P large and with many divisors, because it's hard to change later.",
-    "Stores with sorted ranges split them as they grow (HBase at 10 GiB, CockroachDB at 512 MiB and when a range gets too busy, MongoDB's 128 MB ranges). Cassandra's partition count grows with the nodes, 16 ranges each.",
-    "Moving partitions automatically can cascade: an overloaded node is called dead, its load lands on the others, and they fail in turn. Keep a person in the loop for joins and leaves, and rebalance before a peak you can see coming.",
-    "Requests find shards through any node (Cassandra), a router (mongos, Figma's DBProxy, Vitess) or a client that keeps the map (Cassandra drivers, Kafka, Redis Cluster). Redis Cluster's MOVED fixes a stale map; ASK sends one request to the new owner during a move and leaves the map alone.",
-    "The limit: every map here routes by the partition key. A question that names something else, such as a card instead of a payment, has to ask every shard."
-  ],
-  "closing": "We started with an eleventh machine and a plan that would have moved nine payments in ten. Fixed partitions move only the new machine's share, in whole pieces, and MOVED and ASK keep every request finding its payment while the pieces travel.\n\nIf you have the three-node Redis Cluster from Redis Cluster and production operations running, run `redis-cli -p 7001 GET payment:42`. If that key's slot lives on another node, you'll get a MOVED error naming it (if not, try a few other keys). Then add `-c`, which makes redis-cli follow redirects, and watch it hop.\n\nNext, we'll look payments up by card instead of by payment number, and find out how many shards one question has to ask when it doesn't carry the key.",
-  "quiz": [
-    {
-      "q": "A store has 64 fixed partitions and grows from 32 machines to 80. What happens?",
-      "options": [
-        "16 of the new machines hold no partition, so they add nothing for this data",
-        "The partitions split by themselves into 80",
-        "Every key is rehashed into 80 partitions",
-        "Each machine ends up with 0.8 of a partition"
-      ],
-      "answer": 0,
-      "why": "A partition is the smallest unit that moves, and 64 partitions can fill at most 64 machines. Stores with fixed partitions don't split partitions or rehash keys by themselves; raising P means a split or a reindex. This is the wall you hit when P is chosen too small."
+   ],
+   "try": {
+    "title": "Trace three reads through a move",
+    "minutes": 3,
+    "steps": [
+     "Read `RedirectDemo.kt`. Slot 0 moves from A to C while a client reads three keys of that slot.",
+     "Guess which reads get `ASK`, which get `MOVED`, and when the client map changes.",
+     "Run it from the `labs` folder."
+    ],
+    "code": {
+     "lang": "kotlin",
+     "title": "RedirectDemo.kt",
+     "src": "package sfz.shard.l03.demo\n\n/** Three nodes, 16 slots. Slot 0 moves from A to C while a client keeps reading it. */\nfun main() {\n    val slotOf = { key: String -> Math.floorMod(md5(key), 16L).toInt() }\n    val owner = Array(16) { listOf(\"A\", \"B\", \"C\")[it * 3 / 16] }\n    val stores = mapOf(\"A\" to HashMap<String, String>(), \"B\" to HashMap(), \"C\" to HashMap())\n    val keys = (0 until 300).map { \"pay-$it\" }.filter { slotOf(it) == 0 }.sorted().take(3)\n    keys.forEach { stores.getValue(owner[0])[it] = \"value of $it\" }\n    var migratingTo: String? = null\n\n    // the server side: what node answers to GET key\n    fun serve(node: String, key: String, asking: Boolean): String {\n        val slot = slotOf(key)\n        return when {\n            owner[slot] == node && migratingTo != null && key !in stores.getValue(node) -> \"ASK $slot $migratingTo\"\n            owner[slot] == node -> \"\\\"${stores.getValue(node)[key]}\\\"\"\n            migratingTo == node && asking -> \"\\\"${stores.getValue(node)[key]}\\\"\"\n            else -> \"MOVED $slot ${owner[slot]}\"\n        }\n    }\n\n    // the client: its own slot map; MOVED updates it, ASK doesn't\n    val slotMap = owner.copyOf()\n    fun get(key: String) {\n        var node = slotMap[slotOf(key)]\n        var asking = false\n        val trace = StringBuilder(\"GET $key\")\n        while (true) {\n            val reply = serve(node, key, asking)\n            trace.append(\" -> ${if (asking) \"ASKING, \" else \"\"}$node: $reply\")\n            val parts = reply.split(\" \")\n            when (parts[0]) {\n                \"MOVED\" -> { slotMap[parts[1].toInt()] = parts[2]; node = parts[2]; asking = false }\n                \"ASK\" -> { node = parts[2]; asking = true }\n                else -> break\n            }\n        }\n        println(\"  $trace   (client map: slot 0 on ${slotMap[0]})\")\n    }\n\n    println(\"before the migration\")\n    keys.forEach(::get)\n    println(\"slot 0 starts moving to C; ${keys[0]} has been copied\")\n    migratingTo = \"C\"\n    stores.getValue(\"C\")[keys[0]] = stores.getValue(\"A\").remove(keys[0])!!\n    keys.forEach(::get)\n    println(\"the rest are copied, and C owns slot 0\")\n    keys.drop(1).forEach { stores.getValue(\"C\")[it] = stores.getValue(\"A\").remove(it)!! }\n    owner[0] = \"C\"\n    migratingTo = null\n    keys.forEach(::get)\n}\n",
+     "file": "labs/sim/src/demo/kotlin/sfz/shard/l03/demo/RedirectDemo.kt",
+     "run": "./gradlew :sim:demo -Pmain=sfz.shard.l03.demo.RedirectDemoKt"
     },
-    {
-      "q": "One partition on node-3 gets busy, and node-3's replies slow down past the failure detector's timeout. The store moves partitions automatically when it decides a node has failed. What is the risk?",
-      "options": [
-        "None: moving node-3's partitions away is the right fix",
-        "node-3 loses its data, because it was declared dead",
-        "The busy partition splits by itself and the load disappears",
-        "node-3's load, busy partition included, lands on nodes that were already busy, which overload and get declared dead in turn"
-      ],
-      "answer": 3,
-      "why": "The node isn't dead, it's slow. Moving its partitions adds its whole load, plus the work of copying, to the survivors. If they were near their limit, they slow down too, and the rebalancer repeats the mistake. That's why Dynamo made joining and leaving an explicit command from an operator."
-    },
-    {
-      "q": "During a slot move, a Redis Cluster client gets `ASK 0 C` for a key. What should it do?",
-      "options": [
-        "Update its map to say slot 0 is on C, then try again there",
-        "Send `ASKING`, then the command, to C, and keep its map saying slot 0 is on the old owner",
-        "Keep asking the old owner until the key comes back",
-        "Fetch the whole slot map again from every node"
-      ],
-      "answer": 1,
-      "why": "ASK means this one key has already been copied, while most of the slot is still on the old owner. Updating the map would send every other key of slot 0 to C, which would bounce them back with MOVED. Only MOVED, which means the slot has moved for good, updates the map."
-    },
-    {
-      "q": "A MongoDB collection (MongoDB's word for a table) is sharded on `{ merchantId: 1 }`, the shop's id. A query asks only for `cardFingerprint`, a value that identifies a card without its number, and that field has an index. What does `mongos`, MongoDB's router, do?",
-      "options": [
-        "Sends it to the one shard whose range contains the fingerprint",
-        "Asks the config servers to run it",
-        "Sends it to every shard of the collection; each uses its own index, and mongos merges the results",
-        "Rejects it, because mongos only routes by shard key"
-      ],
-      "answer": 2,
-      "why": "The ranges are ranges of the shard key, so a fingerprint says nothing about which shard holds the rows. mongos sends the query to every shard, each shard uses its best local index, and mongos merges the answers. Secondary indexes across shards, the next lesson, is about exactly this cost."
-    },
-    {
-      "q": "From Partitioning: consistent hashing and hot keys. A Cassandra cluster with 16 tokens per node gets an eleventh node. Which is true?",
-      "options": [
-        "It takes about 1/11 of the data, in small slices from several existing nodes",
-        "It takes half of one neighbour's data",
-        "Every key is rehashed, as with `hash mod N`",
-        "It takes nothing until a repair runs"
-      ],
-      "answer": 0,
-      "from": "shard-02",
-      "why": "Each of the new node's 16 tokens takes the slice just before it from whichever node owned it, so the new node gets about its fair share, from several senders. Half of one neighbour is the one-token case at its worst, and rehashing everything is `hash mod N`."
-    }
-  ],
-  "flashcards": [
-    {
-      "front": "How many keys move when `hash mod N` goes from 10 to 11 machines?",
-      "back": "About 10 in 11 (91%): a key stays only if its hash leaves the same remainder for 10 and for 11."
-    },
-    {
-      "front": "What's the least data a new machine can make move?",
-      "back": "Its fair share, 1/(N+1) of the data, all of it to the new machine."
-    },
-    {
-      "front": "Fixed partitions: what changes when a node joins?",
-      "back": "Only the table from partition to node. Whole partitions move; a key's partition never changes."
-    },
-    {
-      "front": "Why did Notion pick 480 logical shards?",
-      "back": "480 divides evenly by many machine counts (32, 40, 48, 96 and more), so every machine holds the same number of shards. 512 is even only at powers of two."
-    },
-    {
-      "front": "How can automatic rebalancing cause an outage?",
-      "back": "An overloaded node is declared dead; its load moves onto others, which overload and are declared dead in turn: a cascading failure."
-    },
-    {
-      "front": "MOVED or ASK: which one updates the client's slot map?",
-      "back": "MOVED: the slot has moved for good. ASK is for one key during a move: send `ASKING` plus the command to the new owner, and keep the map."
-    },
-    {
-      "front": "Three places to send a request to its shard?",
-      "back": "Any node, which forwards it (Cassandra); a router (mongos, Vitess, Figma's DBProxy); a client that keeps the map (Cassandra drivers, Kafka clients, Redis Cluster clients)."
-    }
-  ],
-  "terms": [
-    {
-      "term": "Rebalancing",
-      "plain": "Moving data between nodes so that each holds a fair share, for example when a node joins or leaves."
-    },
-    {
-      "term": "Fixed partitions",
-      "plain": "A partition count chosen once and much larger than the node count. Keys never change partition, and whole partitions move between nodes."
-    },
-    {
-      "term": "Dynamic splitting",
-      "plain": "Cutting a range in two when it grows past a size limit (or gets too busy), so the number of partitions follows the data."
-    },
-    {
-      "term": "Cascading failure",
-      "plain": "A failure that spreads because the reaction to it, such as moving load onto other nodes, overloads them too."
-    },
-    {
-      "term": "Routing tier",
-      "plain": "A layer of routers that knows which node holds each partition and forwards requests, holding no data itself, like MongoDB's mongos."
-    },
-    {
-      "term": "Partition-aware client",
-      "plain": "A client library that keeps its own copy of the partition map and sends each request straight to the owner."
-    },
-    {
-      "term": "MOVED",
-      "plain": "Redis Cluster's reply meaning the key's slot lives on another node now: update your map and try there."
-    },
-    {
-      "term": "ASK",
-      "plain": "Redis Cluster's reply during a slot move, meaning this key has already moved: send ASKING and this one request to the new node, and keep your map."
-    }
-  ],
-  "explain_back": {
-    "prompt": "Your team splits the payments table over 8 PostgreSQL machines with `hash(merchant_id) mod 8`, and now needs 4 more machines. Explain why that's painful, and what you'd have done differently.",
-    "answer": "With `hash mod 8`, going to 12 machines changes the remainder for most shops. A shop stays only if its hash leaves the same remainder for 8 and for 12, which happens for 8 out of every 24 hash values, a third. So about two thirds of the data has to be copied, much of it between old machines that gain nothing, all while payments keep arriving. And during the move, every router has to know which shops have moved, shop by shop. If we'd started with fixed logical shards, say 480 schemas with 60 on each of the 8 machines, a shop's logical shard would never change. Adding 4 machines would move 160 whole schemas, 40 to each new machine. That's a third of the data, all of it to new machines, and the routing table would change one schema at a time. 480 also spreads evenly over 8, 12, 16 or 24 machines. We'd keep that table in one place that every router reads, and move shards one at a time by hand, outside the busy season."
-  },
-  "deeper": {
-    "minutes": 10,
-    "body": "The stores in this lesson have made moving data a first-class operation, something you ask for with one command.\n\nMongoDB 8.0 added `moveCollection` (move an unsharded collection to another shard), `unshardCollection`, and resharding to the same shard key as a way to spread data out again. Resharding writes to all shards at the same time, while the balancer's moves are limited to one per shard at a time. Percona, a company that supports MongoDB, measured a reshard of a few gigabytes at about 3 minutes on MongoDB 7.0 and under 1 minute on 8.0, on an idle cluster.\n\nRedis 8.4 and Valkey 9.0 (a free fork of Redis, a copy that's developed separately) added atomic slot migration, which moves a whole slot as one operation instead of key by key. Clients still have to understand MOVED, but the window in which ASK appears shrinks.\n\nElasticsearch and OpenSearch can split an index into a multiple of its primary shard count, or shrink it to a factor of it, without rewriting every document. Any other change of the shard count is a reindex.\n\nCassandra 6.0, still at an early test stage (alpha), moves the token map out of gossip and into a metadata service run by consensus, so that every node agrees on it.\n\nDesigning Data-Intensive Applications, 2nd edition, chapter 7 has a good section on the open problems of request routing. Who decides the assignment without split brain, two parts of the cluster each believing it's in charge? How do routers learn about changes? And what happens to requests that are in flight at the switch? The Consistency and consensus track answers the first question, and this lesson's MOVED and ASK are one answer to the third."
-  },
-  "sources": [
-    {
-      "title": "Redis Cluster specification",
-      "url": "https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/"
-    },
-    {
-      "title": "Elastic docs: size your shards",
-      "url": "https://www.elastic.co/docs/deploy-manage/production-guidance/optimize-performance/size-shards"
-    },
-    {
-      "title": "DeCandia et al., Dynamo: Amazon's Highly Available Key-value Store, SOSP 2007",
-      "url": "https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf"
-    },
-    {
-      "title": "MongoDB manual: data partitioning with chunks",
-      "url": "https://www.mongodb.com/docs/manual/core/sharding-data-partitioning/"
-    },
-    {
-      "title": "Designing Data-Intensive Applications, 2nd edition, chapter 7 (Kleppmann and Riccomini)",
-      "url": "https://dataintensive.net/"
-    }
+    "expect": "```text\nbefore the migration\n  GET pay-103 -> A: \"value of pay-103\"   (client map: slot 0 on A)\n  GET pay-117 -> A: \"value of pay-117\"   (client map: slot 0 on A)\n  GET pay-159 -> A: \"value of pay-159\"   (client map: slot 0 on A)\nslot 0 starts moving to C; pay-103 has been copied\n  GET pay-103 -> A: ASK 0 C -> ASKING, C: \"value of pay-103\"   (client map: slot 0 on A)\n  GET pay-117 -> A: \"value of pay-117\"   (client map: slot 0 on A)\n  GET pay-159 -> A: \"value of pay-159\"   (client map: slot 0 on A)\nthe rest are copied, and C owns slot 0\n  GET pay-103 -> A: MOVED 0 C -> C: \"value of pay-103\"   (client map: slot 0 on C)\n  GET pay-117 -> C: \"value of pay-117\"   (client map: slot 0 on C)\n  GET pay-159 -> C: \"value of pay-159\"   (client map: slot 0 on C)\n```\n\nOnly the copied key gets `ASK`, and the map stays on A. After the move, one `MOVED` switches the map, and the next reads go to C directly."
+   }
+  }
+ ],
+ "analogy": "Use the coat rail of the lesson on Redis Cluster: 16,384 hooks, three clerks, and a board that says which clerk looks after which hooks. The ticket of a coat always picks the same hook. A fourth clerk takes over whole hooks from the others, and no coat gets a new ticket. A clerk who gets a ticket for a hook of another clerk points you there, and you correct your own copy of the board: MOVED.\n\nDuring a hand-over, a hook can be half moved. Then the old clerk says \"ask her, just this once\", and you leave your board as it is: ASK. The picture breaks at the move itself. A clerk carries a coat in a second, and a store copies gigabytes while it serves.",
+ "in_your_world": "Before you create a Kafka topic or a sharded schema, choose the partition count for the size in some years. Give it many divisors. Before a big sale, move partitions by hand while the cluster is quiet. In a Redis Cluster client, count the MOVED and ASK replies: a steady stream of MOVED means that the client map does not refresh.",
+ "mistake": "The usual mistake is an automatic rebalance on a failure detector, with no person in the loop. An overloaded node looks dead, its partitions go to busy neighbours, and they look dead next. Alert a person, cap the moves at one at a time for each node, and move partitions before a peak, not during it.",
+ "worked": {
+  "title": "Plan the partition count of a payments store",
+  "steps": [
+   {
+    "say": "Start from the node counts that you can see: 6 nodes today, and up to 60 in some years. The rates are an example.",
+    "lang": "text",
+    "code": "nodes today        6\nnodes later        up to 60\nper partition      a few GB, so a move takes minutes"
+   },
+   {
+    "say": "Take P = 64, a power of two. On 6 nodes the busiest node holds 11 and the quietest 10. On 60 nodes, 4 nodes hold 2 and 56 hold 1, so the busiest carries about twice the average.",
+    "lang": "text",
+    "code": "P = 64   6 nodes: 10 to 11   60 nodes: 1 to 2 (busiest 1.88 x average)"
+   },
+   {
+    "say": "Take P = 720. It divides by each of 6, 10, 12, 20, 30, 40, 48 and 60, so the nodes stay even on those counts.",
+    "lang": "text",
+    "code": "P = 720  6 nodes: 120   12 nodes: 60   60 nodes: 12"
+   },
+   {
+    "say": "Check the cost of many partitions. Each partition has its own files and a line in the map. 720 is large and not huge, so choose it.",
+    "lang": "text",
+    "code": "chosen: P = 720, key -> hash mod 720 -> partition map\nnever change P; move whole partitions"
+   }
   ]
+ },
+ "lab": {
+  "title": "Rebalance two ways, then follow MOVED and ASK",
+  "minutes": 15,
+  "needs": [],
+  "files": [
+   "labs/sim/src/main/kotlin/sfz/shard/l03/Placement.kt",
+   "labs/sim/src/main/kotlin/sfz/shard/l03/DynamicRanges.kt",
+   "labs/sim/src/main/kotlin/sfz/shard/l03/Redirects.kt"
+  ],
+  "run": "./gradlew :sim:test --tests 'sfz.shard.l03.*'",
+  "steps": [
+   "Run the tests from the `labs` folder. No Docker is needed. On the test Mac, 13 of 15 tests failed, and 2 pass with the given code.",
+   "In `Placement.kt`, write `FixedPartitions.addNode`: move one partition at a time from the busiest node until the new node holds `partitionCount / nodes.size`.",
+   "In `DynamicRanges.kt`, write `insert`: add the key to its range, and split a range that passes `maxKeys` at the key at index `size / 2`.",
+   "In `Redirects.kt`, write `RoutingClient.get`: follow `MOVED` and update the map; follow `ASK` with `asking = true` and leave the map. Run the tests again."
+  ],
+  "hints": [
+   "`addNode`: count the partitions of each node, then loop while the new node holds too few. The giver is the node with the most, and on a tie the name that sorts first. It gives its highest partition: `owner.indices.last { owner[it] == donor }`.",
+   "`insert`: a range is a sorted set. After the add, if it is larger than `maxKeys`, take the key at index `size / 2` as the new boundary.",
+   "`get`: loop. On `Moved`, set `slotMap[slot] = node` and retry. On `Ask`, send one request with `asking = true` to that node, and return its answer."
+  ],
+  "done_when": "All 15 tests in `RebalanceTest` and `RedirectsTest` pass."
+ },
+ "drill": {
+  "title": "The fair share by hand",
+  "minutes": 4,
+  "prompt": "A store has 480 fixed partitions on 32 nodes. Two nodes join. How many partitions does each node hold after the move, how many partitions move, and from how many nodes? Then do the same with 512 partitions.",
+  "answer": {
+   "lang": "text",
+   "src": "480 on 34 nodes: 480 / 34 = 14.1, so 4 nodes hold 15 and 30 hold 14.\n  Before: 15 each. The 2 new nodes take 14 each = 28 partitions: 28 old nodes give 1 each.\n512 on 34 nodes: 512 / 34 = 15.06, so 2 nodes hold 16 and 32 hold 15.\n  Before: 16 each. The 2 new nodes take 15 each = 30 partitions.\nIn each case only whole partitions move, and only to the new nodes.\n"
+  }
+ },
+ "recap": [
+  "With `hash mod N`, an eleventh node moved 91,032 of 100,000 keys, most of them between old nodes.",
+  "Fixed partitions keep each key in one partition forever, and a join moves whole partitions: 8,955 keys from 10 senders in the demo.",
+  "A range store splits a range at its median when it passes a size limit, and a new node takes whole ranges.",
+  "An automatic move of the partitions of an overloaded node can cascade: the demo cluster served 0 requests at second 3.",
+  "A client follows `MOVED` and updates its map, and follows `ASK` for one request with the map unchanged."
+ ],
+ "quiz": [
+  {
+   "q": "A store has 1,000 fixed partitions on 10 nodes. An eleventh node joins. What moves?",
+   "options": [
+    "90 whole partitions, from the old nodes to the new one",
+    "About 91% of keys, between all nodes",
+    "Nothing, until P changes",
+    "One partition from each node, 10 in all"
+   ],
+   "answer": 0,
+   "why": "1,000 / 11 rounded down is 90, so the new node takes 90 whole partitions. A key never changes its partition, so only those keys move: 8,955 in the demo, from all 10 old nodes."
+  },
+  {
+   "q": "A Redis Cluster client gets `ASK 0 C` for a key. What does it do?",
+   "options": [
+    "Updates its map: slot 0 is on C",
+    "Sends `ASKING` and the request to C, and keeps its map",
+    "Retries on the same node after a pause",
+    "Fails the request"
+   ],
+   "answer": 1,
+   "why": "During a move, ASK covers one key that is on the new node already. Most of the slot is still on the old node, so the specification says not to update the slot map. MOVED, at the end of the move, updates it.",
+   "from": "cache-10"
+  },
+  {
+   "q": "Why can an automatic rebalance on a failure detector take a cluster down?",
+   "options": [
+    "It moves partitions too slowly",
+    "An overloaded node looks dead, and its partitions overload the others",
+    "It deletes the data of the dead node",
+    "It changes P"
+   ],
+   "answer": 1,
+   "why": "A slow node misses its heartbeats, the detector calls it dead, and its partitions go to busy nodes. They pass their limit too. In the demo, the cluster served 0 requests at second 3."
+  },
+  {
+   "q": "A range store keys payments by time. The last range splits often. Where do the new payments go after each split?",
+   "options": [
+    "Over all ranges, because splits spread them",
+    "To the old first range",
+    "To a random range",
+    "To the new last range"
+   ],
+   "answer": 3,
+   "why": "Each new time is later than each stored key, so it sorts into the last range. A split makes a new last range, and the inserts follow it. The lab test checks it.",
+   "from": "shard-01"
+  },
+  {
+   "q": "With P fixed partitions on N nodes, the busiest node holds P/N rounded up. Which P stays even on 32, 40, 48 and 96 nodes?",
+   "options": [
+    "512",
+    "500",
+    "480",
+    "1,024"
+   ],
+   "answer": 2,
+   "why": "480 divides by each of the four counts, so each node holds the same count. 512 on 96 nodes gave 5 to 6 per node."
+  }
+ ],
+ "terms": [
+  {
+   "term": "Rebalancing",
+   "plain": "Moving data between nodes so that each node holds a fair share."
+  },
+  {
+   "term": "Fixed partitions",
+   "plain": "P partitions chosen one time, far more than the nodes. Keys never change partition, and whole partitions move."
+  },
+  {
+   "term": "Range split",
+   "plain": "A range that passes a size limit is cut in two at its median key."
+  },
+  {
+   "term": "Cascading failure",
+   "plain": "A fix that moves the load of a failed node to others and makes them fail too."
+  },
+  {
+   "term": "MOVED",
+   "plain": "The slot lives on another node now: update the map and retry there."
+  },
+  {
+   "term": "ASK",
+   "plain": "During a move, this key is on the new node already: send this one request there with ASKING, and keep the map."
+  }
+ ],
+ "explain_back": {
+  "prompt": "A teammate wants to add nodes to a cache that places keys with `hash mod N`, during the evening peak. Explain what occurs, and what you suggest.",
+  "answer": "With `hash mod N`, one more node changes the owner of almost each key: from 10 to 11 nodes, about 91% of keys move. For a cache, that is a wave of misses on the database at the peak. I suggest fixed partitions or slots, such as the 16,384 slots of Redis Cluster, where a new node takes whole slots and only its fair share moves. Even then, I would move the slots before the peak, while the cluster is quiet, and watch the MOVED replies to see that the clients refresh their maps."
+ },
+ "deeper": {
+  "minutes": 6,
+  "body": "The Dynamo paper, section 4.8, explains why membership changes need an administrator. A node outage is often transient, and it must not start a rebalance. Its section 6.2 compares three ways to divide the ring, and the fixed partitions of this lesson gave the best balance.\n\nThe Redis Cluster specification describes the full slot migration. The old node marks the slot `MIGRATING`, and the new node marks it `IMPORTING`. Then `MIGRATE` moves the keys.\n\nThe lesson \"Secondary indexes across shards: local and global\" asks the next question: what if the request does not carry the partition key at all?"
+ },
+ "sources": [
+  {
+   "title": "Notion: The Great Re-shard",
+   "url": "https://www.notion.com/blog/the-great-re-shard"
+  },
+  {
+   "title": "Notion: Herding elephants",
+   "url": "https://www.notion.com/blog/sharding-postgres-at-notion"
+  },
+  {
+   "title": "MongoDB manual: data partitioning with chunks",
+   "url": "https://www.mongodb.com/docs/manual/core/sharding-data-partitioning/"
+  },
+  {
+   "title": "Redis Cluster specification",
+   "url": "https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/"
+  },
+  {
+   "title": "DeCandia et al.: Dynamo, Amazon's Highly Available Key-value Store (SOSP 2007)",
+   "url": "https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf"
+  }
+ ]
 }
