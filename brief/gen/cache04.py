@@ -470,6 +470,10 @@ fun maybeBreached(fingerprint: String): Boolean =
   {"title": "Redis 8.0.0 release notes", "url": R80}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/cache04_stage.py), added by another agent
+from cache04_stage import STAGE
+L["stage"] = STAGE
+
 out = ROOT / "content/lessons/cache-04.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

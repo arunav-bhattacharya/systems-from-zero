@@ -484,6 +484,9 @@ L = {
   {"title": "The Idempotency-Key HTTP header field (IETF draft 09)", "url": IETF}
  ]
 }
+# the stage: the lesson in five steps, at the top of the page (brief/gen/cache08_stage.py), added by another agent
+from cache08_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/cache-08.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

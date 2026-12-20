@@ -447,6 +447,9 @@ L = {
   {"title": "Valkey", "url": VALKEY}
  ]
 }
+# the stage: the lesson in five steps, at the top of the page (brief/gen/cache10_stage.py), added by another agent
+from cache10_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/cache-10.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

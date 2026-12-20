@@ -464,6 +464,10 @@ val secondsLeft = redis.ttl(key)                    // about 86,400, not -1"""},
   {"title": "SIEVE (NSDI 2024)", "url": SIEVE}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/cache05_stage.py), added by another agent
+from cache05_stage import STAGE
+L["stage"] = STAGE
+
 out = ROOT / "content/lessons/cache-05.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

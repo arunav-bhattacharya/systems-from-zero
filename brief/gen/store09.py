@@ -510,6 +510,9 @@ L = {
   {"title": "Kersten et al.: Compiled and Vectorized Queries (PVLDB 2018)", "url": KERSTEN}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/store09_stage.py)
+from store09_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/store-09.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

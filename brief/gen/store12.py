@@ -513,6 +513,9 @@ L = {
   {"title": "RisingWave: what is a materialized view", "url": RW}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/store12_stage.py)
+from store12_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/store-12.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

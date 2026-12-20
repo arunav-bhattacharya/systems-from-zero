@@ -468,6 +468,9 @@ L = {
   {"title": "WAIT (Redis docs)", "url": WAIT}
  ]
 }
+# the stage: the lesson in five steps, at the top of the page (brief/gen/cache09_stage.py), added by another agent
+from cache09_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/cache-09.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

@@ -451,6 +451,9 @@ L = {
   {"title": "Parquet: file format", "url": "https://parquet.apache.org/docs/file-format/"}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/store11_stage.py)
+from store11_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/store-11.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

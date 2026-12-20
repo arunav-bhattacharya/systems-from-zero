@@ -608,6 +608,10 @@ L = {
   {"title": "TimescaleDB: About continuous aggregates", "url": "https://docs.timescale.com/use-timescale/latest/continuous-aggregates/about-continuous-aggregates/"}
  ]
 }
+
+# the stage: the lesson in steps, at the top of the page (brief/gen/store08_stage.py)
+from store08_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/store-08.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

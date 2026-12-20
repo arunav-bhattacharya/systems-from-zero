@@ -476,6 +476,9 @@ for s in L["sections"]:
     if "try" in s:
         assert len(s["try"]["title"]) <= 40, s["try"]["title"]
 print("words", sum(len(s["body"].split()) for s in L["sections"]), [len(s["body"].split()) for s in L["sections"]])
+# the stage: the lesson in steps, at the top of the page (brief/gen/store02_stage.py)
+from store02_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/store-02.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

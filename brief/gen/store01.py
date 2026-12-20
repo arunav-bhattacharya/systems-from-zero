@@ -406,6 +406,9 @@ for s in L["sections"]:
         assert len(s["try"]["title"]) <= 40, s["try"]["title"]
 words = sum(len(s["body"].split()) for s in L["sections"])
 print("words", words, [len(s["body"].split()) for s in L["sections"]])
+# the stage: the lesson in steps, at the top of the page (brief/gen/store01_stage.py)
+from store01_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/store-01.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)
