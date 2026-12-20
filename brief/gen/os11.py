@@ -417,6 +417,9 @@ L = {
   {"title": "Linux kernel docs: /proc/sys/kernel (io_uring_disabled)", "url": "https://docs.kernel.org/admin-guide/sysctl/kernel.html"}
  ]
 }
+# the stage: the lesson in five steps, at the top of the page (brief/gen/os11_stage.py)
+from os11_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/os-11.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

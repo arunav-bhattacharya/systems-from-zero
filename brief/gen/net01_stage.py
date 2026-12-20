@@ -182,7 +182,7 @@ STAGE = {
                  "move": [[A_B, "req", 0], [B_N, "req", 600], [B_N, "req", 1600, "back"], [A_B, "req", 2200, "back"]],
                  "notes": [["top", "11 packets, 2 with data", "plain"]]},
                 {"say": "A packet carries at most 1460 bytes of data. Nina gets one stream of bytes.",
-                 "voice": "A packet carries at most fourteen sixty bytes of data. Nina gets one stream of bytes.",
+                 "voice": "A packet carries at most one thousand four hundred sixty bytes of data. Nina gets one stream of bytes.",
                  "mark": ["nina"],
                  "notes": [["right", "MSS 1460 = 1500 - 20 - 20", "plain"]]},
                 {"say": "When `write()` returns, the courier only has a copy. Only an answer from Nina tells Anna that it arrived.",

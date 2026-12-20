@@ -501,6 +501,9 @@ L = {
   {"title": "Linux kernel docs: ext4 General Information", "url": KDOC + "admin-guide/ext4.html"}
  ]
 }
+# the stage: the lesson in five steps, at the top of the page (brief/gen/os10_stage.py)
+from os10_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/os-10.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

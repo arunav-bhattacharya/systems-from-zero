@@ -430,6 +430,9 @@ L = {
   {"title": "PostgreSQL 18: WAL configuration", "url": PG + "wal-configuration.html"}
  ]
 }
+# the stage: the lesson in five steps, at the top of the page (brief/gen/os09_stage.py)
+from os09_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/os-09.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

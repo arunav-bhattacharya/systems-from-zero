@@ -495,6 +495,9 @@ L = {
   {"title": "The java command, JDK 25", "url": "https://docs.oracle.com/en/java/javase/25/docs/specs/man/java.html"}
  ]
 }
+# the stage: the lesson in five steps, at the top of the page (brief/gen/os12_stage.py)
+from os12_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/os-12.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print("wrote", out)
