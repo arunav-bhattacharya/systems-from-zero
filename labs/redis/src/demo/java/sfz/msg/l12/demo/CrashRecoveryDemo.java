@@ -34,7 +34,7 @@ public class CrashRecoveryDemo {
     }
 
     public static void main(String[] args) throws Exception {
-        try (RedisClient redis = RedisClient.builder().hostAndPort("localhost", 6379).build()) {
+        try (RedisClient redis = RedisClient.builder().hostAndPort("localhost", Integer.parseInt(System.getenv().getOrDefault("REDIS_PORT", "6379"))).build()) {
             redis.del(STREAM);
             redis.xgroupCreate(STREAM, GROUP, StreamEntryID.XGROUP_LAST_ENTRY, true);   // XGROUP CREATE ... $ MKSTREAM
             for (int i = 1; i <= 5; i++) {

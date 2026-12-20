@@ -22,7 +22,7 @@ import java.util.stream.Collectors;
  * group's committed offset. A settlement group reads 1,000 of 3,000 payments in a 3-partition topic and commits.
  */
 public class LagDemo {
-    static final String BOOTSTRAP = "localhost:9092";
+    static final String BOOTSTRAP = System.getenv().getOrDefault("KAFKA_BOOTSTRAP", "localhost:9092");
 
     public static void main(String[] args) throws Exception {
         long run = System.currentTimeMillis() % 100_000;

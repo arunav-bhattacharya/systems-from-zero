@@ -25,7 +25,7 @@ import java.util.concurrent.TimeUnit;
  */
 public class PollThreadDemo {
     public static void main(String[] args) throws Exception {
-        String bootstrap = "localhost:9092";
+        String bootstrap = System.getenv().getOrDefault("KAFKA_BOOTSTRAP", "localhost:9092");
         TopicPartition tp = new TopicPartition("notifications-" + System.currentTimeMillis() % 100_000, 0);
         try (var admin = Admin.create(Map.<String, Object>of("bootstrap.servers", bootstrap))) {
             admin.createTopics(List.of(new NewTopic(tp.topic(), 1, (short) 1))).all().get();

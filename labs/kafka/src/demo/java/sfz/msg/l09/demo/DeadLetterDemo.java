@@ -22,6 +22,9 @@ import java.util.*;
  * the DLT, so no payment of acct-7 overtakes it).
  */
 public class DeadLetterDemo {
+    /** The broker: localhost:9092, or the address in the variable KAFKA_BOOTSTRAP. */
+    static final String BOOTSTRAP = System.getenv().getOrDefault("KAFKA_BOOTSTRAP", "localhost:9092");
+
     /** The card issuer did not answer in time. Worth another try. */
     static class IssuerTimeout extends RuntimeException {
         IssuerTimeout() {
@@ -42,12 +45,12 @@ public class DeadLetterDemo {
         String topic = "ledger-payments";
         String dlt = topic + ".DLT";
         TopicPartition tp = new TopicPartition(topic, 0);
-        try (var admin = Admin.create(Map.<String, Object>of("bootstrap.servers", "localhost:9092"))) {
+        try (var admin = Admin.create(Map.<String, Object>of("bootstrap.servers", BOOTSTRAP))) {
             List<String> missing = new ArrayList<>(List.of(topic, dlt));
             missing.removeAll(admin.listTopics().names().get());
             if (!missing.isEmpty()) admin.createTopics(missing.stream().map(t -> new NewTopic(t, 1, (short) 1)).toList()).all().get();
         }
-        var producer = new KafkaProducer<String, String>(Map.of("bootstrap.servers", "localhost:9092",
+        var producer = new KafkaProducer<String, String>(Map.of("bootstrap.servers", BOOTSTRAP,
                 "key.serializer", StringSerializer.class, "value.serializer", StringSerializer.class));
         String[][] payments = {
                 {"acct-1", "pay-0,authorize,1000"}, {"acct-7", "pay-1,authorize,2500"}, {"acct-3", "pay-2,authorize,4000"},
@@ -60,7 +63,7 @@ public class DeadLetterDemo {
         }
 
         Map<String, Long> parked = new HashMap<>();   // key -> offset of the failed record it waits behind
-        try (var c = new KafkaConsumer<String, String>(Map.of("bootstrap.servers", "localhost:9092",
+        try (var c = new KafkaConsumer<String, String>(Map.of("bootstrap.servers", BOOTSTRAP,
                 "group.id", "ledger-dlt-demo", "enable.auto.commit", false,
                 "key.deserializer", StringDeserializer.class, "value.deserializer", StringDeserializer.class))) {
             c.assign(List.of(tp));

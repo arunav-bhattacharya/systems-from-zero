@@ -30,7 +30,7 @@ import java.util.concurrent.Executors
  * and when the collector has had enough, wakeup() ends a poll that would otherwise block for 10 seconds.
  */
 fun main() = runBlocking {
-    val bootstrap = "localhost:9092"
+    val bootstrap = System.getenv("KAFKA_BOOTSTRAP") ?: "localhost:9092"
     val tp = TopicPartition("notifications-${System.currentTimeMillis() % 100_000}", 0)
     Admin.create(mapOf<String, Any>("bootstrap.servers" to bootstrap)).use { it.createTopics(listOf(NewTopic(tp.topic(), 1, 1.toShort()))).all().get() }
     KafkaProducer(mapOf<String, Any>("bootstrap.servers" to bootstrap), StringSerializer(), StringSerializer()).use { p ->

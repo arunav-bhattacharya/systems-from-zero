@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
-private const val BOOTSTRAP = "localhost:9092"
+private val BOOTSTRAP = System.getenv("KAFKA_BOOTSTRAP") ?: "localhost:9092"
 private val running = AtomicBoolean(true)
 
 /**

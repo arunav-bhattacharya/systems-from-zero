@@ -12,7 +12,7 @@ import org.apache.kafka.common.serialization.StringDeserializer
 import org.apache.kafka.common.serialization.StringSerializer
 import java.time.Duration
 
-private const val BOOTSTRAP = "localhost:9092"
+private val BOOTSTRAP = System.getenv("KAFKA_BOOTSTRAP") ?: "localhost:9092"
 
 /**
  * A ledger service reads six payments from a new topic and writes one ledger entry per payment to another. Instance 1

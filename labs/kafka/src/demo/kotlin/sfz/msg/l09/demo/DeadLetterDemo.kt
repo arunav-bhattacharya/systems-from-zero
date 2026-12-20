@@ -12,6 +12,9 @@ import org.apache.kafka.common.serialization.StringDeserializer
 import org.apache.kafka.common.serialization.StringSerializer
 import java.time.Duration
 
+/** The broker: localhost:9092, or the address in the variable KAFKA_BOOTSTRAP. */
+private val BOOTSTRAP = System.getenv("KAFKA_BOOTSTRAP") ?: "localhost:9092"
+
 /** The card issuer did not answer in time. Worth another try. */
 class IssuerTimeout : RuntimeException("card issuer timed out")
 
@@ -27,12 +30,12 @@ fun main(args: Array<String>) {
     val topic = "ledger-payments"
     val dlt = "$topic.DLT"
     val tp = TopicPartition(topic, 0)
-    Admin.create(mapOf<String, Any>("bootstrap.servers" to "localhost:9092")).use { admin ->
+    Admin.create(mapOf<String, Any>("bootstrap.servers" to BOOTSTRAP)).use { admin ->
         val missing = listOf(topic, dlt) - admin.listTopics().names().get()
         if (missing.isNotEmpty()) admin.createTopics(missing.map { NewTopic(it, 1, 1.toShort()) }).all().get()
     }
     val producer = KafkaProducer<String, String>(
-        mapOf("bootstrap.servers" to "localhost:9092", "key.serializer" to StringSerializer::class.java, "value.serializer" to StringSerializer::class.java),
+        mapOf("bootstrap.servers" to BOOTSTRAP, "key.serializer" to StringSerializer::class.java, "value.serializer" to StringSerializer::class.java),
     )
     val payments = listOf(
         "acct-1" to "pay-0,authorize,1000", "acct-7" to "pay-1,authorize,2500", "acct-3" to "pay-2,authorize,4000",
@@ -50,7 +53,7 @@ fun main(args: Array<String>) {
 
     val parked = mutableMapOf<String, Long>() // key -> offset of the failed record it waits behind
     KafkaConsumer<String, String>(
-        mapOf("bootstrap.servers" to "localhost:9092", "group.id" to "ledger-dlt-demo", "enable.auto.commit" to false,
+        mapOf("bootstrap.servers" to BOOTSTRAP, "group.id" to "ledger-dlt-demo", "enable.auto.commit" to false,
             "key.deserializer" to StringDeserializer::class.java, "value.deserializer" to StringDeserializer::class.java),
     ).use { c ->
         c.assign(listOf(tp))

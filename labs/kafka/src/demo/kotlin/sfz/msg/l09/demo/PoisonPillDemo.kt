@@ -13,6 +13,9 @@ import org.apache.kafka.common.serialization.StringDeserializer
 import org.apache.kafka.common.serialization.StringSerializer
 import java.time.Duration
 
+/** The broker: localhost:9092, or the address in the variable KAFKA_BOOTSTRAP. */
+private val BOOTSTRAP = System.getenv("KAFKA_BOOTSTRAP") ?: "localhost:9092"
+
 /** Reads a payment amount in cents, "4000", from a record value. Throws on anything else. */
 class AmountDeserializer : Deserializer<Long> {
     override fun deserialize(topic: String, data: ByteArray): Long = String(data).toLong()
@@ -28,15 +31,15 @@ fun main(args: Array<String>) {
     val inDeserializer = args.firstOrNull() == "deserialize"
     val topic = "poison-${System.currentTimeMillis() % 100_000}" // a new topic every run
     val tp = TopicPartition(topic, 0)
-    Admin.create(mapOf<String, Any>("bootstrap.servers" to "localhost:9092")).use {
+    Admin.create(mapOf<String, Any>("bootstrap.servers" to BOOTSTRAP)).use {
         it.createTopics(listOf(NewTopic(topic, 1, 1.toShort()))).all().get()
     }
     KafkaProducer<String, String>(
-        mapOf("bootstrap.servers" to "localhost:9092", "key.serializer" to StringSerializer::class.java, "value.serializer" to StringSerializer::class.java),
+        mapOf("bootstrap.servers" to BOOTSTRAP, "key.serializer" to StringSerializer::class.java, "value.serializer" to StringSerializer::class.java),
     ).use { p -> listOf("1000", "2500", "12x50", "4000", "990", "7000").forEach { p.send(ProducerRecord(topic, 0, "acct-7", it)).get() } }
 
     val config = mapOf<String, Any>(
-        "bootstrap.servers" to "localhost:9092", "group.id" to "ledger-$topic",
+        "bootstrap.servers" to BOOTSTRAP, "group.id" to "ledger-$topic",
         "enable.auto.commit" to false, "auto.offset.reset" to "earliest",
     )
     for (attempt in 1..3) {

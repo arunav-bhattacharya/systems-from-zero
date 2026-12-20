@@ -26,6 +26,9 @@ import java.util.Set;
  * deserializer throws, inside poll; on the last try the consumer seeks past the bad record).
  */
 public class PoisonPillDemo {
+    /** The broker: localhost:9092, or the address in the variable KAFKA_BOOTSTRAP. */
+    static final String BOOTSTRAP = System.getenv().getOrDefault("KAFKA_BOOTSTRAP", "localhost:9092");
+
     /** Reads a payment amount in cents, "4000", from a record value. Throws on anything else. */
     public static class AmountDeserializer implements Deserializer<Long> {
         @Override
@@ -38,16 +41,16 @@ public class PoisonPillDemo {
         boolean inDeserializer = args.length > 0 && args[0].equals("deserialize");
         String topic = "poison-" + System.currentTimeMillis() % 100_000;   // a new topic every run
         TopicPartition tp = new TopicPartition(topic, 0);
-        try (var admin = Admin.create(Map.<String, Object>of("bootstrap.servers", "localhost:9092"))) {
+        try (var admin = Admin.create(Map.<String, Object>of("bootstrap.servers", BOOTSTRAP))) {
             admin.createTopics(List.of(new NewTopic(topic, 1, (short) 1))).all().get();
         }
-        try (var p = new KafkaProducer<String, String>(Map.of("bootstrap.servers", "localhost:9092",
+        try (var p = new KafkaProducer<String, String>(Map.of("bootstrap.servers", BOOTSTRAP,
                 "key.serializer", StringSerializer.class, "value.serializer", StringSerializer.class))) {
             for (String v : List.of("1000", "2500", "12x50", "4000", "990", "7000")) p.send(new ProducerRecord<>(topic, 0, "acct-7", v)).get();
         }
 
         Map<String, Object> config = Map.of(
-                "bootstrap.servers", "localhost:9092", "group.id", "ledger-" + topic,
+                "bootstrap.servers", BOOTSTRAP, "group.id", "ledger-" + topic,
                 "enable.auto.commit", false, "auto.offset.reset", "earliest");
         for (int attempt = 1; attempt <= 3; attempt++) {
             // every attempt is a fresh consumer, as after a crash and a restart: it starts at the committed offset

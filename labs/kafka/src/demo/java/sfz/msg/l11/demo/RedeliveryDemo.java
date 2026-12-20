@@ -27,7 +27,7 @@ import java.util.Map;
  * the group's dead-letter queue. With "lock", c1 takes two records and freezes, and c2 waits for their locks.
  */
 public class RedeliveryDemo {
-    static final String BOOTSTRAP = "localhost:9092";
+    static final String BOOTSTRAP = System.getenv().getOrDefault("KAFKA_BOOTSTRAP", "localhost:9092");
     static final long START = System.nanoTime();
 
     public static void main(String[] args) throws Exception {

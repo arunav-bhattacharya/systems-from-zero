@@ -22,7 +22,7 @@ import java.util.stream.Collectors;
  * same transactional.id. Then A wakes up and carries on as if nothing happened.
  */
 public class ZombieDemo {
-    static final String BOOTSTRAP = "localhost:9092";
+    static final String BOOTSTRAP = System.getenv().getOrDefault("KAFKA_BOOTSTRAP", "localhost:9092");
 
     public static void main(String[] args) throws Exception {
         TopicPartition tp = new TopicPartition("zombie-demo-" + System.currentTimeMillis() % 100_000, 0);

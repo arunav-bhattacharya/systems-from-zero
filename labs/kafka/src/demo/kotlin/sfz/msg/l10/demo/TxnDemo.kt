@@ -16,7 +16,7 @@ import java.time.Duration
  */
 fun main() {
     val tp = TopicPartition("txn-demo-${System.currentTimeMillis() % 100_000}", 0)
-    val bootstrap = "localhost:9092"
+    val bootstrap = System.getenv("KAFKA_BOOTSTRAP") ?: "localhost:9092"
     Admin.create(mapOf<String, Any>("bootstrap.servers" to bootstrap)).use { it.createTopics(listOf(NewTopic(tp.topic(), 1, 1.toShort()))).all().get() }
     val ser = mapOf("bootstrap.servers" to bootstrap, "key.serializer" to StringSerializer::class.java, "value.serializer" to StringSerializer::class.java)
     val txn = KafkaProducer<String, String>(ser + ("transactional.id" to "txn-demo"))

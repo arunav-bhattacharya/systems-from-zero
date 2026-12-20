@@ -20,7 +20,7 @@ import java.util.Map;
  * partition as a read_uncommitted reader and a read_committed reader see it: offsets, values, and where each stops.
  */
 public class TxnDemo {
-    static final String BOOTSTRAP = "localhost:9092";
+    static final String BOOTSTRAP = System.getenv().getOrDefault("KAFKA_BOOTSTRAP", "localhost:9092");
     static TopicPartition tp;
 
     public static void main(String[] args) throws Exception {

@@ -20,7 +20,7 @@ import java.util.*;
  * Argument: "plain" (the default: a normal producer, then commitSync) or "txn" (entries and offsets in one transaction).
  */
 public class LedgerDemo {
-    static final String BOOTSTRAP = "localhost:9092";
+    static final String BOOTSTRAP = System.getenv().getOrDefault("KAFKA_BOOTSTRAP", "localhost:9092");
     static String group;
 
     public static void main(String[] args) throws Exception {

@@ -26,7 +26,7 @@ private fun RedisClient.printPending() {
 }
 
 fun main() {
-    RedisClient.builder().hostAndPort("localhost", 6379).build().use { redis ->
+    RedisClient.builder().hostAndPort("localhost", (System.getenv("REDIS_PORT") ?: "6379").toInt()).build().use { redis ->
         redis.del(STREAM)
         redis.xgroupCreate(STREAM, GROUP, StreamEntryID.XGROUP_LAST_ENTRY, true)    // XGROUP CREATE ... $ MKSTREAM
         (1..5).forEach { redis.xadd(STREAM, XAddParams.xAddParams(), mapOf("payment" to "p-$it", "amount" to "${1000 + it}")) }

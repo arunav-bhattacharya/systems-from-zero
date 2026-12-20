@@ -25,7 +25,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * time, by three members of a share group. Each member takes 100 ms per record, as if it called an SMS provider.
  */
 public class ShareGroupDemo {
-    static final String BOOTSTRAP = "localhost:9092";
+    static final String BOOTSTRAP = System.getenv().getOrDefault("KAFKA_BOOTSTRAP", "localhost:9092");
     static final AtomicBoolean running = new AtomicBoolean(true);
 
     public static void main(String[] args) throws Exception {

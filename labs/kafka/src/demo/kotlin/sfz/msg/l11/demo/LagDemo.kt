@@ -15,7 +15,7 @@ import java.time.Duration
  * group's committed offset. A settlement group reads 1,000 of 3,000 payments in a 3-partition topic and commits.
  */
 fun main() {
-    val bootstrap = "localhost:9092"
+    val bootstrap = System.getenv("KAFKA_BOOTSTRAP") ?: "localhost:9092"
     val run = System.currentTimeMillis() % 100_000
     val topic = "payments-$run"
     val group = "settlement-$run"

@@ -16,7 +16,7 @@ import java.time.Duration
  * same transactional.id. Then A wakes up and carries on as if nothing happened.
  */
 fun main() {
-    val bootstrap = "localhost:9092"
+    val bootstrap = System.getenv("KAFKA_BOOTSTRAP") ?: "localhost:9092"
     val tp = TopicPartition("zombie-demo-${System.currentTimeMillis() % 100_000}", 0)
     val admin = Admin.create(mapOf<String, Any>("bootstrap.servers" to bootstrap))
     admin.createTopics(listOf(NewTopic(tp.topic(), 1, 1.toShort()))).all().get()
