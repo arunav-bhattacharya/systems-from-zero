@@ -12,7 +12,7 @@ import kotlin.concurrent.thread
  */
 fun main() {
     val spark = demoSpark()
-    val staged = File("build/l09/staged").apply { deleteRecursively() }
+    val staged = File("build/l11/staged").apply { deleteRecursively() }
     payments(spark, 0, 8_000, files = 8).write().parquet(staged.absolutePath)      // 8 files of 1,000 rows
     val files = staged.listFiles { f -> f.name.endsWith(".parquet") }!!.sorted()
 
@@ -29,7 +29,7 @@ fun main() {
     }
 
     // a folder table: the file listing IS the table, so every new file is visible the moment it lands
-    val folder = File("build/l09/plain").apply { deleteRecursively(); mkdirs() }
+    val folder = File("build/l11/plain").apply { deleteRecursively(); mkdirs() }
     val schema = spark.read().parquet(staged.absolutePath).schema()
     val plain = watch({ spark.read().schema(schema).parquet(folder.absolutePath).count() }) {
         for (f in files) {

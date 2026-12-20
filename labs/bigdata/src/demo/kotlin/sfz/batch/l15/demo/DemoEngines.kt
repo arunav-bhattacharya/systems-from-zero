@@ -5,15 +5,15 @@ import java.io.File
 import java.sql.Connection
 import java.sql.DriverManager
 
-/** Everything the lesson 15 demos write goes under build/l12. */
-val DEMO_DIR = File("build/l12")
+/** Everything the lesson 15 demos write goes under build/l15. */
+val DEMO_DIR = File("build/l15")
 
 /** A fresh demo folder. */
 fun freshDemoDir(): File = DEMO_DIR.apply { deleteRecursively(); mkdirs() }
 
 /**
  * A quiet local SparkSession using every core, with an Iceberg Hadoop catalog `lake` under
- * build/l12/warehouse.
+ * build/l15/warehouse.
  */
 fun demoSpark(): SparkSession = SparkSession.builder()
     .appName("sfz-demo")

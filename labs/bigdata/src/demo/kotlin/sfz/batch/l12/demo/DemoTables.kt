@@ -12,8 +12,8 @@ import org.apache.spark.sql.functions.pmod
 import org.apache.spark.sql.functions.timestamp_seconds
 import java.io.File
 
-/** The lesson 12 demos' warehouse: an Iceberg Hadoop catalog named `lake`, plain folders under build/l10. */
-val WAREHOUSE = File("build/l10/warehouse")
+/** The lesson 12 demos' warehouse: an Iceberg Hadoop catalog named `lake`, plain folders under build/l12. */
+val WAREHOUSE = File("build/l12/warehouse")
 
 /**
  * A quiet local SparkSession with the Iceberg SQL extensions and a Hadoop catalog `lake`.

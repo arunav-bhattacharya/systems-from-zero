@@ -1,413 +1,369 @@
 {
-  "id": "batch-13",
-  "title": "Orchestrating batch work: DAGs, retries and backfills",
-  "minutes": 40,
-  "goal": "By the end, you can say who decides when, how and where a nightly batch job runs, make a job safe to run twice by tying it to one day's data and replacing that day's output, explain why a second copy of a slow task rescues a slow machine but not a big pile of data, and plan a rerun of past days that is safe and leaves room for tonight's jobs.",
-  "opening": "Picture the payments company's night shift, run by programs instead of people. After the shops close, three jobs run in turn. One copies in the day's card payments, one works out what each shop is owed, and one writes the report the accountants read at 08:00. One morning, the total for 6 November is twice what the shops took. Every job says it finished fine.\n\nOne job had crashed right after saving its total, and the program in charge ran it again. It's easy to trust a retry, because running a failed job again seems careful. That holds only if a job that runs twice leaves what one run leaves.\n\nRow-level changes, compaction and catalogs made each change to a table one commit, whole or not at all. But who starts each job, and what if one starts twice? In this lesson, we'll make jobs wait for each other instead of the clock, make a crashed job safe to rerun, and rerun a year of history. Before we start, make a guess, and keep it in mind.",
-  "warmup": {
-    "q": "Every night, a job adds one row to a table called `daily_totals`: the date and the total of that day's payments. One night, the machine running it dies right after the row is saved, before the job can report that it's done. The program in charge sees no \"done\", so it runs the job again, and this time it finishes. What does `daily_totals` hold for that day?",
-    "options": [
-      "One row: the program in charge undoes a failed attempt before it tries again",
-      "Two rows: the day is counted twice",
-      "No rows: the attempt that failed is cancelled, row and all",
-      "One row: the table refuses a second row for the same day"
-    ],
-    "answer": 1,
-    "why": "The first attempt had saved its row before the machine died, so the row stays. The program in charge only knows that the attempt never said \"done\". It can't undo work a job did in another system, so it runs the job again, and the table accepts a second row. A rule in the table that allows one row per day would make the retry fail instead, which still isn't a working pipeline. The fix is a job that replaces the day's row instead of adding one, so running twice leaves what running once does. The first and third options are the trap: they picture the retry undoing the failed attempt, and nothing does that."
+ "id": "batch-13",
+ "format": 2,
+ "title": "Orchestrating batch work: DAGs, retries and backfills",
+ "minutes": 55,
+ "goal": "By the end, you can run a nightly pipeline as a DAG and make each task safe to run twice. You can tell a slow machine from skew. You can also plan a backfill that is safe and leaves room for tonight's jobs.",
+ "before": [
+  {
+   "id": "batch-04",
+   "idea": "A partition is one slice of a table, here one day, that a job can read or replace alone."
   },
-  "sections": [
-    {
-      "h": "Jobs that wait for each other, and three layers that schedule them",
-      "body": "Let's start with the night shift. The payments app in this course records every card payment people make at the shops it serves: which card paid, which shop, how much and when. Each night, the company works out what it owes each shop, in three jobs. A job is a program that starts, works through a pile of data and stops.\n\nJob 1 imports a file that the shops' bank sends overnight, listing every payment it really moved money for that day. Banks call this step settlement, so the file is a settlement file. (The code's comments call the shops' bank the acquirer.) Job 2 turns it into settlement lines, one row per payment with the shop, the amount and the company's fee. It runs on Spark, a program that spreads one big job over many machines, because a busy day has millions of rows. Job 3 adds up the lines and writes the report the accountants read at 08:00.\n\nVersion 1 uses cron, a scheduler built into Linux and macOS that starts a command at set times. Job 1 starts at 00:30, job 2 at 02:00 and job 3 at 04:00. The gaps are guesses from how long each job usually takes, and that works most nights. But when the bank's file lands two hours late, job 2 starts at 02:00 anyway, on a day that's still half imported. In the Try it, that happens on 2 nights out of 30, and nothing fails, so nobody notices. Cron also doesn't rerun a job that died, doesn't stop a slow run from overlapping the next one, and keeps no record of which day each run was for.\n\nVersion 2 writes down what each job needs, and lets a program start each job once the jobs it needs have finished. A restaurant kitchen works this way: the sauce before the plate, and the plate before it goes out. Draw each job as a box and each \"must finish before\" as an arrow, and you get a **DAG**, a directed acyclic graph. Directed means each arrow points one way. Acyclic means no chain of arrows leads back to where it started, so no job ends up waiting for itself. That's why there's always an order that runs every job after everything it needs, called a topological order.\n\nA program that runs DAGs is a **workflow orchestrator**. The common ones are Apache Airflow (3.4 is current), Dagster and Prefect, all free programs written in Python. Each run of a DAG is for one **logical date**: the day of data it processes, which is different from the moment it runs. The run for 6 November starts in the early hours of 7 November. After a crash it might run at noon, and in a backfill, the last section's topic, months later.\n\nThe orchestrator is the top of three layers that each schedule something, as the figure shows. A kitchen has all three. The expediter, who calls each dish when what it needs is ready, is the orchestrator. The cooks, who decide how to cook each dish, are the engine. The manager, who decides which cook works at which station, is the resource manager.\n\nThe engine here is Spark, from The Spark execution model. Its main program, the driver, cuts a job into stages, steps that end where data has to move between machines. It cuts each stage into tasks, small pieces of work that each handle one slice of the data. Worker programs called executors run the tasks. When a task fails, the driver reruns it from its lineage, the record of how its input was made, up to 4 attempts in all (`spark.task.maxFailures`). Airflow never sees those tasks.\n\nThe resource manager decides which machine runs each program, and how much processor time (CPU) and memory it gets. It manages a cluster, a group of machines that work as one. Clusters built with Hadoop, the first free big data system (HDFS and MapReduce: the ideas that survived), use its resource manager, YARN. Most others use Kubernetes, a program that runs other programs across many machines, each in a sealed box called a container. A Spark driver on Kubernetes asks it for executors, and Kubernetes finds machines with room.\n\nResource managers have to share. Say a cluster has 160 cores (the parts of a processor that each run one thing at a time), and two jobs each ask for 100. The manager can give each job 80, run one and make the other wait, or take cores from a low-priority job that's already running. Taking them is called preemption, and it kills that job's tasks. Batch work is the usual victim, because it can be redone, and it often runs on cheap rented machines that the cloud company may take back at short notice. On Borg, Google's own cluster manager, preemption killed tasks more often than broken hardware did.\n\nSo every layer retries. Next, we'll see what a retry does to a job that had already saved its result.",
-      "figure": {
-        "svg": "<svg viewBox=\"0 0 680 300\" role=\"img\" aria-label=\"Three layers of scheduling: a workflow orchestrator submits jobs to an engine scheduler, which asks a resource manager for machines\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-a\" x=\"20\" y=\"30\" width=\"260\" height=\"62\" rx=\"8\"/><text class=\"t\" x=\"150.0\" y=\"57.0\" text-anchor=\"middle\">Workflow orchestrator</text><text class=\"t-s t-m\" x=\"150.0\" y=\"75.0\" text-anchor=\"middle\">Airflow, Dagster, Prefect</text><text class=\"t-s\" x=\"300\" y=\"67\" text-anchor=\"start\">when each job runs, in what order, for which day</text><rect class=\"box-b\" x=\"20\" y=\"120\" width=\"260\" height=\"62\" rx=\"8\"/><text class=\"t\" x=\"150.0\" y=\"147.0\" text-anchor=\"middle\">Engine scheduler</text><text class=\"t-s t-m\" x=\"150.0\" y=\"165.0\" text-anchor=\"middle\">the Spark driver</text><text class=\"t-s\" x=\"300\" y=\"157\" text-anchor=\"start\">a job's stages and tasks, and their retries</text><rect class=\"box\" x=\"20\" y=\"210\" width=\"260\" height=\"62\" rx=\"8\"/><text class=\"t\" x=\"150.0\" y=\"237.0\" text-anchor=\"middle\">Resource manager</text><text class=\"t-s t-m\" x=\"150.0\" y=\"255.0\" text-anchor=\"middle\">Kubernetes, YARN</text><text class=\"t-s\" x=\"300\" y=\"247\" text-anchor=\"start\">which machine runs each container, with how much CPU</text><line class=\"ln\" x1=\"150\" y1=\"92\" x2=\"150\" y2=\"118\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"150\" y1=\"182\" x2=\"150\" y2=\"208\" marker-end=\"url(#arr)\"/><text class=\"t-s t-m\" x=\"160\" y=\"108\" text-anchor=\"start\">submits a job</text><text class=\"t-s t-m\" x=\"160\" y=\"198\" text-anchor=\"start\">asks for executors</text></svg>",
-        "caption": "Three layers that all schedule: the orchestrator decides when each job runs and for which day, the engine splits a job into tasks and reruns them, and the resource manager places programs on machines."
-      },
-      "try": {
-        "title": "Cron's guess against a DAG that waits",
-        "minutes": 3,
-        "steps": [
-          "From the `labs` folder, run `CronVsDagDemo`. It plays out 30 nights. The bank's file usually lands around 00:30 and sometimes hours late, the import takes 40 to 80 minutes, and the report starts either at 02:00 (cron) or as soon as the import finishes (a DAG). The nights are simulated, so the run takes seconds.",
-          "Before you read the output: on how many nights will the cron report be wrong, and will any cron run fail?",
-          "Is the DAG's report always later than cron's? Look at the median, the middle time when all 30 are sorted."
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "CronVsDagDemo.kt",
-          "src": "package sfz.batch.l13.demo\n\nimport kotlin.random.Random\n\n/**\n * Thirty nights of a two-job pipeline. Job 1 imports the acquirer's settlement file, which usually\n * lands at about 00:30 but some nights is hours late. Job 2 builds the settlement report from it.\n * With cron, job 2 starts at 02:00 every night, a guess that \"job 1 is surely done by then\". With\n * a DAG, job 2 starts when job 1 finishes.\n */\nfun main() {\n    val rnd = Random(2026)\n    fun clock(m: Int) = \"%02d:%02d\".format(m / 60, m % 60)\n    var wrong = 0\n    val cronReady = mutableListOf<Int>()\n    val dagReady = mutableListOf<Int>()\n    println(\"night  file lands  import done  cron report (02:00)        DAG report\")\n    for (night in 1..30) {\n        val late = rnd.nextDouble() < 0.1\n        val lands = 30 + if (late) 60 + rnd.nextInt(120) else rnd.nextInt(15)\n        val imported = lands + 40 + rnd.nextInt(40)                  // the import takes 40 to 80 minutes\n        val cronOk = imported <= 120\n        if (!cronOk) wrong++\n        cronReady += 120 + 10\n        dagReady += imported + 10                                     // the report itself takes 10 minutes\n        if (!cronOk || night <= 3) {\n            println(\"%5d  %10s  %11s  %-25s  %s\".format(night, clock(lands), clock(imported),\n                if (cronOk) \"${clock(130)}, right\" else \"${clock(130)}, read a partial day\", \"${clock(imported + 10)}, right\"))\n        }\n    }\n    println(\"(nights 4 to 30 not shown unless cron got them wrong)\")\n    println(\"cron: $wrong of 30 reports built from a partial import; every report ready at ${clock(130)}\")\n    println(\"DAG:  0 of 30 wrong; reports ready at a median ${clock(dagReady.sorted()[15])}, the latest at ${clock(dagReady.max())}\")\n}\n",
-          "run": "./gradlew :sim:demo -Pmain=sfz.batch.l13.demo.CronVsDagDemoKt",
-          "file": "labs/sim/src/demo/kotlin/sfz/batch/l13/demo/CronVsDagDemo.kt"
-        },
-        "expect": "```text\nnight  file lands  import done  cron report (02:00)        DAG report\n    1       00:33        01:34  02:10, right               01:44, right\n    2       00:41        01:54  02:10, right               02:04, right\n    3       00:40        01:35  02:10, right               01:45, right\n    4       02:09        03:01  02:10, read a partial day  03:11, right\n   25       02:41        03:23  02:10, read a partial day  03:33, right\n(nights 4 to 30 not shown unless cron got them wrong)\ncron: 2 of 30 reports built from a partial import; every report ready at 02:10\nDAG:  0 of 30 wrong; reports ready at a median 01:52, the latest at 03:33\n```\n\nOn 28 nights the guess of 02:00 was safe. On two nights the file landed after 02:00, so the cron report read a day that was still being imported. Neither run failed, and that's the dangerous part. The DAG started the report when the import finished, so it was never wrong. It was usually earlier than cron, at a median of 01:52. On the two late nights it was later, because there was nothing correct to report before then. The demo uses fixed random numbers, so you get the same nights."
-      },
-      "refs": [
-        {
-          "title": "Spark: running on Kubernetes",
-          "url": "https://spark.apache.org/docs/latest/running-on-kubernetes.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "A retry is safe only if running twice leaves what running once does",
-      "body": "Every layer retries, so every task runs more than once sooner or later. HDFS and MapReduce: the ideas that survived showed when that does no harm. MapReduce, Google's design for one job spread over thousands of machines, reran a lost task on the same input, which never changes. And a task's output became visible only when a rename moved it into place, in one step, so a second attempt could never leave two copies. Inside one engine, those rules hold by design.\n\nThe orchestrator's tasks break them, because they write to other systems: a warehouse table, an ordinary database, another company's service. (A warehouse is a database built for questions over years of data.) And the orchestrator can't see inside a task. It knows that an attempt started, and whether it reported success. The case that does the damage is a task that did its writes and then died before it could report. Its machine was taken back, it ran out of memory while tidying up, or the network lost its \"done\" message. The orchestrator sees a failed attempt and runs the task again.\n\nIn the kitchen, it's a cook who plates a steak and is called away before saying \"done\". The expediter calls the steak again. If the second cook adds another steak to the same plate, the table gets two. If the second cook replaces the plate, it gets one.\n\nThe stepper follows one such night, in a pipeline of three tasks. `extract` copies the day's payments into a work table called `staging`. `load` adds them up and writes the total into `daily_totals`. `report` reads it. The night runs twice side by side, into two copies of `daily_totals`. One copy appends a row on every run, with `INSERT INTO`, the command in SQL (the language databases speak) that adds rows. The other replaces the day's partition. A **partition** is one slice of a big table, here one per day, stored apart so a job can read or replace one day without touching the rest. Hive: SQL on files, partitions and the metastore built them.\n\nA task that's safe to retry is **idempotent**: running it twice leaves the same result as running it once. Three rules get you there.\n\n1. Read a fixed input: the partition for the run's logical date. Never \"the latest data\" or `now()`, the current time, because a retry tomorrow or a backfill next month would read something else.\n2. Write by replacing, never by adding. Overwrite the day's partition (`INSERT OVERWRITE ... PARTITION`). Or delete the day and insert it again inside one transaction, a group of changes the database applies all together or not at all. Or use `MERGE`, which updates the rows whose key (here, the day) matches and inserts the rest. Or, in an Iceberg table, kept as files and changed one whole commit at a time, make one commit that replaces the day (Lakehouse tables with Apache Iceberg). `INSERT INTO` adds another copy on every retry.\n3. Make the output appear in one step, so a crash leaves the old result or the new one, never half of each.\n\n**A task that runs twice must leave what one run leaves. Replace the day; never add to it.**\n\nAirflow's best-practices guide says the same in its own words. Use upserts (update the row if it's there, insert it if not) in place of inserts. Read the partition for `data_interval_start`, the start of the run's day, never the latest data. Prefect 3 builds \"do this at most once\" into its programming interface. You give a piece of work a key, such as its day. When the work commits, Prefect writes a record under that key, and a rerun with the same key finds the record and skips the work.\n\nIn the Try it, one night's load crashes right after writing its total. With `INSERT INTO`, the retry writes a second row, and the report shows 11,949,314 cents for a day whose payments add up to 5,974,657. With a partition overwrite, the retry replaces the row and the report is right. Over 90 nights, with a one-in-five chance of such a crash each night, the appending pipeline ends 28% too high. The retry setting alone made the numbers worse.\n\nRetries rerun a task that failed. Some tasks don't fail; they're slow, and everything waits for them. Next, we'll run a second copy on purpose.",
-      "stepper": {
-        "title": "One night, one crash after a write, two kinds of load",
-        "intro": "The same night of extract, load and report for 6 November, written into two copies of `daily_totals`: one that appends a row, and one that replaces the day's partition.",
-        "frames": [
-          {
-            "svg": "<svg viewBox=\"0 0 680 300\" role=\"img\" aria-label=\"Step 1 of 6: a load that crashes after writing, retried, with an appending load and with a partition-overwrite load\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-a\" x=\"20\" y=\"40\" width=\"230\" height=\"110\" rx=\"8\"/><text class=\"t\" x=\"135.0\" y=\"82.0\" text-anchor=\"middle\">minute 5: extract</text><text class=\"t-s\" x=\"135.0\" y=\"100.0\" text-anchor=\"middle\">staging/2026-11-06</text><text class=\"t-s t-m\" x=\"135.0\" y=\"118.0\" text-anchor=\"middle\">235 payments, ok</text><text class=\"t-s t-m\" x=\"135\" y=\"26\" text-anchor=\"middle\">what happens</text><text class=\"t-s t-m\" x=\"280\" y=\"32\" text-anchor=\"start\">append: INSERT INTO daily_totals</text><rect class=\"box\" x=\"280\" y=\"40\" width=\"380\" height=\"100\" rx=\"8\"/><text class=\"t-s t-m\" x=\"470\" y=\"95\" text-anchor=\"middle\">empty</text><text class=\"t-s t-m\" x=\"280\" y=\"172\" text-anchor=\"start\">overwrite: replace partition 2026-11-06</text><rect class=\"box\" x=\"280\" y=\"180\" width=\"380\" height=\"100\" rx=\"8\"/><text class=\"t-s t-m\" x=\"470\" y=\"235\" text-anchor=\"middle\">empty</text></svg>",
-            "say": "Minute 5: `extract` copies the day's 235 payments into the `staging` partition for 2026-11-06. Both copies of `daily_totals` are still empty for that day."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 300\" role=\"img\" aria-label=\"Step 2 of 6: a load that crashes after writing, retried, with an appending load and with a partition-overwrite load\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-a\" x=\"20\" y=\"40\" width=\"230\" height=\"110\" rx=\"8\"/><text class=\"t\" x=\"135.0\" y=\"82.0\" text-anchor=\"middle\">minute 15: load, attempt 1</text><text class=\"t-s\" x=\"135.0\" y=\"100.0\" text-anchor=\"middle\">writes the day's total</text><text class=\"t-s t-m\" x=\"135.0\" y=\"118.0\" text-anchor=\"middle\">5,974,657 cents</text><text class=\"t-s t-m\" x=\"135\" y=\"26\" text-anchor=\"middle\">what happens</text><text class=\"t-s t-m\" x=\"280\" y=\"32\" text-anchor=\"start\">append: INSERT INTO daily_totals</text><rect class=\"box\" x=\"280\" y=\"40\" width=\"380\" height=\"100\" rx=\"8\"/><rect class=\"box-a\" x=\"296\" y=\"58\" width=\"108\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code\" x=\"350\" y=\"80\" text-anchor=\"middle\">5,974,657</text><text class=\"t-s t-m\" x=\"280\" y=\"172\" text-anchor=\"start\">overwrite: replace partition 2026-11-06</text><rect class=\"box\" x=\"280\" y=\"180\" width=\"380\" height=\"100\" rx=\"8\"/><rect class=\"box-a\" x=\"296\" y=\"198\" width=\"108\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code\" x=\"350\" y=\"220\" text-anchor=\"middle\">5,974,657</text></svg>",
-            "say": "Minute 15: `load`, attempt 1, adds up the staging partition and writes the total, 5,974,657 cents, into each copy. The appending copy gains a row; the other replaces the day with one row. So far they look the same."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 300\" role=\"img\" aria-label=\"Step 3 of 6: a load that crashes after writing, retried, with an appending load and with a partition-overwrite load\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-bad\" x=\"20\" y=\"40\" width=\"230\" height=\"110\" rx=\"8\"/><text class=\"t\" x=\"135.0\" y=\"82.0\" text-anchor=\"middle\">the worker dies</text><text class=\"t-s\" x=\"135.0\" y=\"100.0\" text-anchor=\"middle\">before it reports success</text><text class=\"t-s t-m\" x=\"135.0\" y=\"118.0\" text-anchor=\"middle\">the scheduler sees a failure</text><text class=\"t-s t-m\" x=\"135\" y=\"26\" text-anchor=\"middle\">what happens</text><text class=\"t-s t-m\" x=\"280\" y=\"32\" text-anchor=\"start\">append: INSERT INTO daily_totals</text><rect class=\"box\" x=\"280\" y=\"40\" width=\"380\" height=\"100\" rx=\"8\"/><rect class=\"box\" x=\"296\" y=\"58\" width=\"108\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code\" x=\"350\" y=\"80\" text-anchor=\"middle\">5,974,657</text><text class=\"t-s t-m\" x=\"280\" y=\"172\" text-anchor=\"start\">overwrite: replace partition 2026-11-06</text><rect class=\"box\" x=\"280\" y=\"180\" width=\"380\" height=\"100\" rx=\"8\"/><rect class=\"box\" x=\"296\" y=\"198\" width=\"108\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code\" x=\"350\" y=\"220\" text-anchor=\"middle\">5,974,657</text></svg>",
-            "say": "The worker, the program running the task, dies before it can tell the orchestrator it succeeded. The total is saved, but the orchestrator only sees an attempt that never reported back. It marks the attempt **failed** and schedules a retry."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 300\" role=\"img\" aria-label=\"Step 4 of 6: a load that crashes after writing, retried, with an appending load and with a partition-overwrite load\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-a\" x=\"20\" y=\"40\" width=\"230\" height=\"110\" rx=\"8\"/><text class=\"t\" x=\"135.0\" y=\"82.0\" text-anchor=\"middle\">minute 30: load, attempt 2</text><text class=\"t-s\" x=\"135.0\" y=\"100.0\" text-anchor=\"middle\">the retry writes again</text><text class=\"t-s t-m\" x=\"135.0\" y=\"118.0\" text-anchor=\"middle\">and reports success</text><text class=\"t-s t-m\" x=\"135\" y=\"26\" text-anchor=\"middle\">what happens</text><text class=\"t-s t-m\" x=\"280\" y=\"32\" text-anchor=\"start\">append: INSERT INTO daily_totals</text><rect class=\"box-bad\" x=\"280\" y=\"40\" width=\"380\" height=\"100\" rx=\"8\"/><rect class=\"box\" x=\"296\" y=\"58\" width=\"108\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code\" x=\"350\" y=\"80\" text-anchor=\"middle\">5,974,657</text><rect class=\"box-a\" x=\"414\" y=\"58\" width=\"108\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code\" x=\"468\" y=\"80\" text-anchor=\"middle\">5,974,657</text><text class=\"t-s t-m\" x=\"280\" y=\"172\" text-anchor=\"start\">overwrite: replace partition 2026-11-06</text><rect class=\"box-ok\" x=\"280\" y=\"180\" width=\"380\" height=\"100\" rx=\"8\"/><rect class=\"box-a\" x=\"296\" y=\"198\" width=\"108\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code\" x=\"350\" y=\"220\" text-anchor=\"middle\">5,974,657</text></svg>",
-            "say": "Minute 30: attempt 2 does the same work. The appending copy now has **two** rows for the day. The replacing copy still has one, because replacing a day with the same contents changes nothing."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 300\" role=\"img\" aria-label=\"Step 5 of 6: a load that crashes after writing, retried, with an appending load and with a partition-overwrite load\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-a\" x=\"20\" y=\"40\" width=\"230\" height=\"110\" rx=\"8\"/><text class=\"t\" x=\"135.0\" y=\"82.0\" text-anchor=\"middle\">minute 35: report</text><text class=\"t-s\" x=\"135.0\" y=\"100.0\" text-anchor=\"middle\">reads daily_totals</text><text class=\"t-s t-m\" x=\"135.0\" y=\"118.0\" text-anchor=\"middle\">for 2026-11-06</text><text class=\"t-s t-m\" x=\"135\" y=\"26\" text-anchor=\"middle\">what happens</text><text class=\"t-s t-m\" x=\"280\" y=\"32\" text-anchor=\"start\">append: INSERT INTO daily_totals</text><rect class=\"box-bad\" x=\"280\" y=\"40\" width=\"380\" height=\"100\" rx=\"8\"/><rect class=\"box\" x=\"296\" y=\"58\" width=\"108\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code\" x=\"350\" y=\"80\" text-anchor=\"middle\">5,974,657</text><rect class=\"box\" x=\"414\" y=\"58\" width=\"108\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code\" x=\"468\" y=\"80\" text-anchor=\"middle\">5,974,657</text><text class=\"t-s t-bad\" x=\"470\" y=\"122\" text-anchor=\"middle\">report: 11,949,314 cents, wrong</text><text class=\"t-s t-m\" x=\"280\" y=\"172\" text-anchor=\"start\">overwrite: replace partition 2026-11-06</text><rect class=\"box-ok\" x=\"280\" y=\"180\" width=\"380\" height=\"100\" rx=\"8\"/><rect class=\"box\" x=\"296\" y=\"198\" width=\"108\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code\" x=\"350\" y=\"220\" text-anchor=\"middle\">5,974,657</text><text class=\"t-s t-ok\" x=\"470\" y=\"262\" text-anchor=\"middle\">report: 5,974,657 cents, right</text></svg>",
-            "say": "Minute 35: `report` adds up the day. From the appending copy it reports 11,949,314 cents, twice the truth, and every task in the run shows as succeeded. From the replacing copy it reports 5,974,657."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 300\" role=\"img\" aria-label=\"Step 6 of 6: a load that crashes after writing, retried, with an appending load and with a partition-overwrite load\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-a\" x=\"20\" y=\"40\" width=\"230\" height=\"110\" rx=\"8\"/><text class=\"t\" x=\"135.0\" y=\"82.0\" text-anchor=\"middle\">next week: a backfill</text><text class=\"t-s\" x=\"135.0\" y=\"100.0\" text-anchor=\"middle\">reruns 2026-11-06</text><text class=\"t-s t-m\" x=\"135.0\" y=\"118.0\" text-anchor=\"middle\">every task once more</text><text class=\"t-s t-m\" x=\"135\" y=\"26\" text-anchor=\"middle\">what happens</text><text class=\"t-s t-m\" x=\"280\" y=\"32\" text-anchor=\"start\">append: INSERT INTO daily_totals</text><rect class=\"box-bad\" x=\"280\" y=\"40\" width=\"380\" height=\"100\" rx=\"8\"/><rect class=\"box\" x=\"296\" y=\"58\" width=\"108\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code\" x=\"350\" y=\"80\" text-anchor=\"middle\">5,974,657</text><rect class=\"box\" x=\"414\" y=\"58\" width=\"108\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code\" x=\"468\" y=\"80\" text-anchor=\"middle\">5,974,657</text><rect class=\"box-a\" x=\"532\" y=\"58\" width=\"108\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code\" x=\"586\" y=\"80\" text-anchor=\"middle\">5,974,657</text><text class=\"t-s t-bad\" x=\"470\" y=\"122\" text-anchor=\"middle\">report: 17,923,971 cents, wrong</text><text class=\"t-s t-m\" x=\"280\" y=\"172\" text-anchor=\"start\">overwrite: replace partition 2026-11-06</text><rect class=\"box-ok\" x=\"280\" y=\"180\" width=\"380\" height=\"100\" rx=\"8\"/><rect class=\"box-a\" x=\"296\" y=\"198\" width=\"108\" height=\"34\" rx=\"8\"/><text class=\"t-s t-code\" x=\"350\" y=\"220\" text-anchor=\"middle\">5,974,657</text><text class=\"t-s t-ok\" x=\"470\" y=\"262\" text-anchor=\"middle\">report: 5,974,657 cents, right</text></svg>",
-            "say": "A week later, a backfill reruns 6 November. The appending copy gains a third row; the replacing copy is unchanged. A task that's safe to run twice survives retries and backfills alike, because both mean running it again."
-          }
-        ]
-      },
-      "try": {
-        "title": "Crash a load after its write, then retry",
-        "minutes": 4,
-        "steps": [
-          "From the `labs` folder, run `RetryDemo`. It plays one night where the load crashes after writing and is retried, once with a load that appends and once with a load that overwrites the day's partition. Then it plays 90 nights where crashes like that happen at random.",
-          "Predict the report for each load before you read the output.",
-          "Some nights crashed twice. What does the appending table hold for a night like that?"
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "RetryDemo.kt (the pipeline is in Model.kt)",
-          "src": "package sfz.batch.l13.demo\n\nimport java.time.LocalDate\nimport kotlin.random.Random\n\n/**\n * One night where the load task's worker dies right after it wrote its result, run with an\n * appending load and with an overwriting load. Then 90 nights with random crashes of that kind.\n */\nfun main() {\n    val day = LocalDate.of(2026, 11, 6)\n    for ((name, load) in listOf(\"append (INSERT INTO)\" to append, \"overwrite the partition\" to overwrite)) {\n        val w = Warehouse()\n        println(\"load = $name\")\n        runDay(w, day, load, crashes = 1) { println(\"  $it\") }\n        println(\"  the source says %,d cents\".format(payments(day).sum()))\n    }\n\n    val days = (0 until 90).map { LocalDate.of(2026, 8, 9).plusDays(it.toLong()) }\n    val rnd = Random(7)\n    val crashes = days.associateWith { var n = 0; while (n < 2 && rnd.nextDouble() < 0.2) n++; n }\n    val truth = days.sumOf { payments(it).sum() }\n    println(\"90 nights, each load crashing after its write with chance 20% (sometimes twice): ${crashes.values.count { it > 0 }} nights hit\")\n    for ((name, load) in listOf(\"append\" to append, \"overwrite\" to overwrite)) {\n        val w = Warehouse()\n        days.forEach { runDay(w, it, load, crashes.getValue(it)) }\n        val wrong = days.count { w.read(\"daily_totals\", it) != listOf(payments(it).sum()) }\n        println(\"  %-9s total %,15d cents, %+.1f%% against the source, %d wrong days\".format(name, w.total(\"daily_totals\"), 100.0 * (w.total(\"daily_totals\") - truth) / truth, wrong))\n    }\n}\n",
-          "run": "./gradlew :sim:demo -Pmain=sfz.batch.l13.demo.RetryDemoKt",
-          "file": "labs/sim/src/demo/kotlin/sfz/batch/l13/demo/RetryDemo.kt"
-        },
-        "expect": "```text\nload = append (INSERT INTO)\n  minute   5  extract   attempt 1: staging has 235 payments, ok\n  minute  15  load      attempt 1: wrote its total, daily_totals now has 1 row(s), then the worker died\n  minute  20  scheduler retries load after 5 minutes\n  minute  30  load      attempt 2: wrote its total, daily_totals now has 2 row(s), ok\n  minute  35  report    attempt 1: reports the day as 11,949,314 cents\n  the source says 5,974,657 cents\nload = overwrite the partition\n  minute   5  extract   attempt 1: staging has 235 payments, ok\n  minute  15  load      attempt 1: wrote its total, daily_totals now has 1 row(s), then the worker died\n  minute  20  scheduler retries load after 5 minutes\n  minute  30  load      attempt 2: wrote its total, daily_totals now has 1 row(s), ok\n  minute  35  report    attempt 1: reports the day as 5,974,657 cents\n  the source says 5,974,657 cents\n90 nights, each load crashing after its write with chance 20% (sometimes twice): 21 nights hit\n  append    total     720,540,797 cents, +28.0% against the source, 21 wrong days\n  overwrite total     563,126,222 cents, +0.0% against the source, 0 wrong days\n```\n\nThe two pipelines did exactly the same things in the same order. Only the load's write differed. The appending load left one row per attempt, so the report doubled the day. The overwriting load replaced the day's partition on each attempt, so the retry did no harm. Over 90 nights, 21 had a crash of this kind, and the appending pipeline's total ended 28% above the source, the payments themselves. Some nights crashed twice and were counted three times. Every run reported success in the end."
-      },
-      "refs": [
-        {
-          "title": "Airflow best practices: tasks should be idempotent",
-          "url": "https://airflow.apache.org/docs/apache-airflow/stable/best-practices.html",
-          "kind": "docs"
-        },
-        {
-          "title": "Prefect: transactions",
-          "url": "https://www.prefect.io/docs/v3/advanced/transactions",
-          "kind": "docs"
-        }
-      ],
-      "aside": {
-        "title": "Why not turn retries off?",
-        "body": "Then a short network hiccup at 03:00 leaves a day missing until someone notices and reruns the job by hand. Machines are taken back more often than they break, so without retries, missing days would be common. And a rerun by hand is the same second run, with the same doubled row. Making the task safe to run twice fixes the automatic retry and the rerun by hand at once. After that, turn retries on."
-      }
-    },
-    {
-      "h": "A second copy of a slow task rescues a slow machine, not a big slice of data",
-      "body": "A stage of a batch job finishes when its slowest task finishes, because the next stage needs all of its output. One slow task, called a **straggler**, holds back everything after it. The paper that introduced MapReduce, by two Google engineers in 2004, lists real causes. One machine had a failing disk that read at 1 MB/s instead of 30. Others were busy with other work. And a bug in the start-up code switched off the processor's caches, its small, fast memories, which made some machines more than 100 times slower.\n\nVersion 1 is to wait. Without backup tasks, the paper's sort of 1 TB of data took 1,283 seconds instead of 891, which is 44% longer. Its last five tasks alone added about 300 seconds.\n\nVersion 2 is the backup task. Near the end of a job, start a second copy of every task that's still running, on another machine, and take whichever copy finishes first. It cost a few percent more computing and removed the slow tail. The same paper also killed 200 of the 1,746 worker programs in the middle of a sort. The job finished in 933 seconds, 5% slower than normal, because their tasks were rerun elsewhere.\n\nSpark calls this **speculative execution**, and it's off by default (`spark.speculation=false`). Switch it on, and Spark checks every 100 ms. It waits until 90% of a stage's tasks have finished (`spark.speculation.quantile`). Then any task running more than 3 times as long as the median task (`spark.speculation.multiplier`) gets a copy on a free slot. The median is the middle time when you sort them, and a slot is a place on an executor that runs one task at a time. Since Spark 3.4, it first checks that the task really is slow for the amount of data it has (`spark.speculation.efficiency.enabled`).\n\nWhy off by default? For the last section's reason: two copies of the same task run at the same time. Their output must appear in one step and touch nothing outside. Otherwise a task that writes to a database or calls another company's service does it twice.\n\nAnd speculation fixes only one kind of straggler. Back in the kitchen, if one cook is slow because the stove is weak, a second cook on a good stove makes the same dish and wins. If the dish is slow because it's a roast for forty people, the second cook needs just as long. In Spark's terms, when the machine is slow, the copy runs on a healthy machine and wins. When the task is slow because its slice of data is big, the copy reads the same big slice and is just as slow.\n\nThat second case is skew, from The optimizer, AQE, skew and caching. Spark sends rows to tasks by a key, such as the shop's id. When one key is very common, say one huge shop with 30% of the rows, one task gets 30% of the work. The fix is to split that key. AQE, the part of Spark that rethinks a query's steps while it runs, can split it for a join (matching rows from two tables). Or you can salt the key: add a random number to it, so its rows spread over several tasks. Running the same task twice splits nothing.\n\nIn the Try it, one slow machine stretched a 40-second stage to 120 seconds, and speculation brought it back to 48. One skewed task stretched it to 144 seconds, and speculation started a copy that changed nothing.\n\nRetries and backup copies rerun a few tasks at a time. Next, we'll rerun months of runs, on purpose.",
-      "try": {
-        "title": "Speculate on a slow machine and on a skewed task",
-        "minutes": 3,
-        "steps": [
-          "From the `labs` folder, run `SpeculationDemo`. It plays one stage of 200 tasks on 20 slots, in simulated seconds. In one case a machine (2 slots) is 30 times slower; in the other, one task holds 30 times the data. Each case runs without and with Spark's speculation rule.",
-          "Predict which case speculation rescues before you read the table.",
-          "Read the `stage` function. When does the rule start copying tasks, and which copy wins?"
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "SpeculationDemo.kt",
-          "src": "package sfz.batch.l13.demo\n\n/**\n * One stage of 200 tasks on 20 task slots, on virtual time, run four ways. In the first case one\n * machine (two slots) has a failing disk and runs 30 times slower. In the second, one task has 30\n * times the data of the others (a skewed key). Each case runs without and with speculation, using\n * Spark's rule: once 90% of the stage's tasks are done, a task running longer than 3 times the\n * median task time gets a copy on a free slot, and whichever copy finishes first wins.\n */\nfun main() {\n    println(\"%-34s %18s %18s\".format(\"stage of 200 tasks, 20 slots\", \"no speculation\", \"speculation\"))\n    for ((name, slowSlots, bigTask) in listOf(\n        Triple(\"one slow machine (2 slots, 30x)\", setOf(0, 1), -1),\n        Triple(\"one skewed task (30x the data)\", emptySet(), 137),\n    )) {\n        val plain = stage(slowSlots, bigTask, speculate = false)\n        val spec = stage(slowSlots, bigTask, speculate = true)\n        println(\"%-34s %15.1f s %15.1f s   (%d speculative %s)\".format(name, plain.first, spec.first, spec.second, if (spec.second == 1) \"copy\" else \"copies\"))\n    }\n    println(\"a healthy stage takes %.1f s\".format(stage(emptySet(), -1, speculate = false).first))\n}\n\n/** Returns the stage's finish time in seconds and the number of speculative copies launched. */\nprivate fun stage(slowSlots: Set<Int>, bigTask: Int, speculate: Boolean): Pair<Double, Int> {\n    val tasks = 200\n    val slots = 20\n    val work = DoubleArray(tasks) { if (it == bigTask) 30.0 * 4 else 4.0 }       // seconds on a healthy slot\n    val speed = DoubleArray(slots) { if (it in slowSlots) 1.0 / 30 else 1.0 }\n    data class Copy(val task: Int, val slot: Int, val start: Double)\n    val running = mutableListOf<Copy>()\n    val done = BooleanArray(tasks)\n    val durations = mutableListOf<Double>()\n    val busy = BooleanArray(slots)\n    var next = 0\n    var copies = 0\n    var t = 0.0\n    val dt = 0.1\n    while (done.any { !it }) {\n        // start pending tasks on free slots, lowest slot first\n        for (s in 0 until slots) if (!busy[s] && next < tasks) { running += Copy(next++, s, t); busy[s] = true }\n        // speculation check, as Spark does every 100 ms\n        if (speculate && next == tasks && done.count { it } >= 0.9 * tasks) {\n            val median = durations.sorted()[durations.size / 2]\n            for (c in running.toList()) {\n                val alreadyCopied = running.count { it.task == c.task } > 1\n                if (!alreadyCopied && t - c.start > 3 * median) {\n                    val free = (0 until slots).firstOrNull { !busy[it] } ?: continue\n                    running += Copy(c.task, free, t); busy[free] = true; copies++\n                }\n            }\n        }\n        t += dt\n        // finish copies whose work is done; the first copy of a task to finish wins, the other is killed\n        for (c in running.toList()) {\n            if (c !in running) continue\n            if ((t - c.start) * speed[c.slot] >= work[c.task] - 1e-9) {\n                done[c.task] = true\n                durations += t - c.start\n                for (o in running.filter { it.task == c.task }) { running.remove(o); busy[o.slot] = false }\n            }\n        }\n    }\n    return t to copies\n}\n",
-          "run": "./gradlew :sim:demo -Pmain=sfz.batch.l13.demo.SpeculationDemoKt",
-          "file": "labs/sim/src/demo/kotlin/sfz/batch/l13/demo/SpeculationDemo.kt"
-        },
-        "expect": "```text\nstage of 200 tasks, 20 slots           no speculation        speculation\none slow machine (2 slots, 30x)              120.0 s            48.0 s   (2 speculative copies)\none skewed task (30x the data)               144.0 s           144.0 s   (1 speculative copy)\na healthy stage takes 40.0 s\n```\n\nFrom outside, the two cases look the same: a stage that should take 40 seconds takes two or three times as long because of one or two tasks. Speculation tells them apart. On the slow machine, the two tasks that landed there got copies on healthy slots, which finished long before the originals: 48 seconds. The skewed task's copy had the same 30 times more data to work through, so it was no faster, and the stage still took 144 seconds. The times are simulated, so they're the same on every computer."
-      },
-      "refs": [
-        {
-          "title": "Dean and Ghemawat, MapReduce (OSDI 2004): backup tasks, section 3.6",
-          "url": "https://static.googleusercontent.com/media/research.google.com/en//archive/mapreduce-osdi04.pdf",
-          "kind": "read"
-        },
-        {
-          "title": "Spark configuration: spark.speculation and friends",
-          "url": "https://spark.apache.org/docs/latest/configuration.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Rerunning past days with a backfill, and what makes it safe",
-      "body": "Say a bug in the fee calculation was live for 90 days. Fixing the code fixes tonight's numbers, but the past 90 days are still wrong, and each has to be worked out again. Running a DAG for past logical dates like that is a **backfill**, and every day of history becomes one run. You need one too when a new report needs a year of data, or old rows need a new column filled in.\n\nAirflow 3 runs backfills itself, started from its web page, its programming interface or the command line:\n\n```bash\nairflow backfill create --dag-id settlement \\\n    --from-date 2026-08-09 --to-date 2026-11-06 \\\n    --reprocess-behavior completed --max-active-runs 8\n```\n\n`--reprocess-behavior` says which days to run. `none` runs only days that have no run yet, `failed` adds days whose run failed, and `completed` reruns every day. `--max-active-runs` caps how many of the backfill's runs go at once, and it matters more than it looks. Airflow's documentation says the scheduler doesn't put backfill tasks behind other work. So a backfill with no cap competes on equal terms with tonight's runs. `--run-backwards` does the newest days first.\n\nThe arithmetic works in waves, rounds of runs that go side by side. A year of daily runs of 20 minutes each, 16 at a time, takes 23 waves (365 divided by 16, rounded up): about 7.7 hours. Run backwards, the newest week is ready after 20 minutes, which is usually what people are waiting for.\n\nWhether a backfill is safe is decided by the tasks, not by the orchestrator. It's safe when every run reads only its own logical date's input and replaces its own output. Then running a day twice changes nothing, and `--reprocess-behavior completed` does no harm. It's unsafe in three common ways. A task that appends doubles every day it reruns, as the Try it shows. A task that reads \"the latest partition\" or `now()` gets today's data in every past run; the lab has one, and it copies today's total into all 90 backfilled days. And a task with an outside effect, such as an email to each shop or a call to a partner company's service, repeats it for every day.\n\nHere our kitchen picture breaks. A kitchen can't cook last month's dinners again. A pipeline can work out any past day again. It needs that day's input still stored, and each run must read only that day and replace only that day's output.\n\nThe newer orchestrators move the unit of work from tasks to data. In Airflow 3, a task can declare the **assets** it updates, meaning the tables or files it writes, and another DAG can run whenever one of them changes. Dagster is built around software-defined assets. You declare each table, and the function that computes it from the tables it reads. Running that function and storing the result is called materializing the asset. Give an asset one partition per day, and a backfill becomes \"materialize these 90 partitions\". That works only if each partition is computed from its own inputs and replaced whole. Prefect 3 (3.9 is current) stays closer to plain Python: flows and tasks are ordinary functions marked `@flow` and `@task`.\n\nThat's also where all of this stops. The orchestrator can rerun any task, but it can't tell whether a rerun is safe. That's decided in each task's code, and an email that went out can't be taken back.",
-      "try": {
-        "title": "Size a year's backfill, then run it twice",
-        "minutes": 3,
-        "steps": [
-          "From the `labs` folder, run `BackfillDemo`. It schedules 365 daily runs of 20 minutes with 1, 4 and 16 runs at a time, oldest first and backwards. Then it runs the whole backfill twice with each kind of load.",
-          "Before you read: how long does 16 at a time take? Work it out as waves.",
-          "Which number would the accountants care about first, the total time or the time until the newest week is ready?"
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "BackfillDemo.kt",
-          "src": "package sfz.batch.l13.demo\n\nimport java.time.LocalDate\n\n/**\n * A year of history backfilled with the daily-totals pipeline (20 minutes a run), with Airflow's\n * `--max-active-runs` at 1, 4 and 16, oldest first and with `--run-backwards`. Then the same backfill\n * run a second time, the way `--reprocess-behavior completed` would, with each kind of load.\n */\nfun main() {\n    val days = (0 until 365).map { LocalDate.of(2025, 11, 7).plusDays(it.toLong()) }\n    fun hours(m: Long) = \"%.1f h\".format(m / 60.0)\n    println(\"365 daily runs of 20 minutes:\")\n    for (active in listOf(1, 4, 16)) {\n        val (end, firstWeekDone) = backfill(days, active, backwards = false)\n        val (endB, newestWeekDone) = backfill(days, active, backwards = true)\n        println(\"  max active runs %2d: done after %7s; the newest week is ready after %7s, or %7s with run backwards\".format(\n            active, hours(end), hours(firstWeekDone), hours(newestWeekDone)))\n        check(end == endB)\n    }\n    for ((name, load) in listOf(\"append\" to append, \"overwrite\" to overwrite)) {\n        val w = Warehouse()\n        repeat(2) { days.forEach { runDay(w, it, load, crashes = 0) } }\n        val truth = days.sumOf { payments(it).sum() }\n        println(\"backfill run twice, load = %-9s total is %.2f times the source\".format(name, w.total(\"daily_totals\").toDouble() / truth))\n    }\n}\n\n/** Returns when the whole backfill ends, and when the newest 7 days are all done, in minutes. */\nprivate fun backfill(days: List<LocalDate>, active: Int, backwards: Boolean): Pair<Long, Long> {\n    val freeAt = LongArray(active)\n    val ends = mutableMapOf<LocalDate, Long>()\n    for (d in if (backwards) days.reversed() else days) {\n        val slot = freeAt.indices.minBy { freeAt[it] }\n        freeAt[slot] += 20\n        ends[d] = freeAt[slot]\n    }\n    return ends.values.max() to days.takeLast(7).maxOf { ends.getValue(it) }\n}\n",
-          "run": "./gradlew :sim:demo -Pmain=sfz.batch.l13.demo.BackfillDemoKt",
-          "file": "labs/sim/src/demo/kotlin/sfz/batch/l13/demo/BackfillDemo.kt"
-        },
-        "expect": "```text\n365 daily runs of 20 minutes:\n  max active runs  1: done after 121.7 h; the newest week is ready after 121.7 h, or   2.3 h with run backwards\n  max active runs  4: done after  30.7 h; the newest week is ready after  30.7 h, or   0.7 h with run backwards\n  max active runs 16: done after   7.7 h; the newest week is ready after   7.7 h, or   0.3 h with run backwards\nbackfill run twice, load = append    total is 2.00 times the source\nbackfill run twice, load = overwrite total is 1.00 times the source\n```\n\nThe total time is waves times run time. 365 divided by 16, rounded up, is 23 waves of 20 minutes: 7.7 hours, if the cluster really has room for 16 runs at once. Oldest first, the newest week is ready only at the very end; backwards, it's ready in the first wave. Running the whole backfill a second time, which is what `--reprocess-behavior completed` does after a partial failure, doubled the appending pipeline's numbers. The overwriting pipeline's stayed exactly right."
-      },
-      "refs": [
-        {
-          "title": "Airflow: backfill",
-          "url": "https://airflow.apache.org/docs/apache-airflow/stable/core-concepts/backfill.html",
-          "kind": "docs"
-        },
-        {
-          "title": "Dagster: assets",
-          "url": "https://dagster.io/docs/guides/build/assets",
-          "kind": "docs"
-        }
-      ]
-    }
+  {
+   "id": "batch-08",
+   "idea": "Skew puts one large key into one task, and AQE or a salted key splits it."
+  }
+ ],
+ "warmup": {
+  "q": "Each night, a job adds one row to `daily_totals`: the total of the day. One night, its worker dies right after the row is saved and before it reports success. The orchestrator runs the job again, and it ends. What does `daily_totals` hold for that day?",
+  "options": [
+   "One row: the orchestrator undoes the failed attempt first",
+   "Two rows: the day counts twice",
+   "No row: the failed attempt is cancelled with its row",
+   "One row: the table refuses a second row for a day"
   ],
-  "mistake": "The common mistake is turning on retries, or running a backfill, for tasks that append. A setting like `retries=3` feels like safety, so it goes into every DAG, and nothing looks wrong: each run ends as succeeded. But every attempt that died after its write leaves its rows behind, and the next attempt adds them again. The tables creep upward a few nights a month, and a backfill with `--reprocess-behavior completed` doubles a whole quarter at once. It happens because most tasks start life as scripts meant to run once, and `INSERT INTO` is the natural way to write one. The fix is in the task, not the orchestrator. Read the logical date's partition, replace that date's output in one step, and move outside effects such as emails into a separate task that records what it already did. Then turn retries on.",
-  "worked": {
-    "title": "Turn a cron script into a DAG that's safe to retry and backfill",
+  "answer": 1,
+  "why": "The first attempt saved its row, and nothing undoes a write in another system. In `RetryDemo`, the appending load ended with 2 rows and a report of 11,949,314 cents, two times the source. An overwrite of the partition of the day ends with 1 row."
+ },
+ "sections": [
+  {
+   "h": "A DAG waits; cron guesses",
+   "body": "Start each job when the jobs that it needs end, not at a fixed time. A program that does this is a workflow orchestrator, and the plan that it follows is a DAG.\n\nEach night, three jobs settle the payments of the day with the shops:\n\n1. `extract` imports the settlement file that the bank sends overnight.\n2. `load` adds up the payments and writes the total of the day into `daily_totals`.\n3. `report` reads that total for the accountants.\n\nThe plain plan is cron, with fixed times: import at 00:30, report at 02:00. The gap is a guess. The box plays 30 nights in a simulation. The file usually lands near 00:30, sometimes hours late, and the import takes 40 to 80 minutes. Cron built 2 of 30 reports from a partial import, on night 4 and night 25. No run failed, so nobody saw it.\n\nA DAG, a directed acyclic graph, writes down the order. Each job is a node, and each arrow means \"must finish before\". No chain of arrows comes back to its start, so an order always exists that runs each job after its inputs. In the box, the DAG started the report when the import ended. It was wrong on 0 of 30 nights. Its median report time was 01:52, earlier than cron, and its latest was 03:33, on a late night.\n\nEach run of a DAG has a logical date: the day of data that it processes. The run for 6 November starts in the early hours of 7 November. After a crash it can run at noon, and in a backfill months later. The logical date stays 6 November.\n\nApache Airflow is the common orchestrator; its docs show version 3.4.1. Dagster and Prefect are two others. Each one keeps a record of each run: its logical date, its tasks and their attempts. Cron keeps none, and it does not retry a job that died.\n\nNext action: run `CronVsDagDemo`, and write the number of wrong cron reports that you expect before you read it.",
+   "figure": {
+    "title": "Late night: cron reports before the import ends",
+    "lead": "Night 4 of `CronVsDagDemo` on one clock from midnight. The pale bar is the import.",
+    "svg": "<svg viewBox=\"0 0 700 148\" role=\"img\" aria-label=\"Two versions of night 4. The settlement file lands at 02:09 and the import runs to 03:01. Cron starts the report at 02:00 and it is ready at 02:10, from a partial day. The DAG starts the report after the import, and it is ready at 03:11.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Cron at 02:00</text><line class=\"axis\" x1=\"20\" y1=\"92\" x2=\"320\" y2=\"92\"/><line class=\"axis\" x1=\"20\" y1=\"88\" x2=\"20\" y2=\"96\"/><text class=\"cap mute\" x=\"34\" y=\"112\" text-anchor=\"middle\">00:00</text><line class=\"axis\" x1=\"120\" y1=\"88\" x2=\"120\" y2=\"96\"/><text class=\"cap mute\" x=\"120\" y=\"112\" text-anchor=\"middle\">02:00</text><line class=\"axis\" x1=\"220\" y1=\"88\" x2=\"220\" y2=\"96\"/><text class=\"cap mute\" x=\"220\" y=\"112\" text-anchor=\"middle\">04:00</text><rect class=\"card peach\" x=\"127\" y=\"78\" width=\"44\" height=\"12\" rx=\"3\"/><text class=\"cap mute\" x=\"149\" y=\"132\" text-anchor=\"middle\">import 02:09 to 03:01</text><rect class=\"card acc\" x=\"50\" y=\"40\" width=\"120\" height=\"32\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"110\" y=\"60.5\" text-anchor=\"middle\">report 02:10</text><line class=\"ln\" x1=\"120\" y1=\"74\" x2=\"126\" y2=\"86\"/><path class=\"ah\" d=\"M126 86L125.6 77.2L119.2 80.5Z\"/><text class=\"lbl\" x=\"530\" y=\"18\" text-anchor=\"middle\">DAG: after the import</text><line class=\"axis\" x1=\"380\" y1=\"92\" x2=\"680\" y2=\"92\"/><line class=\"axis\" x1=\"380\" y1=\"88\" x2=\"380\" y2=\"96\"/><text class=\"cap mute\" x=\"394\" y=\"112\" text-anchor=\"middle\">00:00</text><line class=\"axis\" x1=\"480\" y1=\"88\" x2=\"480\" y2=\"96\"/><text class=\"cap mute\" x=\"480\" y=\"112\" text-anchor=\"middle\">02:00</text><line class=\"axis\" x1=\"580\" y1=\"88\" x2=\"580\" y2=\"96\"/><text class=\"cap mute\" x=\"580\" y=\"112\" text-anchor=\"middle\">04:00</text><rect class=\"card peach\" x=\"487\" y=\"78\" width=\"44\" height=\"12\" rx=\"3\"/><text class=\"cap mute\" x=\"509\" y=\"132\" text-anchor=\"middle\">import 02:09 to 03:01</text><rect class=\"card mint\" x=\"540\" y=\"40\" width=\"120\" height=\"32\" rx=\"6\"/><text class=\"lbl\" x=\"600\" y=\"60.5\" text-anchor=\"middle\">report 03:11</text><line class=\"ln\" x1=\"536\" y1=\"84\" x2=\"566\" y2=\"74\"/><path class=\"ah\" d=\"M566 74L557.3 73.1L559.5 79.9Z\"/><line class=\"axis\" x1=\"350\" y1=\"8\" x2=\"350\" y2=\"140\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 300\" role=\"img\" aria-label=\"Two versions of night 4. The settlement file lands at 02:09 and the import runs to 03:01. Cron starts the report at 02:00 and it is ready at 02:10, from a partial day. The DAG starts the report after the import, and it is ready at 03:11.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Cron at 02:00</text><line class=\"axis\" x1=\"20\" y1=\"92\" x2=\"320\" y2=\"92\"/><line class=\"axis\" x1=\"20\" y1=\"88\" x2=\"20\" y2=\"96\"/><text class=\"cap mute\" x=\"34\" y=\"112\" text-anchor=\"middle\">00:00</text><line class=\"axis\" x1=\"120\" y1=\"88\" x2=\"120\" y2=\"96\"/><text class=\"cap mute\" x=\"120\" y=\"112\" text-anchor=\"middle\">02:00</text><line class=\"axis\" x1=\"220\" y1=\"88\" x2=\"220\" y2=\"96\"/><text class=\"cap mute\" x=\"220\" y=\"112\" text-anchor=\"middle\">04:00</text><rect class=\"card peach\" x=\"127\" y=\"78\" width=\"44\" height=\"12\" rx=\"3\"/><text class=\"cap mute\" x=\"149\" y=\"132\" text-anchor=\"middle\">import 02:09 to 03:01</text><rect class=\"card acc\" x=\"50\" y=\"40\" width=\"120\" height=\"32\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"110\" y=\"60.5\" text-anchor=\"middle\">report 02:10</text><line class=\"ln\" x1=\"120\" y1=\"74\" x2=\"126\" y2=\"86\"/><path class=\"ah\" d=\"M126 86L125.6 77.2L119.2 80.5Z\"/><text class=\"lbl\" x=\"170\" y=\"170\" text-anchor=\"middle\">DAG: after the import</text><line class=\"axis\" x1=\"20\" y1=\"244\" x2=\"320\" y2=\"244\"/><line class=\"axis\" x1=\"20\" y1=\"240\" x2=\"20\" y2=\"248\"/><text class=\"cap mute\" x=\"34\" y=\"264\" text-anchor=\"middle\">00:00</text><line class=\"axis\" x1=\"120\" y1=\"240\" x2=\"120\" y2=\"248\"/><text class=\"cap mute\" x=\"120\" y=\"264\" text-anchor=\"middle\">02:00</text><line class=\"axis\" x1=\"220\" y1=\"240\" x2=\"220\" y2=\"248\"/><text class=\"cap mute\" x=\"220\" y=\"264\" text-anchor=\"middle\">04:00</text><rect class=\"card peach\" x=\"127\" y=\"230\" width=\"44\" height=\"12\" rx=\"3\"/><text class=\"cap mute\" x=\"149\" y=\"284\" text-anchor=\"middle\">import 02:09 to 03:01</text><rect class=\"card mint\" x=\"180\" y=\"192\" width=\"120\" height=\"32\" rx=\"6\"/><text class=\"lbl\" x=\"240\" y=\"212.5\" text-anchor=\"middle\">report 03:11</text><line class=\"ln\" x1=\"176\" y1=\"236\" x2=\"206\" y2=\"226\"/><path class=\"ah\" d=\"M206 226L197.3 225.1L199.5 231.9Z\"/><line class=\"axis\" x1=\"10\" y1=\"146\" x2=\"330\" y2=\"146\"/></svg>",
+    "caption": "From `CronVsDagDemo`: a simulation with a fixed seed, so each computer prints the same nights."
+   },
+   "refs": [
+    {
+     "title": "Apache Airflow: DAGs",
+     "url": "https://airflow.apache.org/docs/apache-airflow/stable/core-concepts/dags.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Cron's guess against a DAG",
+    "minutes": 3,
     "steps": [
-      {
-        "say": "Start from what runs today: a line for cron and a script that totals \"yesterday\" and appends the result. `0 2 * * *` means minute 0 of hour 2, every day. `current_date` is today's date, so the script works relative to the clock. A rerun on any other day computes the wrong day, and a rerun on the same day doubles it.",
-        "code": "# crontab: 02:00 every night\n0 2 * * * /opt/jobs/daily_totals.sh\n\n-- daily_totals.sh runs this SQL\nINSERT INTO daily_totals (day, total_cents)\nSELECT current_date - 1, sum(amount_cents)\nFROM payments\nWHERE created_at >= current_date - 1 AND created_at < current_date;",
-        "lang": "sql"
-      },
-      {
-        "say": "Make the day a parameter. The orchestrator passes the run's logical date in as `:day` (Airflow fills in `{{ ds }}` with it). Now the run for 6 November computes 6 November, whether it runs that night, after a retry, or in a backfill months later.",
-        "code": "-- :day is the run's logical date (Airflow's {{ ds }} or data_interval_start)\nSELECT :day, sum(amount_cents)\nFROM payments\nWHERE created_at >= :day AND created_at < :day + INTERVAL '1 day';",
-        "lang": "sql"
-      },
-      {
-        "say": "Replace instead of append, inside one transaction, so the delete and the insert happen together or not at all. A crash leaves the old row or the new one, and a rerun writes the same single row again.",
-        "code": "BEGIN;\nDELETE FROM daily_totals WHERE day = :day;\nINSERT INTO daily_totals (day, total_cents)\nSELECT :day, sum(amount_cents)\nFROM payments\nWHERE created_at >= :day AND created_at < :day + INTERVAL '1 day';\nCOMMIT;",
-        "lang": "sql"
-      },
-      {
-        "say": "Put it in a DAG, with its dependency on the import and with retries, which are now safe. The `@dag` and `@task` markers come from Airflow 3's task kit, `airflow.sdk`, and `>>` says \"import before load\". The comment's acquirer is the shops' bank, which sends the file.",
-        "code": "from datetime import datetime, timedelta\nfrom airflow.sdk import dag, task\n\n@dag(schedule=\"@daily\", start_date=datetime(2026, 1, 1), catchup=False,\n     default_args={\"retries\": 2, \"retry_delay\": timedelta(minutes=5)})\ndef daily_totals():\n    @task\n    def import_settlement_file(ds=None): ...   # reads the acquirer's file for day ds\n\n    @task\n    def load_totals(ds=None): ...              # the DELETE + INSERT above, for day ds\n\n    import_settlement_file() >> load_totals()\n\ndaily_totals()",
-        "lang": "python"
-      },
-      {
-        "say": "Work out again the 90 days a bug was live: a backfill, capped at 8 runs at a time so tonight's runs still get their turn, and newest first so this week's numbers are fixed first. Every run replaces its own day, so running it again after a partial failure does no harm.",
-        "code": "airflow backfill create --dag-id daily_totals \\\n    --from-date 2026-08-09 --to-date 2026-11-06 \\\n    --reprocess-behavior completed --max-active-runs 8 --run-backwards",
-        "lang": "bash"
-      }
-    ]
-  },
-  "lab": {
-    "title": "A DAG runner with retries and backfills, on virtual time",
-    "minutes": 15,
-    "needs": [],
-    "files": [
-      "labs/sim/src/main/kotlin/sfz/batch/l13/Dag.kt",
-      "labs/sim/src/main/kotlin/sfz/batch/l13/Runner.kt",
-      "labs/sim/src/main/kotlin/sfz/batch/l13/PaymentTasks.kt",
-      "labs/sim/src/main/kotlin/sfz/batch/l13/Warehouse.kt"
+     "From the `labs` folder, run the command of the box. It plays 30 nights in about one second.",
+     "Before the output comes, write how many cron reports are wrong, and if any cron run fails.",
+     "Compare the median time of the DAG reports with 02:10."
     ],
-    "run": "./gradlew :sim:test --tests 'sfz.batch.l13.*'",
+    "code": {
+     "lang": "kotlin",
+     "title": "CronVsDagDemo.kt",
+     "src": "package sfz.batch.l13.demo\n\nimport kotlin.random.Random\n\n/**\n * Thirty nights of a two-job pipeline. Job 1 imports the acquirer's settlement file, which usually\n * lands at about 00:30 but some nights is hours late. Job 2 builds the settlement report from it.\n * With cron, job 2 starts at 02:00 every night, a guess that \"job 1 is surely done by then\". With\n * a DAG, job 2 starts when job 1 finishes.\n */\nfun main() {\n    val rnd = Random(2026)\n    fun clock(m: Int) = \"%02d:%02d\".format(m / 60, m % 60)\n    var wrong = 0\n    val cronReady = mutableListOf<Int>()\n    val dagReady = mutableListOf<Int>()\n    println(\"night  file lands  import done  cron report (02:00)        DAG report\")\n    for (night in 1..30) {\n        val late = rnd.nextDouble() < 0.1\n        val lands = 30 + if (late) 60 + rnd.nextInt(120) else rnd.nextInt(15)\n        val imported = lands + 40 + rnd.nextInt(40)                  // the import takes 40 to 80 minutes\n        val cronOk = imported <= 120\n        if (!cronOk) wrong++\n        cronReady += 120 + 10\n        dagReady += imported + 10                                     // the report itself takes 10 minutes\n        if (!cronOk || night <= 3) {\n            println(\"%5d  %10s  %11s  %-25s  %s\".format(night, clock(lands), clock(imported),\n                if (cronOk) \"${clock(130)}, right\" else \"${clock(130)}, read a partial day\", \"${clock(imported + 10)}, right\"))\n        }\n    }\n    println(\"(nights 4 to 30 not shown unless cron got them wrong)\")\n    println(\"cron: $wrong of 30 reports built from a partial import; every report ready at ${clock(130)}\")\n    println(\"DAG:  0 of 30 wrong; reports ready at a median ${clock(dagReady.sorted()[15])}, the latest at ${clock(dagReady.max())}\")\n}\n",
+     "file": "labs/sim/src/demo/kotlin/sfz/batch/l13/demo/CronVsDagDemo.kt",
+     "run": "./gradlew :sim:demo -Pmain=sfz.batch.l13.demo.CronVsDagDemoKt"
+    },
+    "expect": "```text\nnight  file lands  import done  cron report (02:00)        DAG report\n    1       00:33        01:34  02:10, right               01:44, right\n    2       00:41        01:54  02:10, right               02:04, right\n    3       00:40        01:35  02:10, right               01:45, right\n    4       02:09        03:01  02:10, read a partial day  03:11, right\n   25       02:41        03:23  02:10, read a partial day  03:33, right\n(nights 4 to 30 not shown unless cron got them wrong)\ncron: 2 of 30 reports built from a partial import; every report ready at 02:10\nDAG:  0 of 30 wrong; reports ready at a median 01:52, the latest at 03:33\n```\n\nThe seed is fixed, so you get the same nights."
+   }
+  },
+  {
+   "h": "A retry needs a task safe to run twice",
+   "body": "Make each task safe to run twice: read the input of its own logical date, and replace its own output. Then a retry is harmless. Such a task is idempotent.\n\nEach layer of a batch system retries, so each task runs twice sooner or later. The dangerous case is a task that did its write and then died before it reported success. Its machine was taken back, or the network lost its \"done\". The orchestrator sees a failed attempt, and it cannot undo a write in another system. So it runs the task again.\n\nThe box plays that night for 6 November. `extract` copies 235 payments. The first attempt of `load` writes the total, and then its worker dies. The orchestrator waits 5 minutes and runs `load` again. Two versions of `load` run the same night:\n\n- `INSERT INTO`, which appends: `daily_totals` then had 2 rows, and the report said 11,949,314 cents.\n- An overwrite of the partition of the day: 1 row, and the report said 5,974,657 cents, the total of the source.\n\nOver 90 nights, with a chance of 20% that a load crashes after its write, 21 nights were hit. The appending pipeline ended 28.0% too high, with 21 wrong days. The overwriting pipeline was exact. Each run of both pipelines ended as a success.\n\nThree rules make a task idempotent:\n\n1. Read a fixed input: the partition of the logical date. Never \"the latest data\" or `now()`.\n2. Write by replacing that day. Use `INSERT OVERWRITE ... PARTITION`, a delete and insert in one transaction, a `MERGE` on the day, or one Iceberg commit.\n3. Make the output appear in one step, so a crash leaves the old result or the new one.\n\nThe Airflow best-practices guide says it too: \"Replace it with UPSERT\", read \"from a specific partition\", and never use `now()` for the critical computation.\n\nNext action: run `RetryDemo`, and write the report total of each load before you read it.",
+   "figure": {
+    "title": "The retry of an append adds a second row",
+    "lead": "The partition of 6 November after the crash and the retry. One card is one row, in cents.",
+    "svg": "<svg viewBox=\"0 0 700 160\" role=\"img\" aria-label=\"Two versions of daily_totals for 6 November after a load that crashed after its write and ran again. With INSERT INTO, the table has two rows of 5,974,657, and the report says 11,949,314 cents. With an overwrite of the partition, it has one row, and the report says 5,974,657 cents.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">INSERT INTO (append)</text><text class=\"cap mute\" x=\"170\" y=\"40\" text-anchor=\"middle\">daily_totals, 2026-11-06</text><rect class=\"card lilac\" x=\"70\" y=\"50\" width=\"200\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"71.5\" text-anchor=\"middle\">5,974,657</text><rect class=\"card acc\" x=\"70\" y=\"88\" width=\"200\" height=\"34\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"109.5\" text-anchor=\"middle\">5,974,657</text><text class=\"lbl\" x=\"170\" y=\"144\" text-anchor=\"middle\">report: 11,949,314 cents</text><text class=\"lbl\" x=\"530\" y=\"18\" text-anchor=\"middle\">Overwrite the partition</text><text class=\"cap mute\" x=\"530\" y=\"40\" text-anchor=\"middle\">daily_totals, 2026-11-06</text><rect class=\"card mint\" x=\"430\" y=\"50\" width=\"200\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"530\" y=\"71.5\" text-anchor=\"middle\">5,974,657</text><text class=\"cap mute\" x=\"530\" y=\"110\" text-anchor=\"middle\">attempt 2 replaced attempt 1</text><text class=\"lbl\" x=\"530\" y=\"130\" text-anchor=\"middle\">report: 5,974,657 cents</text><line class=\"axis\" x1=\"350\" y1=\"8\" x2=\"350\" y2=\"152\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 324\" role=\"img\" aria-label=\"Two versions of daily_totals for 6 November after a load that crashed after its write and ran again. With INSERT INTO, the table has two rows of 5,974,657, and the report says 11,949,314 cents. With an overwrite of the partition, it has one row, and the report says 5,974,657 cents.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">INSERT INTO (append)</text><text class=\"cap mute\" x=\"170\" y=\"40\" text-anchor=\"middle\">daily_totals, 2026-11-06</text><rect class=\"card lilac\" x=\"70\" y=\"50\" width=\"200\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"71.5\" text-anchor=\"middle\">5,974,657</text><rect class=\"card acc\" x=\"70\" y=\"88\" width=\"200\" height=\"34\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"109.5\" text-anchor=\"middle\">5,974,657</text><text class=\"lbl\" x=\"170\" y=\"144\" text-anchor=\"middle\">report: 11,949,314 cents</text><text class=\"lbl\" x=\"170\" y=\"182\" text-anchor=\"middle\">Overwrite the partition</text><text class=\"cap mute\" x=\"170\" y=\"204\" text-anchor=\"middle\">daily_totals, 2026-11-06</text><rect class=\"card mint\" x=\"70\" y=\"214\" width=\"200\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"235.5\" text-anchor=\"middle\">5,974,657</text><text class=\"cap mute\" x=\"170\" y=\"274\" text-anchor=\"middle\">attempt 2 replaced attempt 1</text><text class=\"lbl\" x=\"170\" y=\"294\" text-anchor=\"middle\">report: 5,974,657 cents</text><line class=\"axis\" x1=\"10\" y1=\"158\" x2=\"330\" y2=\"158\"/></svg>",
+    "caption": "From `RetryDemo`, a simulation with a fixed seed. The accent marks the row that the retry added."
+   },
+   "refs": [
+    {
+     "title": "Apache Airflow: Best practices, reducing DAG complexity and idempotency",
+     "url": "https://airflow.apache.org/docs/apache-airflow/stable/best-practices.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Crash a load after its write",
+    "minutes": 4,
     "steps": [
-      "Run the tests. All 13 fail on `TODO`s. Read `Warehouse.kt` and `PaymentTasks.kt` first. The pipeline is extract (5 minutes), load (10) and report (5), and `Faults` makes chosen attempts crash right after their writes.",
-      "Exercise 1, `Dag.topologicalOrder`: find an order that runs every task after the tasks it needs, with Kahn's algorithm. Count each task's unfinished dependencies, keep the tasks that are ready (a count of 0) in id order, and throw `IllegalArgumentException` if some tasks never become ready. That means there's a cycle.",
-      "Exercise 2, `DagRunner.run`: run the tasks in that order on a clock that starts at `startMinute`. A task whose dependencies didn't all succeed is `UPSTREAM_FAILED` and never runs. Each attempt adds the task's minutes. A failed attempt waits `retryDelayMinutes` and tries again, up to `maxRetries` retries.",
-      "Exercise 3, `DagRunner.backfill`: `maxActiveRuns` slots, with each day given to the slot that's free earliest. The timing test expects 23 waves of 20 minutes for 90 days at 4 runs at a time.",
-      "Exercise 4, `overwriteDailyTotal`: the load that's safe to run twice. Then look at what the append test proves about the given `appendDailyTotal`, and at the test where `latestDailyTotal` copies today into every backfilled day.",
-      "Run until all 13 pass. The last one is a property test, written with jqwik, a library that runs one test on many random inputs. It tries 30 random crash patterns, and your overwrite load must match the source every time."
+     "From the `labs` folder, run the command of the box. The pipeline is in `Model.kt` next to it.",
+     "Before the output comes, write the report total of each load.",
+     "Find the line of the 90 nights, and the number of wrong days of each load."
     ],
-    "hints": [
-      "For Kahn's algorithm: `waiting = tasks.associate { it.id to it.deps.size }`, `dependents` grouped by dependency, `ready = sortedSetOf<String>()`. Take `ready.first()`, append it, lower the count of each of its dependents, and add those that reach 0. If the order is shorter than the task list, there's a cycle.",
-      "In `run`, wrap the action: `runCatching { task.action(RunContext(logicalDate, attempt, warehouse)) }.isSuccess`. The first attempt plus `maxRetries` retries means `attempt > maxRetries` is the last one. Record the attempts per task, 0 for a task that never ran.",
-      "In `backfill`, `val freeAt = LongArray(maxActiveRuns)`; for each day `val slot = freeAt.indices.minBy { freeAt[it] }`, run with `startMinute = freeAt[slot]`, then set `freeAt[slot]` to the run's end.",
-      "The idempotent load is one line different from the given append: `ctx.warehouse.overwrite(\"daily_totals\", ctx.logicalDate, listOf(total))`."
+    "code": {
+     "lang": "kotlin",
+     "title": "RetryDemo.kt",
+     "src": "package sfz.batch.l13.demo\n\nimport java.time.LocalDate\nimport kotlin.random.Random\n\n/**\n * One night where the load task's worker dies right after it wrote its result, run with an\n * appending load and with an overwriting load. Then 90 nights with random crashes of that kind.\n */\nfun main() {\n    val day = LocalDate.of(2026, 11, 6)\n    for ((name, load) in listOf(\"append (INSERT INTO)\" to append, \"overwrite the partition\" to overwrite)) {\n        val w = Warehouse()\n        println(\"load = $name\")\n        runDay(w, day, load, crashes = 1) { println(\"  $it\") }\n        println(\"  the source says %,d cents\".format(payments(day).sum()))\n    }\n\n    val days = (0 until 90).map { LocalDate.of(2026, 8, 9).plusDays(it.toLong()) }\n    val rnd = Random(7)\n    val crashes = days.associateWith { var n = 0; while (n < 2 && rnd.nextDouble() < 0.2) n++; n }\n    val truth = days.sumOf { payments(it).sum() }\n    println(\"90 nights, each load crashing after its write with chance 20% (sometimes twice): ${crashes.values.count { it > 0 }} nights hit\")\n    for ((name, load) in listOf(\"append\" to append, \"overwrite\" to overwrite)) {\n        val w = Warehouse()\n        days.forEach { runDay(w, it, load, crashes.getValue(it)) }\n        val wrong = days.count { w.read(\"daily_totals\", it) != listOf(payments(it).sum()) }\n        println(\"  %-9s total %,15d cents, %+.1f%% against the source, %d wrong days\".format(name, w.total(\"daily_totals\"), 100.0 * (w.total(\"daily_totals\") - truth) / truth, wrong))\n    }\n}\n",
+     "file": "labs/sim/src/demo/kotlin/sfz/batch/l13/demo/RetryDemo.kt",
+     "run": "./gradlew :sim:demo -Pmain=sfz.batch.l13.demo.RetryDemoKt"
+    },
+    "expect": "```text\nload = append (INSERT INTO)\n  minute   5  extract   attempt 1: staging has 235 payments, ok\n  minute  15  load      attempt 1: wrote its total, daily_totals now has 1 row(s), then the worker died\n  minute  20  scheduler retries load after 5 minutes\n  minute  30  load      attempt 2: wrote its total, daily_totals now has 2 row(s), ok\n  minute  35  report    attempt 1: reports the day as 11,949,314 cents\n  the source says 5,974,657 cents\nload = overwrite the partition\n  minute   5  extract   attempt 1: staging has 235 payments, ok\n  minute  15  load      attempt 1: wrote its total, daily_totals now has 1 row(s), then the worker died\n  minute  20  scheduler retries load after 5 minutes\n  minute  30  load      attempt 2: wrote its total, daily_totals now has 1 row(s), ok\n  minute  35  report    attempt 1: reports the day as 5,974,657 cents\n  the source says 5,974,657 cents\n90 nights, each load crashing after its write with chance 20% (sometimes twice): 21 nights hit\n  append    total     720,540,797 cents, +28.0% against the source, 21 wrong days\n  overwrite total     563,126,222 cents, +0.0% against the source, 0 wrong days\n```"
+   }
+  },
+  {
+   "h": "Three layers, three kinds of retry",
+   "body": "Know which layer reruns what. Three layers schedule a batch job, and each one retries its own unit of work.\n\n| Layer | Example | It schedules | It reruns |\n|---|---|---|---|\n| Orchestrator | Airflow | tasks of a DAG, for a logical date | a failed task, up to its `retries` |\n| Engine | Spark | stages and tasks of one job | a failed Spark task, up to `spark.task.maxFailures` |\n| Resource manager | Kubernetes, YARN | programs on machines, with CPU and memory | a lost container, on another machine |\n\nThe Spark driver cuts a job into stages, and each stage into tasks. When a task fails, the driver runs it again on an executor. The Spark 4.1 docs give `spark.task.maxFailures` a default of 4, which allows 3 retries of one task. Airflow never sees those tasks. It sees only that the Spark job ended, or failed.\n\nThe resource manager places programs on machines. A Spark driver on Kubernetes asks it for executors. When two jobs ask for more cores than the cluster has, the manager can make one wait, or take cores back from a low-priority job. That is preemption, and it kills the tasks of that job. Batch work is a common victim, because it can run again.\n\nSo a write can happen two times in more than one way. A Spark task that writes to an outside system and then dies runs again inside the engine. An Airflow task whose worker dies runs again inside the orchestrator. The rules of idempotence above cover both, because the task, not the layer, decides what a second run does.\n\nWhen a run goes wrong, find the layer first. A task that Airflow shows as failed is an orchestrator matter. A stage that took long in the Spark UI is an engine matter. A pod that waited for a node is a resource matter.\n\nNext action: write, for your own batch platform, the name of each of the three layers.",
+   "no_figure": "Three layers with the same three properties (example, what it schedules, what it reruns): the part gives them as a table. A drawing of the three would be the same grid of words.",
+   "refs": [
+    {
+     "title": "Apache Spark 4.1: Configuration (spark.task.maxFailures)",
+     "url": "https://spark.apache.org/docs/4.1.0/configuration.html",
+     "kind": "docs"
+    }
+   ]
+  },
+  {
+   "h": "Speculation: slow machine or skew",
+   "body": "Start a second copy of a slow task when its machine is slow. When its slice of data is large, a copy does not help: split the data. Spark calls the copy speculative execution.\n\nA stage ends when its slowest task ends. One slow task, a straggler, holds back each stage after it. \n\nThe MapReduce paper of 2004 gives causes. A bad disk read at 1 MB/s in place of 30 MB/s, and other work shared the machine. A bug switched off the processor caches, which made machines over a hundred times slower. Its fix was a backup task near the end of a job. Without backup tasks, its sort took 1,283 seconds, 44% longer than with them. The paper says that the backups cost no more than a few percent of extra resources.\n\nSpark has the same rule, off by default. The Spark 4.1 docs give the settings:\n\n- `spark.speculation`: false.\n- `spark.speculation.quantile`: 0.9, the part of the tasks that must end first.\n- `spark.speculation.multiplier`: 3, how many times slower than the median a task must be.\n- `spark.speculation.efficiency.enabled`: true since 3.4, so Spark copies only a task that is slow for its data.\n\nThe box plays one stage of 200 tasks on 20 slots, in simulated seconds. A healthy stage takes 40 seconds. One machine of 2 slots ran 30 times slower, and the stage took 120 seconds. With speculation it took 48 seconds: the 2 copies ran on healthy slots and won. With one task that holds 30 times the data, it took 144 seconds with or without speculation. The copy read the same large slice.\n\nThat second case is skew, from the lesson on the optimizer and skew. The fix is to split the key: let AQE split a skewed join, or salt the key. Speculation splits nothing.\n\nSpeculation also runs the same task twice at the same time. So a task that writes to a database or calls a partner service needs the rules of idempotence before you switch it on.\n\nNext action: run `SpeculationDemo`, and say which case speculation rescues before you read the table.",
+   "figure": {
+    "title": "A copy rescues a slow machine, not a skewed task",
+    "lead": "Time of one stage of 200 tasks on 20 slots, in simulated seconds, without and with speculative copies.",
+    "svg": "<svg viewBox=\"0 0 700 190\" role=\"img\" aria-label=\"Bars of stage time in simulated seconds: a healthy stage 40, a slow machine 120 and 48 with speculation, a skewed task 144 and still 144 with speculation.\"><line class=\"axis\" x1=\"188.5\" y1=\"12\" x2=\"188.5\" y2=\"182\"/><text class=\"lbl\" x=\"10\" y=\"33\">healthy stage</text><rect class=\"bar mint\" x=\"188.5\" y=\"17\" width=\"123.993\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"33\" text-anchor=\"end\">40 s</text><text class=\"lbl\" x=\"10\" y=\"67\">slow machine</text><rect class=\"bar lilac\" x=\"188.5\" y=\"51\" width=\"371.979\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"67\" text-anchor=\"end\">120 s</text><text class=\"lbl\" x=\"10\" y=\"101\">slow machine, copies</text><rect class=\"bar mint\" x=\"188.5\" y=\"85\" width=\"148.792\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"101\" text-anchor=\"end\">48 s</text><text class=\"lbl\" x=\"10\" y=\"135\">skewed task</text><rect class=\"bar lilac\" x=\"188.5\" y=\"119\" width=\"446.375\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"135\" text-anchor=\"end\">144 s</text><text class=\"lbl\" x=\"10\" y=\"169\">skewed task, copies</text><rect class=\"bar acc\" x=\"188.5\" y=\"153\" width=\"446.375\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"169\" text-anchor=\"end\">144 s</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 240\" role=\"img\" aria-label=\"Bars of stage time in simulated seconds: a healthy stage 40, a slow machine 120 and 48 with speculation, a skewed task 144 and still 144 with speculation.\"><text class=\"lbl\" x=\"10\" y=\"21\">healthy stage</text><rect class=\"bar mint\" x=\"10\" y=\"26\" width=\"73.5764\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"40\" text-anchor=\"end\">40 s</text><text class=\"lbl\" x=\"10\" y=\"67\">slow machine</text><rect class=\"bar lilac\" x=\"10\" y=\"72\" width=\"220.729\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"86\" text-anchor=\"end\">120 s</text><text class=\"lbl\" x=\"10\" y=\"113\">slow machine, copies</text><rect class=\"bar mint\" x=\"10\" y=\"118\" width=\"88.2917\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"132\" text-anchor=\"end\">48 s</text><text class=\"lbl\" x=\"10\" y=\"159\">skewed task</text><rect class=\"bar lilac\" x=\"10\" y=\"164\" width=\"264.875\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"178\" text-anchor=\"end\">144 s</text><text class=\"lbl\" x=\"10\" y=\"205\">skewed task, copies</text><rect class=\"bar acc\" x=\"10\" y=\"210\" width=\"264.875\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"224\" text-anchor=\"end\">144 s</text></svg>",
+    "caption": "From `SpeculationDemo`, a simulation of the Spark rule (quantile 0.9, multiplier 3). The times are the same on each computer."
+   },
+   "refs": [
+    {
+     "title": "Dean and Ghemawat: MapReduce (OSDI 2004), section 3.6 and 5.3",
+     "url": "https://research.google/pubs/mapreduce-simplified-data-processing-on-large-clusters/",
+     "kind": "read"
+    },
+    {
+     "title": "Apache Spark 4.1: Configuration (spark.speculation)",
+     "url": "https://spark.apache.org/docs/4.1.0/configuration.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Speculate on two kinds of straggler",
+    "minutes": 3,
+    "steps": [
+     "From the `labs` folder, run the command of the box.",
+     "Before the table comes, write which case speculation rescues.",
+     "Read the function `stage`: find when the rule starts a copy, and which copy wins."
     ],
-    "done_when": "All 13 tests in `DagRunnerTest` and `BackfillTest` pass."
+    "code": {
+     "lang": "kotlin",
+     "title": "SpeculationDemo.kt",
+     "src": "package sfz.batch.l13.demo\n\n/**\n * One stage of 200 tasks on 20 task slots, on virtual time, run four ways. In the first case one\n * machine (two slots) has a failing disk and runs 30 times slower. In the second, one task has 30\n * times the data of the others (a skewed key). Each case runs without and with speculation, using\n * Spark's rule: once 90% of the stage's tasks are done, a task running longer than 3 times the\n * median task time gets a copy on a free slot, and whichever copy finishes first wins.\n */\nfun main() {\n    println(\"%-34s %18s %18s\".format(\"stage of 200 tasks, 20 slots\", \"no speculation\", \"speculation\"))\n    for ((name, slowSlots, bigTask) in listOf(\n        Triple(\"one slow machine (2 slots, 30x)\", setOf(0, 1), -1),\n        Triple(\"one skewed task (30x the data)\", emptySet(), 137),\n    )) {\n        val plain = stage(slowSlots, bigTask, speculate = false)\n        val spec = stage(slowSlots, bigTask, speculate = true)\n        println(\"%-34s %15.1f s %15.1f s   (%d speculative %s)\".format(name, plain.first, spec.first, spec.second, if (spec.second == 1) \"copy\" else \"copies\"))\n    }\n    println(\"a healthy stage takes %.1f s\".format(stage(emptySet(), -1, speculate = false).first))\n}\n\n/** Returns the stage's finish time in seconds and the number of speculative copies launched. */\nprivate fun stage(slowSlots: Set<Int>, bigTask: Int, speculate: Boolean): Pair<Double, Int> {\n    val tasks = 200\n    val slots = 20\n    val work = DoubleArray(tasks) { if (it == bigTask) 30.0 * 4 else 4.0 }       // seconds on a healthy slot\n    val speed = DoubleArray(slots) { if (it in slowSlots) 1.0 / 30 else 1.0 }\n    data class Copy(val task: Int, val slot: Int, val start: Double)\n    val running = mutableListOf<Copy>()\n    val done = BooleanArray(tasks)\n    val durations = mutableListOf<Double>()\n    val busy = BooleanArray(slots)\n    var next = 0\n    var copies = 0\n    var t = 0.0\n    val dt = 0.1\n    while (done.any { !it }) {\n        // start pending tasks on free slots, lowest slot first\n        for (s in 0 until slots) if (!busy[s] && next < tasks) { running += Copy(next++, s, t); busy[s] = true }\n        // speculation check, as Spark does every 100 ms\n        if (speculate && next == tasks && done.count { it } >= 0.9 * tasks) {\n            val median = durations.sorted()[durations.size / 2]\n            for (c in running.toList()) {\n                val alreadyCopied = running.count { it.task == c.task } > 1\n                if (!alreadyCopied && t - c.start > 3 * median) {\n                    val free = (0 until slots).firstOrNull { !busy[it] } ?: continue\n                    running += Copy(c.task, free, t); busy[free] = true; copies++\n                }\n            }\n        }\n        t += dt\n        // finish copies whose work is done; the first copy of a task to finish wins, the other is killed\n        for (c in running.toList()) {\n            if (c !in running) continue\n            if ((t - c.start) * speed[c.slot] >= work[c.task] - 1e-9) {\n                done[c.task] = true\n                durations += t - c.start\n                for (o in running.filter { it.task == c.task }) { running.remove(o); busy[o.slot] = false }\n            }\n        }\n    }\n    return t to copies\n}\n",
+     "file": "labs/sim/src/demo/kotlin/sfz/batch/l13/demo/SpeculationDemo.kt",
+     "run": "./gradlew :sim:demo -Pmain=sfz.batch.l13.demo.SpeculationDemoKt"
+    },
+    "expect": "```text\nstage of 200 tasks, 20 slots           no speculation        speculation\none slow machine (2 slots, 30x)              120.0 s            48.0 s   (2 speculative copies)\none skewed task (30x the data)               144.0 s           144.0 s   (1 speculative copy)\na healthy stage takes 40.0 s\n```\n\nThe rule waits until 90% of the tasks end, then copies a task that runs more than 3 times the median. The copy that ends first wins."
+   }
   },
-  "drill": {
-    "title": "Make a nightly task safe to retry",
-    "minutes": 5,
-    "prompt": "This task runs every night and is retried when it fails. `settlement_lines` holds one row per payment the bank has settled: the shop (`merchant_id`), the fee the company kept (`fee_cents`) and when the money moved (`settled_at`). The task adds up each shop's fees: `INSERT INTO fee_totals SELECT merchant_id, sum(fee_cents) FROM settlement_lines WHERE settled_at >= now() - INTERVAL '1 day' GROUP BY merchant_id`. From memory, name its two problems, and rewrite it so that a retry, or a backfill of any past day, leaves the right numbers. Use `:day` for the run's logical date.",
-    "answer": {
-      "lang": "sql",
-      "src": "-- problem 1: now() makes the input depend on when the task runs, so a retry or a backfill reads another window\n-- problem 2: INSERT INTO adds a second copy of every merchant's total on each retry\n\nBEGIN;\nDELETE FROM fee_totals WHERE day = :day;                          -- replace the day, never add to it\nINSERT INTO fee_totals (day, merchant_id, fee_cents)\nSELECT :day, merchant_id, sum(fee_cents)\nFROM settlement_lines\nWHERE settled_at >= :day AND settled_at < :day + INTERVAL '1 day'  -- the logical date's input only\nGROUP BY merchant_id;\nCOMMIT;"
+  {
+   "h": "Backfills: waves, caps and safety",
+   "body": "Rerun past logical dates with a backfill, and cap how many runs go at once. A backfill is safe only when each task reads its own day and replaces its own day.\n\nA bug in the fee code was live for 90 days. The fix corrects tonight, and the 90 past days still need a new run each. Airflow 3 runs a backfill itself:\n\n```bash\nairflow backfill create --dag-id settlement \\\n    --from-date 2026-08-09 --to-date 2026-11-06 \\\n    --reprocess-behavior completed --max-active-runs 8\n```\n\nThe Airflow docs give the meaning of the flags:\n\n- `--reprocess-behavior`: `none` creates runs only for days with no run, `failed` adds days whose run failed, `completed` reruns each day.\n- `--max-active-runs`: how many runs of the backfill go at once.\n- `--run-backwards`: the newest days first.\n\nThe cap matters. The docs say that the scheduler does not lower the priority of backfill tasks against other runs. With no cap, a backfill competes with tonight's jobs.\n\nThe time comes in waves. The box schedules 365 daily runs of 20 minutes. With 16 at a time, the backfill took 23 waves, 7.7 hours. With 4 at a time, 30.7 hours, and with 1 at a time, 121.7 hours. Run backwards with 16 at a time, the newest week was ready after 0.3 hours.\n\nThe orchestrator cannot tell if a backfill is safe. The tasks decide. In the box, a full backfill run twice, as `completed` does after a partial failure, gave 2.00 times the source with the appending load. The overwriting load stayed at 1.00. Three faults make a backfill unsafe:\n\n1. A task that appends doubles each day that runs again.\n2. A task that reads \"the latest partition\" or `now()` copies today into each past day. The lab has one.\n3. A task with an outside effect, such as an email to each shop, repeats it for each day.\n\nPut an effect like the email into its own task, which records what it sent.\n\nNext action: run `BackfillDemo`, and work out the waves for 16 at a time before you read the output.",
+   "figure": {
+    "title": "16 runs at a time finish a year in 7.7 hours",
+    "lead": "Time until the last of 365 daily runs of 20 minutes ends, by the number of runs at a time, in hours.",
+    "svg": "<svg viewBox=\"0 0 700 122\" role=\"img\" aria-label=\"Bars of the time of a backfill of 365 daily runs of 20 minutes: 121.7 hours with 1 run at a time, 30.7 hours with 4, 7.7 hours with 16.\"><line class=\"axis\" x1=\"119.5\" y1=\"12\" x2=\"119.5\" y2=\"114\"/><text class=\"lbl\" x=\"10\" y=\"33\">1 at a time</text><rect class=\"bar lilac\" x=\"119.5\" y=\"17\" width=\"498.125\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"33\" text-anchor=\"end\">121.7 h</text><text class=\"lbl\" x=\"10\" y=\"67\">4 at a time</text><rect class=\"bar lilac\" x=\"119.5\" y=\"51\" width=\"125.657\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"67\" text-anchor=\"end\">30.7 h</text><text class=\"lbl\" x=\"10\" y=\"101\">16 at a time</text><rect class=\"bar acc\" x=\"119.5\" y=\"85\" width=\"31.5165\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"101\" text-anchor=\"end\">7.7 h</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 148\" role=\"img\" aria-label=\"Bars of the time of a backfill of 365 daily runs of 20 minutes: 121.7 hours with 1 run at a time, 30.7 hours with 4, 7.7 hours with 16.\"><text class=\"lbl\" x=\"10\" y=\"21\">1 at a time</text><rect class=\"bar lilac\" x=\"10\" y=\"26\" width=\"247.625\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"40\" text-anchor=\"end\">121.7 h</text><text class=\"lbl\" x=\"10\" y=\"67\">4 at a time</text><rect class=\"bar lilac\" x=\"10\" y=\"72\" width=\"62.4658\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"86\" text-anchor=\"end\">30.7 h</text><text class=\"lbl\" x=\"10\" y=\"113\">16 at a time</text><rect class=\"bar acc\" x=\"10\" y=\"118\" width=\"15.6673\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"132\" text-anchor=\"end\">7.7 h</text></svg>",
+    "caption": "From `BackfillDemo`, on virtual time: 23 waves of 20 minutes for 16 at a time. A real cluster must have room for 16 runs."
+   },
+   "refs": [
+    {
+     "title": "Apache Airflow 3: Backfill",
+     "url": "https://airflow.apache.org/docs/apache-airflow/stable/core-concepts/backfill.html",
+     "kind": "docs"
     }
-  },
-  "recap": [
-    "Three layers schedule batch work. The workflow orchestrator (Airflow, Dagster, Prefect) decides when each job runs, in what order and for which day. The engine (Spark's driver) splits a job into tasks and reruns the ones that fail. The resource manager (Kubernetes, YARN) decides which machine runs each program.",
-    "A DAG writes down which job needs which, so a job starts when its input is complete instead of at a guessed time. Every run is for one logical date, the day of data it processes.",
-    "Every layer retries, so every task must be idempotent: read only the logical date's partition (never the latest data or `now()`), replace that day's output in one step, and keep outside effects such as emails in their own task, with a record of what was done.",
-    "Speculative execution starts a copy of a slow task on another machine. It rescues a slow machine and does nothing for skew, where the copy reads the same big slice. Spark leaves it off by default because both copies run.",
-    "A backfill runs the DAG for past days. Cap it with `--max-active-runs` (backfill tasks don't wait behind tonight's), size it in waves, run it backwards to get recent days first, and expect `--reprocess-behavior completed` to rerun days that already succeeded.",
-    "The limit: the orchestrator can rerun any task, but it can't tell whether a rerun is safe. That's decided in each task's code, and a sent email can't be taken back."
-  ],
-  "closing": "We started with a total for 6 November twice as large as the shops' real takings, though every job said it had finished fine. The load died after saving its row, the orchestrator ran it again, and `INSERT INTO` added the same total twice. A load that replaces its day makes that retry harmless, and a year's backfill too.\n\nOn a Mac or Linux computer, run `crontab -l` in a terminal. It lists the commands cron starts for you on a timer; most people have none. For any line, ask what happens if it runs twice, or not at all.\n\nNext, we'll follow these nightly results: what are they for, and how does a whole night's output reach a live app at once?",
-  "quiz": [
-    {
-      "q": "An Airflow task starts a Spark job, which runs on Kubernetes. Halfway through a stage, one executor (a worker program that runs Spark's tasks) is lost. Who reruns the lost tasks?",
-      "options": [
-        "Airflow, which retries the whole task",
-        "Kubernetes, which restarts the executor with the same tasks inside",
-        "Spark's driver, which reruns those tasks on other executors from their lineage",
-        "Nobody: the stage fails and the job must be started again"
-      ],
-      "answer": 2,
-      "why": "Tasks belong to the engine's layer. Spark's driver notices the lost executor, asks Kubernetes for room if it needs it, and reruns the missing tasks from their lineage, up to `spark.task.maxFailures` attempts each. Airflow sees nothing unless the whole Spark job fails. Kubernetes only places programs on machines; it doesn't know what a task is. The first option is tempting because Airflow is the program you saw start the job."
+   ],
+   "try": {
+    "title": "Size a year of backfill",
+    "minutes": 3,
+    "steps": [
+     "From the `labs` folder, run the command of the box.",
+     "Before the output comes, work out the waves for 16 runs at a time: 365 divided by 16, rounded up.",
+     "Compare the two lines of the backfill that ran twice."
+    ],
+    "code": {
+     "lang": "kotlin",
+     "title": "BackfillDemo.kt",
+     "src": "package sfz.batch.l13.demo\n\nimport java.time.LocalDate\n\n/**\n * A year of history backfilled with the daily-totals pipeline (20 minutes a run), with Airflow's\n * `--max-active-runs` at 1, 4 and 16, oldest first and with `--run-backwards`. Then the same backfill\n * run a second time, the way `--reprocess-behavior completed` would, with each kind of load.\n */\nfun main() {\n    val days = (0 until 365).map { LocalDate.of(2025, 11, 7).plusDays(it.toLong()) }\n    fun hours(m: Long) = \"%.1f h\".format(m / 60.0)\n    println(\"365 daily runs of 20 minutes:\")\n    for (active in listOf(1, 4, 16)) {\n        val (end, firstWeekDone) = backfill(days, active, backwards = false)\n        val (endB, newestWeekDone) = backfill(days, active, backwards = true)\n        println(\"  max active runs %2d: done after %7s; the newest week is ready after %7s, or %7s with run backwards\".format(\n            active, hours(end), hours(firstWeekDone), hours(newestWeekDone)))\n        check(end == endB)\n    }\n    for ((name, load) in listOf(\"append\" to append, \"overwrite\" to overwrite)) {\n        val w = Warehouse()\n        repeat(2) { days.forEach { runDay(w, it, load, crashes = 0) } }\n        val truth = days.sumOf { payments(it).sum() }\n        println(\"backfill run twice, load = %-9s total is %.2f times the source\".format(name, w.total(\"daily_totals\").toDouble() / truth))\n    }\n}\n\n/** Returns when the whole backfill ends, and when the newest 7 days are all done, in minutes. */\nprivate fun backfill(days: List<LocalDate>, active: Int, backwards: Boolean): Pair<Long, Long> {\n    val freeAt = LongArray(active)\n    val ends = mutableMapOf<LocalDate, Long>()\n    for (d in if (backwards) days.reversed() else days) {\n        val slot = freeAt.indices.minBy { freeAt[it] }\n        freeAt[slot] += 20\n        ends[d] = freeAt[slot]\n    }\n    return ends.values.max() to days.takeLast(7).maxOf { ends.getValue(it) }\n}\n",
+     "file": "labs/sim/src/demo/kotlin/sfz/batch/l13/demo/BackfillDemo.kt",
+     "run": "./gradlew :sim:demo -Pmain=sfz.batch.l13.demo.BackfillDemoKt"
     },
-    {
-      "q": "From The optimizer, AQE, skew and caching: in a join stage, one task runs for 40 minutes while 199 finish in 30 seconds. Spark's web page shows that this one task read 30% of the data. A teammate sets `spark.speculation=true`. What happens?",
-      "options": [
-        "Spark starts a copy of the long task on another executor; the copy reads the same 30% and is just as slow",
-        "The copy finishes in about 30 seconds, like the other tasks",
-        "Spark splits the big task into smaller ones",
-        "Nothing: speculation only works when Spark may add executors while it runs"
-      ],
-      "answer": 0,
-      "why": "The task is slow because of its data, one very common key, not because of its machine. A copy works through the same oversized slice, so it loses the race or ties. Splitting the slice is what AQE's skew join or salting do, as that lesson showed; speculation can't split anything. The second option is the trap: it pictures the copy getting a smaller share of the work.",
-      "from": "batch-08"
-    },
-    {
-      "q": "You need to backfill 180 days. Each run takes 30 minutes, and you set `--max-active-runs 12`. Roughly how long does it take, if the cluster has room for 12 runs at once?",
-      "options": [
-        "30 minutes",
-        "7.5 hours",
-        "15 hours",
-        "90 hours"
-      ],
-      "answer": 1,
-      "why": "180 divided by 12 is 15 waves, each 30 minutes long: 450 minutes, or 7.5 hours. 90 hours is all the runs one after another, and 15 hours counts each wave as 60 minutes instead of 30. Run backwards, the most recent days are done in the first wave."
-    },
-    {
-      "q": "Which daily task is safe to run again for any past day?",
-      "options": [
-        "It appends the day's totals to a table with a rule that allows one row per `(day, merchant_id)`",
-        "It totals the newest partition of `payments` and overwrites the run's day",
-        "It reads the run's own day of `payments` and replaces that day's partition of the output in one step",
-        "It emails each shop its totals, then writes them to the table"
-      ],
-      "answer": 2,
-      "why": "Only the third reads a fixed input and replaces a fixed output, so running it again changes nothing. The one-row rule (a unique index) turns a retry into an error rather than a right answer. Reading the newest partition puts today's data into every past day of a backfill. And the email goes out again on every run, whatever the table does."
-    },
-    {
-      "q": "A task calls a partner company's service to report each shop's daily total, then writes the totals to the warehouse. It runs out of time after the calls and is retried. What's the right fix?",
-      "options": [
-        "Raise the retry count so it succeeds in the end",
-        "Turn off retries for this task",
-        "Write the totals first, and make the calls in a separate task that skips shops and days already recorded as sent",
-        "Run it with speculative execution so a second copy finishes first"
-      ],
-      "answer": 2,
-      "why": "The call to the partner is the part that can't be undone or overwritten, so it gets its own task. That task keeps a record of what it has sent, by day and shop, and skips those on a rerun. It's the batch version of an idempotency key, a unique id that makes a repeated request do nothing. More retries repeat the calls more often. No retries turns a brief timeout into a missing day. Speculation would make the calls twice on purpose."
-    }
-  ],
-  "flashcards": [
-    {
-      "front": "Which three layers schedule batch work, and what does each decide?",
-      "back": "The orchestrator: when each job runs, in what order, for which day. The engine: a job's stages and tasks, and their retries. The resource manager: which machine runs each program, with how much CPU and memory."
-    },
-    {
-      "front": "What is a run's logical date?",
-      "back": "The day of data the run processes, which isn't when it runs. The run for 6 November may run that night, after a retry, or in a backfill months later."
-    },
-    {
-      "front": "What makes a batch task idempotent?",
-      "back": "It reads a fixed input (its logical date's partition) and replaces a fixed output (that date's partition) in one step, so running it again leaves the same result."
-    },
-    {
-      "front": "Why does `INSERT INTO` plus retries count a day twice?",
-      "back": "An attempt that dies after its write, but before it reports success, leaves its rows behind, and the retry adds them again."
-    },
-    {
-      "front": "When does speculative execution help?",
-      "back": "When a task is slow because of its machine (a failing disk, a busy machine). Not when its slice of data is big: the copy reads the same data."
-    },
-    {
-      "front": "What do `--reprocess-behavior` and `--max-active-runs` control in an Airflow 3 backfill?",
-      "back": "Which days rerun (`none`, `failed` or `completed`), and how many backfill runs go at once. Backfill tasks don't wait behind tonight's runs, so the cap protects them."
-    },
-    {
-      "front": "How long do 365 daily runs of 20 minutes take with 16 at a time?",
-      "back": "365 / 16, rounded up, is 23 waves of 20 minutes: about 7.7 hours."
-    }
-  ],
-  "terms": [
-    {
-      "term": "DAG",
-      "plain": "A directed acyclic graph: jobs or tasks as boxes, \"must finish before\" as one-way arrows, and no loops, so there's always an order to run them in."
-    },
-    {
-      "term": "Workflow orchestrator",
-      "plain": "A program that starts whole jobs in the order their dependencies allow, retries them and records each run, such as Airflow, Dagster or Prefect."
-    },
-    {
-      "term": "Logical date",
-      "plain": "The day of data a run is for, whenever the run actually happens."
-    },
-    {
-      "term": "Partition (of a table)",
-      "plain": "One slice of a big table, such as one day, stored apart so a job can read or replace it alone."
-    },
-    {
-      "term": "Idempotent task",
-      "plain": "A task that leaves the same result whether it runs once or many times."
-    },
-    {
-      "term": "Backfill",
-      "plain": "Running a pipeline for past logical dates, to fill in or work out history again."
-    },
-    {
-      "term": "Straggler",
-      "plain": "A task much slower than the rest of its stage, which holds back everything after it."
-    },
-    {
-      "term": "Speculative execution",
-      "plain": "Starting a copy of a slow task on another machine and keeping whichever copy finishes first."
-    }
-  ],
-  "explain_back": {
-    "prompt": "Explain to a teammate why the daily totals ended 28% too high after three months of nightly runs that all showed success, and what you changed so that retries and backfills are safe.",
-    "answer": "Every run showed success because every task succeeded in the end, but some of them only on their second or third attempt. The load task added the day's total as a new row with INSERT INTO. On some nights, the machine running it died after the row was saved but before the task could report that it was done. The orchestrator saw a failed attempt and ran the task again, and the retry added the same total a second time. Nights that crashed twice were counted three times. Nothing failed, so nothing warned us; the numbers crept up. The retries only showed that the task wasn't safe to run twice. We changed the task in two ways. It now reads only the partition for its logical date, never the latest data or the current time, so every rerun of 6 November sees the same input. And it replaces that day's output in one step (delete the day and insert it inside one transaction, or overwrite the partition) instead of adding to it, so a second attempt leaves exactly what the first one did. With that, retries are safe. We then backfilled the whole quarter with reprocess set to completed to repair the history, newest days first, with a cap on runs at once so the nightly jobs kept running."
-  },
-  "deeper": {
-    "minutes": 10,
-    "body": "Resource managers repay a closer look if you ever run your own cluster. YARN splits its work into a central ResourceManager, a NodeManager on every machine, and one ApplicationMaster per job that asks for containers on the job's behalf. Kubernetes has a scheduler, a kubelet (an agent) on every machine, and operators, add-on programs that play the ApplicationMaster's part. On Kubernetes, Spark's driver runs in a pod, Kubernetes's name for one or more containers that run together, and asks the Kubernetes API for executor pods; Spark 4.3's documentation lists Kubernetes 1.34 or newer. The kubelet runs each pod inside cgroups, the Linux feature from the Operating systems track that caps a program's CPU and memory. Both resource managers keep their own state in a coordination service (ZooKeeper for YARN's high availability, etcd for Kubernetes), which the Consistency and consensus track covers.\n\nSome jobs need all their containers at once or none. Spark executors and machine learning jobs are like that, since half of them can sit waiting for the other half. Placing a whole group at once is called gang scheduling. The default Kubernetes scheduler places pods one at a time, which is why Spark's documentation names batch schedulers such as Volcano and Apache YuniKorn.\n\nPreemption changes how you size jobs. Tasks on spot or preemptible machines (cheap capacity a cloud company can take back) get killed often, so you want many small tasks: the MapReduce paper ran 200,000 map tasks on 2,000 machines. You also want output that survives a lost executor. Spark's graceful decommissioning (`spark.decommission.enabled`) moves shuffle and cached blocks off an executor that's about to be removed, and remote shuffle services keep shuffle data outside the executors entirely.\n\nOrchestrators keep moving toward data. Airflow 3 added DAG versioning, so a run finishes on the code it started with, and scheduling driven by events on top of assets. Dagster's partitioned assets make \"which days of this table are out of date?\" a question the orchestrator can answer. Designing Data-Intensive Applications (2nd edition) covers job orchestration, preemption and workflows in chapter 11."
-  },
-  "sources": [
-    {
-      "title": "Dean and Ghemawat, MapReduce: Simplified Data Processing on Large Clusters (OSDI 2004)",
-      "url": "https://static.googleusercontent.com/media/research.google.com/en//archive/mapreduce-osdi04.pdf"
-    },
-    {
-      "title": "Airflow: backfill",
-      "url": "https://airflow.apache.org/docs/apache-airflow/stable/core-concepts/backfill.html"
-    },
-    {
-      "title": "Airflow: best practices",
-      "url": "https://airflow.apache.org/docs/apache-airflow/stable/best-practices.html"
-    },
-    {
-      "title": "Spark configuration (speculation, task retries)",
-      "url": "https://spark.apache.org/docs/latest/configuration.html"
-    },
-    {
-      "title": "Designing Data-Intensive Applications, 2nd edition, chapter 11",
-      "url": "https://dataintensive.net/"
-    }
+    "expect": "```text\n365 daily runs of 20 minutes:\n  max active runs  1: done after 121.7 h; the newest week is ready after 121.7 h, or   2.3 h with run backwards\n  max active runs  4: done after  30.7 h; the newest week is ready after  30.7 h, or   0.7 h with run backwards\n  max active runs 16: done after   7.7 h; the newest week is ready after   7.7 h, or   0.3 h with run backwards\nbackfill run twice, load = append    total is 2.00 times the source\nbackfill run twice, load = overwrite total is 1.00 times the source\n```\n\n23 waves of 20 minutes is 7.7 hours."
+   }
+  }
+ ],
+ "analogy": "Picture the coffee counter with order slips on a rail, now with breakfast orders: grind before brew, toast before the sandwich. The expediter calls each step when its inputs are ready: that is the DAG. A barista puts a latte on the tray and is called away before saying \"done\". So the expediter calls the latte again, and a second barista who adds a cup leaves two lattes on the tray. A barista who replaces the cup at the place of the slip number leaves one. The picture breaks at the backfill: a counter cannot make last month's orders again, but a pipeline can, if each day's input is still stored.",
+ "in_your_world": "You meet this in each Airflow, Dagster or Prefect project, and in any cron job that writes to a database. Open your DAGs and look for `retries` on a task that runs `INSERT INTO` or calls a partner service. Before a backfill, check that each task reads its own logical date and replaces its own output, and set `--max-active-runs`.",
+ "mistake": "The usual mistake is to switch on retries, or to run a backfill, for tasks that append. `retries=3` feels safe, and each run ends green. But each attempt that died after its write leaves its rows, and the next attempt adds them again. Fix the task first. Read the partition of the logical date, and replace that day in one step. Put emails and partner calls into a task that records what it did, and then switch on retries.",
+ "worked": {
+  "title": "Make a load safe to retry",
+  "steps": [
+   {
+    "say": "Start from the load that appends. A retry after a crash adds a second row for the day.",
+    "lang": "kotlin",
+    "code": "fun appendDailyTotal(ctx: RunContext) {\n    val total = ctx.warehouse.read(\"staging\", ctx.logicalDate).sum()\n    ctx.warehouse.append(\"daily_totals\", ctx.logicalDate, listOf(total))\n}"
+   },
+   {
+    "say": "Replace the partition of the logical date. One line is different, and a second run leaves what one run leaves.",
+    "lang": "kotlin",
+    "code": "fun overwriteDailyTotal(ctx: RunContext) {\n    val total = ctx.warehouse.read(\"staging\", ctx.logicalDate).sum()\n    ctx.warehouse.overwrite(\"daily_totals\", ctx.logicalDate, listOf(total))\n}"
+   },
+   {
+    "say": "In a warehouse, the same fix is one statement that replaces the day, in place of `INSERT INTO`.",
+    "lang": "sql",
+    "code": "INSERT OVERWRITE TABLE daily_totals PARTITION (day = '2026-11-06')\nSELECT sum(amount_cents) FROM staging WHERE day = '2026-11-06';"
+   }
   ]
+ },
+ "lab": {
+  "title": "A DAG runner with retries and backfills",
+  "minutes": 15,
+  "needs": [],
+  "files": [
+   "labs/sim/src/main/kotlin/sfz/batch/l13/Dag.kt",
+   "labs/sim/src/main/kotlin/sfz/batch/l13/Runner.kt",
+   "labs/sim/src/main/kotlin/sfz/batch/l13/PaymentTasks.kt",
+   "labs/sim/src/main/kotlin/sfz/batch/l13/Warehouse.kt"
+  ],
+  "run": "./gradlew :sim:test --tests 'sfz.batch.l13.*'",
+  "steps": [
+   "Run the tests from the `labs` folder. On the test Mac, all 13 failed on a `TODO`.",
+   "Write `Dag.topologicalOrder` with Kahn's algorithm. Ready tasks go in id order, and a cycle throws `IllegalArgumentException`.",
+   "Write `DagRunner.run`: each attempt adds the task minutes, and a failed attempt waits `retryDelayMinutes`.",
+   "Write `DagRunner.backfill`: give each day to the slot that is free first.",
+   "Write `overwriteDailyTotal`. Run all tests, also the jqwik property test with 30 random crash patterns."
+  ],
+  "hints": [
+   "Kahn: count the unfinished dependencies of each task, keep the ready ids in a `sortedSetOf<String>()`, and take `ready.first()`.",
+   "In `run`, `runCatching { task.action(RunContext(logicalDate, attempt, warehouse)) }.isSuccess`. A task whose dependency did not succeed is `UPSTREAM_FAILED` with 0 attempts.",
+   "In `backfill`, keep `LongArray(maxActiveRuns)` of the minute when each slot is free, and pick `freeAt.indices.minBy { freeAt[it] }`."
+  ],
+  "done_when": "All 13 tests in `DagRunnerTest` and `BackfillTest` pass."
+ },
+ "drill": {
+  "title": "Size and check a backfill",
+  "minutes": 4,
+  "prompt": "Close the lab. A DAG must rerun 90 days, and each run takes 20 minutes. Work out the wall time with 4 runs at a time. Then name the two faults of a task that make a rerun unsafe, and write the Airflow command.",
+  "answer": {
+   "lang": "text",
+   "src": "waves: ceil(90 / 4) = 23, so 23 x 20 minutes = 460 minutes, about 7.7 hours\n\nunsafe: a task that appends (INSERT INTO), and a task that reads the latest data or now()\n\nairflow backfill create --dag-id settlement \\\n    --from-date 2026-08-09 --to-date 2026-11-06 \\\n    --reprocess-behavior completed --max-active-runs 4\n"
+  }
+ },
+ "recap": [
+  "A DAG starts each job when its inputs end: it was wrong on 0 of 30 nights, and cron on 2.",
+  "A retry is safe only for an idempotent task: read the logical date, replace that day, make the output appear in one step.",
+  "The orchestrator, the engine and the resource manager each rerun their own unit, and the task decides what a second run does.",
+  "Speculation rescued a slow machine (120 to 48 seconds) and not a skewed task (144 seconds), because skew needs a split key.",
+  "A backfill runs in waves under `--max-active-runs`, and it is safe only when each run reads and replaces its own day."
+ ],
+ "quiz": [
+  {
+   "q": "An Airflow task starts a Spark job on Kubernetes. One executor is lost in the middle of a stage. Who reruns the lost Spark tasks?",
+   "options": [
+    "Airflow, which retries the full task",
+    "Kubernetes, which restarts the executor with the same tasks",
+    "The Spark driver, which reruns the tasks on other executors",
+    "Nobody: the job fails and starts again"
+   ],
+   "answer": 2,
+   "why": "Spark tasks belong to the engine. The driver reruns a failed task, up to `spark.task.maxFailures` attempts (4 by default in Spark 4.1). Airflow sees only the end of the job, and Kubernetes only places containers."
+  },
+  {
+   "q": "In a join stage, one task runs for 40 minutes while 199 tasks end in 30 seconds. That task read 30% of the data. A teammate sets `spark.speculation=true`. What happens?",
+   "options": [
+    "A copy reads the same 30% and is as slow",
+    "The copy ends in about 30 seconds",
+    "Spark splits the large task into small ones",
+    "Nothing, because speculation needs dynamic allocation"
+   ],
+   "answer": 0,
+   "why": "This is skew: the task is slow because its slice is large. In `SpeculationDemo`, the skewed stage took 144 seconds with and without a copy. AQE skew join or a salted key splits the slice.",
+   "from": "batch-08"
+  },
+  {
+   "q": "A load reads the newest partition of `staging`, whatever its day, and replaces the partition of the run's logical date. You backfill 6 November. Is that safe?",
+   "options": [
+    "Yes, because it replaces its day",
+    "No, because it writes today's payments into 6 November",
+    "Yes, if `--max-active-runs` is 1",
+    "No, because a replace is not idempotent"
+   ],
+   "answer": 1,
+   "why": "The write is right and the input is wrong. Each backfilled day gets the total of today. The lab test `a load that reads the newest partition copies today's total into every backfilled day` shows it."
+  },
+  {
+   "q": "A backfill of 365 runs of 20 minutes uses `--max-active-runs 16` and `--run-backwards`. When is the newest week ready?",
+   "options": [
+    "After about 7.7 hours",
+    "After about 20 minutes, in the first wave",
+    "After about 2.3 hours",
+    "Only when all runs end"
+   ],
+   "answer": 1,
+   "why": "Backwards puts the newest days first, and 16 runs at a time hold more than a week. `BackfillDemo` printed 0.3 hours. The full backfill ends after 23 waves, 7.7 hours."
+  },
+  {
+   "q": "Why does the orchestrator not undo the write of a failed attempt before the retry?",
+   "options": [
+    "It undoes it only with `retries` above 0",
+    "It knows only that the attempt did not report success",
+    "It undoes it when the table is partitioned",
+    "It waits for the warehouse to roll back"
+   ],
+   "answer": 1,
+   "why": "The orchestrator starts a task and waits for its result. The write went to another system, which the orchestrator cannot see into. So the task itself must make a second run harmless."
+  }
+ ],
+ "terms": [
+  {
+   "term": "DAG",
+   "plain": "A directed acyclic graph: jobs and \"must finish before\" arrows with no cycle."
+  },
+  {
+   "term": "Workflow orchestrator",
+   "plain": "A program that runs DAGs, starts each task when its inputs end, retries and keeps a record of runs."
+  },
+  {
+   "term": "Logical date",
+   "plain": "The day of data that a run processes, which is not the moment when it runs."
+  },
+  {
+   "term": "Idempotent task",
+   "plain": "A task that leaves the same result after two runs as after one."
+  },
+  {
+   "term": "Straggler",
+   "plain": "One slow task that holds back the end of its stage."
+  },
+  {
+   "term": "Speculative execution",
+   "plain": "A second copy of a slow task on another slot; the first copy to end wins."
+  },
+  {
+   "term": "Backfill",
+   "plain": "Runs of a DAG for past logical dates, to fix or fill history."
+  },
+  {
+   "term": "Preemption",
+   "plain": "A resource manager takes cores back from a running low-priority job and kills its tasks."
+  }
+ ],
+ "explain_back": {
+  "prompt": "A teammate set `retries=3` on each Airflow task, and the monthly totals now come out a little high. Each run is green. Explain why, and what to change.",
+  "answer": "A retry runs a task again when an attempt did not report success. Some attempts did their write and then died: a worker was taken back or the network lost the result. The load uses `INSERT INTO`, so the next attempt added the day again, and the orchestrator cannot undo a write in the warehouse. Each run ends green because the last attempt succeeded. Change the load so that it reads only the partition of its logical date and replaces that partition in one step, for example with `INSERT OVERWRITE` or a `MERGE` on the day. Move emails and partner calls into their own task that records what it did. Then the retries are safe, and a backfill of the bad days repairs them."
+ },
+ "deeper": {
+  "minutes": 8,
+  "body": "The MapReduce paper also killed 200 of 1,746 worker processes in the middle of its sort. The scheduler restarted them, the lost map work ran again, and the sort ended in 933 seconds, 5% slower than normal. A rerun of a task from its fixed input is safe inside an engine because the engine controls the input and the output.\n\nSpark 4.1 also has `spark.speculation.minTaskRuntime`, 100 ms by default, so very short tasks get no copy. The efficiency check of Spark 3.4 compares the data rate of a task with the average rate of the stage."
+ },
+ "sources": [
+  {
+   "title": "Apache Airflow: Backfill",
+   "url": "https://airflow.apache.org/docs/apache-airflow/stable/core-concepts/backfill.html"
+  },
+  {
+   "title": "Apache Airflow: Best practices",
+   "url": "https://airflow.apache.org/docs/apache-airflow/stable/best-practices.html"
+  },
+  {
+   "title": "Dean and Ghemawat: MapReduce: Simplified Data Processing on Large Clusters (OSDI 2004)",
+   "url": "https://research.google/pubs/mapreduce-simplified-data-processing-on-large-clusters/"
+  },
+  {
+   "title": "Apache Spark 4.1: Configuration",
+   "url": "https://spark.apache.org/docs/4.1.0/configuration.html"
+  }
+ ]
 }

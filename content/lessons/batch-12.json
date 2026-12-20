@@ -1,438 +1,428 @@
 {
-  "id": "batch-12",
-  "title": "Row-level changes, compaction and catalogs",
-  "minutes": 40,
-  "goal": "By the end, you can explain how a table whose files never change still takes corrections, choose between copy-on-write and merge-on-read for a table, keep a table fast and small with compaction and clean-up jobs, and say what a catalog does and which kind to use.",
-  "opening": "Picture a shop that keeps its sales in notebooks, in pen, one page per day. One evening, 30 refunds come in, 10 from each of the last three days. You can't rub out ink. So you either copy the three pages out again with the changes, or leave them alone and pin a slip of corrections to each.\n\nA table in Apache Iceberg, a free format for tables made of plain files, faces this choice whenever a row changes, because its files are never edited. The command looks like a database's `UPDATE`, which changes rows in place, so it's easy to expect a database's cost. The real bill can be hundreds of times bigger, or arrive later, at every read.\n\nIn Lakehouse tables with Apache Iceberg, we built such a table, where every change adds files and moves one pointer. In this lesson, we'll correct rows both ways, clean up the small files and old versions that pile up, and see who holds that pointer. Before we start, make a guess, and keep it in mind.",
-  "warmup": {
-    "q": "An Iceberg table holds 300,000 payments in 3 files of about 1 MB, one file per day. One `MERGE INTO` command refunds 30 payments, 10 in each file. With the table's default settings, roughly how much data does that change write?",
-    "options": [
-      "A few KB: only the 30 changed rows",
-      "About 3 MB: all three files, written again with the changes",
-      "Nothing new: Iceberg edits the 30 rows inside the files",
-      "About 1 MB: the one file it rewrites first"
-    ],
-    "answer": 1,
-    "why": "The table's data files are Parquet files, which can't be edited in place, and Iceberg's default for changes to rows is copy-on-write: every file that holds a changed row is written again, whole. Here that's all three files, about 3 MB, to change 30 rows. \"A few KB\" is the tempting answer, because that's what a database would write. It's also what merge-on-read writes instead, and this lesson shows the price readers pay for it."
+ "id": "batch-12",
+ "format": 2,
+ "title": "Row-level changes, compaction and catalogs",
+ "minutes": 60,
+ "goal": "By the end, you can apply corrections to an Iceberg table and choose copy-on-write or merge-on-read. You can also keep the table fast and small with compaction and clean-up, and say what a catalog does.",
+ "before": [
+  {
+   "id": "batch-11",
+   "idea": "An Iceberg commit writes new files, then swaps the pointer only if it still names the version that the writer read."
   },
-  "sections": [
-    {
-      "h": "Correcting rows in files that never change: rewrite the file or note the delete",
-      "body": "Every evening, a file of refunds reaches the payments company: 30 captured payments whose customers have been paid back. Their status must change from `CAPTURED` to `REFUNDED`. In an ordinary database you'd write a query, a command in SQL, the language most databases understand: `UPDATE payments SET status = 'REFUNDED' WHERE payment_id IN (...)`. The database would change 30 rows in place. A warehouse does the same, and Warehouses and dimensional models relied on it to close old versions of a shop.\n\nOur Iceberg table can't. Its rows sit inside Parquet files, a common file format for tables stored by column, and a Parquet file can't be edited. Its column chunks are squeezed. Its footer, a summary at the end of the file, records their sizes, positions and smallest and largest values (Columnar files: Parquet internals and pushdown, lesson 5). Change one value, and all of that is wrong. So every change is written as new files. Then, as with any Iceberg change, a commit makes them visible: it writes a new snapshot, a version of the table that lists its files, and moves the table's pointer to it.\n\nThe command for it is `MERGE INTO`. It matches a batch of changes to the table on a key, here `payment_id`, and says what to do with rows that match and rows that don't; the worked example builds one. Under the command, there are two ways to write the files, and the stepper shows both.\n\nVersion 1 is **copy-on-write**. Find every data file that holds a row to change, read it whole, and write a new copy with the change made. The commit swaps the old files for the new ones. In the Try it, 30 refunds spread over three daily files of 100,000 rows rewrote all three: 3.1 MB written and 299,970 unchanged rows copied, to change 30. Readers notice nothing, because the table is still plain data files. That's Iceberg's default, and it suits a table that's read far more often than it changes. It breaks when changes are small and frequent. A feed of corrections every 5 minutes, against files of 512 MB (the size Iceberg aims for by default), rewrites gigabytes an hour to change a few hundred rows.\n\nVersion 2 is **merge-on-read**. Leave the data files alone. Write the new versions of the 30 rows into a small new data file, plus a delete file that says which old rows no longer count. Spark writes position deletes: a data file's path and a row's position in it, such as \"row 1,000 of the day 1 file\". (Spark, which runs these commands here, is a program that spreads one big job over many computers.) The same 30 refunds wrote 6.4 KB of new rows and 7.4 KB of delete files.\n\nThe cost moves to the reader. Every read of a data file must also read the delete files that apply to it, and skip the rows they list. In the notebook, copy-on-write copies the page out again, and merge-on-read pins a slip of corrections to it. The picture breaks at the reader: you'd read a slip once and remember it, while the table's readers apply every delete file again on every read.\n\nIceberg also has equality deletes, which name a value instead of a position (\"payment 1042 is gone\"). They're quicker to write and slower to read, because readers compare every row with them.\n\nFormat version 3 makes reading cheaper. Over many batches, one data file can collect many position delete files. Version 3 replaces them with deletion vectors. Each data file gets one bitmap, a row of bits with a 1 for each deleted row, stored in a Puffin file (Iceberg's container for extra data like this). A later delete in the same file merges into the same bitmap, so a reader loads at most one small bitmap per data file. In the Try it, the v3 table stored 3 vectors in one 1.7 KB Puffin file.\n\nYou choose per table, and per kind of change, with three settings: `write.merge.mode`, `write.update.mode` and `write.delete.mode`, each `copy-on-write` or `merge-on-read`. **Rare, large changes: copy-on-write. Frequent, small ones: merge-on-read.** Merge-on-read sends its reader a bill, though, and next we'll watch it grow.",
-      "stepper": {
-        "title": "One batch of refunds: copy-on-write, merge-on-read, deletion vectors, compaction",
-        "intro": "Thirty refunds against three daily data files, written two ways, and then what happens to readers over time.",
-        "frames": [
-          {
-            "svg": "<svg viewBox=\"0 0 700 330\" role=\"img\" aria-label=\"Three data files, one per day, 100,000 rows each, and 30 refunds to apply, 10 per day\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"350\" y=\"24\" text-anchor=\"middle\">1. the table, and a batch of corrections</text><rect class=\"box\" x=\"40\" y=\"50\" width=\"170\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"125\" y=\"72\" text-anchor=\"middle\">data file, day 1</text><text class=\"t-s t-m\" x=\"125\" y=\"88\" text-anchor=\"middle\">100,000 rows, 1 MB</text><rect class=\"box\" x=\"265\" y=\"50\" width=\"170\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"350\" y=\"72\" text-anchor=\"middle\">data file, day 2</text><text class=\"t-s t-m\" x=\"350\" y=\"88\" text-anchor=\"middle\">100,000 rows, 1 MB</text><rect class=\"box\" x=\"490\" y=\"50\" width=\"170\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"575\" y=\"72\" text-anchor=\"middle\">data file, day 3</text><text class=\"t-s t-m\" x=\"575\" y=\"88\" text-anchor=\"middle\">100,000 rows, 1 MB</text><rect class=\"box-b\" x=\"215\" y=\"150\" width=\"270\" height=\"56\" rx=\"8\"/><text class=\"t-s t-code\" x=\"350\" y=\"175\" text-anchor=\"middle\">MERGE INTO payments</text><text class=\"t-s\" x=\"350\" y=\"191\" text-anchor=\"middle\">30 refunds, 10 in each file</text><text class=\"t-s t-m\" x=\"350\" y=\"240\" text-anchor=\"middle\">Parquet files can't be edited: chunks are compressed and</text><text class=\"t-s t-m\" x=\"350\" y=\"258\" text-anchor=\"middle\">the footer records sizes, offsets and min/max (lesson 5)</text><text class=\"t-s t-m\" x=\"350\" y=\"312\" text-anchor=\"middle\">the change has to go into new files</text></svg>",
-            "say": "The payments table has one data file per day, 100,000 rows each. A batch of 30 refunds arrives, 10 per day. The rows to change sit inside Parquet files, and a Parquet file can't be edited in place, so every option writes new files."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 330\" role=\"img\" aria-label=\"Copy-on-write: all three files are rewritten in full to change 30 rows\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"350\" y=\"24\" text-anchor=\"middle\">2. copy-on-write</text><rect class=\"box-dim\" x=\"40\" y=\"50\" width=\"170\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"125\" y=\"72\" text-anchor=\"middle\">data file, day 1</text><text class=\"t-s t-m\" x=\"125\" y=\"88\" text-anchor=\"middle\">100,000 rows, 1 MB</text><rect class=\"box-dim\" x=\"265\" y=\"50\" width=\"170\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"350\" y=\"72\" text-anchor=\"middle\">data file, day 2</text><text class=\"t-s t-m\" x=\"350\" y=\"88\" text-anchor=\"middle\">100,000 rows, 1 MB</text><rect class=\"box-dim\" x=\"490\" y=\"50\" width=\"170\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"575\" y=\"72\" text-anchor=\"middle\">data file, day 3</text><text class=\"t-s t-m\" x=\"575\" y=\"88\" text-anchor=\"middle\">100,000 rows, 1 MB</text><line class=\"ln-a\" x1=\"125\" y1=\"100\" x2=\"125\" y2=\"148\" marker-end=\"url(#arr)\"/><rect class=\"box-a\" x=\"40\" y=\"150\" width=\"170\" height=\"44\" rx=\"8\"/><text class=\"t-s\" x=\"125\" y=\"169\" text-anchor=\"middle\">new copy, day 1</text><text class=\"t-s t-m\" x=\"125\" y=\"185\" text-anchor=\"middle\">100,000 rows, 1 MB</text><line class=\"ln-a\" x1=\"350\" y1=\"100\" x2=\"350\" y2=\"148\" marker-end=\"url(#arr)\"/><rect class=\"box-a\" x=\"265\" y=\"150\" width=\"170\" height=\"44\" rx=\"8\"/><text class=\"t-s\" x=\"350\" y=\"169\" text-anchor=\"middle\">new copy, day 2</text><text class=\"t-s t-m\" x=\"350\" y=\"185\" text-anchor=\"middle\">100,000 rows, 1 MB</text><line class=\"ln-a\" x1=\"575\" y1=\"100\" x2=\"575\" y2=\"148\" marker-end=\"url(#arr)\"/><rect class=\"box-a\" x=\"490\" y=\"150\" width=\"170\" height=\"44\" rx=\"8\"/><text class=\"t-s\" x=\"575\" y=\"169\" text-anchor=\"middle\">new copy, day 3</text><text class=\"t-s t-m\" x=\"575\" y=\"185\" text-anchor=\"middle\">100,000 rows, 1 MB</text><text class=\"t-s t-m\" x=\"350\" y=\"230\" text-anchor=\"middle\">each file holding a refunded row is read whole and written again;</text><text class=\"t-s t-m\" x=\"350\" y=\"248\" text-anchor=\"middle\">the snapshot swaps the old files for the new ones</text><text class=\"t-s t-a\" x=\"350\" y=\"312\" text-anchor=\"middle\">wrote 3 files, 3.1 MB, copying 299,970 unchanged rows to change 30</text></svg>",
-            "say": "Copy-on-write, Iceberg's default: Spark finds each file that holds a refunded row, reads it whole, writes a new copy with the 30 rows changed, and commits a snapshot that swaps the old files for the new. Reads stay simple. The write costs the size of the files touched, not the size of the change."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 330\" role=\"img\" aria-label=\"Merge-on-read: data files untouched; each day gets a small file of new rows and a position delete file\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"350\" y=\"24\" text-anchor=\"middle\">3. merge-on-read, format v2</text><rect class=\"box\" x=\"40\" y=\"50\" width=\"170\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"125\" y=\"72\" text-anchor=\"middle\">data file, day 1</text><text class=\"t-s t-m\" x=\"125\" y=\"88\" text-anchor=\"middle\">100,000 rows, 1 MB</text><rect class=\"box\" x=\"265\" y=\"50\" width=\"170\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"350\" y=\"72\" text-anchor=\"middle\">data file, day 2</text><text class=\"t-s t-m\" x=\"350\" y=\"88\" text-anchor=\"middle\">100,000 rows, 1 MB</text><rect class=\"box\" x=\"490\" y=\"50\" width=\"170\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"575\" y=\"72\" text-anchor=\"middle\">data file, day 3</text><text class=\"t-s t-m\" x=\"575\" y=\"88\" text-anchor=\"middle\">100,000 rows, 1 MB</text><rect class=\"box-a\" x=\"40\" y=\"150\" width=\"80\" height=\"44\" rx=\"8\"/><text class=\"t-s\" x=\"80\" y=\"169\" text-anchor=\"middle\">new rows</text><text class=\"t-s t-m\" x=\"80\" y=\"185\" text-anchor=\"middle\">10</text><rect class=\"box-b\" x=\"130\" y=\"150\" width=\"80\" height=\"44\" rx=\"8\"/><text class=\"t-s\" x=\"170\" y=\"169\" text-anchor=\"middle\">deletes</text><text class=\"t-s t-m\" x=\"170\" y=\"185\" text-anchor=\"middle\">10</text><line class=\"ln-d\" x1=\"170\" y1=\"148\" x2=\"170\" y2=\"102\" marker-end=\"url(#arr)\"/><rect class=\"box-a\" x=\"265\" y=\"150\" width=\"80\" height=\"44\" rx=\"8\"/><text class=\"t-s\" x=\"305\" y=\"169\" text-anchor=\"middle\">new rows</text><text class=\"t-s t-m\" x=\"305\" y=\"185\" text-anchor=\"middle\">10</text><rect class=\"box-b\" x=\"355\" y=\"150\" width=\"80\" height=\"44\" rx=\"8\"/><text class=\"t-s\" x=\"395\" y=\"169\" text-anchor=\"middle\">deletes</text><text class=\"t-s t-m\" x=\"395\" y=\"185\" text-anchor=\"middle\">10</text><line class=\"ln-d\" x1=\"395\" y1=\"148\" x2=\"395\" y2=\"102\" marker-end=\"url(#arr)\"/><rect class=\"box-a\" x=\"490\" y=\"150\" width=\"80\" height=\"44\" rx=\"8\"/><text class=\"t-s\" x=\"530\" y=\"169\" text-anchor=\"middle\">new rows</text><text class=\"t-s t-m\" x=\"530\" y=\"185\" text-anchor=\"middle\">10</text><rect class=\"box-b\" x=\"580\" y=\"150\" width=\"80\" height=\"44\" rx=\"8\"/><text class=\"t-s\" x=\"620\" y=\"169\" text-anchor=\"middle\">deletes</text><text class=\"t-s t-m\" x=\"620\" y=\"185\" text-anchor=\"middle\">10</text><line class=\"ln-d\" x1=\"620\" y1=\"148\" x2=\"620\" y2=\"102\" marker-end=\"url(#arr)\"/><text class=\"t-s t-m\" x=\"350\" y=\"230\" text-anchor=\"middle\">a position delete is (data file path, row position): 'row 337 of the day 1 file is gone'</text><text class=\"t-s t-m\" x=\"350\" y=\"248\" text-anchor=\"middle\">the new rows hold the refunded versions of those 10 payments</text><text class=\"t-s t-a\" x=\"350\" y=\"312\" text-anchor=\"middle\">wrote 6 small files, 13.8 KB; no data file rewritten</text></svg>",
-            "say": "Merge-on-read: the data files stay. Spark writes the refunded versions of the rows into a small new data file, and a **position delete file** that lists the file path and row position of each old version. 13.8 KB instead of 3.1 MB."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 330\" role=\"img\" aria-label=\"A read opens each data file plus the delete files that apply to it and skips the deleted positions\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"350\" y=\"24\" text-anchor=\"middle\">4. reading under merge-on-read</text><rect class=\"box\" x=\"40\" y=\"50\" width=\"170\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"125\" y=\"72\" text-anchor=\"middle\">data file, day 1</text><text class=\"t-s t-m\" x=\"125\" y=\"88\" text-anchor=\"middle\">100,000 rows, 1 MB</text><rect class=\"box\" x=\"265\" y=\"50\" width=\"170\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"350\" y=\"72\" text-anchor=\"middle\">data file, day 2</text><text class=\"t-s t-m\" x=\"350\" y=\"88\" text-anchor=\"middle\">100,000 rows, 1 MB</text><rect class=\"box\" x=\"490\" y=\"50\" width=\"170\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"575\" y=\"72\" text-anchor=\"middle\">data file, day 3</text><text class=\"t-s t-m\" x=\"575\" y=\"88\" text-anchor=\"middle\">100,000 rows, 1 MB</text><rect class=\"box\" x=\"40\" y=\"150\" width=\"80\" height=\"44\" rx=\"8\"/><text class=\"t-s\" x=\"80\" y=\"169\" text-anchor=\"middle\">new rows</text><text class=\"t-s t-m\" x=\"80\" y=\"185\" text-anchor=\"middle\">10</text><rect class=\"box\" x=\"130\" y=\"150\" width=\"80\" height=\"44\" rx=\"8\"/><text class=\"t-s\" x=\"170\" y=\"169\" text-anchor=\"middle\">deletes</text><text class=\"t-s t-m\" x=\"170\" y=\"185\" text-anchor=\"middle\">10</text><rect class=\"box\" x=\"265\" y=\"150\" width=\"80\" height=\"44\" rx=\"8\"/><text class=\"t-s\" x=\"305\" y=\"169\" text-anchor=\"middle\">new rows</text><text class=\"t-s t-m\" x=\"305\" y=\"185\" text-anchor=\"middle\">10</text><rect class=\"box\" x=\"355\" y=\"150\" width=\"80\" height=\"44\" rx=\"8\"/><text class=\"t-s\" x=\"395\" y=\"169\" text-anchor=\"middle\">deletes</text><text class=\"t-s t-m\" x=\"395\" y=\"185\" text-anchor=\"middle\">10</text><rect class=\"box\" x=\"490\" y=\"150\" width=\"80\" height=\"44\" rx=\"8\"/><text class=\"t-s\" x=\"530\" y=\"169\" text-anchor=\"middle\">new rows</text><text class=\"t-s t-m\" x=\"530\" y=\"185\" text-anchor=\"middle\">10</text><rect class=\"box\" x=\"580\" y=\"150\" width=\"80\" height=\"44\" rx=\"8\"/><text class=\"t-s\" x=\"620\" y=\"169\" text-anchor=\"middle\">deletes</text><text class=\"t-s t-m\" x=\"620\" y=\"185\" text-anchor=\"middle\">10</text><rect class=\"box-a\" x=\"260\" y=\"238\" width=\"180\" height=\"44\" rx=\"8\"/><text class=\"t-s\" x=\"350\" y=\"257\" text-anchor=\"middle\">a query</text><text class=\"t-s t-m\" x=\"350\" y=\"273\" text-anchor=\"middle\">opens 9 files</text><rect class=\"ln-d\" x=\"32\" y=\"42\" width=\"186\" height=\"162\" rx=\"8\"/><line class=\"ln-a\" x1=\"350\" y1=\"238\" x2=\"125\" y2=\"206\" marker-end=\"url(#arr)\"/><rect class=\"ln-d\" x=\"257\" y=\"42\" width=\"186\" height=\"162\" rx=\"8\"/><line class=\"ln-a\" x1=\"350\" y1=\"238\" x2=\"350\" y2=\"206\" marker-end=\"url(#arr)\"/><rect class=\"ln-d\" x=\"482\" y=\"42\" width=\"186\" height=\"162\" rx=\"8\"/><line class=\"ln-a\" x1=\"350\" y1=\"238\" x2=\"575\" y2=\"206\" marker-end=\"url(#arr)\"/><text class=\"t-s t-a\" x=\"350\" y=\"312\" text-anchor=\"middle\">read the data file, skip the listed positions, add the new rows</text></svg>",
-            "say": "The cost moves to the reader. Every read of a data file must also read the delete files that apply to it, skip the listed positions and pick up the new rows. One batch of corrections turned 3 files into 9."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 330\" role=\"img\" aria-label=\"After five correction batches each day has ten extra small files that every read must open\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"350\" y=\"24\" text-anchor=\"middle\">5. five batches later</text><rect class=\"box\" x=\"40\" y=\"50\" width=\"170\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"125\" y=\"72\" text-anchor=\"middle\">data file, day 1</text><text class=\"t-s t-m\" x=\"125\" y=\"88\" text-anchor=\"middle\">100,000 rows, 1 MB</text><rect class=\"box\" x=\"265\" y=\"50\" width=\"170\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"350\" y=\"72\" text-anchor=\"middle\">data file, day 2</text><text class=\"t-s t-m\" x=\"350\" y=\"88\" text-anchor=\"middle\">100,000 rows, 1 MB</text><rect class=\"box\" x=\"490\" y=\"50\" width=\"170\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"575\" y=\"72\" text-anchor=\"middle\">data file, day 3</text><text class=\"t-s t-m\" x=\"575\" y=\"88\" text-anchor=\"middle\">100,000 rows, 1 MB</text><rect class=\"box-bad\" x=\"40\" y=\"150\" width=\"80\" height=\"44\" rx=\"8\"/><text class=\"t-s\" x=\"80\" y=\"169\" text-anchor=\"middle\">new rows</text><text class=\"t-s t-m\" x=\"80\" y=\"185\" text-anchor=\"middle\">x 5</text><rect class=\"box-bad\" x=\"130\" y=\"150\" width=\"80\" height=\"44\" rx=\"8\"/><text class=\"t-s\" x=\"170\" y=\"169\" text-anchor=\"middle\">deletes</text><text class=\"t-s t-m\" x=\"170\" y=\"185\" text-anchor=\"middle\">x 5</text><rect class=\"box-bad\" x=\"265\" y=\"150\" width=\"80\" height=\"44\" rx=\"8\"/><text class=\"t-s\" x=\"305\" y=\"169\" text-anchor=\"middle\">new rows</text><text class=\"t-s t-m\" x=\"305\" y=\"185\" text-anchor=\"middle\">x 5</text><rect class=\"box-bad\" x=\"355\" y=\"150\" width=\"80\" height=\"44\" rx=\"8\"/><text class=\"t-s\" x=\"395\" y=\"169\" text-anchor=\"middle\">deletes</text><text class=\"t-s t-m\" x=\"395\" y=\"185\" text-anchor=\"middle\">x 5</text><rect class=\"box-bad\" x=\"490\" y=\"150\" width=\"80\" height=\"44\" rx=\"8\"/><text class=\"t-s\" x=\"530\" y=\"169\" text-anchor=\"middle\">new rows</text><text class=\"t-s t-m\" x=\"530\" y=\"185\" text-anchor=\"middle\">x 5</text><rect class=\"box-bad\" x=\"580\" y=\"150\" width=\"80\" height=\"44\" rx=\"8\"/><text class=\"t-s\" x=\"620\" y=\"169\" text-anchor=\"middle\">deletes</text><text class=\"t-s t-m\" x=\"620\" y=\"185\" text-anchor=\"middle\">x 5</text><text class=\"t-s t-m\" x=\"350\" y=\"230\" text-anchor=\"middle\">five correction batches later, every day has 5 small data files and 5 delete files</text><text class=\"t-s t-m\" x=\"350\" y=\"248\" text-anchor=\"middle\">each read applies all of them; with equality deletes it compares every row too</text><text class=\"t-s t-bad\" x=\"350\" y=\"312\" text-anchor=\"middle\">a read of 3 days now opens 33 files instead of 3</text></svg>",
-            "say": "Corrections keep coming. After five batches, each day has 5 small data files and 5 delete files, and every read of the table opens 33 files and merges them. That's the bill merge-on-read sends, and compaction pays it (the last frame)."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 330\" role=\"img\" aria-label=\"Format v3 keeps one deletion vector per data file, stored in a Puffin file\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"350\" y=\"24\" text-anchor=\"middle\">6. format v3: deletion vectors</text><rect class=\"box\" x=\"40\" y=\"50\" width=\"170\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"125\" y=\"72\" text-anchor=\"middle\">data file, day 1</text><text class=\"t-s t-m\" x=\"125\" y=\"88\" text-anchor=\"middle\">100,000 rows, 1 MB</text><rect class=\"box\" x=\"265\" y=\"50\" width=\"170\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"350\" y=\"72\" text-anchor=\"middle\">data file, day 2</text><text class=\"t-s t-m\" x=\"350\" y=\"88\" text-anchor=\"middle\">100,000 rows, 1 MB</text><rect class=\"box\" x=\"490\" y=\"50\" width=\"170\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"575\" y=\"72\" text-anchor=\"middle\">data file, day 3</text><text class=\"t-s t-m\" x=\"575\" y=\"88\" text-anchor=\"middle\">100,000 rows, 1 MB</text><rect class=\"box\" x=\"40\" y=\"150\" width=\"80\" height=\"44\" rx=\"8\"/><text class=\"t-s\" x=\"80\" y=\"169\" text-anchor=\"middle\">new rows</text><text class=\"t-s t-m\" x=\"80\" y=\"185\" text-anchor=\"middle\">10</text><rect class=\"box-a\" x=\"130\" y=\"150\" width=\"80\" height=\"44\" rx=\"8\"/><text class=\"t-s\" x=\"170\" y=\"169\" text-anchor=\"middle\">vector</text><text class=\"t-s t-m\" x=\"170\" y=\"185\" text-anchor=\"middle\">1 bitmap</text><line class=\"ln-a\" x1=\"170\" y1=\"148\" x2=\"170\" y2=\"102\" marker-end=\"url(#arr)\"/><rect class=\"box\" x=\"265\" y=\"150\" width=\"80\" height=\"44\" rx=\"8\"/><text class=\"t-s\" x=\"305\" y=\"169\" text-anchor=\"middle\">new rows</text><text class=\"t-s t-m\" x=\"305\" y=\"185\" text-anchor=\"middle\">10</text><rect class=\"box-a\" x=\"355\" y=\"150\" width=\"80\" height=\"44\" rx=\"8\"/><text class=\"t-s\" x=\"395\" y=\"169\" text-anchor=\"middle\">vector</text><text class=\"t-s t-m\" x=\"395\" y=\"185\" text-anchor=\"middle\">1 bitmap</text><line class=\"ln-a\" x1=\"395\" y1=\"148\" x2=\"395\" y2=\"102\" marker-end=\"url(#arr)\"/><rect class=\"box\" x=\"490\" y=\"150\" width=\"80\" height=\"44\" rx=\"8\"/><text class=\"t-s\" x=\"530\" y=\"169\" text-anchor=\"middle\">new rows</text><text class=\"t-s t-m\" x=\"530\" y=\"185\" text-anchor=\"middle\">10</text><rect class=\"box-a\" x=\"580\" y=\"150\" width=\"80\" height=\"44\" rx=\"8\"/><text class=\"t-s\" x=\"620\" y=\"169\" text-anchor=\"middle\">vector</text><text class=\"t-s t-m\" x=\"620\" y=\"185\" text-anchor=\"middle\">1 bitmap</text><line class=\"ln-a\" x1=\"620\" y1=\"148\" x2=\"620\" y2=\"102\" marker-end=\"url(#arr)\"/><text class=\"t-s t-m\" x=\"350\" y=\"230\" text-anchor=\"middle\">a deletion vector is a bitmap of deleted positions for ONE data file;</text><text class=\"t-s t-m\" x=\"350\" y=\"248\" text-anchor=\"middle\">the next delete merges into it, so there is never more than one per file</text><text class=\"t-s t-a\" x=\"350\" y=\"312\" text-anchor=\"middle\">3 vectors in one 1.7 KB Puffin file; a read loads one small bitmap per data file</text></svg>",
-            "say": "Format v3 replaces position delete files with **deletion vectors**: a bitmap of deleted row positions for exactly one data file, stored in a Puffin file. A later delete in the same file merges into the existing vector, so a reader never loads more than one per data file."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 330\" role=\"img\" aria-label=\"Compaction rewrites each day's data, deletes and small files into one clean file\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"350\" y=\"24\" text-anchor=\"middle\">7. compaction</text><rect class=\"box-dim\" x=\"40\" y=\"50\" width=\"170\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"125\" y=\"72\" text-anchor=\"middle\">data file, day 1</text><text class=\"t-s t-m\" x=\"125\" y=\"88\" text-anchor=\"middle\">100,000 rows, 1 MB</text><rect class=\"box-dim\" x=\"265\" y=\"50\" width=\"170\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"350\" y=\"72\" text-anchor=\"middle\">data file, day 2</text><text class=\"t-s t-m\" x=\"350\" y=\"88\" text-anchor=\"middle\">100,000 rows, 1 MB</text><rect class=\"box-dim\" x=\"490\" y=\"50\" width=\"170\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"575\" y=\"72\" text-anchor=\"middle\">data file, day 3</text><text class=\"t-s t-m\" x=\"575\" y=\"88\" text-anchor=\"middle\">100,000 rows, 1 MB</text><line class=\"ln\" x1=\"125\" y1=\"100\" x2=\"125\" y2=\"148\" marker-end=\"url(#arr)\"/><rect class=\"box-ok\" x=\"40\" y=\"150\" width=\"170\" height=\"44\" rx=\"8\"/><text class=\"t-s\" x=\"125\" y=\"169\" text-anchor=\"middle\">compacted, day 1</text><text class=\"t-s t-m\" x=\"125\" y=\"185\" text-anchor=\"middle\">no delete file</text><line class=\"ln\" x1=\"350\" y1=\"100\" x2=\"350\" y2=\"148\" marker-end=\"url(#arr)\"/><rect class=\"box-ok\" x=\"265\" y=\"150\" width=\"170\" height=\"44\" rx=\"8\"/><text class=\"t-s\" x=\"350\" y=\"169\" text-anchor=\"middle\">compacted, day 2</text><text class=\"t-s t-m\" x=\"350\" y=\"185\" text-anchor=\"middle\">no delete file</text><line class=\"ln\" x1=\"575\" y1=\"100\" x2=\"575\" y2=\"148\" marker-end=\"url(#arr)\"/><rect class=\"box-ok\" x=\"490\" y=\"150\" width=\"170\" height=\"44\" rx=\"8\"/><text class=\"t-s\" x=\"575\" y=\"169\" text-anchor=\"middle\">compacted, day 3</text><text class=\"t-s t-m\" x=\"575\" y=\"185\" text-anchor=\"middle\">no delete file</text><text class=\"t-s t-m\" x=\"350\" y=\"230\" text-anchor=\"middle\">rewrite_data_files reads each data file with its deletes and new rows</text><text class=\"t-s t-m\" x=\"350\" y=\"248\" text-anchor=\"middle\">and commits clean files in a 'replace' snapshot: same rows, fewer files</text><text class=\"t-s t-m\" x=\"350\" y=\"312\" text-anchor=\"middle\">old files stay on disk until the snapshots that list them expire</text></svg>",
-            "say": "Compaction (`rewrite_data_files`) reads each day's data file with its delete files and small files, and writes one clean file. The commit is a `replace` snapshot with the same rows. The old files stay on disk, because older snapshots list them, until those snapshots expire."
-          }
-        ]
-      },
-      "try": {
-        "title": "One batch of refunds, three ways",
-        "minutes": 4,
-        "steps": [
-          "From the `labs` folder, run `RowLevelDemo`. It creates three copies of a 300,000-row payments table, with one data file per day, and applies the same `MERGE INTO` of 30 refunds to each: copy-on-write on format v2, merge-on-read on v2, and merge-on-read on v3.",
-          "Before you read the output, predict for each table: how many bytes does the commit write, and how many files does a reader open afterwards?",
-          "Look at the three position deletes printed at the end. Payment ids 0, 3,000 and 6,000 all live in the day 1 file. Why are their positions 0, 1,000 and 2,000?"
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "RowLevelDemo.kt",
-          "src": "package sfz.batch.l12.demo\n\nimport org.apache.spark.sql.functions.col\nimport org.apache.spark.sql.functions.lit\n\n/**\n * The same 30 refunds, applied with MERGE INTO to three copies of a 300,000-row payments table:\n * copy-on-write, merge-on-read on format v2 (position delete files) and merge-on-read on format v3\n * (deletion vectors). Prints what each commit wrote, then what a position delete file holds.\n */\nfun main() {\n    val spark = demoSpark()\n    val modes = listOf(\n        Triple(\"cow\", \"copy-on-write, v2\", \"'format-version' = '2', 'write.merge.mode' = 'copy-on-write'\"),\n        Triple(\"mor2\", \"merge-on-read, v2\", \"'format-version' = '2', 'write.merge.mode' = 'merge-on-read'\"),\n        Triple(\"mor3\", \"merge-on-read, v3\", \"'format-version' = '3', 'write.merge.mode' = 'merge-on-read'\"),\n    )\n    // 30 refunds: payments 0, 1,000, 2,000, ... so 10 land on each of the 3 days\n    spark.range(0, 30).select(col(\"id\").multiply(1_000).alias(\"payment_id\"), lit(\"REFUNDED\").alias(\"status\"))\n        .createOrReplaceTempView(\"refunds\")\n    for ((name, label, props) in modes) {\n        val table = \"lake.pay.$name\"\n        spark.sql(\"CREATE TABLE $table ($PAYMENT_COLUMNS) USING iceberg PARTITIONED BY (days(created_at)) TBLPROPERTIES ($props)\")\n        payments(spark, 0, 300_000).writeTo(table).append()                 // one data file per day\n        spark.sql(\"MERGE INTO $table t USING refunds r ON t.payment_id = r.payment_id WHEN MATCHED THEN UPDATE SET t.status = r.status\")\n        val s = lastSummary(spark, table)\n        // the delete files the commit added: one row per position delete file, or per deletion vector\n        val deletes = spark.sql(\"SELECT file_path, file_size_in_bytes FROM $table.delete_files\").collectAsList()\n        val deleteFiles = deletes.map { it.getString(0) to it.getLong(1) }.distinct()\n        val deleteBytes = deleteFiles.sumOf { it.second }\n        val dataBytes = s.getValue(\"added-files-size\").toLong() - deleteBytes\n        val vectors = if ((s[\"added-dvs\"] ?: \"0\") != \"0\") \" holding ${s[\"added-dvs\"]} deletion vectors\" else \"\"\n        val deletesWritten = if (deleteFiles.isEmpty()) \"no delete file\" else \"${files(deleteFiles.size, \"delete\")} (${size(deleteBytes)})$vectors\"\n        println(\"$label: wrote ${files(s.getValue(\"added-data-files\").toInt(), \"data\")} (${size(dataBytes)}) and $deletesWritten\")\n        println(\"  dropped ${s[\"deleted-data-files\"] ?: 0} data files from the snapshot, \" +\n            \"copied ${\"%,d\".format(s.getValue(\"spark.merge-into.num-target-rows-copied\").toLong())} unchanged rows\")\n        val dataFiles = spark.sql(\"SELECT count(*) FROM $table.data_files\").first().getLong(0).toInt()\n        println(\"  a reader now opens ${files(dataFiles, \"data\")} and ${files(deleteFiles.size, \"delete\")}; \" +\n            \"refunded rows: ${spark.table(table).where(\"status = 'REFUNDED'\").count()}\")\n    }\n    // what a v2 position delete file holds: the data file and the row position, one row per deleted row\n    val deleteFile = spark.sql(\"SELECT file_path FROM lake.pay.mor2.delete_files ORDER BY file_path LIMIT 1\").first().getString(0)\n    println(\"one position delete file, ${short(deleteFile)}:\")\n    spark.read().parquet(deleteFile).orderBy(\"pos\").limit(3).collectAsList()\n        .forEach { println(\"  file_path = ${short(it.getString(0))}, pos = ${it.getLong(1)}\") }\n    spark.stop()\n}\n\nprivate fun files(n: Int, kind: String) = \"$n $kind file\" + if (n == 1) \"\" else \"s\"\n",
-          "run": "./gradlew :bigdata:demo -Pmain=sfz.batch.l12.demo.RowLevelDemoKt",
-          "file": "labs/bigdata/src/demo/kotlin/sfz/batch/l12/demo/RowLevelDemo.kt"
-        },
-        "expect": "```text\ncopy-on-write, v2: wrote 3 data files (3.1 MB) and no delete file\n  dropped 3 data files from the snapshot, copied 299,970 unchanged rows\n  a reader now opens 3 data files and 0 delete files; refunded rows: 30\nmerge-on-read, v2: wrote 3 data files (6.4 KB) and 3 delete files (7.4 KB)\n  dropped 0 data files from the snapshot, copied 0 unchanged rows\n  a reader now opens 6 data files and 3 delete files; refunded rows: 30\nmerge-on-read, v3: wrote 3 data files (6.9 KB) and 1 delete file (1.7 KB) holding 3 deletion vectors\n  dropped 0 data files from the snapshot, copied 0 unchanged rows\n  a reader now opens 6 data files and 1 delete file; refunded rows: 30\none position delete file, created_at_day=2026-11-01/00000-25-<uuid>-00002-deletes.parquet:\n  file_path = created_at_day=2026-11-01/00001-21-<uuid>-0-00001.parquet, pos = 0\n  file_path = created_at_day=2026-11-01/00001-21-<uuid>-0-00001.parquet, pos = 1000\n  file_path = created_at_day=2026-11-01/00001-21-<uuid>-0-00001.parquet, pos = 2000\n```\n\nCopy-on-write rewrote all three day files to change 30 rows, and copied 299,970 rows that didn't change. Merge-on-read on v2 left the data files alone. It wrote 3 small data files, holding the refunded versions of the rows, plus 3 position delete files, one per data file it touched. The reader pays: it now opens 6 data files and 3 delete files instead of 3 files. Format v3 wrote the same 3 small data files, but packed the deletes into one Puffin file holding 3 deletion vectors. Every table returns exactly 30 refunded rows. Each payment lands on day `id mod 3` (the remainder after dividing its id by 3), so the day 1 file holds ids 0, 3, 6 and so on, in order: id 3,000 is the file's row 1,000."
-      },
-      "refs": [
-        {
-          "title": "Iceberg spec: row-level deletes and deletion vectors",
-          "url": "https://iceberg.apache.org/spec/",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Small files and delete files pile up, until compaction packs them",
-      "body": "Merge-on-read and streaming, writing new data in small batches every few minutes as it arrives, have the same side effect: many small files. Hive: SQL on files, partitions and the metastore measured the cost on a plain folder, using Hive, the first popular program for asking SQL questions of files. The same rows as 350 small files took about ten times longer to query than as 7 files. Every file costs an open, a footer read and, on S3 (Amazon's cloud file store), a request with its own wait. A table format removes the folder listing, but not the cost per file. Each data file still has to be opened, and each delete file read and applied.\n\nWatch it build up in the Try it. A stream commits every few minutes, so twelve commits leave twelve small files for one day. Three batches of refunds add three more small data files and twelve delete files. The day's 60,000 rows now live in 15 data files of about 44 KB each. A full read plans 15 file tasks, one per data file, and they must apply 12 delete files. The table also has 15 snapshots, and each one is a little more metadata to read through.\n\nThe fix is **compaction**: rewrite many small files into a few large ones, applying the deletes on the way. In Iceberg, it's a procedure, a built-in command you call from Spark:\n\n```sql\nCALL lake.system.rewrite_data_files(\n  table => 'pay.stream',\n  options => map('min-input-files', '2', 'delete-file-threshold', '1'))\n```\n\nThe default strategy, bin-pack, takes one partition at a time (here, one day's files). It packs the rows into files near the target size, 512 MB by default, the way you'd pack odd-sized parcels into as few boxes as possible. `min-input-files` sets how many small files make a group worth rewriting (5 by default). `delete-file-threshold` makes any data file with at least that many delete files a candidate. A `sort` strategy also sorts the rows on the way, which narrows each file's smallest and largest values, so more files can be skipped.\n\nIn the Try it, compaction turned 15 data files and 12 delete files into 1 file of about 630 KB. The rows didn't change, and the new snapshot says so. Its operation is `replace`, which tells readers that the data is the same and only the layout moved.\n\nCompaction is an ordinary commit, so it can race with writers, as in Lakehouse tables with Apache Iceberg. If a correction lands on a file while compaction is rewriting it, one of the two commits fails its check and has to run again. So run compaction as a scheduled job, partition by partition, and skip the partitions a stream is still writing. On big tables, set `partial-progress.enabled`, so that one failure doesn't throw away hours of work. Two smaller procedures complete the set: `rewrite_position_delete_files` packs delete files, and `rewrite_manifests` repacks the manifests, the metadata files that list the data files, after many small commits.\n\nThe table is fast again. Its folder hasn't shrunk at all, though, and next we'll see why.",
-      "try": {
-        "title": "Pile up small files, then compact",
-        "minutes": 4,
-        "steps": [
-          "From the `labs` folder, run `CompactionDemo`. It makes 12 small appends to one day of a merge-on-read table, then 3 batches of refunds, and prints what a read has to open. Then it runs `rewrite_data_files` and prints it again.",
-          "Before the compaction line, predict how many data files and delete files a full read will open afterwards.",
-          "Compaction added two snapshots, both `replace`. One rewrote the data. What do you think the other one did?"
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "CompactionDemo.kt",
-          "src": "package sfz.batch.l12.demo\n\nimport org.apache.iceberg.spark.Spark3Util\nimport org.apache.spark.sql.SparkSession\nimport org.apache.spark.sql.functions.col\nimport org.apache.spark.sql.functions.lit\n\n/**\n * A merge-on-read table built the way a stream builds one: 12 small appends to the same day, then\n * 3 correction batches. Shows what a reader has to open, compacts with rewrite_data_files, and\n * shows it again.\n */\nfun main() {\n    val spark = demoSpark()\n    val table = \"lake.pay.stream\"\n    spark.sql(\"CREATE TABLE $table ($PAYMENT_COLUMNS) USING iceberg PARTITIONED BY (days(created_at)) \" +\n        \"TBLPROPERTIES ('format-version' = '2', 'write.merge.mode' = 'merge-on-read')\")\n    // a stream that commits every few minutes: 12 commits of 5,000 payments, all on one day\n    repeat(12) { b -> payments(spark, b * 5_000L, 5_000, days = 1).writeTo(table).append() }\n    // three batches of refunds, each one MERGE: 3 more small data files and 3 delete files\n    repeat(3) { c ->\n        spark.range(0, 20).select(col(\"id\").multiply(3_000).plus(c).alias(\"payment_id\"), lit(\"REFUNDED\").alias(\"status\"))\n            .createOrReplaceTempView(\"refunds\")\n        spark.sql(\"MERGE INTO $table t USING refunds r ON t.payment_id = r.payment_id WHEN MATCHED THEN UPDATE SET t.status = r.status\")\n    }\n    report(spark, table, \"before compaction\")\n\n    val r = spark.sql(\"\"\"\n        CALL lake.system.rewrite_data_files(\n            table => 'pay.stream',\n            options => map('min-input-files', '2', 'delete-file-threshold', '1', 'remove-dangling-deletes', 'true'))\n        \"\"\").first()\n    println(\"rewrite_data_files: rewrote ${r.getAs<Int>(\"rewritten_data_files_count\")} data files \" +\n        \"(${size(r.getAs<Long>(\"rewritten_bytes_count\"))}) into ${r.getAs<Int>(\"added_data_files_count\")}, \" +\n        \"removed ${r.getAs<Int>(\"removed_delete_files_count\")} delete files\")\n    report(spark, table, \"after compaction\")\n    spark.stop()\n}\n\nprivate fun report(spark: SparkSession, table: String, label: String) {\n    val sizes = spark.sql(\"SELECT file_size_in_bytes FROM $table.data_files\").collectAsList().map { it.getLong(0) }\n    val deletes = spark.sql(\"SELECT count(*) FROM $table.delete_files\").first().getLong(0)\n    // what a reader plans: one task per data file, each carrying the delete files it must apply\n    val tasks = Spark3Util.loadIcebergTable(spark, table).newScan().planFiles().use { it.toList() }\n    val deletesToApply = tasks.sumOf { it.deletes().size }\n    val ops = spark.sql(\"SELECT operation FROM $table.snapshots ORDER BY committed_at\").collectAsList().map { it.getString(0) }\n    val opCounts = ops.groupingBy { it }.eachCount().entries.joinToString { \"${it.value} ${it.key}\" }\n    println(\"$label: ${ops.size} snapshots ($opCounts), ${count(sizes.size, \"data file\")} averaging ${size(sizes.average().toLong())}, \" +\n        count(deletes.toInt(), \"delete file\"))\n    println(\"  a full scan plans ${count(tasks.size, \"file task\")}, which must apply ${count(deletesToApply, \"delete file\")}\")\n    println(\"  rows: \" + spark.sql(\"SELECT status, count(*) FROM $table GROUP BY status ORDER BY status\").collectAsList().joinToString { \"${it.getString(0)} ${it.getLong(1)}\" })\n}\n\nprivate fun count(n: Int, what: String) = \"$n $what\" + if (n == 1) \"\" else \"s\"\n",
-          "run": "./gradlew :bigdata:demo -Pmain=sfz.batch.l12.demo.CompactionDemoKt",
-          "file": "labs/bigdata/src/demo/kotlin/sfz/batch/l12/demo/CompactionDemo.kt"
-        },
-        "expect": "```text\nbefore compaction: 15 snapshots (12 append, 3 overwrite), 15 data files averaging 44.4 KB, 12 delete files\n  a full scan plans 15 file tasks, which must apply 12 delete files\n  rows: CAPTURED 59940, REFUNDED 60\nrewrite_data_files: rewrote 15 data files (666.1 KB) into 1, removed 12 delete files\nafter compaction: 17 snapshots (12 append, 3 overwrite, 2 replace), 1 data file averaging 630.3 KB, 0 delete files\n  a full scan plans 1 file task, which must apply 0 delete files\n  rows: CAPTURED 59940, REFUNDED 60\n```\n\nBefore compaction, one day's 60,000 rows were spread over 15 small data files with 12 delete files, and a full read had to plan 15 tasks and apply all 12 deletes. `rewrite_data_files` read the 15 files with their deletes and wrote one file. After it, the read plans one task with nothing to apply, and the counts per status are the same as before. The two new `replace` snapshots are the rewrite itself and a second commit for `remove-dangling-deletes`, which dropped the 12 delete files from the metadata once no live data file needed them. Neither changed a single row."
-      },
-      "refs": [
-        {
-          "title": "Iceberg maintenance: compaction, expiring snapshots, orphan files",
-          "url": "https://iceberg.apache.org/docs/latest/maintenance/",
-          "kind": "docs"
-        },
-        {
-          "title": "Iceberg Spark procedures (rewrite_data_files, expire_snapshots)",
-          "url": "https://iceberg.apache.org/docs/latest/spark-procedures/",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Old versions and orphan files fill the disk until you clean up",
-      "body": "Compaction makes the table fast, but not smaller. After the compaction in the Try it, the current snapshot (the table's current version) lists 3 data files, and the `data/` folder holds 18. The other 15 are still listed by older snapshots. Lakehouse tables with Apache Iceberg promised that every snapshot can be read with `VERSION AS OF`, by time travel, so Iceberg can't delete a file while any snapshot still lists it. Every append, every correction and every compaction leaves the previous files behind.\n\nThe clean-up is **expiring snapshots**. `expire_snapshots` removes old snapshots from the table's metadata, then deletes every file that only those snapshots used: data files, delete files, and the metadata files that listed them (manifests and manifest lists). By default it expires snapshots older than 5 days, and it always keeps the newest one. In the Try it, expiring everything but the newest snapshot deleted 15 data files, 5 manifests and 5 manifest lists, and `data/` went from 18 files to 3.\n\nThe price is history. Time travel to an expired snapshot now fails with `Cannot find snapshot with ID ...`. So how long you keep snapshots is a business decision. If someone may ask next month exactly which payments a report read, keep a month of snapshots, or tag that snapshot (give it a name) so that expiry skips it.\n\nOne more kind of rubbish has no snapshot at all. A job that crashes after writing its data files, but before its commit, leaves **orphan files**: files in the table's folder that no snapshot ever listed. Expiry can't find them, because it only deletes files that snapshots name. `remove_orphan_files` works the other way round. It lists the folder and deletes every file that no snapshot refers to.\n\nThat's dangerous in one case. A job that's writing right now has files on disk that aren't committed yet, and they look exactly like orphans. So the procedure only deletes files older than a cut-off, 3 days by default, and refuses any cut-off under 24 hours. In the Try it, a file from a job that crashed three days ago was removed, and a file being written right now was kept.\n\nRun all three on a schedule: compact, then expire, then remove orphans now and then. On object storage, deletes cost requests too, and the storage bill only drops once expiry has run. Skipping all this is easy, because nothing fails. Every query stays right while the table gets slower and its folder grows, until a daily report that took two minutes takes many times longer.\n\nSo far, every commit has trusted one pointer to swap safely. Next, we'll look at who holds it.",
-      "try": {
-        "title": "Count files on disk, then expire",
-        "minutes": 4,
-        "steps": [
-          "From the `labs` folder, run `CleanupDemo`. It makes 5 appends and a compaction, counts the files, expires all but the newest snapshot, counts again and tries time travel. Then it plants two files that no snapshot lists, and runs `remove_orphan_files` twice.",
-          "Predict how many Parquet files `data/` holds after the compaction, and after the expiry.",
-          "Why does Iceberg refuse the first `remove_orphan_files` call, and why does the second one keep `00100-job-still-running.parquet`?"
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "CleanupDemo.kt",
-          "src": "package sfz.batch.l12.demo\n\nimport java.io.File\nimport java.time.LocalDateTime\nimport java.time.ZoneOffset\n\n/**\n * Old snapshots keep old files alive. Builds a table with five commits and a compaction, counts\n * the files on disk, expires every snapshot but the newest, and counts again. Then plants two\n * files no snapshot lists and runs remove_orphan_files.\n */\nfun main() {\n    val spark = demoSpark()\n    val table = \"lake.pay.ledger\"\n    val dir = tableDir(\"pay\", \"ledger\")\n    spark.sql(\"CREATE TABLE $table ($PAYMENT_COLUMNS) USING iceberg PARTITIONED BY (days(created_at))\")\n    repeat(5) { b -> payments(spark, b * 1_000L, 1_000).writeTo(table).append() }     // 5 commits, 3 files each\n    val oldest = spark.sql(\"SELECT snapshot_id FROM $table.snapshots ORDER BY committed_at LIMIT 1\").first().getLong(0)\n    spark.sql(\"CALL lake.system.rewrite_data_files(table => 'pay.ledger', options => map('min-input-files', '2'))\").collect()\n\n    fun census(label: String) {\n        val snapshots = spark.sql(\"SELECT count(*) FROM $table.snapshots\").first().getLong(0)\n        val live = spark.sql(\"SELECT count(*) FROM $table.data_files\").first().getLong(0)\n        val onDisk = dataFolderFiles(dir).count { it.name.endsWith(\".parquet\") }\n        println(\"$label: $snapshots snapshots; the current one lists $live data files; data/ holds $onDisk Parquet files\")\n    }\n    census(\"after 5 appends and a compaction\")\n    println(\"time travel to the first snapshot: ${spark.sql(\"SELECT count(*) FROM $table VERSION AS OF $oldest\").first().getLong(0)} rows\")\n\n    val now = LocalDateTime.now(ZoneOffset.UTC).withNano(0).toString().replace('T', ' ')\n    val r = spark.sql(\"CALL lake.system.expire_snapshots(table => 'pay.ledger', older_than => TIMESTAMP '$now', retain_last => 1)\").first()\n    println(\"expire_snapshots: deleted ${r.getAs<Long>(\"deleted_data_files_count\")} data files, \" +\n        \"${r.getAs<Long>(\"deleted_manifest_files_count\")} manifests, ${r.getAs<Long>(\"deleted_manifest_lists_count\")} manifest lists\")\n    census(\"after expire_snapshots\")\n    val travel = runCatching { spark.sql(\"SELECT count(*) FROM $table VERSION AS OF $oldest\").collect() }\n    println(\"time travel to the first snapshot: ${travel.exceptionOrNull()?.message?.lineSequence()?.first() ?: \"still works\"}\")\n\n    // two files that no snapshot lists: one left by a job that crashed 3 days ago, one being written right now\n    val day = File(dir, \"data\").listFiles()!!.first { it.isDirectory }\n    File(day, \"00099-crashed-job.parquet\").apply { writeText(\"half a file\") }.setLastModified(System.currentTimeMillis() - 3 * 86_400_000L)\n    File(day, \"00100-job-still-running.parquet\").writeText(\"being written\")\n    val refused = runCatching { spark.sql(\"CALL lake.system.remove_orphan_files(table => 'pay.ledger', older_than => TIMESTAMP '$now')\").collect() }\n    println(\"remove_orphan_files, older than now: ${refused.exceptionOrNull()?.message?.substringBefore(\". \")}.\")\n    val dayAgo = LocalDateTime.now(ZoneOffset.UTC).minusDays(1).withNano(0).toString().replace('T', ' ')\n    val removed = spark.sql(\"CALL lake.system.remove_orphan_files(table => 'pay.ledger', older_than => TIMESTAMP '$dayAgo')\").collectAsList()\n    println(\"remove_orphan_files, older than a day: removed \" + removed.map { File(it.getString(0)).name })\n    println(\"still in ${day.name}/: \" + day.list()!!.filter { !it.startsWith(\".\") }.map { if (\"job\" in it) it else short(it) }.sorted())\n    spark.stop()\n}\n",
-          "run": "./gradlew :bigdata:demo -Pmain=sfz.batch.l12.demo.CleanupDemoKt",
-          "file": "labs/bigdata/src/demo/kotlin/sfz/batch/l12/demo/CleanupDemo.kt"
-        },
-        "expect": "```text\nafter 5 appends and a compaction: 6 snapshots; the current one lists 3 data files; data/ holds 18 Parquet files\ntime travel to the first snapshot: 1000 rows\nexpire_snapshots: deleted 15 data files, 5 manifests, 5 manifest lists\nafter expire_snapshots: 1 snapshots; the current one lists 3 data files; data/ holds 3 Parquet files\ntime travel to the first snapshot: Cannot find snapshot with ID 6774990623520271517\nremove_orphan_files, older than now: Cannot remove orphan files with an interval less than 24 hours.\nremove_orphan_files, older than a day: removed [00099-crashed-job.parquet]\nstill in created_at_day=2026-11-03/: [00000-18-<uuid>-0-00001.parquet, 00100-job-still-running.parquet]\n```\n\nFive appends of three day files make 15 files, and the compaction added 3 more: 18 on disk, 3 in the current snapshot. Expiring every snapshot but the newest deleted the 15 old data files and the metadata files that listed them. Time travel to the first snapshot now fails, because that snapshot is gone from the metadata. The first orphan clean-up was refused: with a cut-off of \"now\", a file that a running job hasn't committed yet would look like rubbish. With a cut-off one day back, the procedure deleted the three-day-old file from the crashed job and kept the new one."
-      },
-      "refs": [
-        {
-          "title": "Iceberg maintenance: expire snapshots and remove orphan files",
-          "url": "https://iceberg.apache.org/docs/latest/maintenance/",
-          "kind": "docs"
-        }
-      ],
-      "aside": {
-        "title": "If I delete a customer's payments, are they really gone?",
-        "body": "Not from the disk, at first. A `DELETE` commits a new snapshot that no longer shows the rows, but older snapshots still list the files that hold them, and time travel can read them back. On a merge-on-read table, even the current data file still holds the rows, hidden by a delete file. The bytes are gone only once compaction has rewritten those files without the rows, and expiry has deleted the old files. Laws that give people the right to have their data erased mean you need both jobs, on a schedule you can state."
-      }
-    },
-    {
-      "h": "The catalog: who holds the pointer, and how it swaps",
-      "body": "Lakehouse tables with Apache Iceberg ended every commit with a compare-and-swap of one pointer: \"the table is now `v4.metadata.json`, if it's still `v3`\". A compare-and-swap changes a value only if it still holds the value you read. Whatever stores that pointer, and makes the swap safe, is the **catalog**. It also answers the first question every engine (a program that runs questions over data) asks: which tables exist, and where is each one's current metadata?\n\nVersion 1 is the Hadoop catalog that lesson used, named after Hadoop, an older big data system. The pointer is the newest metadata file in a folder, and the swap is a rename that fails if the target already exists. That needs a file system whose rename is all-or-nothing. Your laptop has one, and so does HDFS, Hadoop's file system. Object storage doesn't, so this catalog is for learning.\n\nVersion 2 puts the pointer in a database. Hive keeps its tables in the Hive Metastore, a service in front of a database. It can hold Iceberg's pointer too, as a property of the table. Iceberg's JDBC catalog is the simplest to read. (JDBC is Java's standard way to talk to a database.) It keeps one row per table in a table called `iceberg_tables`, and a commit is a single SQL statement:\n\n```sql\nUPDATE iceberg_tables\nSET metadata_location = ?, previous_metadata_location = ?\nWHERE catalog_name = ? AND table_namespace = ? AND table_name = ?\n  AND metadata_location = ?        -- the version this writer started from\n```\n\nEach `?` is filled in with the writer's values. If another writer moved the pointer first, the last condition matches no row, zero rows change, and Iceberg throws `CommitFailedException`. It's the check a careful program makes on any shared row: change it only if nobody changed it since you read it. The Try it runs this catalog on SQLite, a small database kept in one file, and shows the row after each commit.\n\nVersion 2 has a cost. Every engine needs the database's driver (the library that talks to it), its password and the right Iceberg library version. Version 3 puts the catalog behind a web API, a set of addresses that programs send requests to. That's the **Iceberg REST catalog** protocol, so that engines talk to it with ordinary HTTP requests, the kind a browser sends. The client asks `GET /v1/namespaces/pay/tables/payments` and gets back the table's metadata, pointer included. To commit, it sends a `POST` to the same address with a list of requirements, such as \"the current snapshot is still 5087...\", and a list of updates. The server checks the requirements and applies the updates all at once, or answers 409 Conflict, the web's code for \"someone changed it first\". Because the server stands between the engines and the storage, it can hand each client short-lived storage passwords for that one table, and apply access rules in one place. Spark and DuckDB, a small analytics database that runs inside your own program, both speak this protocol, and so do most other engines.\n\nYou don't write a REST catalog yourself. Apache Polaris, a free catalog server and an Apache top-level project since 2026, implements it. Unity Catalog, a free catalog first built by Databricks (a company that sells a data platform built on Spark), has served it since release 0.7. Cloud providers run their own. Pick one that every engine you use can reach.\n\nIceberg isn't the only format that commits this way. Next, we'll set it beside its two rivals, and a newcomer that asks why the metadata isn't kept in a database already.",
-      "try": {
-        "title": "Read the catalog's row",
-        "minutes": 4,
-        "steps": [
-          "From the `labs` folder, run `CatalogDemo`. It sets up a second Spark catalog, `shop`, of type `jdbc`, backed by the SQLite file `bigdata/build/l10/catalog.db`. It creates a table, appends twice and prints the catalog's row after each step. Then two writers load the same version, and both try to commit.",
-          "Predict what writer B's commit does, and what the row says afterwards.",
-          "Open the catalog yourself, from the `labs` folder: `sqlite3 -line bigdata/build/l10/catalog.db \"SELECT * FROM iceberg_tables\"`. (macOS comes with `sqlite3`; on Linux, install the `sqlite3` package.)"
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "CatalogDemo.kt",
-          "src": "package sfz.batch.l12.demo\n\nimport org.apache.iceberg.HasTableOperations\nimport org.apache.iceberg.TableMetadata\nimport org.apache.iceberg.catalog.TableIdentifier\nimport org.apache.iceberg.exceptions.CommitFailedException\nimport org.apache.iceberg.spark.Spark3Util\nimport java.io.File\nimport java.sql.DriverManager\n\n/**\n * An Iceberg JDBC catalog whose database is one SQLite file. Prints the catalog's row for the\n * table after each commit, then shows a commit from a stale version being refused.\n */\nfun main() {\n    val db = File(\"build/l10/catalog.db\").apply { delete() }\n    val spark = demoSpark(\n        \"spark.sql.catalog.shop\" to \"org.apache.iceberg.spark.SparkCatalog\",\n        \"spark.sql.catalog.shop.type\" to \"jdbc\",\n        \"spark.sql.catalog.shop.uri\" to \"jdbc:sqlite:${db.absolutePath}\",\n        \"spark.sql.catalog.shop.warehouse\" to File(WAREHOUSE, \"shop\").absolutePath,\n    )\n    fun catalogRow(label: String) = DriverManager.getConnection(\"jdbc:sqlite:${db.absolutePath}\").use { c ->\n        c.createStatement().executeQuery(\n            \"SELECT table_namespace, table_name, metadata_location, previous_metadata_location FROM iceberg_tables\"\n        ).use { rs ->\n            while (rs.next()) {\n                fun name(i: Int) = rs.getString(i)?.substringAfterLast('/')?.replace(Regex(\"^(\\\\d+)-[0-9a-f-]{36}\"), \"$1-<uuid>\") ?: \"null\"\n                println(\"$label: ${rs.getString(1)}.${rs.getString(2)} -> ${name(3)} (previous: ${name(4)})\")\n            }\n        }\n    }\n\n    spark.sql(\"CREATE TABLE shop.pay.payments ($PAYMENT_COLUMNS) USING iceberg PARTITIONED BY (days(created_at))\")\n    catalogRow(\"after CREATE TABLE\")\n    payments(spark, 0, 1_000).writeTo(\"shop.pay.payments\").append()\n    catalogRow(\"after the 1st append\")\n    payments(spark, 1_000, 1_000).writeTo(\"shop.pay.payments\").append()\n    catalogRow(\"after the 2nd append\")\n\n    // two writers load the same version; A commits first, then B tries from its stale base\n    val catalog = Spark3Util.loadIcebergCatalog(spark, \"shop\")\n    val id = TableIdentifier.of(\"pay\", \"payments\")\n    val a = (catalog.loadTable(id) as HasTableOperations).operations()\n    val b = (catalog.loadTable(id) as HasTableOperations).operations()\n    val baseA = a.current()\n    val baseB = b.current()\n    a.commit(baseA, TableMetadata.buildFrom(baseA).setProperties(mapOf(\"owner\" to \"settlement\")).build())\n    catalogRow(\"after writer A's commit\")\n    try {\n        b.commit(baseB, TableMetadata.buildFrom(baseB).setProperties(mapOf(\"owner\" to \"fraud\")).build())\n    } catch (e: CommitFailedException) {\n        println(\"writer B, from the old version: CommitFailedException: ${e.message!!.replace(Regex(\"/\\\\S+/\"), \"\")}\")\n    }\n    catalogRow(\"after writer B's attempt\")\n    println(\"rows: %,d\".format(spark.table(\"shop.pay.payments\").count()))\n    spark.stop()\n}\n",
-          "run": "./gradlew :bigdata:demo -Pmain=sfz.batch.l12.demo.CatalogDemoKt",
-          "file": "labs/bigdata/src/demo/kotlin/sfz/batch/l12/demo/CatalogDemo.kt"
-        },
-        "expect": "```text\nafter CREATE TABLE: pay.payments -> 00000-<uuid>.metadata.json (previous: null)\nafter the 1st append: pay.payments -> 00001-<uuid>.metadata.json (previous: 00000-<uuid>.metadata.json)\nafter the 2nd append: pay.payments -> 00002-<uuid>.metadata.json (previous: 00001-<uuid>.metadata.json)\nafter writer A's commit: pay.payments -> 00003-<uuid>.metadata.json (previous: 00002-<uuid>.metadata.json)\nwriter B, from the old version: CommitFailedException: Cannot commit: stale table metadata\nafter writer B's attempt: pay.payments -> 00003-<uuid>.metadata.json (previous: 00002-<uuid>.metadata.json)\nrows: 2,000\n```\n\nEach commit wrote a new metadata file and moved the row's `metadata_location` to it, keeping the old one in `previous_metadata_location`. Writer A's commit moved the pointer from `00002` to `00003`. Writer B started from `00002` too. Its `UPDATE ... WHERE metadata_location = <00002>` matched no row, so Iceberg threw `CommitFailedException`, and the row didn't move. The table still has 2,000 rows. Your `sqlite3` output shows the same row with full paths, something like this (paths shortened):\n\n```text\n              catalog_name: shop\n           table_namespace: pay\n                table_name: payments\n         metadata_location: .../warehouse/shop/pay/payments/metadata/00003-8190629d-....metadata.json\nprevious_metadata_location: .../warehouse/shop/pay/payments/metadata/00002-3bfa617f-....metadata.json\n```\n\nThat row is the whole catalog for this table. Delete it and every engine loses the table, even though every file is still on disk."
-      },
-      "refs": [
-        {
-          "title": "Iceberg REST catalog OpenAPI specification",
-          "url": "https://github.com/apache/iceberg/blob/main/open-api/rest-catalog-open-api.yaml",
-          "kind": "docs"
-        },
-        {
-          "title": "Apache Polaris",
-          "url": "https://polaris.apache.org/",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Delta Lake, Hudi and DuckLake: the same trade, made differently",
-      "body": "Iceberg isn't the only table format. Delta Lake and Apache Hudi make the same trade with different files, and DuckLake moves the metadata into a database. All of them keep Parquet data files that are never edited, list them in metadata, and commit with one step that either happens or doesn't.\n\nDelta Lake, the format Databricks created, keeps a log instead of a tree. Every commit is a numbered JSON file (JSON is a text format of names and values) in a folder called `_delta_log/`. A file such as `00000000000000000007.json` lists the data files that commit added and removed. A reader replays the log: it reads it in order, starting from the newest checkpoint, a Parquet summary of the whole state that Delta writes every few commits. A commit means \"create file number 8, if it doesn't exist yet\". Two writers can't both create it, so one wins.\n\nOn S3, that's exactly what `If-None-Match` has offered since 2024 (Lakehouse tables with Apache Iceberg). Yet Delta's S3 documentation still asks for a single writing program per table, or a lock table in DynamoDB, Amazon's database service. Delta has copy-on-write, merge-on-read through deletion vectors, `MERGE INTO` and compaction (`OPTIMIZE`): the same ideas under other names. It's the default format on Databricks, and 4.4.1, from October 2026, is the current release. Its UniForm feature writes Iceberg metadata next to Delta's, so Iceberg readers can read a Delta table.\n\nApache Hudi, another free table format, grew up applying a stream of changes copied from other databases, a feed called change data capture (CDC). It names the two ways of writing as table types, `COPY_ON_WRITE` and `MERGE_ON_READ`. It also keeps an index from each row's key to its file, so a change finds its row without reading everything. Hudi 1.2.1 is current. Choose it when your work is mostly changes by key from such a feed, and your team already knows it.\n\nDuckLake, from the makers of DuckDB, asks a sharper question. If a catalog is a database anyway, why keep the rest of the metadata in files? DuckLake 1.0 came out in April 2026, and 1.1 ships with DuckDB 2.0. It stores snapshots, columns, file lists and statistics as rows in a SQL database, and keeps the data in Parquet. The database can be PostgreSQL (a free database program many companies run), SQLite or DuckDB. A commit is one database transaction, a group of changes that happen all together or not at all. So a small change writes a few rows, instead of a manifest, a manifest list and a metadata file, and one commit can cover several tables.\n\nThe trade: every reader needs that database, commits can't come faster than it allows (PostgreSQL manages thousands a second), and far fewer engines read DuckLake than Iceberg.\n\nFor a payments company starting today, Iceberg with a REST catalog is the safe default, because the most engines read and write it. Choosing an engine: DuckDB, Spark, Trino and friends, the last lesson of this track, relies on it. Pick Delta if you run on Databricks, and keep DuckLake in mind for a small team that lives in DuckDB.",
-      "refs": [
-        {
-          "title": "Delta Lake releases",
-          "url": "https://github.com/delta-io/delta/releases",
-          "kind": "docs"
-        },
-        {
-          "title": "DuckLake",
-          "url": "https://ducklake.select/",
-          "kind": "docs"
-        }
-      ]
-    }
+  {
+   "id": "batch-05",
+   "idea": "A Parquet file ends with a footer that records the place and the range of each column chunk, so a file is never edited."
+  }
+ ],
+ "warmup": {
+  "q": "An Iceberg table holds 300,000 payments in 3 files, one for each day. One `MERGE INTO` refunds 30 payments, 10 in each file. With the default settings, how much does it write?",
+  "options": [
+   "About 10 KB: only the 30 changed rows",
+   "About 3 MB: the three files again, with the changes",
+   "Nothing new: Iceberg edits the rows in the files",
+   "About 1 MB: the first file that it finds"
   ],
-  "compare": {
-    "title": "One append in Iceberg and in Delta Lake (a sketch, names shortened)",
-    "a": {
-      "label": "Apache Iceberg",
-      "lang": "text",
-      "title": "a tree of metadata files, plus a catalog",
-      "src": "payments/\n  data/created_at_day=2026-11-03/\n    00000-....parquet             new data file\n  metadata/\n    3f2c...-m0.avro               new manifest: the new file, with stats\n    snap-5087...-3f2c....avro     new manifest list: old manifests + new one\n    v8.metadata.json              new table metadata: snapshot 5087... is current\n\ncommit: the catalog swaps its pointer v7 -> v8,\n        only if it still says v7"
-    },
-    "b": {
-      "label": "Delta Lake",
-      "lang": "text",
-      "title": "a numbered log of JSON commits",
-      "src": "payments/\n  dt=2026-11-03/\n    part-00000-....parquet        new data file\n  _delta_log/\n    00000000000000000006.json     earlier commits\n    00000000000000000007.json     new: {\"add\": {\"path\": \"dt=.../part-....parquet\", ...}}\n                                       {\"commitInfo\": {\"operation\": \"WRITE\", ...}}\n    000...010.checkpoint.parquet  every few commits: the whole state, for fast replay\n\ncommit: create 00000000000000000007.json,\n        only if no one created it first"
-    },
-    "note": "Both formats write the data file first, where no reader can see it, and both commit with one step that fails if someone else got there first. Iceberg's step is a swap in a catalog, and a reader starts from the catalog's pointer and walks down a tree. Delta's step is creating the next numbered file, and a reader lists `_delta_log/`, loads the newest checkpoint and replays the JSON files after it. Iceberg's manifests can be shared between snapshots and skipped by their partition ranges before they're opened; Delta's log is easier to read by hand. Delta 4 can also let a catalog coordinate commits, and its UniForm feature writes Iceberg metadata beside the log."
-  },
-  "worked": {
-    "title": "Apply the evening refund file with one MERGE",
+  "answer": 1,
+  "why": "The default mode of each row-level change is copy-on-write. Each file with a changed row is written again in full. On the test Mac, `RowLevelDemo` wrote 3.1 MB and copied 299,970 unchanged rows. Merge-on-read wrote about 12 KB, and the readers paid for it."
+ },
+ "sections": [
+  {
+   "h": "Copy the file, or write a delete",
+   "body": "Apply corrections with `MERGE INTO`, and choose how Iceberg writes them: copy each touched file again, or write small delete files. The first is copy-on-write, the default. The second is merge-on-read.\n\nEach evening, 30 refunds arrive. Their status must change from `CAPTURED` to `REFUNDED`. A database changes 30 rows in place. An Iceberg table cannot. Its rows are in Parquet files, and a Parquet file is never edited: its footer records the place and the range of each column chunk. So each change is new files and a new snapshot.\n\nThe box applies the same `MERGE INTO` of 30 refunds to three copies of a table with 300,000 payments, one data file for each day. On the test Mac, in three runs:\n\n- Copy-on-write, format v2: wrote 3 data files, 3.1 MB. It copied 299,970 rows that did not change.\n- Merge-on-read, format v2: wrote 3 small data files (6.4 KB) and 3 delete files (5.9 KB).\n- Merge-on-read, format v3: wrote 3 small data files (7.3 KB) and 1 delete file (1.4 KB) with 3 deletion vectors.\n\nCopy-on-write rewrote each file with a refund, so 10 refunds in a file cost the full file. A reader sees plain data files after it.\n\nMerge-on-read moves the cost to the reader. After the v2 merge, a reader opened 6 data files and 3 delete files, in place of 3 files. Each read applies each delete file again.\n\nThree table settings choose the mode for each kind of change: `write.merge.mode`, `write.update.mode` and `write.delete.mode`. The Iceberg docs give `copy-on-write` as the default of each.\n\nChoose by the rhythm of the changes. Large changes that come rarely: copy-on-write. Small changes that come often: merge-on-read, with compaction on a schedule. A feed of a few hundred corrections every few minutes against large files is the case for merge-on-read.\n\nNext action: run `RowLevelDemo`, and write the bytes that you expect for each table before you read them.",
+   "figure": {
+    "title": "Copy-on-write wrote 3.1 MB to change 30 rows",
+    "lead": "Bytes that one `MERGE INTO` of 30 refunds wrote, data files and delete files together. One scale: the two merge-on-read bars are too short to see.",
+    "svg": "<svg viewBox=\"0 0 700 122\" role=\"img\" aria-label=\"Bars of the bytes that one MERGE of 30 refunds wrote: copy-on-write on v2 wrote 3.1 MB, merge-on-read on v2 wrote 12.3 KB, merge-on-read on v3 wrote 8.7 KB.\"><line class=\"axis\" x1=\"162.625\" y1=\"12\" x2=\"162.625\" y2=\"114\"/><text class=\"lbl\" x=\"10\" y=\"33\">copy-on-write, v2</text><rect class=\"bar acc\" x=\"162.625\" y=\"17\" width=\"455\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"33\" text-anchor=\"end\">3.1 MB</text><text class=\"lbl\" x=\"10\" y=\"67\">merge-on-read, v2</text><rect class=\"bar lilac\" x=\"162.625\" y=\"51\" width=\"2\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"67\" text-anchor=\"end\">12.3 KB</text><text class=\"lbl\" x=\"10\" y=\"101\">merge-on-read, v3</text><rect class=\"bar lilac\" x=\"162.625\" y=\"85\" width=\"2\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"101\" text-anchor=\"end\">8.7 KB</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 148\" role=\"img\" aria-label=\"Bars of the bytes that one MERGE of 30 refunds wrote: copy-on-write on v2 wrote 3.1 MB, merge-on-read on v2 wrote 12.3 KB, merge-on-read on v3 wrote 8.7 KB.\"><text class=\"lbl\" x=\"10\" y=\"21\">copy-on-write, v2</text><rect class=\"bar acc\" x=\"10\" y=\"26\" width=\"247.625\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"40\" text-anchor=\"end\">3.1 MB</text><text class=\"lbl\" x=\"10\" y=\"67\">merge-on-read, v2</text><rect class=\"bar lilac\" x=\"10\" y=\"72\" width=\"2\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"86\" text-anchor=\"end\">12.3 KB</text><text class=\"lbl\" x=\"10\" y=\"113\">merge-on-read, v3</text><rect class=\"bar lilac\" x=\"10\" y=\"118\" width=\"2\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"132\" text-anchor=\"end\">8.7 KB</text></svg>",
+    "caption": "Three runs of `RowLevelDemo` on the test Mac gave the same sizes. The v2 merge wrote 6.4 KB of data and 5.9 KB of deletes, the v3 merge 7.3 KB and 1.4 KB."
+   },
+   "refs": [
+    {
+     "title": "Apache Iceberg: Configuration, write properties",
+     "url": "https://iceberg.apache.org/docs/latest/configuration/",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "One batch of refunds, three ways",
+    "minutes": 4,
     "steps": [
-      {
-        "say": "Stage the corrections as a view, a saved query you can use like a table, with one row per payment. The bank's file can list the same payment twice, say a refund and then a correction that cancels it. MERGE allows at most one change row per table row, so keep only the newest row for each `payment_id`.",
-        "code": "CREATE OR REPLACE TEMP VIEW corrections AS\nSELECT payment_id, status, amount_cents, created_at, merchant_id, card_country, currency\nFROM (\n  SELECT *, row_number() OVER (PARTITION BY payment_id ORDER BY received_at DESC) AS rn\n  FROM refund_file\n) WHERE rn = 1;",
-        "lang": "sql"
-      },
-      {
-        "say": "Write the MERGE. Match on the key, delete voided payments (a void cancels a payment as if it never happened), update everything else that matched, and insert payments the table has never seen, such as captures that arrived late. Spark runs this as a join of the small view against the table. Copying the corrections to every machine (a broadcast) and skipping files by `created_at` keep it cheap.",
-        "code": "MERGE INTO lake.pay.payments t\nUSING corrections c\nON t.payment_id = c.payment_id\nWHEN MATCHED AND c.status = 'VOID' THEN DELETE\nWHEN MATCHED THEN UPDATE SET t.status = c.status, t.amount_cents = c.amount_cents\nWHEN NOT MATCHED AND c.status <> 'VOID' THEN INSERT *;",
-        "lang": "sql"
-      },
-      {
-        "say": "If you skipped the first step and a payment appears twice, Spark stops before writing anything, with `MERGE_CARDINALITY_VIOLATION`: one table row matched several change rows, and Spark won't guess which one wins. Nothing is committed, so you can fix the view and run it again.",
-        "code": "-- [MERGE_CARDINALITY_VIOLATION] The ON search condition of the MERGE statement\n-- matched a single row from the target table with multiple rows of the source table.",
-        "lang": "text"
-      },
-      {
-        "say": "Check what the commit did. The snapshot's summary records it: for a merge-on-read table, the delete files added and the rows inserted; for copy-on-write, the files removed and the rows copied.",
-        "code": "SELECT summary['spark.merge-into.num-target-rows-updated'] AS updated,\n       summary['spark.merge-into.num-target-rows-deleted'] AS voided,\n       summary['spark.merge-into.num-target-rows-inserted'] AS inserted,\n       summary['added-delete-files'] AS delete_files\nFROM lake.pay.payments.snapshots\nORDER BY committed_at DESC LIMIT 1;",
-        "lang": "sql"
-      },
-      {
-        "say": "Leave the table healthy for tomorrow. The maintenance job compacts the partitions the merge touched, then expires snapshots older than the time you keep them.",
-        "code": "CALL lake.system.rewrite_data_files(\n  table => 'pay.payments',\n  where => 'created_at >= \"2026-11-01\"',\n  options => map('delete-file-threshold', '1'));\nCALL lake.system.expire_snapshots(table => 'pay.payments', older_than => TIMESTAMP '2026-10-08 00:00:00');",
-        "lang": "sql"
-      }
-    ]
+     "From the `labs` folder, run the command of the box.",
+     "Before the output comes, write the bytes that you expect for each of the three tables.",
+     "Compare your guess with the three `wrote` lines."
+    ],
+    "code": {
+     "lang": "kotlin",
+     "title": "RowLevelDemo.kt",
+     "src": "package sfz.batch.l12.demo\n\nimport org.apache.spark.sql.functions.col\nimport org.apache.spark.sql.functions.lit\n\n/**\n * The same 30 refunds, applied with MERGE INTO to three copies of a 300,000-row payments table:\n * copy-on-write, merge-on-read on format v2 (position delete files) and merge-on-read on format v3\n * (deletion vectors). Prints what each commit wrote, then what a position delete file holds.\n */\nfun main() {\n    val spark = demoSpark()\n    val modes = listOf(\n        Triple(\"cow\", \"copy-on-write, v2\", \"'format-version' = '2', 'write.merge.mode' = 'copy-on-write'\"),\n        Triple(\"mor2\", \"merge-on-read, v2\", \"'format-version' = '2', 'write.merge.mode' = 'merge-on-read'\"),\n        Triple(\"mor3\", \"merge-on-read, v3\", \"'format-version' = '3', 'write.merge.mode' = 'merge-on-read'\"),\n    )\n    // 30 refunds: payments 0, 1,000, 2,000, ... so 10 land on each of the 3 days\n    spark.range(0, 30).select(col(\"id\").multiply(1_000).alias(\"payment_id\"), lit(\"REFUNDED\").alias(\"status\"))\n        .createOrReplaceTempView(\"refunds\")\n    for ((name, label, props) in modes) {\n        val table = \"lake.pay.$name\"\n        spark.sql(\"CREATE TABLE $table ($PAYMENT_COLUMNS) USING iceberg PARTITIONED BY (days(created_at)) TBLPROPERTIES ($props)\")\n        payments(spark, 0, 300_000).writeTo(table).append()                 // one data file per day\n        spark.sql(\"MERGE INTO $table t USING refunds r ON t.payment_id = r.payment_id WHEN MATCHED THEN UPDATE SET t.status = r.status\")\n        val s = lastSummary(spark, table)\n        // the delete files the commit added: one row per position delete file, or per deletion vector\n        val deletes = spark.sql(\"SELECT file_path, file_size_in_bytes FROM $table.delete_files\").collectAsList()\n        val deleteFiles = deletes.map { it.getString(0) to it.getLong(1) }.distinct()\n        val deleteBytes = deleteFiles.sumOf { it.second }\n        val dataBytes = s.getValue(\"added-files-size\").toLong() - deleteBytes\n        val vectors = if ((s[\"added-dvs\"] ?: \"0\") != \"0\") \" holding ${s[\"added-dvs\"]} deletion vectors\" else \"\"\n        val deletesWritten = if (deleteFiles.isEmpty()) \"no delete file\" else \"${files(deleteFiles.size, \"delete\")} (${size(deleteBytes)})$vectors\"\n        println(\"$label: wrote ${files(s.getValue(\"added-data-files\").toInt(), \"data\")} (${size(dataBytes)}) and $deletesWritten\")\n        println(\"  dropped ${s[\"deleted-data-files\"] ?: 0} data files from the snapshot, \" +\n            \"copied ${\"%,d\".format(s.getValue(\"spark.merge-into.num-target-rows-copied\").toLong())} unchanged rows\")\n        val dataFiles = spark.sql(\"SELECT count(*) FROM $table.data_files\").first().getLong(0).toInt()\n        println(\"  a reader now opens ${files(dataFiles, \"data\")} and ${files(deleteFiles.size, \"delete\")}; \" +\n            \"refunded rows: ${spark.table(table).where(\"status = 'REFUNDED'\").count()}\")\n    }\n    // what a v2 position delete file holds: the data file and the row position, one row per deleted row\n    val deleteFile = spark.sql(\"SELECT file_path FROM lake.pay.mor2.delete_files ORDER BY file_path LIMIT 1\").first().getString(0)\n    println(\"one position delete file, ${short(deleteFile)}:\")\n    spark.read().parquet(deleteFile).orderBy(\"pos\").limit(3).collectAsList()\n        .forEach { println(\"  file_path = ${short(it.getString(0))}, pos = ${it.getLong(1)}\") }\n    spark.stop()\n}\n\nprivate fun files(n: Int, kind: String) = \"$n $kind file\" + if (n == 1) \"\" else \"s\"\n",
+     "file": "labs/bigdata/src/demo/kotlin/sfz/batch/l12/demo/RowLevelDemo.kt",
+     "run": "./gradlew :bigdata:demo -Pmain=sfz.batch.l12.demo.RowLevelDemoKt"
+    },
+    "expect": "```text\ncopy-on-write, v2: wrote 3 data files (3.1 MB) and no delete file\n  dropped 3 data files from the snapshot, copied 299,970 unchanged rows\n  a reader now opens 3 data files and 0 delete files; refunded rows: 30\nmerge-on-read, v2: wrote 3 data files (6.4 KB) and 3 delete files (5.9 KB)\n  dropped 0 data files from the snapshot, copied 0 unchanged rows\n  a reader now opens 6 data files and 3 delete files; refunded rows: 30\nmerge-on-read, v3: wrote 3 data files (7.3 KB) and 1 delete file (1.4 KB) holding 3 deletion vectors\n  dropped 0 data files from the snapshot, copied 0 unchanged rows\n  a reader now opens 6 data files and 1 delete file; refunded rows: 30\none position delete file, created_at_day=2026-11-01/00000-25-<uuid>-00002-deletes.parquet:\n  file_path = created_at_day=2026-11-01/00001-21-<uuid>-0-00001.parquet, pos = 0\n  file_path = created_at_day=2026-11-01/00001-21-<uuid>-0-00001.parquet, pos = 1000\n  file_path = created_at_day=2026-11-01/00001-21-<uuid>-0-00001.parquet, pos = 2000\n```\n\nThree runs on the test Mac gave the same lines."
+   }
   },
-  "lab": {
-    "title": "Correct payments, then compact and clean up",
-    "minutes": 15,
-    "needs": [
-      "JDK 21"
-    ],
-    "files": [
-      "labs/bigdata/src/main/kotlin/sfz/batch/l12/PaymentCorrections.kt",
-      "labs/bigdata/src/main/kotlin/sfz/batch/l12/TableMaintenance.kt"
-    ],
-    "run": "./gradlew :bigdata:test --tests 'sfz.batch.l12.*'",
+  {
+   "h": "Delete files and deletion vectors",
+   "body": "A delete file tells a reader which rows of a data file no longer count. Iceberg has three kinds: position deletes, equality deletes and deletion vectors.\n\nA position delete names a data file and a row position in it. The box prints one position delete file of the v2 merge. Payments 0, 3,000 and 6,000 all live in the file of the first day, at the positions 0, 1,000 and 2,000. A reader of that data file reads the delete file too, and skips those three rows. The new versions of the rows are in the small new data file.\n\nAn equality delete names a value, such as \"payment_id = 1042\", and it can apply to many data files. The spec says that it uses the field ids of the table. It is cheap to write, because the writer does not look for the row. Each reader compares rows with it.\n\nFormat version 3 adds deletion vectors. A deletion vector is a bitmap for one data file: bit P set means that row P is deleted. The spec stores it in a Puffin file. It also says that a data file has at most one deletion vector in a snapshot. So a writer merges a new delete into the vector that exists. In the box, the v3 merge wrote 3 vectors, one for each touched data file, in one Puffin file of 1.4 KB.\n\nThe spec marks position delete files as deprecated in v3. A reader of a v3 table loads at most one small bitmap for each data file, also after many batches of changes.\n\nBefore you set `format-version` to 3, check that each engine that reads the table supports v3.\n\nNext action: in the output of `RowLevelDemo`, find the three positions of the position delete file, and say why they are 1,000 apart.",
+   "figure": {
+    "title": "A position delete names a file and a row",
+    "lead": "The three rows of one position delete file, as `RowLevelDemo` printed them. The data file name is shortened.",
+    "svg": "<svg viewBox=\"0 0 700 216\" role=\"img\" aria-label=\"A position delete file has rows of two fields, file_path and pos. Its three rows all name the data file of the first day, with the positions 0, 1000 and 2000. These are payments 0, 3000 and 6000.\"><text class=\"cap mute\" x=\"350\" y=\"18\" text-anchor=\"middle\">one position delete file of the v2 merge</text><rect class=\"card stone\" x=\"60\" y=\"30\" width=\"380\" height=\"36\" rx=\"6\"/><text class=\"lbl\" x=\"250\" y=\"52.5\" text-anchor=\"middle\">file_path</text><rect class=\"card stone\" x=\"450\" y=\"30\" width=\"190\" height=\"36\" rx=\"6\"/><text class=\"lbl\" x=\"545\" y=\"52.5\" text-anchor=\"middle\">pos</text><rect class=\"card lilac\" x=\"60\" y=\"74\" width=\"380\" height=\"34\" rx=\"6\"/><text class=\"code\" x=\"250\" y=\"95.5\" text-anchor=\"middle\">file of 1 November</text><rect class=\"card peach\" x=\"450\" y=\"74\" width=\"190\" height=\"34\" rx=\"6\"/><text class=\"code\" x=\"545\" y=\"95.5\" text-anchor=\"middle\">0</text><rect class=\"card lilac\" x=\"60\" y=\"114\" width=\"380\" height=\"34\" rx=\"6\"/><text class=\"code\" x=\"250\" y=\"135.5\" text-anchor=\"middle\">file of 1 November</text><rect class=\"card acc\" x=\"450\" y=\"114\" width=\"190\" height=\"34\" rx=\"6\"/><text class=\"code on-acc\" x=\"545\" y=\"135.5\" text-anchor=\"middle\">1000</text><rect class=\"card lilac\" x=\"60\" y=\"154\" width=\"380\" height=\"34\" rx=\"6\"/><text class=\"code\" x=\"250\" y=\"175.5\" text-anchor=\"middle\">file of 1 November</text><rect class=\"card peach\" x=\"450\" y=\"154\" width=\"190\" height=\"34\" rx=\"6\"/><text class=\"code\" x=\"545\" y=\"175.5\" text-anchor=\"middle\">2000</text><text class=\"cap mute\" x=\"350\" y=\"208\" text-anchor=\"middle\">the reader skips rows 0, 1000 and 2000 of that file</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 230\" role=\"img\" aria-label=\"A position delete file: three rows, each with the data file of the first day and a position, 0, 1000 and 2000.\"><text class=\"cap sm mute\" x=\"170\" y=\"16\" text-anchor=\"middle\">one position delete file</text><rect class=\"card stone\" x=\"10\" y=\"26\" width=\"200\" height=\"34\" rx=\"6\"/><text class=\"lbl sm\" x=\"110\" y=\"47.5\" text-anchor=\"middle\">file_path</text><rect class=\"card stone\" x=\"220\" y=\"26\" width=\"110\" height=\"34\" rx=\"6\"/><text class=\"lbl sm\" x=\"275\" y=\"47.5\" text-anchor=\"middle\">pos</text><rect class=\"card lilac\" x=\"10\" y=\"68\" width=\"200\" height=\"34\" rx=\"6\"/><text class=\"code\" x=\"110\" y=\"89.5\" text-anchor=\"middle\">file of 1 November</text><rect class=\"card peach\" x=\"220\" y=\"68\" width=\"110\" height=\"34\" rx=\"6\"/><text class=\"code\" x=\"275\" y=\"89.5\" text-anchor=\"middle\">0</text><rect class=\"card lilac\" x=\"10\" y=\"108\" width=\"200\" height=\"34\" rx=\"6\"/><text class=\"code\" x=\"110\" y=\"129.5\" text-anchor=\"middle\">file of 1 November</text><rect class=\"card acc\" x=\"220\" y=\"108\" width=\"110\" height=\"34\" rx=\"6\"/><text class=\"code on-acc\" x=\"275\" y=\"129.5\" text-anchor=\"middle\">1000</text><rect class=\"card lilac\" x=\"10\" y=\"148\" width=\"200\" height=\"34\" rx=\"6\"/><text class=\"code\" x=\"110\" y=\"169.5\" text-anchor=\"middle\">file of 1 November</text><rect class=\"card peach\" x=\"220\" y=\"148\" width=\"110\" height=\"34\" rx=\"6\"/><text class=\"code\" x=\"275\" y=\"169.5\" text-anchor=\"middle\">2000</text><text class=\"cap sm mute\" x=\"170\" y=\"210\" text-anchor=\"middle\">rows 0, 1000, 2000: skipped</text></svg>",
+    "caption": "From the run of `RowLevelDemo` on the test Mac. Positions start at 0 (Iceberg spec, \"Position Delete Files\")."
+   },
+   "refs": [
+    {
+     "title": "Apache Iceberg spec: delete formats and deletion vectors",
+     "url": "https://iceberg.apache.org/spec/#deletion-vectors",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Read a position delete file",
+    "minutes": 2,
     "steps": [
-      "From the `labs` folder, run the tests with the command above. Tests are small programs that check your code, and all seven fail for now on `TODO`s. Each test class makes a Hadoop catalog called `l12` in a temporary folder, and the tests read the snapshot summaries, the `data_files` and `delete_files` metadata tables, and the files on disk.",
-      "Write `PaymentCorrections.create`: the payments table, grouped by `days(created_at)`, with four table settings: the format version and the three `write.*.mode` settings.",
-      "Write `applyCorrections`: register the corrections as a temporary view, run one `MERGE INTO` with the three clauses its KDoc (the comment above the function) lists, and return the newest snapshot's `summary`. The tests check that copy-on-write removed 3 data files and copied 2,997 rows, that merge-on-read on v2 wrote 3 position delete files and touched no data file, and that v3 wrote 3 deletion vectors in one Puffin file.",
-      "Write `TableMaintenance.health` from the metadata tables, then `compact` and `expireSnapshots` with the procedures. The test table has 12 small data files and 3 delete files. After `compact`, it must have one file per day and no delete files, with the same rows.",
-      "The expiry test counts Parquet files on disk before and after, and checks that time travel to the first snapshot fails once that snapshot has expired."
+     "Keep the output of `RowLevelDemo` from the box above.",
+     "Payments are spread over 3 days by `id mod 3`. Write the position of payment 3,000 in the file of the first day.",
+     "Compare your answer with the second `pos` line."
     ],
-    "hints": [
-      "`TBLPROPERTIES ('format-version' = '$formatVersion', 'write.merge.mode' = '${mode.property}', ...)`.",
-      "`spark.sql(\"SELECT summary FROM $name.snapshots ORDER BY committed_at DESC LIMIT 1\").first().getJavaMap<String, String>(0).toMap()`.",
-      "The catalog is `name.substringBefore('.')`, and the procedure's table is `name.substringAfter('.')`: `CALL l12.system.rewrite_data_files(table => 'ops.t', options => map('min-input-files', '2', 'delete-file-threshold', '1', 'remove-dangling-deletes', 'true'))`. Read the result with `first().getAs<Int>(\"rewritten_data_files_count\")`.",
-      "`expire_snapshots` takes `older_than => TIMESTAMP '2026-11-07 10:15:00.000'` (in the session's time zone, `spark.sql.session.timeZone`) and `retain_last => 1`. Its result has `deleted_data_files_count` as a Long."
+    "expect": "Position 1,000. The first day holds the payments 0, 3, 6 and up, in order of `payment_id`. So payment 3,000 is row 1,000 of that file, and payment 6,000 is row 2,000."
+   }
+  },
+  {
+   "h": "Compaction packs small files",
+   "body": "Run `rewrite_data_files` to pack small data files and their delete files into a few large files. That procedure is compaction.\n\nMerge-on-read and frequent appends leave many small files. A table format removes the folder listing. Each data file still costs an open and a footer read, and a reader applies each delete file.\n\nThe box builds that state on one day of a merge-on-read table. Twelve appends of 5,000 payments stand for a stream that commits every few minutes. Then three `MERGE` batches refund 20 payments each. On the test Mac, before the compaction:\n\n- 15 snapshots: 12 `append`, 3 `overwrite`.\n- 15 data files of about 44 KB, and 12 delete files.\n- A full scan planned 15 file tasks, which must apply 12 delete files.\n\nThe compaction call of the box:\n\n```sql\nCALL lake.system.rewrite_data_files(\n  table => 'pay.stream',\n  options => map('min-input-files', '2', 'delete-file-threshold', '1',\n                 'remove-dangling-deletes', 'true'))\n```\n\nIt rewrote 15 data files (666.1 KB) into 1 and removed the 12 delete files. After it, a full scan planned 1 file task with no delete file. The counts by status were the same before and after: 59,940 `CAPTURED` and 60 `REFUNDED`. The compaction added two snapshots with the operation `replace`: the data did not change, only its layout.\n\nThe Iceberg docs give the defaults: the bin-pack strategy, 5 for `min-input-files`, a target of 512 MB per file. The default `delete-file-threshold` is so high that delete files alone never start a rewrite, so the box sets 1.\n\nCompaction is a normal commit, so it can race with a writer, as in the lesson on Iceberg tables. If a correction changes a file during the rewrite, one commit fails its check and runs again. Run compaction on a schedule, one partition at a time, and leave out the partition that a stream writes now. On a large table, `partial-progress.enabled` commits groups of files before the full rewrite ends.\n\nNext action: run `CompactionDemo`, and write the number of file tasks that you expect after the compaction.",
+   "figure": {
+    "title": "Compaction turned 15 files and 12 deletes into 1",
+    "lead": "One day of `lake.pay.stream`. Purple: a data file. Orange: a delete file.",
+    "svg": "<svg viewBox=\"0 0 700 160\" role=\"img\" aria-label=\"Two versions of one day of the table. Before compaction: 15 small data files and 12 small delete files, so a scan plans 15 tasks. After compaction: 1 data file of about 640 KB and no delete file, so a scan plans 1 task.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Before compaction</text><rect class=\"card lilac\" x=\"22\" y=\"40\" width=\"30\" height=\"22\" rx=\"4\"/><rect class=\"card lilac\" x=\"59\" y=\"40\" width=\"30\" height=\"22\" rx=\"4\"/><rect class=\"card lilac\" x=\"96\" y=\"40\" width=\"30\" height=\"22\" rx=\"4\"/><rect class=\"card lilac\" x=\"133\" y=\"40\" width=\"30\" height=\"22\" rx=\"4\"/><rect class=\"card lilac\" x=\"170\" y=\"40\" width=\"30\" height=\"22\" rx=\"4\"/><rect class=\"card lilac\" x=\"207\" y=\"40\" width=\"30\" height=\"22\" rx=\"4\"/><rect class=\"card lilac\" x=\"244\" y=\"40\" width=\"30\" height=\"22\" rx=\"4\"/><rect class=\"card lilac\" x=\"281\" y=\"40\" width=\"30\" height=\"22\" rx=\"4\"/><rect class=\"card lilac\" x=\"22\" y=\"70\" width=\"30\" height=\"22\" rx=\"4\"/><rect class=\"card lilac\" x=\"59\" y=\"70\" width=\"30\" height=\"22\" rx=\"4\"/><rect class=\"card lilac\" x=\"96\" y=\"70\" width=\"30\" height=\"22\" rx=\"4\"/><rect class=\"card lilac\" x=\"133\" y=\"70\" width=\"30\" height=\"22\" rx=\"4\"/><rect class=\"card lilac\" x=\"170\" y=\"70\" width=\"30\" height=\"22\" rx=\"4\"/><rect class=\"card lilac\" x=\"207\" y=\"70\" width=\"30\" height=\"22\" rx=\"4\"/><rect class=\"card lilac\" x=\"244\" y=\"70\" width=\"30\" height=\"22\" rx=\"4\"/><rect class=\"card peach\" x=\"22\" y=\"104\" width=\"18\" height=\"14\" rx=\"3\"/><rect class=\"card peach\" x=\"47\" y=\"104\" width=\"18\" height=\"14\" rx=\"3\"/><rect class=\"card peach\" x=\"72\" y=\"104\" width=\"18\" height=\"14\" rx=\"3\"/><rect class=\"card peach\" x=\"97\" y=\"104\" width=\"18\" height=\"14\" rx=\"3\"/><rect class=\"card peach\" x=\"122\" y=\"104\" width=\"18\" height=\"14\" rx=\"3\"/><rect class=\"card peach\" x=\"147\" y=\"104\" width=\"18\" height=\"14\" rx=\"3\"/><rect class=\"card peach\" x=\"172\" y=\"104\" width=\"18\" height=\"14\" rx=\"3\"/><rect class=\"card peach\" x=\"197\" y=\"104\" width=\"18\" height=\"14\" rx=\"3\"/><rect class=\"card peach\" x=\"222\" y=\"104\" width=\"18\" height=\"14\" rx=\"3\"/><rect class=\"card peach\" x=\"247\" y=\"104\" width=\"18\" height=\"14\" rx=\"3\"/><rect class=\"card peach\" x=\"272\" y=\"104\" width=\"18\" height=\"14\" rx=\"3\"/><rect class=\"card peach\" x=\"297\" y=\"104\" width=\"18\" height=\"14\" rx=\"3\"/><text class=\"cap mute\" x=\"170\" y=\"144\" text-anchor=\"middle\">15 data, 12 delete files</text><text class=\"lbl\" x=\"530\" y=\"18\" text-anchor=\"middle\">After compaction</text><rect class=\"card acc\" x=\"382\" y=\"50\" width=\"294\" height=\"54\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"529\" y=\"75\" text-anchor=\"middle\">1 data file</text><text class=\"cap sm on-acc\" x=\"529\" y=\"91\" text-anchor=\"middle\">about 640 KB</text><text class=\"cap mute\" x=\"530\" y=\"144\" text-anchor=\"middle\">0 delete files, 1 task</text><line class=\"axis\" x1=\"350\" y1=\"8\" x2=\"350\" y2=\"152\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 324\" role=\"img\" aria-label=\"Two versions of one day of the table. Before compaction: 15 small data files and 12 small delete files, so a scan plans 15 tasks. After compaction: 1 data file of about 640 KB and no delete file, so a scan plans 1 task.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Before compaction</text><rect class=\"card lilac\" x=\"22\" y=\"40\" width=\"30\" height=\"22\" rx=\"4\"/><rect class=\"card lilac\" x=\"59\" y=\"40\" width=\"30\" height=\"22\" rx=\"4\"/><rect class=\"card lilac\" x=\"96\" y=\"40\" width=\"30\" height=\"22\" rx=\"4\"/><rect class=\"card lilac\" x=\"133\" y=\"40\" width=\"30\" height=\"22\" rx=\"4\"/><rect class=\"card lilac\" x=\"170\" y=\"40\" width=\"30\" height=\"22\" rx=\"4\"/><rect class=\"card lilac\" x=\"207\" y=\"40\" width=\"30\" height=\"22\" rx=\"4\"/><rect class=\"card lilac\" x=\"244\" y=\"40\" width=\"30\" height=\"22\" rx=\"4\"/><rect class=\"card lilac\" x=\"281\" y=\"40\" width=\"30\" height=\"22\" rx=\"4\"/><rect class=\"card lilac\" x=\"22\" y=\"70\" width=\"30\" height=\"22\" rx=\"4\"/><rect class=\"card lilac\" x=\"59\" y=\"70\" width=\"30\" height=\"22\" rx=\"4\"/><rect class=\"card lilac\" x=\"96\" y=\"70\" width=\"30\" height=\"22\" rx=\"4\"/><rect class=\"card lilac\" x=\"133\" y=\"70\" width=\"30\" height=\"22\" rx=\"4\"/><rect class=\"card lilac\" x=\"170\" y=\"70\" width=\"30\" height=\"22\" rx=\"4\"/><rect class=\"card lilac\" x=\"207\" y=\"70\" width=\"30\" height=\"22\" rx=\"4\"/><rect class=\"card lilac\" x=\"244\" y=\"70\" width=\"30\" height=\"22\" rx=\"4\"/><rect class=\"card peach\" x=\"22\" y=\"104\" width=\"18\" height=\"14\" rx=\"3\"/><rect class=\"card peach\" x=\"47\" y=\"104\" width=\"18\" height=\"14\" rx=\"3\"/><rect class=\"card peach\" x=\"72\" y=\"104\" width=\"18\" height=\"14\" rx=\"3\"/><rect class=\"card peach\" x=\"97\" y=\"104\" width=\"18\" height=\"14\" rx=\"3\"/><rect class=\"card peach\" x=\"122\" y=\"104\" width=\"18\" height=\"14\" rx=\"3\"/><rect class=\"card peach\" x=\"147\" y=\"104\" width=\"18\" height=\"14\" rx=\"3\"/><rect class=\"card peach\" x=\"172\" y=\"104\" width=\"18\" height=\"14\" rx=\"3\"/><rect class=\"card peach\" x=\"197\" y=\"104\" width=\"18\" height=\"14\" rx=\"3\"/><rect class=\"card peach\" x=\"222\" y=\"104\" width=\"18\" height=\"14\" rx=\"3\"/><rect class=\"card peach\" x=\"247\" y=\"104\" width=\"18\" height=\"14\" rx=\"3\"/><rect class=\"card peach\" x=\"272\" y=\"104\" width=\"18\" height=\"14\" rx=\"3\"/><rect class=\"card peach\" x=\"297\" y=\"104\" width=\"18\" height=\"14\" rx=\"3\"/><text class=\"cap mute\" x=\"170\" y=\"144\" text-anchor=\"middle\">15 data, 12 delete files</text><text class=\"lbl\" x=\"170\" y=\"182\" text-anchor=\"middle\">After compaction</text><rect class=\"card acc\" x=\"22\" y=\"214\" width=\"294\" height=\"54\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"169\" y=\"239\" text-anchor=\"middle\">1 data file</text><text class=\"cap sm on-acc\" x=\"169\" y=\"255\" text-anchor=\"middle\">about 640 KB</text><text class=\"cap mute\" x=\"170\" y=\"308\" text-anchor=\"middle\">0 delete files, 1 task</text><line class=\"axis\" x1=\"10\" y1=\"158\" x2=\"330\" y2=\"158\"/></svg>",
+    "caption": "From `CompactionDemo` on the test Mac. The size of the new file was 632.9 KB, 633.8 KB and 645.0 KB in three runs."
+   },
+   "refs": [
+    {
+     "title": "Apache Iceberg: Spark procedures, rewrite_data_files",
+     "url": "https://iceberg.apache.org/docs/latest/spark-procedures/#rewrite_data_files",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Pile up small files, then compact",
+    "minutes": 4,
+    "steps": [
+     "From the `labs` folder, run the command of the box.",
+     "Before the second report, write the file tasks and delete files that you expect.",
+     "Compare the two lines `rows:`. They must be the same."
     ],
-    "done_when": "All seven tests in `PaymentCorrectionsTest` and `TableMaintenanceTest` pass."
+    "code": {
+     "lang": "kotlin",
+     "title": "CompactionDemo.kt",
+     "src": "package sfz.batch.l12.demo\n\nimport org.apache.iceberg.spark.Spark3Util\nimport org.apache.spark.sql.SparkSession\nimport org.apache.spark.sql.functions.col\nimport org.apache.spark.sql.functions.lit\n\n/**\n * A merge-on-read table built the way a stream builds one: 12 small appends to the same day, then\n * 3 correction batches. Shows what a reader has to open, compacts with rewrite_data_files, and\n * shows it again.\n */\nfun main() {\n    val spark = demoSpark()\n    val table = \"lake.pay.stream\"\n    spark.sql(\"CREATE TABLE $table ($PAYMENT_COLUMNS) USING iceberg PARTITIONED BY (days(created_at)) \" +\n        \"TBLPROPERTIES ('format-version' = '2', 'write.merge.mode' = 'merge-on-read')\")\n    // a stream that commits every few minutes: 12 commits of 5,000 payments, all on one day\n    repeat(12) { b -> payments(spark, b * 5_000L, 5_000, days = 1).writeTo(table).append() }\n    // three batches of refunds, each one MERGE: 3 more small data files and 3 delete files\n    repeat(3) { c ->\n        spark.range(0, 20).select(col(\"id\").multiply(3_000).plus(c).alias(\"payment_id\"), lit(\"REFUNDED\").alias(\"status\"))\n            .createOrReplaceTempView(\"refunds\")\n        spark.sql(\"MERGE INTO $table t USING refunds r ON t.payment_id = r.payment_id WHEN MATCHED THEN UPDATE SET t.status = r.status\")\n    }\n    report(spark, table, \"before compaction\")\n\n    val r = spark.sql(\"\"\"\n        CALL lake.system.rewrite_data_files(\n            table => 'pay.stream',\n            options => map('min-input-files', '2', 'delete-file-threshold', '1', 'remove-dangling-deletes', 'true'))\n        \"\"\").first()\n    println(\"rewrite_data_files: rewrote ${r.getAs<Int>(\"rewritten_data_files_count\")} data files \" +\n        \"(${size(r.getAs<Long>(\"rewritten_bytes_count\"))}) into ${r.getAs<Int>(\"added_data_files_count\")}, \" +\n        \"removed ${r.getAs<Int>(\"removed_delete_files_count\")} delete files\")\n    report(spark, table, \"after compaction\")\n    spark.stop()\n}\n\nprivate fun report(spark: SparkSession, table: String, label: String) {\n    val sizes = spark.sql(\"SELECT file_size_in_bytes FROM $table.data_files\").collectAsList().map { it.getLong(0) }\n    val deletes = spark.sql(\"SELECT count(*) FROM $table.delete_files\").first().getLong(0)\n    // what a reader plans: one task per data file, each carrying the delete files it must apply\n    val tasks = Spark3Util.loadIcebergTable(spark, table).newScan().planFiles().use { it.toList() }\n    val deletesToApply = tasks.sumOf { it.deletes().size }\n    val ops = spark.sql(\"SELECT operation FROM $table.snapshots ORDER BY committed_at\").collectAsList().map { it.getString(0) }\n    val opCounts = ops.groupingBy { it }.eachCount().entries.joinToString { \"${it.value} ${it.key}\" }\n    println(\"$label: ${ops.size} snapshots ($opCounts), ${count(sizes.size, \"data file\")} averaging ${size(sizes.average().toLong())}, \" +\n        count(deletes.toInt(), \"delete file\"))\n    println(\"  a full scan plans ${count(tasks.size, \"file task\")}, which must apply ${count(deletesToApply, \"delete file\")}\")\n    println(\"  rows: \" + spark.sql(\"SELECT status, count(*) FROM $table GROUP BY status ORDER BY status\").collectAsList().joinToString { \"${it.getString(0)} ${it.getLong(1)}\" })\n}\n\nprivate fun count(n: Int, what: String) = \"$n $what\" + if (n == 1) \"\" else \"s\"\n",
+     "file": "labs/bigdata/src/demo/kotlin/sfz/batch/l12/demo/CompactionDemo.kt",
+     "run": "./gradlew :bigdata:demo -Pmain=sfz.batch.l12.demo.CompactionDemoKt"
+    },
+    "expect": "```text\nbefore compaction: 15 snapshots (12 append, 3 overwrite), 15 data files averaging 44.4 KB, 12 delete files\n  a full scan plans 15 file tasks, which must apply 12 delete files\n  rows: CAPTURED 59940, REFUNDED 60\nrewrite_data_files: rewrote 15 data files (666.1 KB) into 1, removed 12 delete files\nafter compaction: 17 snapshots (12 append, 3 overwrite, 2 replace), 1 data file averaging 632.9 KB, 0 delete files\n  a full scan plans 1 file task, which must apply 0 delete files\n  rows: CAPTURED 59940, REFUNDED 60\n```\n\nThe size of the new file changes from run to run: 632.9 KB, 633.8 KB and 645.0 KB in three runs."
+   }
   },
-  "drill": {
-    "title": "Corrections and maintenance from memory",
-    "minutes": 5,
-    "prompt": "From memory, write: the table settings that make an Iceberg table use merge-on-read for MERGE, UPDATE and DELETE on format v3; a `MERGE INTO` that applies refunds from a view `refunds(payment_id, amount_cents)`; and the three maintenance calls, in the order you'd schedule them. Then say which of the three can make time travel fail.",
-    "answer": {
-      "lang": "sql",
-      "src": "ALTER TABLE lake.pay.payments SET TBLPROPERTIES (\n  'format-version' = '3',\n  'write.merge.mode' = 'merge-on-read',\n  'write.update.mode' = 'merge-on-read',\n  'write.delete.mode' = 'merge-on-read');\n\nMERGE INTO lake.pay.payments t\nUSING refunds r ON t.payment_id = r.payment_id\nWHEN MATCHED THEN UPDATE SET t.status = 'REFUNDED', t.amount_cents = r.amount_cents;\n\n-- 1. compact: fewer, bigger files, deletes applied (a 'replace' snapshot)\nCALL lake.system.rewrite_data_files(table => 'pay.payments', options => map('delete-file-threshold', '1'));\n-- 2. expire: drop old snapshots and the files only they used (ends time travel to them)\nCALL lake.system.expire_snapshots(table => 'pay.payments', older_than => TIMESTAMP '2026-10-08 00:00:00');\n-- 3. orphans: files no snapshot ever listed, older than the cut-off (3 days by default)\nCALL lake.system.remove_orphan_files(table => 'pay.payments');\n\n-- only expire_snapshots ends time travel: compaction keeps the old snapshots,\n-- and orphan files were never in any snapshot"
+  {
+   "h": "Expire snapshots, remove orphans",
+   "body": "Run `expire_snapshots` to give disk space back, and `remove_orphan_files` for files that no snapshot ever listed. Compaction makes a table fast, not small.\n\nThe box makes 5 appends and a compaction. On the test Mac, the current snapshot then listed 3 data files, and `data/` held 18 Parquet files. The older snapshots still list the other 15, and time travel can still read them: the first snapshot gave 1,000 rows.\n\n`expire_snapshots` removes old snapshots from the metadata. Then it deletes each file that only those snapshots used: data files, delete files, manifests and manifest lists. The docs give the defaults: snapshots older than 5 days go, and the newest 1 stays. In the box, with everything but the newest snapshot expired, it deleted 15 data files, 5 manifests and 5 manifest lists. `data/` went from 18 Parquet files to 3.\n\nThe price is history. Time travel to the first snapshot then failed:\n\n```text\nCannot find snapshot with ID 4368179828578709939\n```\n\nSo the retention time is a business decision. If an auditor can ask which payments a report read last month, keep a month of snapshots.\n\nAn orphan file is a file in the table folder that no snapshot ever listed. An example is the output of a job that crashed before its commit. Expiry cannot find it. `remove_orphan_files` lists the folder and deletes each file that no snapshot names.\n\nThat is dangerous for a job that writes now: its files are not committed yet, and they look like orphans. So the procedure deletes only files older than a cut-off, 3 days by default. In the box, a cut-off of now failed with `Cannot remove orphan files with an interval less than 24 hours`. With a cut-off one day back, it removed the file of a job that crashed three days ago. It kept the file of a job that writes now.\n\nRun the three jobs on a schedule: compact, then expire, then remove orphans now and then. Nothing fails when you skip them. The table only gets slower and larger.\n\nNext action: run `CleanupDemo`, and write the number of Parquet files in `data/` after the expiry before you read it.",
+   "figure": {
+    "title": "The cut-off keeps a running job’s file",
+    "lead": "The calls of the orphan part of `CleanupDemo`, from the top to the bottom.",
+    "svg": "<svg viewBox=\"0 0 700 280\" role=\"img\" aria-label=\"Sequence with three parties. A running job writes a data file into the table folder and has not committed. The cleanup asks to remove orphans older than now, and Iceberg refuses: interval less than 24 hours. The cleanup asks again with a cut-off one day back, and the folder removes only the crashed job&#x27;s file from three days ago. The file of the running job stays.\"><line class=\"axis\" x1=\"116.667\" y1=\"46\" x2=\"116.667\" y2=\"276\"/><line class=\"axis\" x1=\"350\" y1=\"46\" x2=\"350\" y2=\"124\"/><line class=\"axis\" x1=\"350\" y1=\"154\" x2=\"350\" y2=\"232\"/><line class=\"axis\" x1=\"350\" y1=\"262\" x2=\"350\" y2=\"276\"/><line class=\"axis\" x1=\"583.333\" y1=\"46\" x2=\"583.333\" y2=\"276\"/><rect class=\"card mint\" x=\"12\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"116.667\" y=\"31.5\" text-anchor=\"middle\">Running job</text><rect class=\"card lilac\" x=\"245.333\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"350\" y=\"31.5\" text-anchor=\"middle\">Table folder</text><rect class=\"card sky\" x=\"478.667\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"583.333\" y=\"31.5\" text-anchor=\"middle\">Orphan cleanup</text><text class=\"cap\" x=\"233.333\" y=\"71\" text-anchor=\"middle\">write file 00100, no commit</text><line class=\"ln\" x1=\"119.667\" y1=\"79\" x2=\"346\" y2=\"79\"/><path class=\"ah\" d=\"M346 79L338.0 75.4L338.0 82.6Z\"/><text class=\"cap\" x=\"466.667\" y=\"103\" text-anchor=\"middle\">older than now</text><line class=\"ln\" x1=\"580.333\" y1=\"111\" x2=\"354\" y2=\"111\"/><path class=\"ah\" d=\"M354 111L362.0 114.6L362.0 107.4Z\"/><rect class=\"card acc\" x=\"224.562\" y=\"124\" width=\"250.875\" height=\"30\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"350\" y=\"143.5\" text-anchor=\"middle\">refused: less than 24 hours</text><text class=\"cap\" x=\"466.667\" y=\"179\" text-anchor=\"middle\">older than a day</text><line class=\"ln\" x1=\"580.333\" y1=\"187\" x2=\"354\" y2=\"187\"/><path class=\"ah\" d=\"M354 187L362.0 190.6L362.0 183.4Z\"/><text class=\"cap\" x=\"466.667\" y=\"211\" text-anchor=\"middle\">removed 00099 (3 days old)</text><line class=\"ln-r\" x1=\"353\" y1=\"219\" x2=\"579.333\" y2=\"219\"/><path class=\"ah\" d=\"M579.333 219L571.3 215.4L571.3 222.6Z\"/><rect class=\"card lilac\" x=\"211.625\" y=\"232\" width=\"276.75\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"350\" y=\"251.5\" text-anchor=\"middle\">00100 kept: newer than cut-off</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 280\" role=\"img\" aria-label=\"Sequence with three parties. A running job writes a data file into the table folder and has not committed. The cleanup asks to remove orphans older than now, and Iceberg refuses: interval less than 24 hours. The cleanup asks again with a cut-off one day back, and the folder removes only the crashed job&#x27;s file from three days ago. The file of the running job stays.\"><line class=\"axis\" x1=\"56.6667\" y1=\"46\" x2=\"56.6667\" y2=\"276\"/><line class=\"axis\" x1=\"170\" y1=\"46\" x2=\"170\" y2=\"124\"/><line class=\"axis\" x1=\"170\" y1=\"154\" x2=\"170\" y2=\"165\"/><line class=\"axis\" x1=\"170\" y1=\"185\" x2=\"170\" y2=\"232\"/><line class=\"axis\" x1=\"170\" y1=\"262\" x2=\"170\" y2=\"276\"/><line class=\"axis\" x1=\"283.333\" y1=\"46\" x2=\"283.333\" y2=\"165\"/><line class=\"axis\" x1=\"283.333\" y1=\"185\" x2=\"283.333\" y2=\"276\"/><rect class=\"card mint\" x=\"3.5\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"56.6667\" y=\"31.5\" text-anchor=\"middle\">Job</text><rect class=\"card lilac\" x=\"116.833\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"170\" y=\"31.5\" text-anchor=\"middle\">Folder</text><rect class=\"card sky\" x=\"230.167\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"283.333\" y=\"31.5\" text-anchor=\"middle\">Cleanup</text><text class=\"cap\" x=\"113.333\" y=\"71\" text-anchor=\"middle\">write 00100</text><line class=\"ln\" x1=\"59.6667\" y1=\"79\" x2=\"166\" y2=\"79\"/><path class=\"ah\" d=\"M166 79L158.0 75.4L158.0 82.6Z\"/><text class=\"cap\" x=\"226.667\" y=\"103\" text-anchor=\"middle\">cut-off: now</text><line class=\"ln\" x1=\"280.333\" y1=\"111\" x2=\"174\" y2=\"111\"/><path class=\"ah\" d=\"M174 111L182.0 114.6L182.0 107.4Z\"/><rect class=\"card acc\" x=\"96.3125\" y=\"124\" width=\"147.375\" height=\"30\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"143.5\" text-anchor=\"middle\">refused: &lt; 24 h</text><text class=\"cap\" x=\"226.667\" y=\"179\" text-anchor=\"middle\">cut-off: 1 day</text><line class=\"ln\" x1=\"280.333\" y1=\"187\" x2=\"174\" y2=\"187\"/><path class=\"ah\" d=\"M174 187L182.0 190.6L182.0 183.4Z\"/><text class=\"cap\" x=\"226.667\" y=\"211\" text-anchor=\"middle\">removed 00099</text><line class=\"ln-r\" x1=\"173\" y1=\"219\" x2=\"279.333\" y2=\"219\"/><path class=\"ah\" d=\"M279.333 219L271.3 215.4L271.3 222.6Z\"/><rect class=\"card lilac\" x=\"117.875\" y=\"232\" width=\"104.25\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"251.5\" text-anchor=\"middle\">00100 kept</text></svg>",
+    "caption": "From `CleanupDemo` on the test Mac. The demo stands for the running job with a new file; it does not commit it."
+   },
+   "refs": [
+    {
+     "title": "Apache Iceberg: Spark procedures, expire_snapshots and remove_orphan_files",
+     "url": "https://iceberg.apache.org/docs/latest/spark-procedures/#expire_snapshots",
+     "kind": "docs"
     }
+   ],
+   "try": {
+    "title": "Count files on disk, then expire",
+    "minutes": 4,
+    "steps": [
+     "From the `labs` folder, run the command of the box.",
+     "Write the Parquet files in `data/` that you expect after the compaction and after the expiry.",
+     "Find the file that the second `remove_orphan_files` keeps, and say why."
+    ],
+    "code": {
+     "lang": "kotlin",
+     "title": "CleanupDemo.kt",
+     "src": "package sfz.batch.l12.demo\n\nimport java.io.File\nimport java.time.LocalDateTime\nimport java.time.ZoneOffset\n\n/**\n * Old snapshots keep old files alive. Builds a table with five commits and a compaction, counts\n * the files on disk, expires every snapshot but the newest, and counts again. Then plants two\n * files no snapshot lists and runs remove_orphan_files.\n */\nfun main() {\n    val spark = demoSpark()\n    val table = \"lake.pay.ledger\"\n    val dir = tableDir(\"pay\", \"ledger\")\n    spark.sql(\"CREATE TABLE $table ($PAYMENT_COLUMNS) USING iceberg PARTITIONED BY (days(created_at))\")\n    repeat(5) { b -> payments(spark, b * 1_000L, 1_000).writeTo(table).append() }     // 5 commits, 3 files each\n    val oldest = spark.sql(\"SELECT snapshot_id FROM $table.snapshots ORDER BY committed_at LIMIT 1\").first().getLong(0)\n    spark.sql(\"CALL lake.system.rewrite_data_files(table => 'pay.ledger', options => map('min-input-files', '2'))\").collect()\n\n    fun census(label: String) {\n        val snapshots = spark.sql(\"SELECT count(*) FROM $table.snapshots\").first().getLong(0)\n        val live = spark.sql(\"SELECT count(*) FROM $table.data_files\").first().getLong(0)\n        val onDisk = dataFolderFiles(dir).count { it.name.endsWith(\".parquet\") }\n        println(\"$label: $snapshots snapshots; the current one lists $live data files; data/ holds $onDisk Parquet files\")\n    }\n    census(\"after 5 appends and a compaction\")\n    println(\"time travel to the first snapshot: ${spark.sql(\"SELECT count(*) FROM $table VERSION AS OF $oldest\").first().getLong(0)} rows\")\n\n    val now = LocalDateTime.now(ZoneOffset.UTC).withNano(0).toString().replace('T', ' ')\n    val r = spark.sql(\"CALL lake.system.expire_snapshots(table => 'pay.ledger', older_than => TIMESTAMP '$now', retain_last => 1)\").first()\n    println(\"expire_snapshots: deleted ${r.getAs<Long>(\"deleted_data_files_count\")} data files, \" +\n        \"${r.getAs<Long>(\"deleted_manifest_files_count\")} manifests, ${r.getAs<Long>(\"deleted_manifest_lists_count\")} manifest lists\")\n    census(\"after expire_snapshots\")\n    val travel = runCatching { spark.sql(\"SELECT count(*) FROM $table VERSION AS OF $oldest\").collect() }\n    println(\"time travel to the first snapshot: ${travel.exceptionOrNull()?.message?.lineSequence()?.first() ?: \"still works\"}\")\n\n    // two files that no snapshot lists: one left by a job that crashed 3 days ago, one being written right now\n    val day = File(dir, \"data\").listFiles()!!.first { it.isDirectory }\n    File(day, \"00099-crashed-job.parquet\").apply { writeText(\"half a file\") }.setLastModified(System.currentTimeMillis() - 3 * 86_400_000L)\n    File(day, \"00100-job-still-running.parquet\").writeText(\"being written\")\n    val refused = runCatching { spark.sql(\"CALL lake.system.remove_orphan_files(table => 'pay.ledger', older_than => TIMESTAMP '$now')\").collect() }\n    println(\"remove_orphan_files, older than now: ${refused.exceptionOrNull()?.message?.substringBefore(\". \")}.\")\n    val dayAgo = LocalDateTime.now(ZoneOffset.UTC).minusDays(1).withNano(0).toString().replace('T', ' ')\n    val removed = spark.sql(\"CALL lake.system.remove_orphan_files(table => 'pay.ledger', older_than => TIMESTAMP '$dayAgo')\").collectAsList()\n    println(\"remove_orphan_files, older than a day: removed \" + removed.map { File(it.getString(0)).name })\n    println(\"still in ${day.name}/: \" + day.list()!!.filter { !it.startsWith(\".\") }.map { if (\"job\" in it) it else short(it) }.sorted())\n    spark.stop()\n}\n",
+     "file": "labs/bigdata/src/demo/kotlin/sfz/batch/l12/demo/CleanupDemo.kt",
+     "run": "./gradlew :bigdata:demo -Pmain=sfz.batch.l12.demo.CleanupDemoKt"
+    },
+    "expect": "```text\nafter 5 appends and a compaction: 6 snapshots; the current one lists 3 data files; data/ holds 18 Parquet files\ntime travel to the first snapshot: 1000 rows\nexpire_snapshots: deleted 15 data files, 5 manifests, 5 manifest lists\nafter expire_snapshots: 1 snapshots; the current one lists 3 data files; data/ holds 3 Parquet files\ntime travel to the first snapshot: Cannot find snapshot with ID 4368179828578709939\nremove_orphan_files, older than now: Cannot remove orphan files with an interval less than 24 hours.\nremove_orphan_files, older than a day: removed [00099-crashed-job.parquet]\nstill in created_at_day=2026-11-03/: [00000-18-<uuid>-0-00001.parquet, 00100-job-still-running.parquet]\n```\n\nYour snapshot id is different. The cleanup keeps `00100-job-still-running.parquet` because the file is newer than the cut-off."
+   }
   },
-  "recap": [
-    "Data files are never edited, so a change to a row writes new files. Copy-on-write rewrites every file that holds a changed row: slow writes, simple reads, and Iceberg's default.",
-    "Merge-on-read writes the new rows plus delete files: position deletes (file, row) in format v2, one deletion vector per data file in v3. Writes are cheap, and readers merge until compaction.",
-    "`rewrite_data_files` packs small files and applies deletes in a `replace` snapshot. `expire_snapshots` deletes files that only old snapshots used, and ends time travel to them. `remove_orphan_files` deletes uncommitted leftovers older than a safe cut-off.",
-    "The catalog holds each table's pointer and does the compare-and-swap: a rename (Hadoop), a conditional `UPDATE` (JDBC), or an HTTP commit with requirements (the REST protocol, served by Polaris, Unity Catalog and the cloud providers' catalogs).",
-    "Delta Lake commits numbered JSON log files, Hudi aims at changes by key from a feed, and DuckLake keeps all of its metadata in a SQL database. Iceberg with a REST catalog is the safe default.",
-    "The limit: none of this runs by itself. Compaction, expiry and the orphan clean-up are jobs that someone has to schedule, in the right order, and make safe to run twice."
-  ],
-  "closing": "We started with sales books written in pen, and 30 refunds that couldn't be rubbed out. An Iceberg table makes the same choice: copy the pages out again, or pin on a slip of corrections and tidy up later. Either way, someone has to clear away the old pages.\n\nRun `CompactionDemo`, then open `labs/bigdata/build/l10/warehouse/pay/stream/data` and count the files in its day folder. The current snapshot lists one of them. Every other file there is waiting for expiry.\n\nNext, we'll schedule jobs like these, run them in the right order, and find out what has to be true before a job can safely run twice.",
-  "quiz": [
+  {
+   "h": "The catalog holds the pointer",
+   "body": "The catalog holds the pointer of each table and does the compare-and-swap of each commit. In the Iceberg JDBC catalog, a commit is one SQL `UPDATE` with the old pointer in its `WHERE`.\n\nThe JDBC catalog keeps one row for each table in the table `iceberg_tables`. The Iceberg 1.12.0 jar has this statement for a commit:\n\n```sql\nUPDATE iceberg_tables\nSET metadata_location = ? , previous_metadata_location = ?\nWHERE catalog_name = ? AND table_namespace = ? AND table_name = ?\n  AND metadata_location = ?\n```\n\nThe last `?` is the metadata file that the writer started from. If another writer moved the pointer first, the `WHERE` matches no row, and the commit fails. It is the check that you write for any shared row: change it only if it is still the value that you read.\n\nThe box runs this catalog on an SQLite file, `bigdata/build/l12/catalog.db`. On the test Mac, each commit moved the row to a new file, `00001` to `00003`, and kept the old one in `previous_metadata_location`. Then writers A and B started from `00002`. A moved the row to `00003`. B got `CommitFailedException: Cannot commit: stale table metadata`, and the row stayed at `00003`.\n\nA JDBC catalog needs the database driver, a password and the same Iceberg version in each engine. The Iceberg REST catalog protocol puts the catalog behind HTTP. A client loads a table with `GET /v1/{prefix}/namespaces/{namespace}/tables/{table}`. It commits with a `POST` to the same path, with requirements and updates. If a requirement fails, the server answers 409, \"CommitFailedException, one or more requirements failed\". The server can also hand out storage credentials for one table.\n\nApache Polaris and Unity Catalog are REST catalog servers, and cloud providers run their own. Choose one that each of your engines can reach.\n\nNext action: run `CatalogDemo`, then read the row with the `sqlite3` command of the box.",
+   "figure": {
+    "title": "The second UPDATE matches no row, so B fails",
+    "lead": "Two commits to one JDBC catalog row, from the top to the bottom. Both writers started from `00002`.",
+    "svg": "<svg viewBox=\"0 0 700 236\" role=\"img\" aria-label=\"Sequence with three parties. Writer A sends UPDATE ... WHERE metadata_location = 00002, and one row changes to 00003. Writer B sends the same UPDATE with 00002, and no row matches, so B gets CommitFailedException: stale table metadata.\"><line class=\"axis\" x1=\"116.667\" y1=\"46\" x2=\"116.667\" y2=\"57\"/><line class=\"axis\" x1=\"116.667\" y1=\"77\" x2=\"116.667\" y2=\"232\"/><line class=\"axis\" x1=\"350\" y1=\"46\" x2=\"350\" y2=\"57\"/><line class=\"axis\" x1=\"350\" y1=\"77\" x2=\"350\" y2=\"121\"/><line class=\"axis\" x1=\"350\" y1=\"141\" x2=\"350\" y2=\"156\"/><line class=\"axis\" x1=\"350\" y1=\"186\" x2=\"350\" y2=\"232\"/><line class=\"axis\" x1=\"583.333\" y1=\"46\" x2=\"583.333\" y2=\"121\"/><line class=\"axis\" x1=\"583.333\" y1=\"141\" x2=\"583.333\" y2=\"232\"/><rect class=\"card sky\" x=\"12\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"116.667\" y=\"31.5\" text-anchor=\"middle\">Writer A</text><rect class=\"card lilac\" x=\"245.333\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"350\" y=\"31.5\" text-anchor=\"middle\">iceberg_tables</text><rect class=\"card sky\" x=\"478.667\" y=\"8\" width=\"209.333\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"583.333\" y=\"31.5\" text-anchor=\"middle\">Writer B</text><text class=\"cap\" x=\"233.333\" y=\"71\" text-anchor=\"middle\">UPDATE ... WHERE location = 00002</text><line class=\"ln\" x1=\"119.667\" y1=\"79\" x2=\"346\" y2=\"79\"/><path class=\"ah\" d=\"M346 79L338.0 75.4L338.0 82.6Z\"/><text class=\"cap\" x=\"233.333\" y=\"103\" text-anchor=\"middle\">row now 00003</text><line class=\"ln-r\" x1=\"347\" y1=\"111\" x2=\"120.667\" y2=\"111\"/><path class=\"ah\" d=\"M120.667 111L128.7 114.6L128.7 107.4Z\"/><text class=\"cap\" x=\"466.667\" y=\"135\" text-anchor=\"middle\">UPDATE ... WHERE location = 00002</text><line class=\"ln\" x1=\"580.333\" y1=\"143\" x2=\"354\" y2=\"143\"/><path class=\"ah\" d=\"M354 143L362.0 146.6L362.0 139.4Z\"/><rect class=\"card acc\" x=\"280.625\" y=\"156\" width=\"138.75\" height=\"30\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"350\" y=\"175.5\" text-anchor=\"middle\">no row matches</text><text class=\"cap\" x=\"466.667\" y=\"211\" text-anchor=\"middle\">CommitFailedException: stale</text><line class=\"ln-r\" x1=\"353\" y1=\"219\" x2=\"579.333\" y2=\"219\"/><path class=\"ah\" d=\"M579.333 219L571.3 215.4L571.3 222.6Z\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 236\" role=\"img\" aria-label=\"Sequence with three parties. Writer A sends UPDATE ... WHERE metadata_location = 00002, and one row changes to 00003. Writer B sends the same UPDATE with 00002, and no row matches, so B gets CommitFailedException: stale table metadata.\"><line class=\"axis\" x1=\"56.6667\" y1=\"46\" x2=\"56.6667\" y2=\"232\"/><line class=\"axis\" x1=\"170\" y1=\"46\" x2=\"170\" y2=\"156\"/><line class=\"axis\" x1=\"170\" y1=\"186\" x2=\"170\" y2=\"232\"/><line class=\"axis\" x1=\"283.333\" y1=\"46\" x2=\"283.333\" y2=\"232\"/><rect class=\"card sky\" x=\"3.5\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"56.6667\" y=\"31.5\" text-anchor=\"middle\">A</text><rect class=\"card lilac\" x=\"116.833\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"170\" y=\"31.5\" text-anchor=\"middle\">catalog row</text><rect class=\"card sky\" x=\"230.167\" y=\"8\" width=\"106.333\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"283.333\" y=\"31.5\" text-anchor=\"middle\">B</text><text class=\"cap\" x=\"113.333\" y=\"71\" text-anchor=\"middle\">if 00002</text><line class=\"ln\" x1=\"59.6667\" y1=\"79\" x2=\"166\" y2=\"79\"/><path class=\"ah\" d=\"M166 79L158.0 75.4L158.0 82.6Z\"/><text class=\"cap\" x=\"113.333\" y=\"103\" text-anchor=\"middle\">00003</text><line class=\"ln-r\" x1=\"167\" y1=\"111\" x2=\"60.6667\" y2=\"111\"/><path class=\"ah\" d=\"M60.6667 111L68.7 114.6L68.7 107.4Z\"/><text class=\"cap\" x=\"226.667\" y=\"135\" text-anchor=\"middle\">if 00002</text><line class=\"ln\" x1=\"280.333\" y1=\"143\" x2=\"174\" y2=\"143\"/><path class=\"ah\" d=\"M174 143L182.0 146.6L182.0 139.4Z\"/><rect class=\"card acc\" x=\"126.5\" y=\"156\" width=\"87\" height=\"30\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"175.5\" text-anchor=\"middle\">no match</text><text class=\"cap\" x=\"226.667\" y=\"211\" text-anchor=\"middle\">stale</text><line class=\"ln-r\" x1=\"173\" y1=\"219\" x2=\"279.333\" y2=\"219\"/><path class=\"ah\" d=\"M279.333 219L271.3 215.4L271.3 222.6Z\"/></svg>",
+    "caption": "The statement is from the Iceberg 1.12.0 jar (`JdbcUtil`). The result is from `CatalogDemo` on the test Mac."
+   },
+   "refs": [
     {
-      "q": "A feed applies about 200 changed payments every 5 minutes to an Iceberg table whose data files are around 512 MB each. The changes are spread over 50 files. Which setup fits?",
-      "options": [
-        "Copy-on-write, so that reads stay simple",
-        "Merge-on-read, plus a scheduled compaction of the partitions it touches",
-        "Append every change as a new row, and remove repeats in every query",
-        "Copy-on-write with a smaller target file size of 1 MB"
-      ],
-      "answer": 1,
-      "why": "Copy-on-write would rewrite up to 50 files of 512 MB every 5 minutes to change 200 rows: hundreds of gigabytes an hour. Merge-on-read writes a few small files per batch, and the scheduled compaction pays back the readers' cost. Shrinking the files to 1 MB is the tempting fix, but it trades the write cost for the small-files problem."
+     "title": "Apache Iceberg: REST catalog OpenAPI specification",
+     "url": "https://github.com/apache/iceberg/blob/main/open-api/rest-catalog-open-api.yaml",
+     "kind": "docs"
     },
     {
-      "q": "After a team ran `rewrite_data_files` on a large table, its storage got bigger, not smaller. Why?",
-      "options": [
-        "Compaction writes each file twice, to be safe",
-        "The new files are less compressed than the old ones",
-        "Older snapshots still list the old files, so nothing is deleted until those snapshots expire",
-        "Compaction failed halfway and left orphan files"
-      ],
-      "answer": 2,
-      "why": "Compaction commits a new `replace` snapshot that lists the new files, but every earlier snapshot still lists the old ones, and Iceberg keeps them for time travel. The space comes back only when `expire_snapshots` removes those snapshots and deletes the files no remaining snapshot uses. Orphans are possible after a failure, but a normal compaction explains the growth without one."
-    },
-    {
-      "q": "Someone schedules `remove_orphan_files` with a cut-off of 10 minutes ago, to save space faster. What can go wrong?",
-      "options": [
-        "Nothing: an orphan file is safe to delete by definition",
-        "It deletes files of old snapshots, so time travel breaks",
-        "It deletes data files that a job running right now has written but not committed yet, so that job's commit points at missing files",
-        "It deletes the current snapshot's delete files, so deleted rows come back"
-      ],
-      "answer": 2,
-      "why": "A write puts its data files down first and commits them last. Until the commit, those files look exactly like orphans, because no snapshot lists them. With a 10-minute cut-off, a long job's files can vanish before it commits, and the table then lists files that don't exist. That's why the default cut-off is 3 days, and Iceberg's Spark procedure refuses anything under 24 hours."
-    },
-    {
-      "q": "Two jobs commit to the same table through an Iceberg JDBC catalog at the same moment, both starting from metadata file 00007. What does the catalog's database see?",
-      "options": [
-        "Two `UPDATE ... WHERE metadata_location = '<00007>'` statements. The first changes one row; the second changes zero rows, and its job gets `CommitFailedException`",
-        "A row lock held by the first job for its whole run, so the second job waits",
-        "Two updates, and the last one wins",
-        "Two inserts, one row per job, merged when the table is read"
-      ],
-      "answer": 0,
-      "why": "The JDBC catalog's commit is a conditional update: set the pointer to my new file only where it still names the file I started from. The first update matches, and moves the pointer to 00008. The second finds no row that still says 00007, so it changes nothing, and Iceberg turns the zero row count into `CommitFailedException`. That job can reload and retry. No lock is held while the jobs run: it's the optimistic concurrency of Lakehouse tables with Apache Iceberg."
-    },
-    {
-      "q": "From The shuffle, partitioning and joins: Spark runs a `MERGE INTO` of 40 corrections against a payments table of 2 billion rows, as a join on `payment_id`. Which join plan do you want to see?",
-      "options": [
-        "A sort-merge join, because the table is huge",
-        "A broadcast hash join that copies the 40 corrections to every machine, so the big table isn't shuffled",
-        "A cartesian product, because MERGE compares every pair of rows",
-        "No join at all: MERGE looks rows up by an index"
-      ],
-      "answer": 1,
-      "why": "With one tiny side, the broadcast hash join copies the 40 rows into a hash table on every machine and streams the big table past it, with no shuffle of 2 billion rows. A sort-merge join would send both sides across the network by key. Iceberg tables have no index from a row's key to its place, so the join is how MERGE finds the rows, helped by skipping files when the corrections carry `created_at`.",
-      "from": "batch-07"
+     "title": "Apache Iceberg: JDBC catalog",
+     "url": "https://iceberg.apache.org/docs/latest/jdbc/",
+     "kind": "docs"
     }
-  ],
-  "flashcards": [
-    {
-      "front": "What does copy-on-write do for an UPDATE on an Iceberg table?",
-      "back": "It rewrites every data file that holds a changed row, and commits a snapshot that swaps the old files for the new ones. It's Iceberg's default."
+   ],
+   "try": {
+    "title": "Read the row of the catalog",
+    "minutes": 4,
+    "steps": [
+     "From the `labs` folder, run the command of the box.",
+     "Before the line of writer B, write what its commit does.",
+     "Run `sqlite3 -line bigdata/build/l12/catalog.db \"SELECT * FROM iceberg_tables\"` from the `labs` folder."
+    ],
+    "code": {
+     "lang": "kotlin",
+     "title": "CatalogDemo.kt",
+     "src": "package sfz.batch.l12.demo\n\nimport org.apache.iceberg.HasTableOperations\nimport org.apache.iceberg.TableMetadata\nimport org.apache.iceberg.catalog.TableIdentifier\nimport org.apache.iceberg.exceptions.CommitFailedException\nimport org.apache.iceberg.spark.Spark3Util\nimport java.io.File\nimport java.sql.DriverManager\n\n/**\n * An Iceberg JDBC catalog whose database is one SQLite file. Prints the catalog's row for the\n * table after each commit, then shows a commit from a stale version being refused.\n */\nfun main() {\n    val db = File(\"build/l12/catalog.db\").apply { delete() }\n    val spark = demoSpark(\n        \"spark.sql.catalog.shop\" to \"org.apache.iceberg.spark.SparkCatalog\",\n        \"spark.sql.catalog.shop.type\" to \"jdbc\",\n        \"spark.sql.catalog.shop.uri\" to \"jdbc:sqlite:${db.absolutePath}\",\n        \"spark.sql.catalog.shop.warehouse\" to File(WAREHOUSE, \"shop\").absolutePath,\n    )\n    fun catalogRow(label: String) = DriverManager.getConnection(\"jdbc:sqlite:${db.absolutePath}\").use { c ->\n        c.createStatement().executeQuery(\n            \"SELECT table_namespace, table_name, metadata_location, previous_metadata_location FROM iceberg_tables\"\n        ).use { rs ->\n            while (rs.next()) {\n                fun name(i: Int) = rs.getString(i)?.substringAfterLast('/')?.replace(Regex(\"^(\\\\d+)-[0-9a-f-]{36}\"), \"$1-<uuid>\") ?: \"null\"\n                println(\"$label: ${rs.getString(1)}.${rs.getString(2)} -> ${name(3)} (previous: ${name(4)})\")\n            }\n        }\n    }\n\n    spark.sql(\"CREATE TABLE shop.pay.payments ($PAYMENT_COLUMNS) USING iceberg PARTITIONED BY (days(created_at))\")\n    catalogRow(\"after CREATE TABLE\")\n    payments(spark, 0, 1_000).writeTo(\"shop.pay.payments\").append()\n    catalogRow(\"after the 1st append\")\n    payments(spark, 1_000, 1_000).writeTo(\"shop.pay.payments\").append()\n    catalogRow(\"after the 2nd append\")\n\n    // two writers load the same version; A commits first, then B tries from its stale base\n    val catalog = Spark3Util.loadIcebergCatalog(spark, \"shop\")\n    val id = TableIdentifier.of(\"pay\", \"payments\")\n    val a = (catalog.loadTable(id) as HasTableOperations).operations()\n    val b = (catalog.loadTable(id) as HasTableOperations).operations()\n    val baseA = a.current()\n    val baseB = b.current()\n    a.commit(baseA, TableMetadata.buildFrom(baseA).setProperties(mapOf(\"owner\" to \"settlement\")).build())\n    catalogRow(\"after writer A's commit\")\n    try {\n        b.commit(baseB, TableMetadata.buildFrom(baseB).setProperties(mapOf(\"owner\" to \"fraud\")).build())\n    } catch (e: CommitFailedException) {\n        println(\"writer B, from the old version: CommitFailedException: ${e.message!!.replace(Regex(\"/\\\\S+/\"), \"\")}\")\n    }\n    catalogRow(\"after writer B's attempt\")\n    println(\"rows: %,d\".format(spark.table(\"shop.pay.payments\").count()))\n    spark.stop()\n}\n",
+     "file": "labs/bigdata/src/demo/kotlin/sfz/batch/l12/demo/CatalogDemo.kt",
+     "run": "./gradlew :bigdata:demo -Pmain=sfz.batch.l12.demo.CatalogDemoKt"
     },
-    {
-      "front": "What is a position delete file?",
-      "back": "A file of (data file path, row position) pairs that mark rows as deleted. Merge-on-read writes them in format v2, and readers skip those positions."
-    },
-    {
-      "front": "What is a deletion vector?",
-      "back": "Format v3's replacement for position delete files: one bitmap of deleted positions per data file, stored in a Puffin file. New deletes merge into it."
-    },
-    {
-      "front": "What does `rewrite_data_files` commit?",
-      "back": "A `replace` snapshot: the same rows in fewer, larger files, with the deletes applied. The old files stay on disk until their snapshots expire."
-    },
-    {
-      "front": "Why won't Iceberg remove orphan files younger than 24 hours?",
-      "back": "Files written by a job that hasn't committed yet look exactly like orphans. Deleting them would break that job's commit."
-    },
-    {
-      "front": "What is an Iceberg JDBC catalog's commit, in SQL?",
-      "back": "`UPDATE iceberg_tables SET metadata_location = :new ... WHERE ... AND metadata_location = :old`. Zero rows changed means someone else committed first."
-    },
-    {
-      "front": "What does a REST catalog commit send?",
-      "back": "A POST with requirements (for example, the current snapshot id it expects) and updates. The server applies them all at once, or answers 409 Conflict."
-    }
-  ],
-  "terms": [
-    {
-      "term": "Copy-on-write",
-      "plain": "A way to change rows that rewrites every data file holding a changed row."
-    },
-    {
-      "term": "Merge-on-read",
-      "plain": "A way to change rows that writes new rows plus delete files, which readers merge in."
-    },
-    {
-      "term": "Position delete",
-      "plain": "A record that says row N of a given data file is deleted."
-    },
-    {
-      "term": "Deletion vector",
-      "plain": "A bitmap of deleted row positions for one data file (Iceberg format v3)."
-    },
-    {
-      "term": "Compaction",
-      "plain": "Rewriting many small files, and their deletes, into fewer large files with the same rows."
-    },
-    {
-      "term": "Snapshot expiry",
-      "plain": "Removing old snapshots from the metadata, and deleting the files only they used."
-    },
-    {
-      "term": "Orphan file",
-      "plain": "A file in the table's folder that no snapshot lists, usually left by a job that crashed."
-    },
-    {
-      "term": "Catalog",
-      "plain": "The service or database that maps each table's name to its current metadata file, and swaps that pointer on commit."
-    }
-  ],
-  "explain_back": {
-    "prompt": "Explain to a teammate why your merge-on-read payments table needs three scheduled jobs, by following one batch of 30 refunds from the MERGE to the day its old files disappear.",
-    "answer": "The MERGE can't edit Parquet files. On a merge-on-read table, it writes the refunded versions of the 30 rows into a small new data file, plus a delete file for each data file it touched, saying which old rows no longer count. On format v3 that's one deletion vector per data file. The commit is cheap, but every reader of those days now opens the data files, the new small files and the delete files, and merges them. After a day of batches, that's dozens of extra files per partition. The first job, compaction (`rewrite_data_files`), reads each partition's files with their deletes and writes a few clean, large files in a `replace` snapshot, so reads are fast again. But nothing has been deleted yet: the snapshots from before compaction still list the old files, which is what makes time travel work. The second job, `expire_snapshots`, removes snapshots older than the time we keep them, and deletes every file only they used. From then on, time travel to those snapshots fails, so that time has to cover what anyone may ask about later. The third job, `remove_orphan_files`, catches files that no snapshot ever listed, like the output of a MERGE that crashed before its commit. It only touches files older than a cut-off, 3 days by default, because files of a job that's still running look exactly like orphans."
+    "expect": "```text\nafter CREATE TABLE: pay.payments -> 00000-<uuid>.metadata.json (previous: null)\nafter the 1st append: pay.payments -> 00001-<uuid>.metadata.json (previous: 00000-<uuid>.metadata.json)\nafter the 2nd append: pay.payments -> 00002-<uuid>.metadata.json (previous: 00001-<uuid>.metadata.json)\nafter writer A's commit: pay.payments -> 00003-<uuid>.metadata.json (previous: 00002-<uuid>.metadata.json)\nwriter B, from the old version: CommitFailedException: Cannot commit: stale table metadata\nafter writer B's attempt: pay.payments -> 00003-<uuid>.metadata.json (previous: 00002-<uuid>.metadata.json)\nrows: 2,000\n```\n\n`sqlite3` 3.54.0 on the test Mac printed the row (paths and UUIDs shortened):\n\n```text\n              catalog_name: shop\n           table_namespace: pay\n                table_name: payments\n         metadata_location: .../warehouse/shop/pay/payments/metadata/00003-9a1a7a5a-....metadata.json\nprevious_metadata_location: .../warehouse/shop/pay/payments/metadata/00002-78711e22-....metadata.json\n```\n\nmacOS has `sqlite3`. On Linux, install the package `sqlite3`."
+   }
   },
-  "deeper": {
-    "minutes": 10,
-    "body": "**Equality deletes in detail.** A writer that only knows a key, such as a Flink job applying changes from a feed, can write \"delete every row where `payment_id` = 1042\" without finding the row first. (Flink is a program for processing streams of events as they arrive.) Every reader of every older data file in that partition must then check its rows against those values. Iceberg applies an equality delete only to data files with a lower sequence number, meaning files written before it. Compact tables that receive them often.\n\n**Isolation for changes to rows.** Appends could always be applied again after losing a race. A MERGE read some files and decided what to change from them, so if another commit changed those same files first, applying it again could lose an update. Iceberg's `write.merge.isolation-level` (and its `update` and `delete` cousins) defaults to `serializable`. Before committing, the writer checks whether any conflicting files were added or deleted since it started, and fails if so. `snapshot` isolation checks less and lets more work run at the same time.\n\n**The REST protocol keeps growing.** Besides loading and committing tables, servers can plan reads on the server side (Iceberg 1.11), and Iceberg 1.12 added idempotency keys, so a client whose commit request timed out can retry without committing twice. Hive's documentation describes a REST catalog served by the Hive Metastore itself, so an existing metastore can speak the new protocol.\n\n**Version notes.** Delta 4.4 supports Spark 4.0.1, 4.1 and 4.2, but its UniForm module doesn't support Spark 4.2 yet. Delta 4.3 added Unity Catalog's Delta REST API, part of a move to catalog-managed tables, where the catalog rather than the log in storage coordinates commits. Hudi 1.2 added VECTOR, VARIANT and BLOB types and support for Lance, a newer column file format aimed at machine-learning data, and ships bundles for Spark 3.3 to 4.1.\n\n**DuckLake's trick for small changes.** With data inlining, inserts below a row limit are stored as rows in the catalog database instead of as tiny Parquet files, and a flush writes them to Parquet later. That attacks the small-files problem where it starts."
-  },
-  "sources": [
+  {
+   "h": "Delta Lake, Hudi and DuckLake",
+   "body": "Delta Lake and Apache Hudi make the same trade as Iceberg with other files, and DuckLake keeps the metadata in a database. Each keeps Parquet data files that are never edited, and commits in one step.\n\nDelta Lake keeps a log in place of a tree. The Delta protocol names each commit file by its version, zero-padded to 20 digits, in the folder `_delta_log/`: `00000000000000000007.json`. A commit file holds `add` and `remove` actions for data files. A checkpoint holds the full state up to one version, so a reader starts from the newest checkpoint and replays the commit files after it. Version 7 can exist only one time, so one of two writers wins. Delta also has deletion vectors, which mark rows of a data file as removed.\n\nApache Hudi names the two write modes as table types. The Hudi docs say that a Copy On Write table writes new base files for an update. A Merge On Read table writes updates and deletes to log files, and merges them at query time or in a compaction.\n\nDuckLake keeps the snapshots, the columns and the file lists as rows in a SQL database. Its spec asks for a database with transactions and primary keys, and it stores the data in Parquet files. The DuckLake docs say that DuckLake 1.1 needs DuckDB 2.0.0 or later. A small change writes a few rows, not a manifest, a manifest list and a metadata file. Each reader needs that database.\n\nChoose by the engines that you run. Most engines read and write Iceberg, so Iceberg with a REST catalog is a safe default for a payments company. On Databricks, Delta is the default. A small team that works in DuckDB can look at DuckLake.\n\nThe compare box below the parts shows one append in Iceberg and in Delta, file by file.\n\nNext action: read the compare box, and find the file whose creation is the commit in each format.",
+   "no_figure": "The compare box of the lesson shows one append in Iceberg and in Delta as two file trees. A drawing here repeats it, and the other facts of the part are single facts about three products.",
+   "refs": [
     {
-      "title": "Iceberg table spec: delete files, deletion vectors, Puffin",
-      "url": "https://iceberg.apache.org/spec/"
+     "title": "Delta Lake transaction log protocol",
+     "url": "https://github.com/delta-io/delta/blob/master/PROTOCOL.md",
+     "kind": "docs"
     },
     {
-      "title": "Iceberg maintenance: expire snapshots, remove orphans, compaction",
-      "url": "https://iceberg.apache.org/docs/latest/maintenance/"
+     "title": "Apache Hudi: Table types",
+     "url": "https://hudi.apache.org/docs/table_types",
+     "kind": "docs"
     },
     {
-      "title": "Iceberg Spark procedures",
-      "url": "https://iceberg.apache.org/docs/latest/spark-procedures/"
-    },
-    {
-      "title": "Iceberg REST catalog OpenAPI specification",
-      "url": "https://github.com/apache/iceberg/blob/main/open-api/rest-catalog-open-api.yaml"
-    },
-    {
-      "title": "DuckLake: a lakehouse format built on SQL",
-      "url": "https://ducklake.select/"
+     "title": "DuckLake specification: introduction",
+     "url": "https://ducklake.select/docs/stable/specification/introduction",
+     "kind": "docs"
     }
+   ]
+  }
+ ],
+ "analogy": "Picture the printed price list of a shop. A price changes, and the list cannot change. You can print the full list again: that is copy-on-write. Or you can staple a correction sheet to it: that is merge-on-read. After ten sheets, a customer reads ten sheets to find one price, so you print a clean list: that is compaction. Old lists in the drawer are old snapshots, and somebody must clear the drawer.\n\nThe picture breaks at the reader. A person reads a sheet one time and remembers it, but a query applies each delete file on each read.",
+ "in_your_world": "You meet this when your service sends corrections, refunds or GDPR deletes into a lakehouse table. Read the three `write.*.mode` settings of the table before you add a feed. Ask the data team where compaction, `expire_snapshots` and `remove_orphan_files` run, and how long snapshots stay. That retention decides how far back an audit can read.",
+ "mistake": "The usual mistake is to switch a table to merge-on-read and schedule nothing. Each batch adds small data files and delete files, and reads get slower each day with no error. Schedule `rewrite_data_files` for the partitions that change, then `expire_snapshots`. Watch the count of delete files in the `delete_files` metadata table.",
+ "compare": {
+  "title": "One append in Iceberg and in Delta Lake (a sketch, names shortened)",
+  "a": {
+   "label": "Apache Iceberg",
+   "lang": "text",
+   "title": "a tree of metadata files, and a catalog",
+   "src": "payments/\n  data/created_at_day=2026-11-03/\n    00000-....parquet             new data file\n  metadata/\n    3f2c...-m0.avro               new manifest: the new file, with stats\n    snap-5087...-3f2c....avro     new manifest list: old manifests + new one\n    00008-....metadata.json       new table metadata\n\ncommit: the catalog swaps its pointer 00007 -> 00008,\n        only if it still names 00007"
+  },
+  "b": {
+   "label": "Delta Lake",
+   "lang": "text",
+   "title": "a numbered log of JSON commits",
+   "src": "payments/\n  part-00000-....parquet          new data file\n  _delta_log/\n    00000000000000000006.json     earlier commits\n    00000000000000000007.json     new: an \"add\" action for the new file\n    ...checkpoint.parquet         the full state up to one version\n\ncommit: create 00000000000000000007.json,\n        and version 7 exists only one time"
+  },
+  "note": "Both formats write the data file first, where no reader sees it, and both commit in one step that fails for the second writer. Iceberg's step is a swap in a catalog, and a reader walks down a tree from the pointer. Delta's step is the next numbered log file, and a reader loads the newest checkpoint and replays the files after it."
+ },
+ "worked": {
+  "title": "Write one MERGE for refunds, voids and late payments",
+  "steps": [
+   {
+    "say": "A correction feed has three kinds of rows. A refund changes the status and the amount. A void removes a payment. A late payment is new. Register the feed as a view.",
+    "lang": "kotlin",
+    "code": "corrections.createOrReplaceTempView(\"corrections\")"
+   },
+   {
+    "say": "Match on `payment_id`. The `WHEN` clauses run in order, so the void clause comes before the update clause.",
+    "lang": "sql",
+    "code": "MERGE INTO l12.pay.payments t\nUSING corrections c\nON t.payment_id = c.payment_id\nWHEN MATCHED AND c.status = 'VOID' THEN DELETE\nWHEN MATCHED THEN UPDATE SET t.status = c.status, t.amount_cents = c.amount_cents\nWHEN NOT MATCHED AND c.status <> 'VOID' THEN INSERT *"
+   },
+   {
+    "say": "Read what the commit did from the summary of the newest snapshot. On a copy-on-write table, `deleted-data-files` counts the files that it rewrote. On merge-on-read, `added-position-delete-files` or `added-dvs` counts the deletes.",
+    "lang": "sql",
+    "code": "SELECT operation, summary\nFROM l12.pay.payments.snapshots\nORDER BY committed_at DESC\nLIMIT 1;"
+   }
   ]
+ },
+ "lab": {
+  "title": "Correct payments, then compact and clean up",
+  "minutes": 15,
+  "needs": [
+   "JDK 21"
+  ],
+  "files": [
+   "labs/bigdata/src/main/kotlin/sfz/batch/l12/PaymentCorrections.kt",
+   "labs/bigdata/src/main/kotlin/sfz/batch/l12/TableMaintenance.kt"
+  ],
+  "run": "./gradlew :bigdata:test --tests 'sfz.batch.l12.*'",
+  "steps": [
+   "Run the tests from the `labs` folder. On the test Mac, all 7 failed on a `TODO`.",
+   "Write `PaymentCorrections.create`: partitioned by `days(created_at)`, with the format version and the three modes.",
+   "Write `applyCorrections` as the worked example shows. Run the 4 tests of `PaymentCorrectionsTest`.",
+   "Write `TableMaintenance.health` from the metadata tables, then `compact` and `expireSnapshots`.",
+   "Run all tests. Compaction must leave one file for each day and no delete file."
+  ],
+  "hints": [
+   "`TBLPROPERTIES ('format-version' = '$formatVersion', 'write.merge.mode' = '${mode.property}', ...)`.",
+   "The catalog is `name.substringBefore('.')`. The procedure takes `table => '${name.substringAfter('.')}'`.",
+   "`expire_snapshots` takes `older_than => TIMESTAMP '2026-11-07 10:15:00'` in the session time zone, and `retain_last => 1`."
+  ],
+  "done_when": "All 7 tests in `PaymentCorrectionsTest` and `TableMaintenanceTest` pass."
+ },
+ "drill": {
+  "title": "Pick the mode and the jobs",
+  "minutes": 4,
+  "prompt": "Close the lab. A feed applies about 200 corrections every 5 minutes to a table of 512 MB files, and a report reads the table each night. Write the three table settings, and the two procedures with the order in which they run.",
+  "answer": {
+   "lang": "sql",
+   "src": "ALTER TABLE lake.pay.payments SET TBLPROPERTIES (\n  'write.merge.mode'  = 'merge-on-read',\n  'write.update.mode' = 'merge-on-read',\n  'write.delete.mode' = 'merge-on-read');\n\n-- each night, before the report: pack the small files and apply the deletes\nCALL lake.system.rewrite_data_files(table => 'pay.payments',\n  options => map('min-input-files', '2', 'delete-file-threshold', '1'));\n\n-- then give the space of old snapshots back\nCALL lake.system.expire_snapshots(table => 'pay.payments', retain_last => 1);\n"
+  }
+ },
+ "recap": [
+  "Copy-on-write rewrote 3.1 MB to refund 30 rows; merge-on-read wrote about 12 KB and gave the readers delete files.",
+  "A position delete names a file and a row; v3 keeps one deletion vector per data file in a Puffin file.",
+  "Compaction turned 15 small data files and 12 delete files into 1 file, with the same rows, in a `replace` commit.",
+  "`expire_snapshots` deletes the files that only old snapshots list, and ends time travel to them; `remove_orphan_files` keeps files newer than its cut-off.",
+  "The catalog swaps the pointer: one conditional `UPDATE` in a JDBC catalog, or a `POST` with requirements in a REST catalog.",
+  "Delta Lake, Hudi and DuckLake make the same trade with a log, table types or a database."
+ ],
+ "quiz": [
+  {
+   "q": "A feed applies about 200 corrections every 5 minutes to an Iceberg table of 512 MB files. The changes hit about 50 files. Which setup fits?",
+   "options": [
+    "Copy-on-write, so that reads stay simple",
+    "Merge-on-read, and compaction on a schedule",
+    "Append each change as a new row, and remove repeats in each query",
+    "Copy-on-write with a target file size of 1 MB"
+   ],
+   "answer": 1,
+   "why": "Copy-on-write rewrites each touched file: up to 50 files of 512 MB every 5 minutes. Merge-on-read writes a few small files for each batch, and the compaction pays back the readers. Files of 1 MB give the small-file problem."
+  },
+  {
+   "q": "After `rewrite_data_files` on a large table, its storage got larger. Why?",
+   "options": [
+    "Compaction writes each file two times for safety",
+    "The new files have less compression",
+    "Older snapshots still list the old files until they expire",
+    "Compaction failed and left orphan files"
+   ],
+   "answer": 2,
+   "why": "Compaction commits a `replace` snapshot with the new files, and the older snapshots still list the old ones. In `CleanupDemo`, `data/` held 18 files with 3 in the current snapshot, until `expire_snapshots` deleted 15."
+  },
+  {
+   "q": "Someone runs `remove_orphan_files` with a cut-off of 10 minutes ago. What does Iceberg's Spark procedure do?",
+   "options": [
+    "It deletes each file that no snapshot lists",
+    "It refuses, because the interval is less than 24 hours",
+    "It deletes the files of old snapshots",
+    "It deletes the delete files of the current snapshot"
+   ],
+   "answer": 1,
+   "why": "In `CleanupDemo`, a cut-off of now failed with `Cannot remove orphan files with an interval less than 24 hours`. A job that writes now has files that no snapshot lists yet, so a short cut-off can delete them before the commit."
+  },
+  {
+   "q": "Two jobs commit through an Iceberg JDBC catalog at one moment, and both start from metadata file `00007`. What does the catalog database see?",
+   "options": [
+    "Two UPDATEs with `metadata_location = '00007'`; the first changes the row, the second matches none",
+    "A row lock that the first job holds for its full run",
+    "Two UPDATEs, and the last one wins",
+    "Two INSERTs, one row for each job"
+   ],
+   "answer": 0,
+   "why": "The commit statement has the old location in its `WHERE`. After the first commit, the row names `00008`, so the second statement matches no row and its job gets `CommitFailedException`. It is the same compare-and-swap as the Hadoop catalog of the lesson on Iceberg tables.",
+   "from": "batch-11"
+  },
+  {
+   "q": "A v3 table gets 20 batches of deletes on one data file. How many deletion vectors does a reader load for that file?",
+   "options": [
+    "20, one for each batch",
+    "One, because a writer merges new deletes into the vector",
+    "None, because v3 rewrites the file",
+    "It depends on the number of Puffin files"
+   ],
+   "answer": 1,
+   "why": "The Iceberg spec allows at most one deletion vector for a data file in a snapshot, and a writer merges new deletes into it. Position delete files can pile up in v2; deletion vectors cannot."
+  }
+ ],
+ "terms": [
+  {
+   "term": "Copy-on-write",
+   "plain": "A row-level change that writes each touched data file again, with the change in it."
+  },
+  {
+   "term": "Merge-on-read",
+   "plain": "A row-level change that leaves data files alone and writes delete files that readers apply."
+  },
+  {
+   "term": "Position delete",
+   "plain": "A delete that names a data file and a row position in it."
+  },
+  {
+   "term": "Deletion vector",
+   "plain": "A bitmap of the deleted rows of one data file, in a Puffin file. Format version 3."
+  },
+  {
+   "term": "Compaction",
+   "plain": "A rewrite of many small files and their deletes into a few large files, with the same rows."
+  },
+  {
+   "term": "Snapshot expiry",
+   "plain": "The removal of old snapshots and of the files that only they list."
+  },
+  {
+   "term": "Orphan file",
+   "plain": "A file in the table folder that no snapshot lists, for example from a crashed job."
+  },
+  {
+   "term": "Catalog",
+   "plain": "The service or database that holds the pointer of each table and swaps it at each commit."
+  }
+ ],
+ "explain_back": {
+  "prompt": "A teammate set a table to merge-on-read for an hourly correction feed. Now the nightly report is slow, and the bucket grows. Explain why, and what to schedule.",
+  "answer": "Each hourly batch writes small data files and delete files, and each read must open them and apply each delete. Over days, one partition gets dozens of small files, so the report plans many tasks. The bucket grows because each old snapshot still lists its files, and Iceberg keeps them for time travel. Schedule `rewrite_data_files` on the partitions that changed: it packs the files and applies the deletes in a `replace` commit with the same rows. Then run `expire_snapshots` with a retention that the business agrees, so the old files go. Run `remove_orphan_files` now and then with a cut-off of days, to clear files of crashed jobs."
+ },
+ "deeper": {
+  "minutes": 10,
+  "body": "Equality deletes come from writers that cannot find a row cheaply, such as a stream from change data capture. The Iceberg spec says that equality delete files must not be added to v4 tables, and that old ones must become deletion vectors.\n\nCompaction has more strategies than bin-pack. A sort strategy also sorts rows on the way, so the column ranges of each file get narrow and readers skip more files. `rewrite_position_delete_files` packs position delete files, and `rewrite_manifests` repacks manifests after many small commits.\n\nA REST catalog can vend credentials: the client sends the header `X-Iceberg-Access-Delegation`, and the catalog returns storage credentials for that one table. The engine then needs no key of its own for the bucket."
+ },
+ "sources": [
+  {
+   "title": "Apache Iceberg table spec",
+   "url": "https://iceberg.apache.org/spec/"
+  },
+  {
+   "title": "Apache Iceberg: Spark procedures",
+   "url": "https://iceberg.apache.org/docs/latest/spark-procedures/"
+  },
+  {
+   "title": "Apache Iceberg: REST catalog OpenAPI specification",
+   "url": "https://github.com/apache/iceberg/blob/main/open-api/rest-catalog-open-api.yaml"
+  },
+  {
+   "title": "Delta Lake transaction log protocol",
+   "url": "https://github.com/delta-io/delta/blob/master/PROTOCOL.md"
+  },
+  {
+   "title": "DuckLake specification",
+   "url": "https://ducklake.select/docs/stable/specification/introduction"
+  }
+ ]
 }

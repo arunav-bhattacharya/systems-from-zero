@@ -13,7 +13,7 @@ import java.sql.DriverManager
  * table after each commit, then shows a commit from a stale version being refused.
  */
 fun main() {
-    val db = File("build/l10/catalog.db").apply { delete() }
+    val db = File("build/l12/catalog.db").apply { delete() }
     val spark = demoSpark(
         "spark.sql.catalog.shop" to "org.apache.iceberg.spark.SparkCatalog",
         "spark.sql.catalog.shop.type" to "jdbc",
