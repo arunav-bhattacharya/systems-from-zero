@@ -78,7 +78,7 @@ STAGE = {
             "links": NO_BUDGET,
             "beats": [
                 {"say": "Two loops never wait, and `taskset -c 0` puts both on CPU 0. Anna runs checkout, and Ben runs the nightly totals.",
-                 "voice": "Two loops never wait, and both run on CPU zero. Anna runs checkout, and Ben runs the nightly totals.",
+                 "voice": "Two loops never wait, both on CPU zero. Anna runs checkout, and Ben runs the nightly totals.",
                  "mark": ["cpu"],
                  "notes": [["top", "two loops pinned to CPU 0", "plain"]]},
                 {"say": "Neither loop calls the kernel. So a timer interrupts the CPU 1,000 times each second.",
@@ -90,7 +90,7 @@ STAGE = {
                  "move": [[SA, "req", 0], [SB, "req", 700], [SA, "req", 1400]],
                  "notes": [["top", "the signpost: the scheduler", "sand"]]},
                 {"say": "After 10 s, each loop got 5.00 s in about 1,720 turns. That is about 2.9 ms for each turn.",
-                 "voice": "After ten seconds, each loop got five seconds in about seventeen hundred turns. That is about three milliseconds for each turn.",
+                 "voice": "After ten seconds, each loop got five seconds in about one thousand seven hundred turns. About three milliseconds a turn.",
                  "mark": ["anna", "ben"],
                  "move": [[SA, "req", 0], [SB, "req", 600], [SA, "req", 1200], [SB, "req", 1800]],
                  "notes": [["left", "5.00 s of 10.00 s", "plain"], ["right", "5.00 s of 10.00 s", "danger"]]},
