@@ -382,6 +382,11 @@ def compile_course():
     flat = [tid for s in out["sections"] for tid in s["tracks"]]
     if out["sections"] and flat != [t["id"] for t in C["tracks"]]:
         sys.exit("course.json: every track needs a part, and the parts must keep the order of the tracks")
+    # short page titles (content/short-titles.json): the full title stays for search and the browser tab
+    short = json.loads((ROOT / "content" / "short-titles.json").read_text()) if (ROOT / "content" / "short-titles.json").exists() else {}
+    for lid, l in out["lessons"].items():
+        l["full"] = l["title"]
+        l["title"] = short.get(lid, l["title"])
     return out
 
 
@@ -514,7 +519,7 @@ def search_index(course):
                 vid = sec.get("video")
                 st = sec.get("stepper") or {}
                 add(lid, f"s{i}", "Lesson", f"{L['title']} · {sec['h']}",
-                    [vid["title"] if vid else "", sec["html"], sec.get("try"), sec.get("figure"), sec.get("refs"),
+                    [L.get("full", "") if i == 0 else "", vid["title"] if vid else "", sec["html"], sec.get("try"), sec.get("figure"), sec.get("refs"),
                      st.get("title", ""), [f.get("say", "") for f in st.get("frames", [])], extra], v=bool(vid))
             cmp_label = "Java and Kotlin" if (L.get("compare") or {}).get("java") else "Side by side"
             for key, a, k, label in [("compare", "compare", cmp_label, cmp_label), ("worked", "worked", "Worked example", "Worked example"),
