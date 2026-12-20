@@ -194,22 +194,25 @@ for _p in sorted((ROOT / "content" / "short-heads").glob("*.json")):
 def short_heads(L):
     """Short part headings, figure titles, try titles and stage step titles (content/short-heads/*.json, keyed by
     lesson id, then h / fig / try / step, then the position). The lesson file keeps the long text; the page shows the
-    short one. Anchors are numbered (#s0, #s1), so no link changes."""
+    short one. Anchors are numbered (#s0, #s1), so no link changes. Each entry is [long, short]: it applies only
+    while the lesson still has that long title there, so a rewritten lesson never gets an old short title."""
     S = SHORT_HEADS.get(L.get("id"))
     if not S:
         return L
     L = json.loads(json.dumps(L))
+
+    def pick(kind, i, cur):
+        e = S.get(kind, {}).get(str(i))
+        return e[1] if isinstance(e, list) and e[0] == cur else cur
+
     for i, s in enumerate(L.get("sections", [])):
-        k = str(i)
-        if k in S.get("h", {}):
-            s["h"] = S["h"][k]
-        if k in S.get("fig", {}) and isinstance(s.get("figure"), dict) and s["figure"].get("title"):
-            s["figure"]["title"] = S["fig"][k]
-        if k in S.get("try", {}) and isinstance(s.get("try"), dict):
-            s["try"]["title"] = S["try"][k]
+        s["h"] = pick("h", i, s["h"])
+        if isinstance(s.get("figure"), dict) and s["figure"].get("title"):
+            s["figure"]["title"] = pick("fig", i, s["figure"]["title"])
+        if isinstance(s.get("try"), dict) and s["try"].get("title"):
+            s["try"]["title"] = pick("try", i, s["try"]["title"])
     for i, st in enumerate((L.get("stage") or {}).get("steps", []) if isinstance(L.get("stage"), dict) else []):
-        if str(i) in S.get("step", {}):
-            st["title"] = S["step"][str(i)]
+        st["title"] = pick("step", i, st.get("title", ""))
     return L
 
 

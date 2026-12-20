@@ -75,7 +75,7 @@ gives the lesson contract (the quiz "from" rule, the sources, the lab layout).
 | `before` | New. 1 to 3 items: `{"id": <an earlier lesson>, "idea": <one sentence>}`. Not for the first lesson of the course. |
 | `warmup` | The guess: a question about a real, measured result. Four choices. |
 | `sections` | 4 to 8 parts, one concept each, 150 to 400 words of prose. Each ends with one `Next action: ...` line. |
-| `sections[].figure` | `{title, lead, svg, phone, caption}` from `fig2.figure(...)`. The title is the claim. Or `no_figure` with the reason. A `stepper` of format 1 can stay as the figure of its part. |
+| `sections[].figure` | `{title, lead, svg, phone, caption}` from `fig2.figure(...)`. The title is the claim, 48 characters at most [O]; the lead carries the rest. Or `no_figure` with the reason. A `stepper` of format 1 can stay as the figure of its part. |
 | `sections[].try` | One box for each part (one part can skip it). 3 or 4 steps. `expect` gives the measured result. |
 | `analogy`, `in_your_world`, `mistake` | Required again: one picture and where it breaks; where the learner meets the idea in real work; the usual mistake and its fix. |
 | `compare` | Optional: two samples `{title, a: {label, lang, src}, b: {...}, note}`, or a table `{title, head, rows, note}`. |
@@ -86,6 +86,8 @@ gives the lesson contract (the quiz "from" rule, the sources, the lab layout).
 | `stage` | The lesson diagram: see "The stage". Added after the text is final. |
 
 Keep the lesson id and the title (they are in `content/course.json`).
+
+**Short titles [O].** The owner: "The page titles are too verbose and big. Simplify it and keep it short and simple but relevant to the lesson." A part heading (`sections[].h`), a try title and a stage step title have 40 characters at most, a figure title 48. Keep the key term and the claim; the text under it says the rest. Older lessons get short forms from `content/short-heads/*.json`, which apply only while the long text is unchanged, so a rewritten lesson must meet these limits itself.
 
 ## Steps
 
@@ -514,7 +516,7 @@ a function that draws it, an outline in `G`, and an entry in the catalog. Then a
 
 - One step for each part, in the order of the parts. `part` is the index of the part.
 - The title of a step is a claim, not a topic: "Each cashier reads 41 and writes 42, so one sale is gone".
-  It is not the title of the part. It has 64 characters at most.
+  It is not the title of the part. It has 40 characters at most [O]: "One cashier's sale is gone".
 - One scene for the full stage. The things stay in their places. A step shows, marks and moves them.
 - That which moves is that which the part teaches. A read moves from the store to the thread. A write moves back.
 - Each number in the stage is a number of the lesson text. The stage adds no new fact.
