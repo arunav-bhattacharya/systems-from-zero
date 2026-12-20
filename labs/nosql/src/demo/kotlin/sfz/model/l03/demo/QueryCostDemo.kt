@@ -21,7 +21,7 @@ import java.time.format.DateTimeFormatter
 /** 2,000 payments for 100 accounts. Three ways to find one account's payments, and what each one reads. */
 fun main() {
     val ddb = DynamoDbClient.builder()
-        .endpointOverride(URI.create("http://localhost:8000"))
+        .endpointOverride(URI.create(System.getenv("DYNAMODB_ENDPOINT") ?: "http://localhost:8000"))
         .region(Region.US_EAST_1)
         .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("sfz", "sfz")))
         .build()

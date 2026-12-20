@@ -16,7 +16,7 @@ import java.net.URI
 fun main() {
     // DynamoDB Local from env/dynamodb.yml; it accepts any credentials and Region
     val ddb = DynamoDbClient.builder()
-        .endpointOverride(URI.create("http://localhost:8000"))
+        .endpointOverride(URI.create(System.getenv("DYNAMODB_ENDPOINT") ?: "http://localhost:8000"))
         .region(Region.US_EAST_1)
         .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("sfz", "sfz")))
         .build()

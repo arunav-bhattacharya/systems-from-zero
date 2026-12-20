@@ -1,386 +1,377 @@
 {
-  "id": "model-02",
-  "title": "Model the access patterns first",
-  "minutes": 40,
-  "goal": "By the end, you can explain why a store spread over many machines finds data only by its key, turn the payments app's list of questions into partition and sort keys, and say for any query whether it's a key lookup, a range read or a scan in DynamoDB, Cassandra and MongoDB.",
-  "opening": "Picture the payments company's first week on its new store, a database spread over 40 machines. A café owner phones support: \"Show me my failed payments from this morning.\" The support screen thinks for a while, then shows an error that says the query \"might involve data filtering\". Last week, on PostgreSQL, the same question came back in a few milliseconds.\n\nIt's easy to blame the new store. The SQL track taught a good habit: store each fact once, and ask any question later, because the database can always read everything if it must. On one machine, that's true. Spread over 40 machines, reading everything means asking all 40.\n\nWhy other data models exist ended on a rule: the key decides which questions are cheap. In this lesson, we'll count what three kinds of question cost, write the app's questions down before choosing a key, and design keys for them in two real stores. Before we start, make a guess, and keep it in mind.",
-  "warmup": {
-    "q": "The new store files payments under a two-part address: first the account, then the time. It can jump straight to one account, and inside it, read payments in time order. You ask for shop M-0042's payments from today, and the address says nothing about shops. What can the store do?",
-    "options": [
-      "Use the index it builds by itself on every field",
-      "Read every payment on every machine and keep M-0042's, unless you add a second copy of the data filed by shop",
-      "Turn `M-0042` into a machine number, the way it does with any key",
-      "Read only today's payments, because the time is part of the address"
-    ],
-    "answer": 1,
-    "why": "Only a value for the first part of the address tells the store which machine to go to. A shop's id says nothing about where accounts live, so turning it into a machine number finds the wrong place. Stores like this build no indexes unless you ask, and the time only orders payments inside one account. So the choice is a read of everything, called a scan, or a second copy of the data filed by shop. This lesson is about making that choice before the first payment arrives."
+ "id": "model-02",
+ "format": 2,
+ "title": "Model the access patterns first",
+ "minutes": 55,
+ "goal": "By the end, you can turn a list of access patterns into partition and sort keys. You can also say if a query is a key lookup, a range read or a scan, in DynamoDB, Cassandra and MongoDB.",
+ "before": [
+  {
+   "id": "model-01",
+   "idea": "A store with sorted keys makes a question cheap when the question is a prefix of the key."
   },
-  "sections": [
-    {
-      "h": "A store spread over many machines finds data only by its key",
-      "body": "Let's start with what PostgreSQL does. You can filter on any column: `WHERE merchant_id = 4` runs even without an index. The database reads the whole table from its own disk, and if that's too slow, you add an index and the database starts using it. One machine holds everything, so there's always a way.\n\nNow spread 50 million payments over 40 partitions on 40 machines. A partition, as in Why other data models exist, is one slice of the data, held by one machine or a small group of machines. A query that doesn't say which partition holds its answer has to ask all 40, and each one reads everything it holds.\n\nDynamoDB and Cassandra refuse to work that way unless you insist. DynamoDB is a database that Amazon's cloud business, AWS, runs for its customers. Cassandra is a free database, first built at Facebook, that companies run on their own machines. Both find data by key, and only by key, so you design the key around the questions.\n\nA supermarket has the same problem. Its shelves are arranged by kind, so all the pasta is in one aisle. \"Everything on special offer today\" means walking every aisle, because the shelves aren't arranged by offer.\n\nLet's build a key for one question: \"account A-1001's 20 newest payments\".\n\nVersion 1 keys each payment by its payment id. The store hashes the id, turning it into a number that picks the partition, the way Dynamo did in the last lesson. Fetching one payment by id touches one partition and one item, the store's name for one record. But A-1001's payments are scattered over all 40 partitions, so the question has to visit all 40.\n\nVersion 2 keys each payment by its account id. All of A-1001's payments now share a key, so they land in the same partition. This part of the key is the partition key. The store hashes it, so it can only answer \"equals this value\", and only when you give all of it. A busy account has 30,000 payments, though, and inside the partition nothing says which are the newest. The store would read all 30,000 and sort them to return 20.\n\nVersion 3 adds a second part to the key, the sort key, here the time the payment was created. Inside a partition, the store keeps items sorted by it, as Bigtable keeps rows sorted. \"The 20 newest\" becomes: go to A-1001's partition, start at the end, step back 20 items. **Every item now has an address in two parts: the partition key says which partition, the sort key says where inside it.** That's the picture for this lesson. Every design below is a choice of address.\n\nThe address gives every query one of three outcomes:\n\n- A key lookup gives the whole address with `=`. On the table, that's one item.\n- A range read gives the partition key with `=` and a range or an order on the sort key. It reads one run of neighbouring items, and its cost grows with what it returns.\n- A scan is everything else. The store reads items and throws some away: at best one whole partition, at worst the whole table.\n\nThe demo below puts 200,000 payments in one sorted map and counts what each kind of question touches. Then we'll make every question the app needs a lookup or a range read.",
-      "aside": {
-        "title": "Couldn't all 40 machines search their part at the same time?",
-        "body": "They could, and some stores do. It's still slow, for three reasons. Every machine reads everything it holds, so the total work grows with the table, not with the answer. The question is only as fast as the slowest of the 40, the tail from Latency, percentiles and the tail, so one busy machine makes every such question late. And each question keeps all 40 machines busy, so 200 questions a second become 8,000 partition reads a second."
-      },
-      "try": {
-        "title": "Count what each question touches",
-        "minutes": 3,
-        "steps": [
-          "Read `AccessPathDemo.kt`. It loads 200,000 made-up payments into one `TreeMap`, a map that keeps its keys sorted, keyed `accountId#createdAt#paymentId`. That's how a store keeps items sorted inside its partitions. The shop is only in the value, not in the key.",
-          "Predict how many entries each question touches: one payment by its full key, account A-00042's newest 20, and all of shop M-0042's payments.",
-          "Run it from the `labs` folder."
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "AccessPathDemo.kt",
-          "src": "package sfz.model.l02.demo\n\nimport java.util.TreeMap\n\n/** The key of payment number i: accountId # createdAt # paymentId. */\nprivate fun keyOf(i: Int): String {\n    val account = \"A-%05d\".format(i % 10_000)\n    val createdAt = \"2026-11-%02dT%02d:%02d\".format(1 + i % 7, (i / 7) % 24, (i / 168) % 60)\n    return \"$account#$createdAt#pay-$i\"\n}\n\n/** 200,000 payments in one sorted map, keyed account#time#payment. Three questions, three costs. */\nfun main() {\n    // the value is the merchant, which is NOT part of the key\n    val payments = TreeMap<String, String>()\n    for (i in 0 until 200_000) payments[keyOf(i)] = \"M-%04d\".format(i % 997)\n\n    fun timed(label: String, block: () -> Pair<Int, Int>) {\n        var result = 0 to 0\n        val nanos = (1..21).map { // run it 21 times, report the median\n            val t0 = System.nanoTime()\n            result = block()\n            System.nanoTime() - t0\n        }.sorted()[10]\n        println(\"%-34s found %4d, touched %,7d entries, about %,9d ns\".format(label, result.first, result.second, nanos))\n    }\n\n    // 1. the full key: one lookup\n    val oneKey = keyOf(160_042)\n    timed(\"key lookup (full key)\") {\n        (if (payments[oneKey] != null) 1 else 0) to 1\n    }\n\n    // 2. the account is the key's prefix: one contiguous slice, read from the end for newest first\n    timed(\"A-00042's newest 20 (range read)\") {\n        val slice = payments.subMap(\"A-00042#\", true, \"A-00042$\", false).descendingMap() // '$' comes right after '#'\n        val newest = slice.entries.take(20)\n        newest.size to newest.size\n    }\n\n    // 3. the merchant is not in the key: nothing to jump to, so look at everything\n    timed(\"merchant M-0042's payments (scan)\") {\n        var touched = 0\n        var found = 0\n        for ((_, merchant) in payments) {\n            touched++\n            if (merchant == \"M-0042\") found++\n        }\n        found to touched\n    }\n}\n",
-          "run": "./gradlew :nosql:demo -Pmain=sfz.model.l02.demo.AccessPathDemoKt",
-          "file": "labs/nosql/src/demo/kotlin/sfz/model/l02/demo/AccessPathDemo.kt"
-        },
-        "expect": "```text\nkey lookup (full key)              found    1, touched       1 entries, about       625 ns\nA-00042's newest 20 (range read)   found   20, touched      20 entries, about    14,208 ns\nmerchant M-0042's payments (scan)  found  201, touched 200,000 entries, about 3,683,584 ns\n```\n\nThe entry counts are exact. The times are from one run on a laptop with an Apple M-series chip. They move with your computer, and with how far the JVM (the program that runs Kotlin) has warmed up, since it speeds code up as it runs it. The shop question has only 201 answers, but the map touches all 200,000 entries to find them, a few hundred times slower than the range read. Load a million payments, and the range read still touches 20; the scan touches a million."
-      }
-    },
-    {
-      "h": "Write the questions down before you choose the keys",
-      "body": "The key from the last section answers one question well. The payments app asks several, and one key can't answer them all. So the first thing to design is a list of the questions, each written as the query the code will send. Cassandra's documentation says it plainly: data modeling is query-driven. Each question on the list is called an access pattern. Here's the list every lab in this track uses:\n\n| # | Access pattern | As a query | How often |\n|---|---|---|---|\n| AP1 | An account's payments, newest first | account = ?, order by time | very often |\n| AP2 | A payment by its id | payment id = ? | very often |\n| AP3 | A shop's payments with one status in a time window | shop = ?, status = ?, time between ? and ? | often |\n| AP4 | Has this idempotency key been used? | idempotency key = ? | every new payment |\n| AP5 | A transfer between two accounts, with its lines in the account book | two accounts, all or nothing | often |\n| AP6 | The refunds of a payment | payment id = ? | rarely |\n\nAn idempotency key is a code the card reader sends with each payment request, so the same request sent twice can be spotted. Key-value stores and DynamoDB basics, the next lesson, builds the check. Write each pattern with `=` for the values the code knows exactly, and a range or an order for the rest. Put a rate next to each. It tells you where a scan is fine, such as a nightly export, and where it isn't, such as the moment a card is tapped, thousands of times a second.\n\nThen hold every pattern to one rule: it must be a key lookup or a range read. Check the first three against the address from the last section, partition key `accountId` and sort key `createdAt`. AP1 is a range read. AP2 gives a payment id, which isn't part of the address, so it's a scan. So is AP3.\n\nWhen the address can't answer a pattern, you add a second copy of the data under a different address. DynamoDB calls that copy a global secondary index, and keeps it up to date for you. In Cassandra, it's another table that your code writes. In MongoDB, a document store, it's another index. In the supermarket, it's the special-offers stand by the door: the same products, arranged a second way, and every delivery now stocks two places. (The picture breaks there: a tin can only sit in one place, while data can be copied as often as you like.) Every copy costs one more write for every new payment. The stepper walks AP1 to AP3 through this design, one copy at a time.\n\nTwo rules decide whether a copy's sort key can serve a pattern, and both follow from the sorted run.\n\nNo gaps: the sort key is used from left to right. With the sort key `(status, createdAt)`, items are sorted by status first, then by time. \"FAILED since 09:00\" is one run. \"Any status since 09:00\" is scattered across every status's run, so it isn't one read.\n\nFilters cost what they read: a condition on a field outside the address, such as DynamoDB's `FilterExpression`, runs after the read. You pay for every item read, not every item returned.\n\nThis rigidity has a price. A new question next quarter can mean a new index, or rewriting old items to fill in a new key. Alex DeBrie, who wrote a well-known book on DynamoDB, lists that inflexibility among the costs of designing around keys. You pay it in exchange for reads that stay fast at any size. Next, we'll see a store that turns the no-gaps rule into an error message.",
-      "stepper": {
-        "title": "Three access patterns against one key design",
-        "intro": "A payments table keyed by account and time. Watch which questions it answers, and what the fixes cost.",
-        "frames": [
-          {
-            "svg": "<svg viewBox=\"0 0 700 330\" role=\"img\" aria-label=\"Payments table keyed by account and time, with two optional indexes; the design\"><text class=\"t-s t-m\" x=\"20\" y=\"22\" text-anchor=\"start\">table (accountId; createdAt)</text><rect class=\"box\" x=\"20\" y=\"32\" width=\"310\" height=\"142\" rx=\"8\"/><text class=\"t-s\" x=\"34\" y=\"50\" text-anchor=\"start\">partition accountId = A-1001</text><rect class=\"box\" x=\"32\" y=\"58\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"44\" y=\"74\" text-anchor=\"start\">11-06 23:59</text><text class=\"t-s t-code\" x=\"150\" y=\"74\" text-anchor=\"start\">pay-81655</text><rect class=\"box\" x=\"32\" y=\"86\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"44\" y=\"102\" text-anchor=\"start\">11-07 08:15</text><text class=\"t-s t-code\" x=\"150\" y=\"102\" text-anchor=\"start\">pay-81701</text><rect class=\"box\" x=\"32\" y=\"114\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"44\" y=\"130\" text-anchor=\"start\">11-07 09:40</text><text class=\"t-s t-code\" x=\"150\" y=\"130\" text-anchor=\"start\">pay-81720</text><rect class=\"box\" x=\"32\" y=\"142\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"44\" y=\"158\" text-anchor=\"start\">11-07 10:30</text><text class=\"t-s t-code\" x=\"150\" y=\"158\" text-anchor=\"start\">pay-81730</text><rect class=\"box\" x=\"20\" y=\"184\" width=\"310\" height=\"86\" rx=\"8\"/><text class=\"t-s\" x=\"34\" y=\"202\" text-anchor=\"start\">partition accountId = A-2002</text><rect class=\"box\" x=\"32\" y=\"210\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"44\" y=\"226\" text-anchor=\"start\">11-07 09:55</text><text class=\"t-s t-code\" x=\"150\" y=\"226\" text-anchor=\"start\">pay-81724</text><rect class=\"box\" x=\"32\" y=\"238\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"44\" y=\"254\" text-anchor=\"start\">11-07 11:05</text><text class=\"t-s t-code\" x=\"150\" y=\"254\" text-anchor=\"start\">pay-81741</text><text class=\"t-s t-m\" x=\"360\" y=\"22\" text-anchor=\"start\">index (merchantId; status, createdAt)</text><rect class=\"ln-d\" x=\"360\" y=\"32\" width=\"320\" height=\"170\" rx=\"8\"/><text class=\"t-s t-m\" x=\"520\" y=\"122\" text-anchor=\"middle\">no index yet</text><text class=\"t-s t-m\" x=\"360\" y=\"224\" text-anchor=\"start\">index (paymentId)</text><rect class=\"ln-d\" x=\"360\" y=\"232\" width=\"320\" height=\"38\" rx=\"8\"/><text class=\"t-s t-m\" x=\"520\" y=\"256\" text-anchor=\"middle\">no index yet</text><rect class=\"box\" x=\"20\" y=\"284\" width=\"660\" height=\"34\" rx=\"8\"/><text class=\"t-s\" x=\"34\" y=\"306\" text-anchor=\"start\">two accounts, items sorted by time inside each</text><text class=\"t-s t-m\" x=\"666\" y=\"306\" text-anchor=\"end\">no query yet</text></svg>",
-            "say": "The table's partition key is `accountId`, so each account is one partition. The sort key is `createdAt`, so inside a partition the payments sit in time order. No indexes yet."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 330\" role=\"img\" aria-label=\"Payments table keyed by account and time, with two optional indexes; AP1 is a range read\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"20\" y=\"22\" text-anchor=\"start\">table (accountId; createdAt)</text><rect class=\"box\" x=\"20\" y=\"32\" width=\"310\" height=\"142\" rx=\"8\"/><text class=\"t-s\" x=\"34\" y=\"50\" text-anchor=\"start\">partition accountId = A-1001</text><rect class=\"box\" x=\"32\" y=\"58\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"44\" y=\"74\" text-anchor=\"start\">11-06 23:59</text><text class=\"t-s t-code\" x=\"150\" y=\"74\" text-anchor=\"start\">pay-81655</text><rect class=\"box\" x=\"32\" y=\"86\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"44\" y=\"102\" text-anchor=\"start\">11-07 08:15</text><text class=\"t-s t-code\" x=\"150\" y=\"102\" text-anchor=\"start\">pay-81701</text><rect class=\"box-a\" x=\"32\" y=\"114\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"44\" y=\"130\" text-anchor=\"start\">11-07 09:40</text><text class=\"t-s t-code t-a\" x=\"150\" y=\"130\" text-anchor=\"start\">pay-81720</text><rect class=\"box-a\" x=\"32\" y=\"142\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"44\" y=\"158\" text-anchor=\"start\">11-07 10:30</text><text class=\"t-s t-code t-a\" x=\"150\" y=\"158\" text-anchor=\"start\">pay-81730</text><rect class=\"box\" x=\"20\" y=\"184\" width=\"310\" height=\"86\" rx=\"8\"/><text class=\"t-s\" x=\"34\" y=\"202\" text-anchor=\"start\">partition accountId = A-2002</text><rect class=\"box\" x=\"32\" y=\"210\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"44\" y=\"226\" text-anchor=\"start\">11-07 09:55</text><text class=\"t-s t-code\" x=\"150\" y=\"226\" text-anchor=\"start\">pay-81724</text><rect class=\"box\" x=\"32\" y=\"238\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"44\" y=\"254\" text-anchor=\"start\">11-07 11:05</text><text class=\"t-s t-code\" x=\"150\" y=\"254\" text-anchor=\"start\">pay-81741</text><line class=\"ln-a\" x1=\"345\" y1=\"164\" x2=\"345\" y2=\"98\" marker-end=\"url(#arr)\"/><text class=\"t-s t-m\" x=\"360\" y=\"22\" text-anchor=\"start\">index (merchantId; status, createdAt)</text><rect class=\"ln-d\" x=\"360\" y=\"32\" width=\"320\" height=\"170\" rx=\"8\"/><text class=\"t-s t-m\" x=\"520\" y=\"122\" text-anchor=\"middle\">no index yet</text><text class=\"t-s t-m\" x=\"360\" y=\"224\" text-anchor=\"start\">index (paymentId)</text><rect class=\"ln-d\" x=\"360\" y=\"232\" width=\"320\" height=\"38\" rx=\"8\"/><text class=\"t-s t-m\" x=\"520\" y=\"256\" text-anchor=\"middle\">no index yet</text><rect class=\"box\" x=\"20\" y=\"284\" width=\"660\" height=\"34\" rx=\"8\"/><text class=\"t-s\" x=\"34\" y=\"306\" text-anchor=\"start\">AP1: accountId = A-1001, newest first, limit 2</text><text class=\"t-s t-a\" x=\"666\" y=\"306\" text-anchor=\"end\">RANGE READ: read 2, return 2</text></svg>",
-            "say": "AP1 gives the partition key with `=`, so the store hashes `A-1001` and goes to one partition. It reads backward from the newest item and stops after two. The cost depends on the answer, not on the size of the table."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 330\" role=\"img\" aria-label=\"Payments table keyed by account and time, with two optional indexes; AP2 is a scan\"><text class=\"t-s t-m\" x=\"20\" y=\"22\" text-anchor=\"start\">table (accountId; createdAt)</text><rect class=\"box\" x=\"20\" y=\"32\" width=\"310\" height=\"142\" rx=\"8\"/><text class=\"t-s\" x=\"34\" y=\"50\" text-anchor=\"start\">partition accountId = A-1001</text><rect class=\"box-bad\" x=\"32\" y=\"58\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code t-bad\" x=\"44\" y=\"74\" text-anchor=\"start\">11-06 23:59</text><text class=\"t-s t-code t-bad\" x=\"150\" y=\"74\" text-anchor=\"start\">pay-81655</text><rect class=\"box-bad\" x=\"32\" y=\"86\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code t-bad\" x=\"44\" y=\"102\" text-anchor=\"start\">11-07 08:15</text><text class=\"t-s t-code t-bad\" x=\"150\" y=\"102\" text-anchor=\"start\">pay-81701</text><rect class=\"box-bad\" x=\"32\" y=\"114\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code t-bad\" x=\"44\" y=\"130\" text-anchor=\"start\">11-07 09:40</text><text class=\"t-s t-code t-bad\" x=\"150\" y=\"130\" text-anchor=\"start\">pay-81720</text><rect class=\"box-bad\" x=\"32\" y=\"142\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code t-bad\" x=\"44\" y=\"158\" text-anchor=\"start\">11-07 10:30</text><text class=\"t-s t-code t-bad\" x=\"150\" y=\"158\" text-anchor=\"start\">pay-81730</text><rect class=\"box\" x=\"20\" y=\"184\" width=\"310\" height=\"86\" rx=\"8\"/><text class=\"t-s\" x=\"34\" y=\"202\" text-anchor=\"start\">partition accountId = A-2002</text><rect class=\"box-a\" x=\"32\" y=\"210\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"44\" y=\"226\" text-anchor=\"start\">11-07 09:55</text><text class=\"t-s t-code t-a\" x=\"150\" y=\"226\" text-anchor=\"start\">pay-81724</text><rect class=\"box-bad\" x=\"32\" y=\"238\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code t-bad\" x=\"44\" y=\"254\" text-anchor=\"start\">11-07 11:05</text><text class=\"t-s t-code t-bad\" x=\"150\" y=\"254\" text-anchor=\"start\">pay-81741</text><text class=\"t-s t-m\" x=\"360\" y=\"22\" text-anchor=\"start\">index (merchantId; status, createdAt)</text><rect class=\"ln-d\" x=\"360\" y=\"32\" width=\"320\" height=\"170\" rx=\"8\"/><text class=\"t-s t-m\" x=\"520\" y=\"122\" text-anchor=\"middle\">no index yet</text><text class=\"t-s t-m\" x=\"360\" y=\"224\" text-anchor=\"start\">index (paymentId)</text><rect class=\"ln-d\" x=\"360\" y=\"232\" width=\"320\" height=\"38\" rx=\"8\"/><text class=\"t-s t-m\" x=\"520\" y=\"256\" text-anchor=\"middle\">no index yet</text><rect class=\"box\" x=\"20\" y=\"284\" width=\"660\" height=\"34\" rx=\"8\"/><text class=\"t-s\" x=\"34\" y=\"306\" text-anchor=\"start\">AP2: paymentId = pay-81724</text><text class=\"t-s t-bad\" x=\"666\" y=\"306\" text-anchor=\"end\">SCAN: read 6, return 1</text></svg>",
-            "say": "AP2 gives a payment id, which isn't part of the key. The store can't tell which partition holds it, so it reads every item in every partition to return one. Here that's 6 items. In a real table, it's all of them."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 330\" role=\"img\" aria-label=\"Payments table keyed by account and time, with two optional indexes; AP2 becomes a key lookup\"><text class=\"t-s t-m\" x=\"20\" y=\"22\" text-anchor=\"start\">table (accountId; createdAt)</text><rect class=\"box\" x=\"20\" y=\"32\" width=\"310\" height=\"142\" rx=\"8\"/><text class=\"t-s\" x=\"34\" y=\"50\" text-anchor=\"start\">partition accountId = A-1001</text><rect class=\"box\" x=\"32\" y=\"58\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"44\" y=\"74\" text-anchor=\"start\">11-06 23:59</text><text class=\"t-s t-code\" x=\"150\" y=\"74\" text-anchor=\"start\">pay-81655</text><rect class=\"box\" x=\"32\" y=\"86\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"44\" y=\"102\" text-anchor=\"start\">11-07 08:15</text><text class=\"t-s t-code\" x=\"150\" y=\"102\" text-anchor=\"start\">pay-81701</text><rect class=\"box\" x=\"32\" y=\"114\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"44\" y=\"130\" text-anchor=\"start\">11-07 09:40</text><text class=\"t-s t-code\" x=\"150\" y=\"130\" text-anchor=\"start\">pay-81720</text><rect class=\"box\" x=\"32\" y=\"142\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"44\" y=\"158\" text-anchor=\"start\">11-07 10:30</text><text class=\"t-s t-code\" x=\"150\" y=\"158\" text-anchor=\"start\">pay-81730</text><rect class=\"box\" x=\"20\" y=\"184\" width=\"310\" height=\"86\" rx=\"8\"/><text class=\"t-s\" x=\"34\" y=\"202\" text-anchor=\"start\">partition accountId = A-2002</text><rect class=\"box\" x=\"32\" y=\"210\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"44\" y=\"226\" text-anchor=\"start\">11-07 09:55</text><text class=\"t-s t-code\" x=\"150\" y=\"226\" text-anchor=\"start\">pay-81724</text><rect class=\"box\" x=\"32\" y=\"238\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"44\" y=\"254\" text-anchor=\"start\">11-07 11:05</text><text class=\"t-s t-code\" x=\"150\" y=\"254\" text-anchor=\"start\">pay-81741</text><text class=\"t-s t-m\" x=\"360\" y=\"22\" text-anchor=\"start\">index (merchantId; status, createdAt)</text><rect class=\"ln-d\" x=\"360\" y=\"32\" width=\"320\" height=\"170\" rx=\"8\"/><text class=\"t-s t-m\" x=\"520\" y=\"122\" text-anchor=\"middle\">no index yet</text><text class=\"t-s t-m\" x=\"360\" y=\"224\" text-anchor=\"start\">index (paymentId)</text><rect class=\"box-a\" x=\"360\" y=\"232\" width=\"320\" height=\"38\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"374\" y=\"256\" text-anchor=\"start\">pay-81724: A-2002, 11-07 09:55</text><rect class=\"box\" x=\"20\" y=\"284\" width=\"660\" height=\"34\" rx=\"8\"/><text class=\"t-s\" x=\"34\" y=\"306\" text-anchor=\"start\">AP2: paymentId = pay-81724</text><text class=\"t-s t-a\" x=\"666\" y=\"306\" text-anchor=\"end\">KEY LOOKUP on the index: read 1</text></svg>",
-            "say": "Add a second copy of the data keyed by `paymentId`. In DynamoDB that's a global secondary index; in Cassandra, it's a second table. AP2 now gives the whole key of that copy: one item, found directly."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 330\" role=\"img\" aria-label=\"Payments table keyed by account and time, with two optional indexes; AP3 is a range read on the merchant index\"><text class=\"t-s t-m\" x=\"20\" y=\"22\" text-anchor=\"start\">table (accountId; createdAt)</text><rect class=\"box\" x=\"20\" y=\"32\" width=\"310\" height=\"142\" rx=\"8\"/><text class=\"t-s\" x=\"34\" y=\"50\" text-anchor=\"start\">partition accountId = A-1001</text><rect class=\"box\" x=\"32\" y=\"58\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"44\" y=\"74\" text-anchor=\"start\">11-06 23:59</text><text class=\"t-s t-code\" x=\"150\" y=\"74\" text-anchor=\"start\">pay-81655</text><rect class=\"box\" x=\"32\" y=\"86\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"44\" y=\"102\" text-anchor=\"start\">11-07 08:15</text><text class=\"t-s t-code\" x=\"150\" y=\"102\" text-anchor=\"start\">pay-81701</text><rect class=\"box\" x=\"32\" y=\"114\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"44\" y=\"130\" text-anchor=\"start\">11-07 09:40</text><text class=\"t-s t-code\" x=\"150\" y=\"130\" text-anchor=\"start\">pay-81720</text><rect class=\"box\" x=\"32\" y=\"142\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"44\" y=\"158\" text-anchor=\"start\">11-07 10:30</text><text class=\"t-s t-code\" x=\"150\" y=\"158\" text-anchor=\"start\">pay-81730</text><rect class=\"box\" x=\"20\" y=\"184\" width=\"310\" height=\"86\" rx=\"8\"/><text class=\"t-s\" x=\"34\" y=\"202\" text-anchor=\"start\">partition accountId = A-2002</text><rect class=\"box\" x=\"32\" y=\"210\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"44\" y=\"226\" text-anchor=\"start\">11-07 09:55</text><text class=\"t-s t-code\" x=\"150\" y=\"226\" text-anchor=\"start\">pay-81724</text><rect class=\"box\" x=\"32\" y=\"238\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"44\" y=\"254\" text-anchor=\"start\">11-07 11:05</text><text class=\"t-s t-code\" x=\"150\" y=\"254\" text-anchor=\"start\">pay-81741</text><text class=\"t-s t-m\" x=\"360\" y=\"22\" text-anchor=\"start\">index (merchantId; status, createdAt)</text><rect class=\"box\" x=\"360\" y=\"32\" width=\"320\" height=\"170\" rx=\"8\"/><text class=\"t-s\" x=\"374\" y=\"50\" text-anchor=\"start\">partition merchantId = M-0042</text><rect class=\"box-a\" x=\"370\" y=\"58\" width=\"300\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"382\" y=\"74\" text-anchor=\"start\">FAILED</text><text class=\"t-s t-code t-a\" x=\"450\" y=\"74\" text-anchor=\"start\">11-07 09:40</text><text class=\"t-s t-code t-a\" x=\"564\" y=\"74\" text-anchor=\"start\">pay-81720</text><rect class=\"box-a\" x=\"370\" y=\"86\" width=\"300\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code t-a\" x=\"382\" y=\"102\" text-anchor=\"start\">FAILED</text><text class=\"t-s t-code t-a\" x=\"450\" y=\"102\" text-anchor=\"start\">11-07 09:55</text><text class=\"t-s t-code t-a\" x=\"564\" y=\"102\" text-anchor=\"start\">pay-81724</text><rect class=\"box\" x=\"370\" y=\"114\" width=\"300\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"382\" y=\"130\" text-anchor=\"start\">SETTLED</text><text class=\"t-s t-code\" x=\"450\" y=\"130\" text-anchor=\"start\">11-06 23:59</text><text class=\"t-s t-code\" x=\"564\" y=\"130\" text-anchor=\"start\">pay-81655</text><rect class=\"box\" x=\"370\" y=\"142\" width=\"300\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"382\" y=\"158\" text-anchor=\"start\">SETTLED</text><text class=\"t-s t-code\" x=\"450\" y=\"158\" text-anchor=\"start\">11-07 08:15</text><text class=\"t-s t-code\" x=\"564\" y=\"158\" text-anchor=\"start\">pay-81701</text><rect class=\"box\" x=\"370\" y=\"170\" width=\"300\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"382\" y=\"186\" text-anchor=\"start\">SETTLED</text><text class=\"t-s t-code\" x=\"450\" y=\"186\" text-anchor=\"start\">11-07 11:05</text><text class=\"t-s t-code\" x=\"564\" y=\"186\" text-anchor=\"start\">pay-81741</text><text class=\"t-s t-m\" x=\"360\" y=\"224\" text-anchor=\"start\">index (paymentId)</text><rect class=\"box\" x=\"360\" y=\"232\" width=\"320\" height=\"38\" rx=\"8\"/><text class=\"t-s t-code\" x=\"374\" y=\"256\" text-anchor=\"start\">pay-81724: A-2002, 11-07 09:55</text><rect class=\"box\" x=\"20\" y=\"284\" width=\"660\" height=\"34\" rx=\"8\"/><text class=\"t-s\" x=\"34\" y=\"306\" text-anchor=\"start\">AP3: M-0042, FAILED, createdAt &gt;= 09:00</text><text class=\"t-s t-a\" x=\"666\" y=\"306\" text-anchor=\"end\">RANGE READ: read 2, return 2</text></svg>",
-            "say": "AP3 needs a shop's payments with one status in a time window. Its index sorts by `status` first, then `createdAt`. Fixing `status = FAILED` picks one block, and the time condition trims it to a slice. Put `createdAt` before `status`, and this becomes a scan of the shop's partition."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 330\" role=\"img\" aria-label=\"Payments table keyed by account and time, with two optional indexes; every write updates every copy\"><text class=\"t-s t-m\" x=\"20\" y=\"22\" text-anchor=\"start\">table (accountId; createdAt)</text><rect class=\"box\" x=\"20\" y=\"32\" width=\"310\" height=\"142\" rx=\"8\"/><text class=\"t-s\" x=\"34\" y=\"50\" text-anchor=\"start\">partition accountId = A-1001</text><rect class=\"box\" x=\"32\" y=\"58\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"44\" y=\"74\" text-anchor=\"start\">11-06 23:59</text><text class=\"t-s t-code\" x=\"150\" y=\"74\" text-anchor=\"start\">pay-81655</text><rect class=\"box\" x=\"32\" y=\"86\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"44\" y=\"102\" text-anchor=\"start\">11-07 08:15</text><text class=\"t-s t-code\" x=\"150\" y=\"102\" text-anchor=\"start\">pay-81701</text><rect class=\"box\" x=\"32\" y=\"114\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"44\" y=\"130\" text-anchor=\"start\">11-07 09:40</text><text class=\"t-s t-code\" x=\"150\" y=\"130\" text-anchor=\"start\">pay-81720</text><rect class=\"box\" x=\"32\" y=\"142\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"44\" y=\"158\" text-anchor=\"start\">11-07 10:30</text><text class=\"t-s t-code\" x=\"150\" y=\"158\" text-anchor=\"start\">pay-81730</text><rect class=\"box\" x=\"20\" y=\"184\" width=\"310\" height=\"86\" rx=\"8\"/><text class=\"t-s\" x=\"34\" y=\"202\" text-anchor=\"start\">partition accountId = A-2002</text><rect class=\"box\" x=\"32\" y=\"210\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"44\" y=\"226\" text-anchor=\"start\">11-07 09:55</text><text class=\"t-s t-code\" x=\"150\" y=\"226\" text-anchor=\"start\">pay-81724</text><rect class=\"box-b\" x=\"32\" y=\"238\" width=\"286\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code t-b\" x=\"44\" y=\"254\" text-anchor=\"start\">11-07 11:05</text><text class=\"t-s t-code t-b\" x=\"150\" y=\"254\" text-anchor=\"start\">pay-81741</text><text class=\"t-s t-m\" x=\"360\" y=\"22\" text-anchor=\"start\">index (merchantId; status, createdAt)</text><rect class=\"box\" x=\"360\" y=\"32\" width=\"320\" height=\"170\" rx=\"8\"/><text class=\"t-s\" x=\"374\" y=\"50\" text-anchor=\"start\">partition merchantId = M-0042</text><rect class=\"box\" x=\"370\" y=\"58\" width=\"300\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"382\" y=\"74\" text-anchor=\"start\">FAILED</text><text class=\"t-s t-code\" x=\"450\" y=\"74\" text-anchor=\"start\">11-07 09:40</text><text class=\"t-s t-code\" x=\"564\" y=\"74\" text-anchor=\"start\">pay-81720</text><rect class=\"box\" x=\"370\" y=\"86\" width=\"300\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"382\" y=\"102\" text-anchor=\"start\">FAILED</text><text class=\"t-s t-code\" x=\"450\" y=\"102\" text-anchor=\"start\">11-07 09:55</text><text class=\"t-s t-code\" x=\"564\" y=\"102\" text-anchor=\"start\">pay-81724</text><rect class=\"box\" x=\"370\" y=\"114\" width=\"300\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"382\" y=\"130\" text-anchor=\"start\">SETTLED</text><text class=\"t-s t-code\" x=\"450\" y=\"130\" text-anchor=\"start\">11-06 23:59</text><text class=\"t-s t-code\" x=\"564\" y=\"130\" text-anchor=\"start\">pay-81655</text><rect class=\"box\" x=\"370\" y=\"142\" width=\"300\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code\" x=\"382\" y=\"158\" text-anchor=\"start\">SETTLED</text><text class=\"t-s t-code\" x=\"450\" y=\"158\" text-anchor=\"start\">11-07 08:15</text><text class=\"t-s t-code\" x=\"564\" y=\"158\" text-anchor=\"start\">pay-81701</text><rect class=\"box-b\" x=\"370\" y=\"170\" width=\"300\" height=\"24\" rx=\"8\"/><text class=\"t-s t-code t-b\" x=\"382\" y=\"186\" text-anchor=\"start\">SETTLED</text><text class=\"t-s t-code t-b\" x=\"450\" y=\"186\" text-anchor=\"start\">11-07 11:05</text><text class=\"t-s t-code t-b\" x=\"564\" y=\"186\" text-anchor=\"start\">pay-81741</text><text class=\"t-s t-m\" x=\"360\" y=\"224\" text-anchor=\"start\">index (paymentId)</text><rect class=\"box-b\" x=\"360\" y=\"232\" width=\"320\" height=\"38\" rx=\"8\"/><text class=\"t-s t-code t-b\" x=\"374\" y=\"256\" text-anchor=\"start\">pay-81741: A-2002, 11-07 11:05</text><rect class=\"box\" x=\"20\" y=\"284\" width=\"660\" height=\"34\" rx=\"8\"/><text class=\"t-s\" x=\"34\" y=\"306\" text-anchor=\"start\">a new payment arrives: pay-81741</text><text class=\"t-s t-b\" x=\"666\" y=\"306\" text-anchor=\"end\">1 write = 3 item writes</text></svg>",
-            "say": "Now the bill. Every new payment is written to the table and to both indexes: three item writes instead of one. Every store in this track makes that trade, and it's why you add an index only for a pattern you've written down."
-          }
-        ]
-      },
-      "try": {
-        "title": "Predict the verdicts before the lab does",
-        "minutes": 3,
-        "steps": [
-          "Take the final design from the stepper: the table `(accountId; createdAt)`, an index `(merchantId; status, createdAt)` and an index `(paymentId)`. Before the semicolon is the partition key; after it, the sort key.",
-          "For each query, write down key lookup, range read or scan, and which table or index serves it: (a) `accountId = A-1001 AND createdAt BETWEEN 08:00 AND 12:00`; (b) `merchantId = M-0042 AND createdAt > 09:00`; (c) `merchantId = M-0042 AND status = FAILED`, newest first; (d) `accountId = A-1001 AND currency = EUR`; (e) `paymentId = pay-81741`; (f) `status = FAILED`."
-        ],
-        "expect": "(a) Range read on the table. (b) Scan: it skips `status`, so it reads all of M-0042's partition and filters by time. (c) Range read on the shop index, read backward. (d) Scan: `currency` is outside every key, so it reads all of A-1001's items and filters. (e) Key lookup on the `paymentId` index. (f) Scan of everything, because `status` is never a partition key. Notice that (b) and (d) read one partition, not the whole table. That's cheaper than (f), but the cost still grows with the partition instead of with the answer, which is why the lab's checker calls it a scan too."
-      },
-      "refs": [
-        {
-          "title": "Key condition expressions for the Query operation (DynamoDB Developer Guide)",
-          "url": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.KeyConditionExpressions.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Cassandra: one table for each question",
-      "body": "Cassandra uses the same two-part address, and goes one step further: its query language refuses a query that doesn't follow it. The language is CQL (Cassandra Query Language). It looks like SQL, but a table's primary key is the address, written in two parts:\n\n```sql\nCREATE TABLE payments_by_account (\n    account_id   text,\n    created_at   timestamp,\n    payment_id   text,\n    merchant_id  text,\n    status       text,\n    amount_minor bigint,\n    currency     text,\n    PRIMARY KEY ((account_id), created_at, payment_id)\n) WITH CLUSTERING ORDER BY (created_at DESC, payment_id ASC);\n```\n\nThe inner parentheses hold the partition key, `account_id`. Cassandra hashes it onto its ring of machines, the way Dynamo did. The columns after it are clustering columns, Cassandra's name for the parts of the sort key. Here they're `created_at`, stored newest first, then `payment_id`, so two payments in the same millisecond don't overwrite each other. AP1 is now one partition read, already in the order the screen wants.\n\nAP3 gets its own table, with an address built for the shop:\n\n```sql\nPRIMARY KEY ((merchant_id, day), status, created_at, payment_id)\n```\n\nThe partition key has two parts this time. Without `day`, a busy shop taking 40,000 payments a day would grow one partition without end, and the Cassandra documentation advises keeping a partition under 100,000 values and 100 MB. Splitting by day has its own price: a week of history is seven partition reads.\n\nThe program writes every payment to both tables. That's normal here. Cassandra's modeling guide says it copies data on purpose, and leans on cheap writes to make reads fast. A Cassandra write is cheap because it's the LSM design from the last lesson: an append to a log, plus an insert into a sorted table in memory. Wide-column stores with Cassandra, lesson 5 of this track, watches it happen and sizes the day split properly.\n\nAsk a table a question its address can't answer, and CQL stops you with an error that names the way out, `ALLOW FILTERING`. Add those words, and the query runs by reading partitions and filtering them, with performance the documentation calls unpredictable. Treat that error as a design review: a table is missing.\n\nThat's the café owner's error from the opening. Next, we'll meet a store that lets you index any field, and hands you a different question instead.",
-      "try": {
-        "title": "Make CQL refuse a query",
-        "minutes": 5,
-        "steps": [
-          "From the `labs` folder, start Cassandra 5.0: `docker compose -f env/cassandra.yml up -d --wait`. Docker is a program that runs small separate machines, called containers, on your computer, and this command starts one with Cassandra inside. It takes about a minute to report healthy.",
-          "Load the two tables and six payments: `docker compose -f env/cassandra.yml exec cassandra cqlsh -f /sfz/nosql-02-payments.cql`. cqlsh is Cassandra's command-line window, like psql. No output means it worked.",
-          "Open a prompt with `docker compose -f env/cassandra.yml exec cassandra cqlsh -k payments`. Run the four queries below one at a time, and predict before each one whether it runs.",
-          "Stop Cassandra when you're done: `docker compose -f env/cassandra.yml down -v`."
-        ],
-        "code": {
-          "lang": "sql",
-          "title": "in cqlsh",
-          "src": "-- 1. AP1: one partition, already stored newest first\nSELECT created_at, payment_id, amount_minor\nFROM payments_by_account WHERE account_id = 'A-1001' LIMIT 3;\n\n-- 2. the merchant is not in this table's key\nSELECT payment_id FROM payments_by_account WHERE merchant_id = 'M-0042';\n\n-- 3. AP3, on the table built for it\nSELECT status, created_at, payment_id, amount_minor\nFROM payments_by_merchant_day\nWHERE merchant_id = 'M-0042' AND day = '2026-11-07'\n  AND status = 'FAILED' AND created_at >= '2026-11-07 09:00:00+0000';\n\n-- 4. the same, but skip the status clustering column\nSELECT payment_id FROM payments_by_merchant_day\nWHERE merchant_id = 'M-0042' AND day = '2026-11-07'\n  AND created_at >= '2026-11-07 09:00:00+0000';\n"
-        },
-        "expect": "Queries 1 and 3 run; 2 and 4 are refused (output trimmed):\n\n```text\n created_at                      | payment_id | amount_minor\n---------------------------------+------------+--------------\n 2026-11-07 10:30:12.000000+0000 |  pay-81730 |         4250\n 2026-11-07 09:40:27.000000+0000 |  pay-81720 |         7300\n 2026-11-07 08:15:03.000000+0000 |  pay-81701 |        18000\n\nInvalidRequest: Error from server: code=2200 [Invalid query] message=\"Cannot execute this query as it might involve data filtering and thus may have unpredictable performance. If you want to execute this query despite the performance unpredictability, use ALLOW FILTERING\"\n\n status | created_at                      | payment_id | amount_minor\n--------+---------------------------------+------------+--------------\n FAILED | 2026-11-07 09:40:27.000000+0000 |  pay-81720 |         7300\n FAILED | 2026-11-07 09:55:00.000000+0000 |  pay-81724 |         1200\n\nInvalidRequest: Error from server: code=2200 [Invalid query] message=\"PRIMARY KEY column \"created_at\" cannot be restricted as preceding column \"status\" is not restricted\"\n```\n\nQuery 1 comes back newest first with no `ORDER BY`, because that's how the partition is stored. Query 2 names a shop, which isn't in this table's key. Query 4 breaks the no-gaps rule from the previous section, and the server enforces it."
-      },
-      "refs": [
-        {
-          "title": "Apache Cassandra: data modeling introduction",
-          "url": "https://cassandra.apache.org/doc/latest/cassandra/developing/data-modeling/intro.html",
-          "kind": "docs"
-        },
-        {
-          "title": "Apache Cassandra: CQL data manipulation (SELECT and ALLOW FILTERING)",
-          "url": "https://cassandra.apache.org/doc/latest/cassandra/developing/cql/dml.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "MongoDB: decide what goes inside one document",
-      "body": "MongoDB lets you index any field, so you never have to squeeze every question into one address. The question it hands you instead is about shape: what goes inside one document, and what stands on its own.\n\nMongoDB is a popular document store. A document is a record of named fields, written like JSON, whose fields can hold other objects and lists. MongoDB stores it in a binary form called BSON, and a group of documents is a collection, much like a table. Here's the choice for payments, as two collections:\n\n```javascript\n// accounts: what the account screen shows, in one read\n{ _id: \"A-1001\", customerId: \"C-77\", currency: \"EUR\",\n  recentPayments: [ { id: \"pay-81730\", amountMinor: 4250 } /* the last 3 only */ ] }\n\n// payments: one document each, pointing at its account\n{ _id: \"pay-81730\", accountId: \"A-1001\", merchantId: \"M-0043\", status: \"SETTLED\",\n  amountMinor: 4250, createdAt: ISODate(\"2026-11-07T10:30:12Z\") }\n```\n\nPutting the recent payments inside the account is called embedding. Storing payments as their own documents, each holding its account's id, is called referencing. MongoDB's own guidance gives the rule. Embed what is read together, changed together, or belongs to its parent the way a line belongs to a receipt. Then one read returns it all, and a change to one document is atomic, all or nothing. Reference what has many entries, grows without end, is written at different times from the parent, or makes sense on its own.\n\nPayments grow without end: an account keeps receiving them for years. Embed them all, and the account document grows toward MongoDB's 16 MB limit for one document, and every read of the account drags the whole history along. A short, capped summary gives the screen what it needs in one read. `$push` with `$slice` adds to the list and trims it to a fixed length in one update.\n\nThe two-part address comes back in the indexes. A compound index is a sorted list made from several fields, each entry pointing at its document, so it behaves like a sort key. MongoDB's ESR guideline orders its fields the same way as the no-gaps rule: fields you compare with `=` first (equality), then the field you sort by, then fields with a range. For AP3, `{ merchantId: 1, status: 1, createdAt: -1 }` (1 for ascending, -1 for descending) lets one walk of the index return a shop's FAILED payments, newest first. Leave `status` out of the query, and MongoDB can still use the index to find the shop, but it has to sort the results in memory. It's the same rule as in Cassandra, enforced by cost instead of by an error.\n\nThat's the limit of every design in this lesson, too. Each one answers the questions on the list, and a question nobody wrote down costs a scan or a new copy of the data.",
-      "try": {
-        "title": "Watch an index follow the access pattern",
-        "minutes": 5,
-        "steps": [
-          "From the `labs` folder, start MongoDB 9.0 in Docker: `docker compose -f env/mongo.yml up -d --wait` (a few seconds).",
-          "Open a prompt with `docker compose -f env/mongo.yml exec mongo mongosh sfz` (mongosh is MongoDB's command-line window), then load the data: `load(\"/sfz/nosql-02-payments.js\")`. It writes 1,000 payments for 50 accounts and defines `cost()`, which asks MongoDB to explain how it ran a query and keeps four numbers from the answer.",
-          "Run the blocks below in order. Before each `cost(...)`, predict how many documents MongoDB examines to return 5.",
-          "Stop MongoDB when you're done: `docker compose -f env/mongo.yml down -v`."
-        ],
-        "code": {
-          "lang": "javascript",
-          "title": "in mongosh",
-          "src": "// embed a bounded summary: the account keeps only its last 3 payments\nfor (const p of db.payments.find({ accountId: \"A-1001\" }).sort({ createdAt: 1 }).limit(5)) {\n  db.accounts.updateOne({ _id: \"A-1001\" },\n    { $push: { recentPayments: { $each: [{ id: p._id, amountMinor: p.amountMinor }], $slice: -3 } } })\n}\ndb.accounts.findOne({ _id: \"A-1001\" })\n\n// AP3 without an index, then with one in equality, sort, range order\ncost(db.payments.find({ merchantId: \"M-0042\", status: \"FAILED\" }).sort({ createdAt: -1 }).limit(5))\ndb.payments.createIndex({ merchantId: 1, status: 1, createdAt: -1 })\ncost(db.payments.find({ merchantId: \"M-0042\", status: \"FAILED\" }).sort({ createdAt: -1 }).limit(5))\n\n// leave status out: the index finds the merchant, but the sort is no longer free\ncost(db.payments.find({ merchantId: \"M-0042\" }).sort({ createdAt: -1 }).limit(5))\n"
-        },
-        "expect": "Output trimmed to the four results that matter, and folded onto fewer lines:\n\n```text\n{ _id: 'A-1001', customerId: 'C-77', currency: 'EUR',\n  recentPayments: [ { id: 'pay-81100', amountMinor: 3817 },\n                    { id: 'pay-81150', amountMinor: 725 },\n                    { id: 'pay-81200', amountMinor: 7134 } ] }\n\n{ plan: 'SORT > COLLSCAN', returned: 5, keysExamined: 0, docsExamined: 1000 }\n{ plan: 'LIMIT > FETCH > IXSCAN', returned: 5, keysExamined: 5, docsExamined: 5 }\n{ plan: 'FETCH > SORT > IXSCAN', returned: 5, keysExamined: 200, docsExamined: 5 }\n```\n\nFive payments went in, and the list kept the last three. Read each plan from right to left. `COLLSCAN` is a collection scan, a read of every document. `IXSCAN` walks the index, `FETCH` loads the documents the index points at, and `SORT` sorts in memory. Without the index, MongoDB reads all 1,000 documents and sorts them. With it, it reads exactly 5 index entries and 5 documents. Drop `status` from the query, and it walks all 200 index entries for M-0042, then sorts in memory: the index is ordered by status first, so time order isn't free any more."
-      },
-      "refs": [
-        {
-          "title": "MongoDB: embedded data versus references",
-          "url": "https://www.mongodb.com/docs/manual/data-modeling/concepts/embedding-vs-references/",
-          "kind": "docs"
-        },
-        {
-          "title": "MongoDB: the ESR (equality, sort, range) guideline",
-          "url": "https://www.mongodb.com/docs/manual/tutorial/equality-sort-range-guideline/",
-          "kind": "docs"
-        }
-      ]
-    }
+  {
+   "id": "found-02",
+   "idea": "A request to many machines is as slow as the slowest one: the tail decides."
+  }
+ ],
+ "warmup": {
+  "q": "Cassandra holds a table with `PRIMARY KEY ((merchant_id, day), status, created_at)`. You ask for the payments of M-0042 on one day after 09:00, any status. What occurs?",
+  "options": [
+   "Cassandra returns the rows, sorted by time",
+   "Cassandra refuses the query, and it names `status`",
+   "Cassandra returns the rows of the first status only",
+   "Cassandra scans the full table and returns the rows"
   ],
-  "compare": {
-    "title": "AP1 in PostgreSQL and in Cassandra",
-    "a": {
-      "label": "PostgreSQL: one table per kind of thing, join when you read",
-      "lang": "sql",
-      "src": "-- one table per kind of thing; any question can come later\nCREATE TABLE payment (\n    payment_id   text PRIMARY KEY,\n    account_id   text NOT NULL REFERENCES account,\n    merchant_id  text NOT NULL REFERENCES merchant,\n    amount_minor bigint NOT NULL,\n    created_at   timestamptz NOT NULL\n);\nCREATE INDEX payment_acct_time ON payment (account_id, created_at DESC);\n\nSELECT p.payment_id, p.amount_minor, m.name\nFROM payment p JOIN merchant m ON m.merchant_id = p.merchant_id\nWHERE p.account_id = 'A-1001'\nORDER BY p.created_at DESC\nLIMIT 20;"
-    },
-    "b": {
-      "label": "Cassandra: one table per query",
-      "lang": "sql",
-      "src": "-- the query decides the table; merchant_name is copied in when the payment is written\nCREATE TABLE payments_by_account (\n    account_id    text,\n    created_at    timestamp,\n    payment_id    text,\n    merchant_name text,\n    amount_minor  bigint,\n    PRIMARY KEY ((account_id), created_at, payment_id)\n) WITH CLUSTERING ORDER BY (created_at DESC, payment_id ASC);\n\nSELECT payment_id, amount_minor, merchant_name\nFROM payments_by_account\nWHERE account_id = 'A-1001'\nLIMIT 20;"
-    },
-    "note": "Both return the same 20 payments. PostgreSQL reads them through an index and looks up the shop's name with a join when you read, so a shop that changes its name shows the new name everywhere at once. A new question tomorrow needs a new index, or none. Cassandra copies the shop's name into every payment row when it writes, so the read is one partition slice with no join. A new name then means rewriting old rows or living with the old one, and a new question means a new table."
-  },
-  "worked": {
-    "title": "Design keys for the refunds part of the app",
+  "answer": 1,
+  "why": "On the test Mac, Cassandra 5.0.9 refused it: `PRIMARY KEY column \"created_at\" cannot be restricted as preceding column \"status\" is not restricted`. The rows are sorted by status first, so the rows after 09:00 are not one run. The sort key is used from left to right, with no gaps."
+ },
+ "sections": [
+  {
+   "h": "A store spread over many machines finds data only by its key",
+   "body": "Give each item an address in two parts: a partition key that picks the partition, and a sort key that orders the items inside it. A store spread over many machines finds data by that address, and only by it.\n\nPostgreSQL on one machine can always answer. `WHERE merchant_id = 4` runs with no index: the database reads the full table from its own disk. Spread 50 million payments over 40 partitions on 40 machines. Now the same query must ask all 40, and each one reads all that it holds. DynamoDB and Cassandra refuse that work unless you insist. So you design the key around the questions.\n\nBuild a key for \"the 20 newest payments of account A-1001\":\n\n1. Key each payment by its payment id. One payment by id is one item. But the payments of A-1001 sit on all 40 partitions.\n2. Key each payment by its account id. The payments of A-1001 now share one partition. That part is the partition key. The store hashes it, so it answers only \"equals this value\".\n3. Add the creation time as the sort key. Inside the partition, the store keeps the items sorted by it. \"The 20 newest\" is: go to the partition, start at the end, step back 20 items.\n\nEach query now has one of three outcomes:\n\n- A key lookup gives the full address with `=`: one item.\n- A range read gives the partition key with `=`, and a range or an order on the sort key: one run of items.\n- A scan is each other query: the store reads items and throws some away.\n\nThe demo `AccessPathDemo` keeps 200,000 payments in one `TreeMap` with the key `account#time#payment`. The shop is only in the value.\n\nOn the test Mac, in three runs, the lookup took 625 to 791 ns. The newest 20 of one account took 13,667 to 14,458 ns and touched 20 entries. The payments of shop M-0042 took 3.9 to 4.4 ms: 201 answers, and each of the 200,000 entries touched. The times change with the load of the computer. The counts do not.\n\nNext action: run the demo, and predict the count of touched entries for each question first.",
+   "figure": {
+    "title": "A range read touches 20 entries, and a question about the shop touches all 200,000",
+    "lead": "Entries that each question of `AccessPathDemo` touched in a map of 200,000 payments.",
+    "svg": "<svg viewBox=\"0 0 700 122\" role=\"img\" aria-label=\"Bar chart of entries touched: key lookup 1, range read of the newest 20 is 20, scan for one shop 200,000.\"><line class=\"axis\" x1=\"119.5\" y1=\"12\" x2=\"119.5\" y2=\"114\"/><text class=\"lbl\" x=\"10\" y=\"33\">key lookup</text><rect class=\"bar mint\" x=\"119.5\" y=\"17\" width=\"2\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"33\" text-anchor=\"end\">1</text><text class=\"lbl\" x=\"10\" y=\"67\">range read</text><rect class=\"bar mint\" x=\"119.5\" y=\"51\" width=\"2\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"67\" text-anchor=\"end\">20</text><text class=\"lbl\" x=\"10\" y=\"101\">scan by shop</text><rect class=\"bar acc\" x=\"119.5\" y=\"85\" width=\"498.125\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"101\" text-anchor=\"end\">200,000</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 148\" role=\"img\" aria-label=\"Bar chart of entries touched: key lookup 1, range read of the newest 20 is 20, scan for one shop 200,000.\"><text class=\"lbl\" x=\"10\" y=\"21\">key lookup</text><rect class=\"bar mint\" x=\"10\" y=\"26\" width=\"2\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"40\" text-anchor=\"end\">1</text><text class=\"lbl\" x=\"10\" y=\"67\">range read</text><rect class=\"bar mint\" x=\"10\" y=\"72\" width=\"2\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"86\" text-anchor=\"end\">20</text><text class=\"lbl\" x=\"10\" y=\"113\">scan by shop</text><rect class=\"bar acc\" x=\"10\" y=\"118\" width=\"247.625\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"132\" text-anchor=\"end\">200,000</text></svg>",
+    "caption": "Exact counts from `AccessPathDemo` on the test Mac. The scan found 201 payments of M-0042 and read each entry to find them."
+   },
+   "refs": [
+    {
+     "title": "DynamoDB Developer Guide: key condition expressions for Query",
+     "url": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.KeyConditionExpressions.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Count what each question touches",
+    "minutes": 3,
     "steps": [
-      {
-        "say": "The refunds part of the app asks three questions. Write them as data, the way the lab does. R3 serves an approvals screen that lists a shop's refunds waiting for approval, oldest first.",
-        "code": "val patterns = listOf(\n    AccessPattern(\"R1 refunds of a payment, newest first\", equals = setOf(\"paymentId\"), orderBy = \"createdAt\"),\n    AccessPattern(\"R2 refund by id\", equals = setOf(\"refundId\")),\n    AccessPattern(\"R3 merchant's refunds awaiting approval, oldest first\",\n        equals = setOf(\"merchantId\", \"status\"), orderBy = \"createdAt\"),\n)",
-        "lang": "kotlin"
-      },
-      {
-        "say": "First draft: key the table by `refundId`, then add one index for each other question. The shop index sorts by time first, because time felt like the main thing.",
-        "code": "val draft = listOf(\n    KeyIndex(\"table\", partitionKey = listOf(\"refundId\")),\n    KeyIndex(\"byPayment\", partitionKey = listOf(\"paymentId\"), sortKey = listOf(\"createdAt\")),\n    KeyIndex(\"byMerchant\", partitionKey = listOf(\"merchantId\"), sortKey = listOf(\"createdAt\", \"status\")),\n)\nAccessPatternChecker.checkAll(patterns, draft).forEach(::println)",
-        "lang": "kotlin"
-      },
-      {
-        "say": "R3 comes back as a scan. `status = PENDING` is an `=`, but `status` is the second sort attribute, after `createdAt`. Pending refunds are spread across the whole time range, so the store would read the shop's entire partition and filter it.",
-        "code": "Verdict(pattern=R1 refunds of a payment, newest first, kind=RANGE_READ, index=byPayment)\nVerdict(pattern=R2 refund by id, kind=KEY_LOOKUP, index=table)\nVerdict(pattern=R3 merchant's refunds awaiting approval, oldest first, kind=SCAN, index=null)",
-        "lang": "text"
-      },
-      {
-        "say": "Put the `=` before the order: `(merchantId; status, createdAt)`. `status = PENDING` now fixes the first part of the sort key, and the oldest-first order is the very next attribute. Every refund is now written three times, once per copy, and each copy answers a question on the list.",
-        "code": "KeyIndex(\"byMerchant\", partitionKey = listOf(\"merchantId\"), sortKey = listOf(\"status\", \"createdAt\"))\n\n// Verdict(pattern=R3 merchant's refunds awaiting approval, oldest first, kind=RANGE_READ, index=byMerchant)",
-        "lang": "kotlin"
-      }
-    ]
-  },
-  "lab": {
-    "title": "Build an access-pattern checker, then fix the payments key design",
-    "minutes": 15,
-    "files": [
-      "labs/nosql/src/main/kotlin/sfz/model/l02/AccessPatternChecker.kt",
-      "labs/nosql/src/main/kotlin/sfz/model/l02/PaymentsKeyDesign.kt"
+     "Read `AccessPathDemo.kt`. The key is `accountId#createdAt#paymentId`, and the shop is only in the value.",
+     "Predict the touched entries for a full key, the newest 20 of A-00042, and the payments of M-0042.",
+     "Run the demo from the `labs` folder with the command of the box."
     ],
-    "run": "./gradlew :nosql:test --tests 'sfz.model.l02.*'",
+    "code": {
+     "lang": "kotlin",
+     "title": "AccessPathDemo.kt",
+     "src": "package sfz.model.l02.demo\n\nimport java.util.TreeMap\n\n/** The key of payment number i: accountId # createdAt # paymentId. */\nprivate fun keyOf(i: Int): String {\n    val account = \"A-%05d\".format(i % 10_000)\n    val createdAt = \"2026-11-%02dT%02d:%02d\".format(1 + i % 7, (i / 7) % 24, (i / 168) % 60)\n    return \"$account#$createdAt#pay-$i\"\n}\n\n/** 200,000 payments in one sorted map, keyed account#time#payment. Three questions, three costs. */\nfun main() {\n    // the value is the merchant, which is NOT part of the key\n    val payments = TreeMap<String, String>()\n    for (i in 0 until 200_000) payments[keyOf(i)] = \"M-%04d\".format(i % 997)\n\n    fun timed(label: String, block: () -> Pair<Int, Int>) {\n        var result = 0 to 0\n        val nanos = (1..21).map { // run it 21 times, report the median\n            val t0 = System.nanoTime()\n            result = block()\n            System.nanoTime() - t0\n        }.sorted()[10]\n        println(\"%-34s found %4d, touched %,7d entries, about %,9d ns\".format(label, result.first, result.second, nanos))\n    }\n\n    // 1. the full key: one lookup\n    val oneKey = keyOf(160_042)\n    timed(\"key lookup (full key)\") {\n        (if (payments[oneKey] != null) 1 else 0) to 1\n    }\n\n    // 2. the account is the key's prefix: one contiguous slice, read from the end for newest first\n    timed(\"A-00042's newest 20 (range read)\") {\n        val slice = payments.subMap(\"A-00042#\", true, \"A-00042$\", false).descendingMap() // '$' comes right after '#'\n        val newest = slice.entries.take(20)\n        newest.size to newest.size\n    }\n\n    // 3. the merchant is not in the key: nothing to jump to, so look at everything\n    timed(\"merchant M-0042's payments (scan)\") {\n        var touched = 0\n        var found = 0\n        for ((_, merchant) in payments) {\n            touched++\n            if (merchant == \"M-0042\") found++\n        }\n        found to touched\n    }\n}\n",
+     "file": "labs/nosql/src/demo/kotlin/sfz/model/l02/demo/AccessPathDemo.kt",
+     "run": "./gradlew :nosql:demo -Pmain=sfz.model.l02.demo.AccessPathDemoKt"
+    },
+    "expect": "The first of three runs on the test Mac:\n\n```text\nkey lookup (full key)              found    1, touched       1 entries, about       667 ns\nA-00042's newest 20 (range read)   found   20, touched      20 entries, about    14,250 ns\nmerchant M-0042's payments (scan)  found  201, touched 200,000 entries, about 4,410,541 ns\n```\n\nThe counts are exact. Each time is the median of 21 runs inside the demo, and it changes with your computer and the load."
+   }
+  },
+  {
+   "h": "Write the questions down before you choose the keys",
+   "body": "Write each question of the app as the query that the code will send, before you choose any key. Each line of that list is an access pattern. The Cassandra docs say that data modeling is query-driven.\n\nThe payments app of this track has six:\n\n| # | Access pattern | As a query | How often |\n|---|---|---|---|\n| AP1 | Payments of an account, newest first | account = ?, order by time | very often |\n| AP2 | A payment by its id | payment id = ? | very often |\n| AP3 | Payments of a shop with one status, in a time window | shop = ?, status = ?, time between ? and ? | often |\n| AP4 | Is this idempotency key used? | idempotency key = ? | each new payment |\n| AP5 | A transfer between two accounts | two accounts, all or nothing | often |\n| AP6 | The refunds of a payment | payment id = ? | rarely |\n\nWrite `=` for each known value, and a range or an order for the rest. The rate shows where a scan is acceptable, such as a nightly export, and where it is not.\n\nThen hold each pattern to one rule: a key lookup or a range read. Against the key of part 1, `accountId` then `createdAt`, AP1 is a range read. AP2 and AP3 are scans: the payment id and the shop are not in the address.\n\nA pattern that the address cannot answer gets a second copy of the data, under its own address. DynamoDB calls the copy a global secondary index and updates it for you. In Cassandra it is a second table that your code writes. In MongoDB it is an index. Each copy is one more write for each payment.\n\nTwo rules decide if a sort key serves a pattern:\n\n1. No gaps. The sort key is used from left to right. With `(status, createdAt)`, \"FAILED since 09:00\" is one run, and \"any status since 09:00\" is not.\n2. A filter costs what it reads. The DynamoDB docs say that a filter runs after the Query, so the Query uses the same read capacity with or without it.\n\nThe price: a new question later means a new copy, or a rewrite of old items.\n\nNext action: do the box on paper, before the lab does it with code.",
+   "figure": {
+    "title": "Each pattern that the key cannot answer gets its own copy of the data",
+    "lead": "Where AP1 to AP3 read. A solid arrow is a lookup or a range read; a dashed arrow is a scan.",
+    "svg": "<svg viewBox=\"0 0 700 200\" role=\"img\" aria-label=\"Two versions of one payments design. With the table only, keyed by account and time, AP1 is a range read and AP2 and AP3 scan the table. With two copies, AP2 goes to a copy keyed by payment id, and AP3 goes to a copy keyed by shop, status and time.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Table only</text><rect class=\"card sky\" x=\"14\" y=\"40\" width=\"64\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"46\" y=\"61.5\" text-anchor=\"middle\">AP1</text><rect class=\"card sky\" x=\"14\" y=\"90\" width=\"64\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"46\" y=\"111.5\" text-anchor=\"middle\">AP2</text><rect class=\"card sky\" x=\"14\" y=\"140\" width=\"64\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"46\" y=\"161.5\" text-anchor=\"middle\">AP3</text><rect class=\"card lilac\" x=\"170\" y=\"40\" width=\"156\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"248\" y=\"61\" text-anchor=\"middle\">table</text><text class=\"cap sm\" x=\"248\" y=\"77\" text-anchor=\"middle\">account, time</text><line class=\"ln\" x1=\"82\" y1=\"57\" x2=\"164\" y2=\"57\"/><path class=\"ah\" d=\"M164 57L156.0 53.4L156.0 60.6Z\"/><line class=\"ln-r\" x1=\"82\" y1=\"107\" x2=\"164\" y2=\"78\"/><path class=\"ah\" d=\"M164 78L155.3 77.3L157.7 84.1Z\"/><line class=\"ln-r\" x1=\"82\" y1=\"157\" x2=\"164\" y2=\"84\"/><path class=\"ah\" d=\"M164 84L155.6 86.6L160.4 92.0Z\"/><text class=\"cap sm mute\" x=\"248\" y=\"142\" text-anchor=\"middle\">AP2, AP3: scan</text><text class=\"lbl\" x=\"530\" y=\"18\" text-anchor=\"middle\">Table and two copies</text><rect class=\"card sky\" x=\"374\" y=\"40\" width=\"64\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"406\" y=\"61.5\" text-anchor=\"middle\">AP1</text><rect class=\"card sky\" x=\"374\" y=\"90\" width=\"64\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"406\" y=\"111.5\" text-anchor=\"middle\">AP2</text><rect class=\"card sky\" x=\"374\" y=\"140\" width=\"64\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"406\" y=\"161.5\" text-anchor=\"middle\">AP3</text><rect class=\"card lilac\" x=\"530\" y=\"40\" width=\"156\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"608\" y=\"61\" text-anchor=\"middle\">table</text><text class=\"cap sm\" x=\"608\" y=\"77\" text-anchor=\"middle\">account, time</text><rect class=\"card lilac\" x=\"530\" y=\"96\" width=\"156\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"608\" y=\"115.5\" text-anchor=\"middle\">copy by id</text><rect class=\"card acc\" x=\"530\" y=\"136\" width=\"156\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"608\" y=\"157\" text-anchor=\"middle\">copy by shop</text><text class=\"cap sm on-acc\" x=\"608\" y=\"173\" text-anchor=\"middle\">shop, status, time</text><line class=\"ln\" x1=\"442\" y1=\"57\" x2=\"524\" y2=\"57\"/><path class=\"ah\" d=\"M524 57L516.0 53.4L516.0 60.6Z\"/><line class=\"ln\" x1=\"442\" y1=\"107\" x2=\"524\" y2=\"111\"/><path class=\"ah\" d=\"M524 111L516.2 107.0L515.8 114.2Z\"/><line class=\"ln\" x1=\"442\" y1=\"157\" x2=\"524\" y2=\"159\"/><path class=\"ah\" d=\"M524 159L516.1 155.2L515.9 162.4Z\"/><line class=\"axis\" x1=\"350\" y1=\"8\" x2=\"350\" y2=\"192\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 404\" role=\"img\" aria-label=\"Two versions of one payments design. With the table only, keyed by account and time, AP1 is a range read and AP2 and AP3 scan the table. With two copies, AP2 goes to a copy keyed by payment id, and AP3 goes to a copy keyed by shop, status and time.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Table only</text><rect class=\"card sky\" x=\"14\" y=\"40\" width=\"64\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"46\" y=\"61.5\" text-anchor=\"middle\">AP1</text><rect class=\"card sky\" x=\"14\" y=\"90\" width=\"64\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"46\" y=\"111.5\" text-anchor=\"middle\">AP2</text><rect class=\"card sky\" x=\"14\" y=\"140\" width=\"64\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"46\" y=\"161.5\" text-anchor=\"middle\">AP3</text><rect class=\"card lilac\" x=\"170\" y=\"40\" width=\"156\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"248\" y=\"61\" text-anchor=\"middle\">table</text><text class=\"cap sm\" x=\"248\" y=\"77\" text-anchor=\"middle\">account, time</text><line class=\"ln\" x1=\"82\" y1=\"57\" x2=\"164\" y2=\"57\"/><path class=\"ah\" d=\"M164 57L156.0 53.4L156.0 60.6Z\"/><line class=\"ln-r\" x1=\"82\" y1=\"107\" x2=\"164\" y2=\"78\"/><path class=\"ah\" d=\"M164 78L155.3 77.3L157.7 84.1Z\"/><line class=\"ln-r\" x1=\"82\" y1=\"157\" x2=\"164\" y2=\"84\"/><path class=\"ah\" d=\"M164 84L155.6 86.6L160.4 92.0Z\"/><text class=\"cap sm mute\" x=\"248\" y=\"142\" text-anchor=\"middle\">AP2, AP3: scan</text><text class=\"lbl\" x=\"170\" y=\"222\" text-anchor=\"middle\">Table and two copies</text><rect class=\"card sky\" x=\"14\" y=\"244\" width=\"64\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"46\" y=\"265.5\" text-anchor=\"middle\">AP1</text><rect class=\"card sky\" x=\"14\" y=\"294\" width=\"64\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"46\" y=\"315.5\" text-anchor=\"middle\">AP2</text><rect class=\"card sky\" x=\"14\" y=\"344\" width=\"64\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"46\" y=\"365.5\" text-anchor=\"middle\">AP3</text><rect class=\"card lilac\" x=\"170\" y=\"244\" width=\"156\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"248\" y=\"265\" text-anchor=\"middle\">table</text><text class=\"cap sm\" x=\"248\" y=\"281\" text-anchor=\"middle\">account, time</text><rect class=\"card lilac\" x=\"170\" y=\"300\" width=\"156\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"248\" y=\"319.5\" text-anchor=\"middle\">copy by id</text><rect class=\"card acc\" x=\"170\" y=\"340\" width=\"156\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"248\" y=\"361\" text-anchor=\"middle\">copy by shop</text><text class=\"cap sm on-acc\" x=\"248\" y=\"377\" text-anchor=\"middle\">shop, status, time</text><line class=\"ln\" x1=\"82\" y1=\"261\" x2=\"164\" y2=\"261\"/><path class=\"ah\" d=\"M164 261L156.0 257.4L156.0 264.6Z\"/><line class=\"ln\" x1=\"82\" y1=\"311\" x2=\"164\" y2=\"315\"/><path class=\"ah\" d=\"M164 315L156.2 311.0L155.8 318.2Z\"/><line class=\"ln\" x1=\"82\" y1=\"361\" x2=\"164\" y2=\"363\"/><path class=\"ah\" d=\"M164 363L156.1 359.2L155.9 366.4Z\"/><line class=\"axis\" x1=\"10\" y1=\"198\" x2=\"330\" y2=\"198\"/></svg>",
+    "caption": "The design of the lab test `the payments design answers every access pattern without a scan`. Each copy is one more write for each payment."
+   },
+   "refs": [
+    {
+     "title": "Apache Cassandra: data modeling introduction",
+     "url": "https://cassandra.apache.org/doc/latest/cassandra/developing/data-modeling/intro.html",
+     "kind": "docs"
+    },
+    {
+     "title": "DynamoDB Developer Guide: filter expressions for Query",
+     "url": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.FilterExpression.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Predict the verdicts before the lab does",
+    "minutes": 4,
     "steps": [
-      "Run the tests from the `labs` folder with the command above. Tests are small programs that check your code and say what's wrong. All nine fail for now. No Docker needed.",
-      "Write `AccessPatternChecker.classify`, following rules 1 to 5 in its KDoc, the comment above the function. `check` and `checkAll` are given and call it. When you're done, eight tests pass and only the design test fails.",
-      "Open `PaymentsKeyDesign.kt`. The table is keyed by `paymentId` only, so AP2 is the only pattern it answers. Add indexes until AP1 and AP3 are range reads and AP2 and AP4 are key lookups. The test also checks that every index you add answers at least one pattern.",
-      "Experiment: swap the order of the sort key in your shop index and run the tests again. Watch AP3 turn into a scan, then put it back."
+     "Take the design of the figure: the table `(accountId; createdAt)`, a copy `(merchantId; status, createdAt)` and a copy `(paymentId)`. The part before the semicolon is the partition key.",
+     "For each query, write key lookup, range read or scan: (a) `accountId = A-1001 AND createdAt BETWEEN 08:00 AND 12:00`; (b) `merchantId = M-0042 AND createdAt > 09:00`; (c) `merchantId = M-0042 AND status = FAILED`, newest first.",
+     "Do the same for (d) `accountId = A-1001 AND currency = EUR`; (e) `paymentId = pay-81741`; (f) `status = FAILED`."
     ],
-    "hints": [
-      "Rule 1 is one line: `if (!pattern.equals.containsAll(index.partitionKey)) return ReadKind.SCAN`.",
-      "For rule 2, count with a `while` loop how many sort key attributes, from the left, are in `pattern.equals`. Call that number `fixed`. Then `index.sortKey.getOrNull(fixed)` is the only attribute a range or an order may use.",
-      "For rule 3, build the list of usable attributes, `index.partitionKey + index.sortKey.take(fixed)`, and check that it contains every attribute in `pattern.equals`.",
-      "For the design, go pattern by pattern. Whatever a pattern fixes with `=` goes into the partition key. For AP3, the status also goes first in the sort key, before the time."
-    ],
-    "done_when": "All nine tests in `AccessPatternCheckerTest` pass."
+    "expect": "(a) Range read on the table. (b) Scan: it skips `status`, so it reads the full partition of M-0042. (c) Range read on the shop copy, read backward. (d) Scan: `currency` is in no key, so it reads the full partition of A-1001 and filters. (e) Key lookup on the copy by id. (f) Scan of each partition, because `status` is never a partition key.\n\n(b) and (d) read one partition, not the table, but their cost grows with the partition and not with the answer. The lab checker calls them scans too."
+   }
   },
-  "drill": {
-    "title": "AP3 in CQL from memory",
+  {
+   "h": "Cassandra: one table for each question",
+   "body": "In Cassandra, make one table for each question. CQL, the query language of Cassandra, refuses a query that does not follow the key, and the error names the way out.\n\nThe primary key is the address, in two parts:\n\n```sql\nPRIMARY KEY ((account_id), created_at, payment_id)\n```\n\nThe inner parentheses hold the partition key, `account_id`. Cassandra hashes it onto its ring of nodes, as Dynamo does. Cassandra calls the columns after it clustering columns: the parts of the sort key. The table `payments_by_account` stores them `created_at DESC`, so AP1 comes back newest first with no `ORDER BY`. `payment_id` keeps two payments of one millisecond apart.\n\nAP3 gets its own table:\n\n```sql\nPRIMARY KEY ((merchant_id, day), status, created_at, payment_id)\n```\n\nThe partition key has two parts. Without `day`, a busy shop grows one partition with no end. The Cassandra docs give a guideline: fewer than 100,000 values and less than 100 MB in one partition. A day in the key has a price too: a week of history is seven partition reads.\n\nThe program writes each payment to the two tables. The Cassandra docs call this denormalization, and they say that duplication and high write throughput buy fast reads.\n\nThe box runs four queries on Cassandra 5.0.9. On the test Mac:\n\n1. AP1 on `payments_by_account` returned 3 rows, newest first.\n2. A query by `merchant_id` on the same table failed: `Cannot execute this query as it might involve data filtering`. The message ends with `use ALLOW FILTERING`.\n3. AP3 on `payments_by_merchant_day` returned the 2 FAILED payments after 09:00.\n4. The same query without `status` failed: `PRIMARY KEY column \"created_at\" cannot be restricted as preceding column \"status\" is not restricted`. That is the no-gaps rule, checked by the server.\n\n`ALLOW FILTERING` makes the query run, and it reads and filters partitions. Treat the error as a design review: a table is missing.\n\nNext action: start Cassandra, and predict which of the four queries run before you send them.",
+   "figure": {
+    "title": "Skip status, and CQL refuses a range on created_at",
+    "lead": "The parts of the primary key of `payments_by_merchant_day`, in the order that a query must use them.",
+    "svg": "<svg viewBox=\"0 0 700 150\" role=\"img\" aria-label=\"The primary key of payments_by_merchant_day in parts: the partition key merchant_id and day, then the clustering columns status, created_at and payment_id, used from left to right with no gaps.\"><text class=\"cap mute\" x=\"350\" y=\"18\" text-anchor=\"middle\">PRIMARY KEY of payments_by_merchant_day</text><rect class=\"card lilac\" x=\"20\" y=\"34\" width=\"200\" height=\"44\" rx=\"6\"/><text class=\"code\" x=\"120\" y=\"60.5\" text-anchor=\"middle\">(merchant_id, day)</text><rect class=\"card acc\" x=\"250\" y=\"34\" width=\"110\" height=\"44\" rx=\"6\"/><text class=\"code on-acc\" x=\"305\" y=\"60.5\" text-anchor=\"middle\">status</text><rect class=\"card stone\" x=\"390\" y=\"34\" width=\"130\" height=\"44\" rx=\"6\"/><text class=\"code\" x=\"455\" y=\"60.5\" text-anchor=\"middle\">created_at</text><rect class=\"card stone\" x=\"550\" y=\"34\" width=\"130\" height=\"44\" rx=\"6\"/><text class=\"code\" x=\"615\" y=\"60.5\" text-anchor=\"middle\">payment_id</text><line class=\"ln\" x1=\"364\" y1=\"56\" x2=\"384\" y2=\"56\"/><path class=\"ah\" d=\"M384 56L376.0 52.4L376.0 59.6Z\"/><line class=\"ln\" x1=\"524\" y1=\"56\" x2=\"544\" y2=\"56\"/><path class=\"ah\" d=\"M544 56L536.0 52.4L536.0 59.6Z\"/><text class=\"lbl\" x=\"120\" y=\"104\" text-anchor=\"middle\">partition key</text><text class=\"cap sm mute\" x=\"120\" y=\"124\" text-anchor=\"middle\">hashed: give each part with =</text><text class=\"lbl\" x=\"465\" y=\"104\" text-anchor=\"middle\">clustering columns</text><text class=\"cap sm mute\" x=\"465\" y=\"124\" text-anchor=\"middle\">left to right: skip status, and created_at is refused</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 300\" role=\"img\" aria-label=\"The primary key of payments_by_merchant_day in parts: the partition key, then the clustering columns status, created_at and payment_id, used from top to bottom with no gaps.\"><text class=\"cap mute\" x=\"170\" y=\"16\" text-anchor=\"middle\">PRIMARY KEY, in parts</text><rect class=\"card lilac\" x=\"20\" y=\"28\" width=\"186\" height=\"44\" rx=\"6\"/><text class=\"code\" x=\"113\" y=\"54.5\" text-anchor=\"middle\">(merchant_id, day)</text><text class=\"lbl\" x=\"216\" y=\"47\">partition key</text><text class=\"cap sm mute\" x=\"216\" y=\"63\">give each part</text><rect class=\"card acc\" x=\"50\" y=\"104\" width=\"160\" height=\"40\" rx=\"6\"/><text class=\"code on-acc\" x=\"130\" y=\"128.5\" text-anchor=\"middle\">status</text><rect class=\"card stone\" x=\"50\" y=\"168\" width=\"160\" height=\"40\" rx=\"6\"/><text class=\"code\" x=\"130\" y=\"192.5\" text-anchor=\"middle\">created_at</text><line class=\"ln\" x1=\"130\" y1=\"148\" x2=\"130\" y2=\"163\"/><path class=\"ah\" d=\"M130 163L133.6 155.0L126.4 155.0Z\"/><rect class=\"card stone\" x=\"50\" y=\"232\" width=\"160\" height=\"40\" rx=\"6\"/><text class=\"code\" x=\"130\" y=\"256.5\" text-anchor=\"middle\">payment_id</text><line class=\"ln\" x1=\"130\" y1=\"212\" x2=\"130\" y2=\"227\"/><path class=\"ah\" d=\"M130 227L133.6 219.0L126.4 219.0Z\"/><text class=\"lbl\" x=\"222\" y=\"124\">clustering</text><text class=\"cap sm mute\" x=\"222\" y=\"140\">top to bottom</text><text class=\"cap sm mute\" x=\"170\" y=\"290\" text-anchor=\"middle\">skip status, and created_at is refused</text></svg>",
+    "caption": "Cassandra 5.0.9 on the test Mac refused query 4 of the box with `cannot be restricted as preceding column \"status\" is not restricted`."
+   },
+   "refs": [
+    {
+     "title": "Apache Cassandra: data modeling introduction",
+     "url": "https://cassandra.apache.org/doc/latest/cassandra/developing/data-modeling/intro.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Make CQL refuse a query",
     "minutes": 5,
-    "prompt": "Without looking, write the CQL table that answers AP3 (a shop's payments with one status in a time window) with one partition per shop per day. Then write the `SELECT` for shop M-0042's FAILED payments on 2026-11-07 after 09:00 UTC. Check the order of your clustering columns against the answer.",
-    "answer": {
-      "lang": "sql",
-      "src": "CREATE TABLE payments_by_merchant_day (\n    merchant_id  text,\n    day          date,\n    status       text,\n    created_at   timestamp,\n    payment_id   text,\n    account_id   text,\n    amount_minor bigint,\n    -- (partition key), then clustering columns: equality first, then the range\n    PRIMARY KEY ((merchant_id, day), status, created_at, payment_id)\n);\n\nSELECT status, created_at, payment_id, amount_minor\nFROM payments_by_merchant_day\nWHERE merchant_id = 'M-0042' AND day = '2026-11-07'\n  AND status = 'FAILED' AND created_at >= '2026-11-07 09:00:00+0000';"
-    }
+    "steps": [
+     "From the `labs` folder, start Cassandra: `docker compose -f env/cassandra.yml up -d --wait`. It takes about a minute.",
+     "Load the two tables: `docker compose -f env/cassandra.yml exec cassandra cqlsh -f /sfz/nosql-02-payments.cql`. No output means success.",
+     "Open `docker compose -f env/cassandra.yml exec cassandra cqlsh -k payments`, and run the four queries one at a time.",
+     "Stop Cassandra: `docker compose -f env/cassandra.yml down -v`."
+    ],
+    "code": {
+     "lang": "sql",
+     "title": "cqlsh, keyspace payments",
+     "src": "-- 1. AP1: one partition, stored newest first\nSELECT created_at, payment_id, amount_minor\nFROM payments_by_account WHERE account_id = 'A-1001' LIMIT 3;\n\n-- 2. the shop is not in the key of this table\nSELECT payment_id FROM payments_by_account WHERE merchant_id = 'M-0042';\n\n-- 3. AP3, on the table built for it\nSELECT status, created_at, payment_id, amount_minor\nFROM payments_by_merchant_day\nWHERE merchant_id = 'M-0042' AND day = '2026-11-07'\n  AND status = 'FAILED' AND created_at >= '2026-11-07 09:00:00+0000';\n\n-- 4. the same, but skip the clustering column status\nSELECT payment_id FROM payments_by_merchant_day\nWHERE merchant_id = 'M-0042' AND day = '2026-11-07'\n  AND created_at >= '2026-11-07 09:00:00+0000';\n"
+    },
+    "expect": "Queries 1 and 3 run, and 2 and 4 fail:\n\n```text\n created_at                      | payment_id | amount_minor\n---------------------------------+------------+--------------\n 2026-11-07 10:30:12.000000+0000 |  pay-81730 |         4250\n 2026-11-07 09:40:27.000000+0000 |  pay-81720 |         7300\n 2026-11-07 08:15:03.000000+0000 |  pay-81701 |        18000\n\n(3 rows)\nInvalidRequest: Error from server: code=2200 [Invalid query] message=\"Cannot execute this query as it might involve data filtering and thus may have unpredictable performance. If you want to execute this query despite the performance unpredictability, use ALLOW FILTERING\"\n\n status | created_at                      | payment_id | amount_minor\n--------+---------------------------------+------------+--------------\n FAILED | 2026-11-07 09:40:27.000000+0000 |  pay-81720 |         7300\n FAILED | 2026-11-07 09:55:00.000000+0000 |  pay-81724 |         1200\n\n(2 rows)\nInvalidRequest: Error from server: code=2200 [Invalid query] message=\"PRIMARY KEY column \"created_at\" cannot be restricted as preceding column \"status\" is not restricted\"\n```\n\nCassandra 5.0.9 on the test Mac."
+   }
   },
-  "recap": [
-    "In a store spread over many machines, design from the questions: list every access pattern, with how often it runs, before you choose a key.",
-    "The partition key needs `=` on all its parts. The sort key gives cheap slices: `=` on its first parts, then one range on the next, with no gaps.",
-    "Every query is a key lookup, a range read or a scan. A filter on a field outside the key still pays for everything it reads.",
-    "A pattern the key can't answer gets another copy of the data: a global secondary index in DynamoDB, another table in Cassandra, another index in MongoDB. Each copy costs a write for every new item.",
-    "In MongoDB, embed what is read together and stays small, reference what grows without end, and order compound index fields equality, sort, range.",
-    "The limit: a design answers only the questions on its list. A new question next quarter means a new copy of the data, or a scan."
-  ],
-  "closing": "We started with a café owner's question that a 40-machine store refused. Its address began with the account, and the question named a shop. The fix wasn't a faster scan. It was a second copy of the data, filed by shop, planned before the first payment arrived.\n\nPick an app you use, such as your bank's, and list three screens it shows you. For each one, ask what it looks things up by: you, a date, a shop? That's its access-pattern list.\n\nNext, we'll put these keys into a real DynamoDB table, and find out how to store a payment exactly once when the card reader sends it twice.",
-  "quiz": [
+  {
+   "h": "MongoDB: decide what goes inside one document",
+   "body": "In MongoDB, decide what goes inside one document, and then build each index in the order equality, sort, range. MongoDB can index any field, so the hard question moves from the key to the shape.\n\nA document is a record of named fields, like JSON, and a field can hold an object or a list. A collection is a group of documents. Two choices for payments:\n\n- Embedding: the account document holds its last 3 payments, so the account screen is one read.\n- Referencing: each payment is its own document, with the id of its account.\n\nThe MongoDB docs give the rule. Embed data that the app reads together, updates together, or that belongs to its parent. Reference data that grows with no end, that is written at other times, or that exists alone. Payments grow for years. Embed each one, and the account document grows toward 16 MiB, the largest BSON document. So embed a short summary: `$push` with `$slice: -3` adds a payment and keeps only the last 3, in one update.\n\nThe two-part address comes back in the index. A compound index is a sorted list of several fields, like a sort key. The ESR guideline of MongoDB says: equality fields first, then the sort field, then the range fields. For AP3, `{ merchantId: 1, status: 1, createdAt: -1 }` gives the FAILED payments of one shop, newest first, in one walk.\n\nThe box loads 1,000 payments and asks for the 5 newest FAILED payments of M-0042. On MongoDB 9.0.9 on the test Mac, `explain` showed this:\n\n1. With no index: `SORT > COLLSCAN`, 1,000 documents examined.\n2. With the ESR index: `LIMIT > FETCH > IXSCAN`, 5 keys and 5 documents.\n3. Without `status` in the query: `FETCH > SORT > IXSCAN`, 200 keys and a sort in memory.\n\nThe third result is the no-gaps rule again. Cassandra refuses the query. MongoDB answers it and reads more.\n\nEach design in this lesson answers the questions on the list. A question that nobody wrote down costs a scan or a new copy.\n\nNext action: load the data, and predict the documents examined before each `cost(...)`.",
+   "figure": {
+    "title": "The ESR index returns 5 payments from 5 keys, and no index reads 1,000 documents",
+    "lead": "What MongoDB examined to return the 5 newest FAILED payments of M-0042, from `explain`.",
+    "svg": "<svg viewBox=\"0 0 700 122\" role=\"img\" aria-label=\"Bar chart of what MongoDB examined to return 5 payments: no index 1,000 documents, index without status in the query 200 index keys, ESR index 5 index keys.\"><line class=\"axis\" x1=\"145.375\" y1=\"12\" x2=\"145.375\" y2=\"114\"/><text class=\"lbl\" x=\"10\" y=\"33\">no index</text><rect class=\"bar lilac\" x=\"145.375\" y=\"17\" width=\"446.375\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"33\" text-anchor=\"end\">1,000 docs</text><text class=\"lbl\" x=\"10\" y=\"67\">status left out</text><rect class=\"bar butter\" x=\"145.375\" y=\"51\" width=\"89.275\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"67\" text-anchor=\"end\">200 keys</text><text class=\"lbl\" x=\"10\" y=\"101\">ESR index</text><rect class=\"bar acc\" x=\"145.375\" y=\"85\" width=\"2.23188\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"101\" text-anchor=\"end\">5 keys</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 148\" role=\"img\" aria-label=\"Bar chart of what MongoDB examined to return 5 payments: no index 1,000 documents, index without status in the query 200 index keys, ESR index 5 index keys.\"><text class=\"lbl\" x=\"10\" y=\"21\">no index</text><rect class=\"bar lilac\" x=\"10\" y=\"26\" width=\"221.75\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"40\" text-anchor=\"end\">1,000 docs</text><text class=\"lbl\" x=\"10\" y=\"67\">status left out</text><rect class=\"bar butter\" x=\"10\" y=\"72\" width=\"44.35\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"86\" text-anchor=\"end\">200 keys</text><text class=\"lbl\" x=\"10\" y=\"113\">ESR index</text><rect class=\"bar acc\" x=\"10\" y=\"118\" width=\"2\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"132\" text-anchor=\"end\">5 keys</text></svg>",
+    "caption": "MongoDB 9.0.9 on the test Mac, 1,000 payments of `nosql-02-payments.js`. Each query returned 5 documents."
+   },
+   "refs": [
     {
-      "q": "A table has partition key `accountId` and sort key `createdAt`. Which query is a range read?",
-      "options": [
-        "`accountId = A-1001 AND createdAt BETWEEN 08:00 AND 12:00`",
-        "`createdAt BETWEEN 08:00 AND 12:00`",
-        "`merchantId = M-0042`",
-        "`accountId = A-1001 AND amountMinor > 5000`"
-      ],
-      "answer": 0,
-      "why": "It gives the partition key with `=` and one range on the sort key, so it's one unbroken slice of one partition. Without the account, there's no partition to go to. The last option is the tempting one: it names the account, but `amountMinor` is outside the key, so it reads the whole partition and filters."
+     "title": "MongoDB: embedded data versus references",
+     "url": "https://www.mongodb.com/docs/manual/data-modeling/concepts/embedding-vs-references/",
+     "kind": "docs"
     },
     {
-      "q": "An index is keyed `(merchantId; status, createdAt)`. A query asks for `merchantId = M-0042 AND createdAt > 09:00`, any status. What does the store do?",
-      "options": [
-        "Reads one slice of M-0042's partition, because `createdAt` is in the sort key",
-        "Does one key lookup for each status value, by itself",
-        "Reads all of M-0042's items and filters them, because `status` comes first in the sort key",
-        "Refuses every query that has a range condition"
-      ],
-      "answer": 2,
-      "why": "Items are sorted by status first, so the 09:00 items are spread across every status. The sort key can only be used left to right with no gaps. The first option is the trap: `createdAt` is in the sort key, but in the wrong place for this query. Cassandra refuses it outright; DynamoDB and MongoDB answer it by reading more than they return."
+     "title": "MongoDB: the ESR (equality, sort, range) guideline",
+     "url": "https://www.mongodb.com/docs/manual/tutorial/equality-sort-range-guideline/",
+     "kind": "docs"
     },
     {
-      "q": "A Cassandra table has `PRIMARY KEY ((merchant_id, day), status, created_at)`. Which query runs without `ALLOW FILTERING` or an error?",
-      "options": [
-        "`WHERE merchant_id = 'M-0042' AND status = 'FAILED'`",
-        "`WHERE merchant_id = 'M-0042' AND day = '2026-11-07' AND status = 'FAILED'`",
-        "`WHERE day = '2026-11-07'`",
-        "`WHERE merchant_id = 'M-0042' AND day = '2026-11-07' AND created_at > '2026-11-07 09:00:00+0000'`"
-      ],
-      "answer": 1,
-      "why": "It gives both parts of the partition key and the first clustering column. The first and third options miss part of the partition key, so Cassandra asks for `ALLOW FILTERING`. The last one skips `status`, and Cassandra refuses it because an earlier clustering column isn't restricted."
-    },
-    {
-      "q": "An account document holds, inside it, every payment the account has ever received. What goes wrong first as accounts get older?",
-      "options": [
-        "Reads get faster, because everything is in one document",
-        "MongoDB refuses lists with more than 1,000 entries",
-        "Nothing: MongoDB moves large lists to their own collection",
-        "The document grows toward the 16 MB limit, and every read of the account drags the whole history along"
-      ],
-      "answer": 3,
-      "why": "Payments are a child that grows without end, which MongoDB's own guidance says to reference rather than embed. There's no automatic move and no 1,000-entry rule. The 16 MB limit for one document is the hard wall, and long before it, the account screen pays for data it doesn't show."
-    },
-    {
-      "q": "From Why other data models exist: in a Bigtable-style store, why does the row key `M-0042#2026-11-07T08:15:03#pay-81701` make \"shop M-0042's payments today\" cheap?",
-      "options": [
-        "Bigtable builds an extra index on each part of the key",
-        "Rows are stored sorted by row key, so the day's payments form one unbroken range",
-        "The shop's id is hashed, so every M-0042 row lands on one node",
-        "The column family groups a shop's payments together"
-      ],
-      "answer": 1,
-      "why": "Bigtable keeps rows in dictionary order of the row key, so the prefix `M-0042#2026-11-07` is one range read. Bigtable doesn't hash row keys (that's Dynamo's ring) and keeps no extra indexes, and column families group columns, not rows. It's the same idea as this lesson's partition key plus sort key.",
-      "from": "model-01"
+     "title": "MongoDB: limits and thresholds",
+     "url": "https://www.mongodb.com/docs/manual/reference/limits/",
+     "kind": "docs"
     }
-  ],
-  "flashcards": [
-    {
-      "front": "What must a DynamoDB or Cassandra query give for the partition key?",
-      "back": "Every part of it, with `=`. The store hashes it to find the one partition to read."
+   ],
+   "try": {
+    "title": "Watch an index follow the access pattern",
+    "minutes": 5,
+    "steps": [
+     "From the `labs` folder, start MongoDB: `docker compose -f env/mongo.yml up -d --wait`.",
+     "Open `docker compose -f env/mongo.yml exec mongo mongosh sfz`. The first line of the box loads 1,000 payments and defines `cost()`.",
+     "Run the box one line at a time. Before each `cost(...)`, predict `docsExamined`.",
+     "Stop MongoDB: `docker compose -f env/mongo.yml down -v`."
+    ],
+    "code": {
+     "lang": "javascript",
+     "title": "mongosh, database sfz",
+     "src": "load(\"/sfz/nosql-02-payments.js\")\nfor (const p of db.payments.find({ accountId: \"A-1001\" }).sort({ createdAt: 1 }).limit(5)) {\n  db.accounts.updateOne({ _id: \"A-1001\" },\n    { $push: { recentPayments: { $each: [{ id: p._id, amountMinor: p.amountMinor }], $slice: -3 } } })\n}\ndb.accounts.findOne({ _id: \"A-1001\" })\ncost(db.payments.find({ merchantId: \"M-0042\", status: \"FAILED\" }).sort({ createdAt: -1 }).limit(5))\ndb.payments.createIndex({ merchantId: 1, status: 1, createdAt: -1 })\ncost(db.payments.find({ merchantId: \"M-0042\", status: \"FAILED\" }).sort({ createdAt: -1 }).limit(5))\ncost(db.payments.find({ merchantId: \"M-0042\" }).sort({ createdAt: -1 }).limit(5))\n"
     },
-    {
-      "front": "What is a range read?",
-      "back": "One unbroken slice of one partition's sort order: `=` on the first parts of the sort key, then at most one range on the next part."
-    },
-    {
-      "front": "Why can't the index `(merchantId; status, createdAt)` answer \"every status since 09:00\" as one slice?",
-      "back": "Items are sorted by status first, so the 09:00 items are spread over every status. You can't skip a part of the sort key."
-    },
-    {
-      "front": "What does a DynamoDB `FilterExpression` cost?",
-      "back": "Every item the request reads, not just the ones it returns. The filter runs after the read."
-    },
-    {
-      "front": "What is CQL's `ALLOW FILTERING` error telling you?",
-      "back": "The query doesn't fit the table's key and would read and filter partitions. Usually it means a table for that question is missing."
-    },
-    {
-      "front": "MongoDB: when do you embed, and when do you reference?",
-      "back": "Embed what's read and changed together and stays small. Reference what grows without end, is written separately, or stands on its own."
-    },
-    {
-      "front": "What is MongoDB's ESR guideline for compound indexes?",
-      "back": "Fields compared with `=` (equality) first, then the field you sort by, then fields with a range."
-    }
-  ],
-  "terms": [
-    {
-      "term": "Access pattern",
-      "plain": "One question the app asks, written as a query with how often it runs, such as \"an account's payments, newest first\"."
-    },
-    {
-      "term": "Partition key",
-      "plain": "The part of the key the store hashes to choose a partition. A query must give every part of it with `=`."
-    },
-    {
-      "term": "Sort key",
-      "plain": "The part of the key that orders items inside a partition. Cassandra calls its parts clustering columns."
-    },
-    {
-      "term": "Range read",
-      "plain": "Reading one unbroken run of items in one partition, in sort order, forward or backward."
-    },
-    {
-      "term": "Scan",
-      "plain": "A read the key can't narrow down: the store reads items and throws some away, up to the whole table."
-    },
-    {
-      "term": "Global secondary index",
-      "plain": "In DynamoDB, a second copy of the table's items under a different key, kept up to date by DynamoDB."
-    },
-    {
-      "term": "Embed and reference",
-      "plain": "MongoDB's choice between putting related data inside one document and storing it in its own documents that point back by id."
-    }
-  ],
-  "explain_back": {
-    "prompt": "A teammate suggests a DynamoDB payments table keyed only by `paymentId`, and says: \"We'll handle the other questions with filters later.\" Explain what happens to AP1 and AP3 at 50 million payments, and what you'd do instead.",
-    "answer": "With only `paymentId` in the key, the table answers one question cheaply: a payment by its id. AP1 (an account's newest payments) and AP3 (a shop's payments by status and time) don't give the partition key, so DynamoDB can't run them as a Query, its read for one partition. They become Scans with a filter, and a filter runs after the read. So each request reads all 50 million items, page by page, to return twenty. That's slow, and it uses up read capacity that the card-tap path needs. Instead, I'd write the access patterns down first and give each one a key. For AP1, a global secondary index keyed by account, with the creation time as its sort key. For AP3, one keyed by shop, with status and then time in its sort key. Each new payment then updates three copies, but every read costs what it returns."
+    "expect": "The account keeps the last 3 of 5 payments, and the three `cost` lines print this (folded):\n\n```text\nrecentPayments: [ { id: 'pay-81100', amountMinor: 3817 },\n                  { id: 'pay-81150', amountMinor: 725 },\n                  { id: 'pay-81200', amountMinor: 7134 } ]\n\n{ plan: 'SORT > COLLSCAN', returned: 5, keysExamined: 0, docsExamined: 1000 }\n{ plan: 'LIMIT > FETCH > IXSCAN', returned: 5, keysExamined: 5, docsExamined: 5 }\n{ plan: 'FETCH > SORT > IXSCAN', returned: 5, keysExamined: 200, docsExamined: 5 }\n```\n\nRead each plan from right to left. `COLLSCAN` reads each document, `IXSCAN` walks the index, and `SORT` sorts in memory. MongoDB 9.0.9 on the test Mac."
+   }
+  }
+ ],
+ "analogy": "A supermarket keeps each kind of product in one aisle, in order along the shelf. The aisle is the partition key, and the place along the shelf is the sort key. \"All the pasta\" is one aisle: a range read. \"Everything on offer\" is a walk through each aisle: a scan. If shoppers ask for offers each day, the shop puts a stand by the door with the same products in a second order. That stand is a global secondary index, and each delivery now fills two places.\n\nThe picture breaks at copies: a tin sits in one place, and data can have as many copies as you pay for.",
+ "in_your_world": "You meet this when a team moves a service from PostgreSQL to DynamoDB or Cassandra. Ask for the list of access patterns with a rate for each, before anyone writes a table. In a code review, look for `ALLOW FILTERING` in CQL, a `Scan` in DynamoDB code, or a `COLLSCAN` in a MongoDB `explain`. Each one is a question that the key does not answer. A support screen that a team adds late is the usual source of a new copy.",
+ "mistake": "The usual mistake is to choose the key from the entity, such as the payment id, and to find the questions later. The first support screen then needs a scan, and the team adds `ALLOW FILTERING` or a `FilterExpression` that reads the full partition. Write the access patterns first, with `=` for each known value, and check each one against the key before the first item goes in.",
+ "compare": {
+  "title": "AP1 in PostgreSQL and in Cassandra",
+  "a": {
+   "label": "PostgreSQL: one table for each kind of thing",
+   "lang": "sql",
+   "src": "CREATE TABLE payment (\n    payment_id   text PRIMARY KEY,\n    account_id   text NOT NULL REFERENCES account,\n    merchant_id  text NOT NULL REFERENCES merchant,\n    amount_minor bigint NOT NULL,\n    created_at   timestamptz NOT NULL\n);\nCREATE INDEX payment_acct_time ON payment (account_id, created_at DESC);\n\nSELECT p.payment_id, p.amount_minor, m.name\nFROM payment p JOIN merchant m ON m.merchant_id = p.merchant_id\nWHERE p.account_id = 'A-1001'\nORDER BY p.created_at DESC\nLIMIT 20;\n"
   },
-  "deeper": {
-    "minutes": 10,
-    "body": "*Designing Data-Intensive Applications* (2nd edition, chapter 7) splits the extra indexes of a store spread over many machines into two kinds. The split explains the designs in this lesson, and Secondary indexes across shards: local and global, in the Partitioning track, builds both.\n\nA local index lives with each partition and indexes only that partition's data (Kleppmann calls it document-partitioned). Writes stay cheap, because a write touches one partition and its own index. But a read by the indexed field must ask every partition and merge the answers, the 40-machine question from the first section. DynamoDB's local secondary indexes are local in this sense. They share the table's partition key, so they only help queries that already know the partition. Cassandra's storage-attached indexes (SAI, new in 5.0) are local too.\n\nA global index is split up by the indexed value itself (term-partitioned), so a read by that value goes to one place. The cost moves to writes: one payment write may have to update index partitions on other machines. DynamoDB's global secondary indexes work this way, and DynamoDB updates them a moment after the table, so a read from one can briefly miss a write the table already has. That's why they only offer reads that may be a moment behind.\n\nCassandra's \"one table per question\" is a global index you keep up by hand: you choose how each copy is split, and your code writes both. Cassandra's materialized views tried to do that for you, and they're still marked experimental, so most teams write the tables themselves.\n\nIn DynamoDB single-table design and transactions, lesson 4 of this track, one DynamoDB table holds several of these patterns at once, by giving each kind of item its own key prefix. Read DeBrie's post before then. He's in favour of it, and he lists the cases where he wouldn't use it."
+  "b": {
+   "label": "Cassandra: one table for each query",
+   "lang": "sql",
+   "src": "-- merchant_name is copied in when the payment is written\nCREATE TABLE payments_by_account (\n    account_id    text,\n    created_at    timestamp,\n    payment_id    text,\n    merchant_name text,\n    amount_minor  bigint,\n    PRIMARY KEY ((account_id), created_at, payment_id)\n) WITH CLUSTERING ORDER BY (created_at DESC, payment_id ASC);\n\nSELECT payment_id, amount_minor, merchant_name\nFROM payments_by_account\nWHERE account_id = 'A-1001'\nLIMIT 20;\n"
   },
-  "sources": [
-    {
-      "title": "Alex DeBrie, The What, Why, and When of Single-Table Design with DynamoDB",
-      "url": "https://www.alexdebrie.com/posts/dynamodb-single-table/"
-    },
-    {
-      "title": "Apache Cassandra: data modeling introduction",
-      "url": "https://cassandra.apache.org/doc/latest/cassandra/developing/data-modeling/intro.html"
-    },
-    {
-      "title": "MongoDB: embedded data versus references",
-      "url": "https://www.mongodb.com/docs/manual/data-modeling/concepts/embedding-vs-references/"
-    },
-    {
-      "title": "DynamoDB Developer Guide: key condition expressions for Query",
-      "url": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.KeyConditionExpressions.html"
-    },
-    {
-      "title": "MongoDB: the ESR (equality, sort, range) guideline",
-      "url": "https://www.mongodb.com/docs/manual/tutorial/equality-sort-range-guideline/"
-    }
+  "note": "PostgreSQL reads through an index and joins the shop name at read time. So a new shop name shows at once, and a new question needs at most a new index. Cassandra copies the shop name into each row at write time, so the read is one slice with no join. A new name then means a rewrite of old rows, and a new question means a new table."
+ },
+ "worked": {
+  "title": "Design keys for the refunds of the app",
+  "steps": [
+   {
+    "say": "Write the three questions of the refunds screen as data, the way the lab does. R3 lists the refunds of a shop that wait for approval, oldest first.",
+    "lang": "kotlin",
+    "code": "val patterns = listOf(\n    AccessPattern(\"R1 refunds of a payment, newest first\", equals = setOf(\"paymentId\"), orderBy = \"createdAt\"),\n    AccessPattern(\"R2 refund by id\", equals = setOf(\"refundId\")),\n    AccessPattern(\"R3 merchant's refunds awaiting approval, oldest first\",\n        equals = setOf(\"merchantId\", \"status\"), orderBy = \"createdAt\"),\n)"
+   },
+   {
+    "say": "First draft: the table by `refundId`, and one copy for each other question. The shop copy sorts by time first.",
+    "lang": "kotlin",
+    "code": "KeyIndex(\"table\", partitionKey = listOf(\"refundId\"))\nKeyIndex(\"byPayment\", partitionKey = listOf(\"paymentId\"), sortKey = listOf(\"createdAt\"))\nKeyIndex(\"byMerchant\", partitionKey = listOf(\"merchantId\"), sortKey = listOf(\"createdAt\", \"status\"))"
+   },
+   {
+    "say": "Apply the rules of `classify` by hand. R1: partition key fixed, order on the first sort attribute, so a range read. R2: the full key with `=`, so a key lookup. R3: `status` is an `=`, but it is the second sort attribute, after `createdAt`. Rule 2 fails, so a scan.",
+    "lang": "text",
+    "code": "R1  byPayment   paymentId =, order by createdAt      RANGE_READ\nR2  table       refundId =                           KEY_LOOKUP\nR3  byMerchant  status = skips createdAt (a gap)     SCAN"
+   },
+   {
+    "say": "Put the `=` before the order: `(merchantId; status, createdAt)`. Now `status` fixes the first sort attribute, and the order is on the next one. Each refund is written three times, and each copy answers one question of the list.",
+    "lang": "text",
+    "code": "KeyIndex(\"byMerchant\", partitionKey = listOf(\"merchantId\"), sortKey = listOf(\"status\", \"createdAt\"))\nR3  byMerchant  merchantId =, status =, order by createdAt   RANGE_READ"
+   }
   ]
+ },
+ "lab": {
+  "title": "Build an access-pattern checker, then fix the payments key design",
+  "minutes": 15,
+  "needs": [],
+  "files": [
+   "labs/nosql/src/main/kotlin/sfz/model/l02/AccessPatternChecker.kt",
+   "labs/nosql/src/main/kotlin/sfz/model/l02/PaymentsKeyDesign.kt"
+  ],
+  "run": "./gradlew :nosql:test --tests 'sfz.model.l02.*'",
+  "steps": [
+   "Run the tests from the `labs` folder. The lab is plain Kotlin, with no Docker. On the test Mac, all 9 tests failed.",
+   "Write `AccessPatternChecker.classify` from rules 1 to 5 in its KDoc. Then 8 tests pass, and only the design test fails.",
+   "Open `PaymentsKeyDesign.kt`. Add indexes until AP1 and AP3 are range reads and AP2 and AP4 are key lookups.",
+   "Run the tests: all 9 pass. Then swap the two sort attributes of your shop index, and watch AP3 turn into a scan."
+  ],
+  "hints": [
+   "Rule 1 is one line: `if (!pattern.equals.containsAll(index.partitionKey)) return ReadKind.SCAN`.",
+   "For rule 2, count from the left how many sort attributes are in `pattern.equals`. Call it `fixed`. Then `index.sortKey.getOrNull(fixed)` is the only attribute that a range or an order can use.",
+   "For the design, each attribute that a pattern fixes with `=` goes into the partition key. For AP3, `status` also goes first in the sort key, before the time."
+  ],
+  "done_when": "All 9 tests in `AccessPatternCheckerTest` pass."
+ },
+ "drill": {
+  "title": "AP3 in CQL from memory",
+  "minutes": 5,
+  "prompt": "Close the lesson. Write the CQL table that answers AP3 with one partition for each shop and day. Then write the `SELECT` for the FAILED payments of M-0042 on 2026-11-07 after 09:00 UTC. Check the order of your clustering columns against the answer.",
+  "answer": {
+   "lang": "sql",
+   "src": "CREATE TABLE payments_by_merchant_day (\n    merchant_id  text,\n    day          date,\n    status       text,\n    created_at   timestamp,\n    payment_id   text,\n    account_id   text,\n    amount_minor bigint,\n    -- (partition key), then clustering columns: equality first, then the range\n    PRIMARY KEY ((merchant_id, day), status, created_at, payment_id)\n);\n\nSELECT status, created_at, payment_id, amount_minor\nFROM payments_by_merchant_day\nWHERE merchant_id = 'M-0042' AND day = '2026-11-07'\n  AND status = 'FAILED' AND created_at >= '2026-11-07 09:00:00+0000';\n"
+  }
+ },
+ "recap": [
+  "A store over many machines finds an item by its address: a partition key that picks the partition, and a sort key.",
+  "Write each access pattern as a query first, and give each pattern that the key cannot answer its own copy of the data.",
+  "Cassandra makes one table for each question, and CQL refuses a query that skips the key or a clustering column.",
+  "MongoDB embeds what is read together, references what grows, and serves a pattern from a compound index in ESR order."
+ ],
+ "quiz": [
+  {
+   "q": "A table has partition key `accountId` and sort key `createdAt`. Which query is a range read?",
+   "options": [
+    "`createdAt BETWEEN 08:00 AND 12:00`",
+    "`accountId = A-1001 AND createdAt BETWEEN 08:00 AND 12:00`",
+    "`merchantId = M-0042`",
+    "`accountId = A-1001 AND amountMinor > 5000`"
+   ],
+   "answer": 1,
+   "why": "It gives the partition key with `=` and one range on the sort key, so it reads one run of one partition. Without the account, the store has no partition to go to. The choice with `amountMinor` names the account, but `amountMinor` is in no key, so the store reads the full partition and filters."
+  },
+  {
+   "q": "An index has the key `(merchantId; status, createdAt)`. A query asks for `merchantId = M-0042 AND createdAt > 09:00`, any status. What does the store do?",
+   "options": [
+    "It reads one run of the partition, because `createdAt` is in the key",
+    "It does one key lookup for each status by itself",
+    "It reads all items of M-0042 and filters, because `status` comes first",
+    "It refuses each query that has a range"
+   ],
+   "answer": 2,
+   "why": "The items are sorted by status first, so the items after 09:00 sit in each run of each status. The sort key is used from left to right with no gaps. On the test Mac, Cassandra refused this query, and MongoDB answered it with 200 keys examined for 5 results."
+  },
+  {
+   "q": "A Cassandra table has `PRIMARY KEY ((merchant_id, day), status, created_at)`. Which query runs with no `ALLOW FILTERING` and no error?",
+   "options": [
+    "`WHERE merchant_id = 'M-0042' AND status = 'FAILED'`",
+    "`WHERE day = '2026-11-07'`",
+    "`WHERE merchant_id = 'M-0042' AND day = '2026-11-07' AND status = 'FAILED'`",
+    "`WHERE merchant_id = 'M-0042' AND day = '2026-11-07' AND created_at > '2026-11-07 09:00:00+0000'`"
+   ],
+   "answer": 2,
+   "why": "It gives the two parts of the partition key and the first clustering column. The first two choices miss a part of the partition key, so Cassandra asks for `ALLOW FILTERING`. The choice with `created_at` skips `status`, and Cassandra refuses it because an earlier clustering column has no restriction."
+  },
+  {
+   "q": "An account document holds each payment that the account ever got. What goes wrong first as the account gets older?",
+   "options": [
+    "The document grows toward 16 MiB, and each read carries the full history",
+    "MongoDB refuses a list with more than 1,000 entries",
+    "MongoDB moves the large list to its own collection",
+    "Reads get faster, because all data is in one document"
+   ],
+   "answer": 0,
+   "why": "Payments grow with no end, and the MongoDB docs say to reference such data. The largest BSON document is 16 MiB. Long before that limit, each read of the account carries data that the screen does not show. MongoDB has no 1,000-entry rule and moves nothing by itself."
+  },
+  {
+   "q": "In a Bigtable-style store, why does the row key `M-0042#2026-11-07T08:15:03#pay-81701` make \"the payments of M-0042 today\" cheap?",
+   "options": [
+    "Bigtable builds an index on each part of the key",
+    "The shop id is hashed, so each M-0042 row is on one node",
+    "The rows are sorted by key, so the day is one range",
+    "The column family groups the payments of a shop"
+   ],
+   "answer": 2,
+   "why": "Bigtable keeps rows in the order of the row key, so the prefix `M-0042#2026-11-07` is one range read. Bigtable does not hash row keys and keeps no extra index, and a column family groups columns, not rows. It is the same idea as a partition key with a sort key.",
+   "from": "model-01"
+  }
+ ],
+ "terms": [
+  {
+   "term": "Access pattern",
+   "plain": "One question of the app, written as the query that the code sends, with its rate."
+  },
+  {
+   "term": "Partition key",
+   "plain": "The part of the key that the store hashes to pick a partition; a query gives it with `=`."
+  },
+  {
+   "term": "Sort key (clustering columns)",
+   "plain": "The part of the key that orders the items inside a partition, used from left to right."
+  },
+  {
+   "term": "Key lookup, range read, scan",
+   "plain": "One item by its full key; one run of items in one partition; a read that throws items away."
+  },
+  {
+   "term": "Global secondary index",
+   "plain": "In DynamoDB, a copy of the table under a different key, which the store updates for you."
+  },
+  {
+   "term": "Denormalization",
+   "plain": "The same data written to several tables, so that each question reads one table."
+  },
+  {
+   "term": "Embedding and referencing",
+   "plain": "In MongoDB, data inside its parent document, or in its own document with the id of the parent."
+  },
+  {
+   "term": "ESR guideline",
+   "plain": "The order of fields in a MongoDB compound index: equality, then sort, then range."
+  }
+ ],
+ "explain_back": {
+  "prompt": "A product manager asks for a new screen: \"all FAILED payments of all shops in the last 7 days\". The payments live in DynamoDB with the design of this lesson. Explain what the store must do, and what you suggest.",
+  "answer": "No key starts with the status, so the store must scan each partition and filter, and it pays for each item that it reads. A filter does not make it cheaper. If the screen is used often, I add a copy keyed by status and day, and I accept one more write for each payment. A status has few values, so I also split each day into several partitions. If the screen is a weekly report, a scan at night is acceptable."
+ },
+ "deeper": {
+  "minutes": 10,
+  "body": "An extra index on a store over many machines comes in two kinds, and the lesson \"Secondary indexes across shards: local and global\" builds both.\n\nA local index lives with each partition and covers only that partition. A write touches one partition and its own index, so writes stay cheap. A read by the indexed field must ask each partition and merge the answers. DynamoDB local secondary indexes share the partition key of the table, so they help only queries that already know the partition.\n\nA global index is split by the indexed value itself, so a read by that value goes to one place. The cost moves to the writes: one payment can update index partitions on other machines. The DynamoDB docs say that a global secondary index is updated after the table. So a query on it can return results that are not up to date.\n\nThe lesson \"DynamoDB single-table design and transactions\" puts several of these patterns into one DynamoDB table, with a key prefix for each kind of item."
+ },
+ "sources": [
+  {
+   "title": "Apache Cassandra: data modeling introduction",
+   "url": "https://cassandra.apache.org/doc/latest/cassandra/developing/data-modeling/intro.html"
+  },
+  {
+   "title": "DynamoDB Developer Guide: filter expressions for Query",
+   "url": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.FilterExpression.html"
+  },
+  {
+   "title": "MongoDB: embedded data versus references",
+   "url": "https://www.mongodb.com/docs/manual/data-modeling/concepts/embedding-vs-references/"
+  },
+  {
+   "title": "MongoDB: the ESR (equality, sort, range) guideline",
+   "url": "https://www.mongodb.com/docs/manual/tutorial/equality-sort-range-guideline/"
+  },
+  {
+   "title": "DynamoDB Developer Guide: using global secondary indexes",
+   "url": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/GSI.html"
+  }
+ ]
 }

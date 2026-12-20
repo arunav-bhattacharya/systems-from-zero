@@ -31,7 +31,7 @@ class DemoPayment {
 /** Three ways to write "the same" payment twice. Only one of them notices. */
 fun main() {
     val low = DynamoDbClient.builder()
-        .endpointOverride(URI.create("http://localhost:8000"))
+        .endpointOverride(URI.create(System.getenv("DYNAMODB_ENDPOINT") ?: "http://localhost:8000"))
         .region(Region.US_EAST_1)
         .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("sfz", "sfz")))
         .build()
