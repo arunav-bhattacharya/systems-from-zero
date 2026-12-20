@@ -78,7 +78,7 @@ STAGE = {
             "links": {A_T: "hide", B_T: "hide"},
             "beats": [
                 {"say": "Anna opens dispute DSP-311. Each click walks to the kitchen and shows after 150 ms.",
-                 "voice": "Anna opens dispute D S P three one one. Each click walks to the kitchen and shows after one hundred fifty milliseconds.",
+                 "voice": "Anna opens a dispute, number three one one. Each click walks to the kitchen and shows after one hundred fifty milliseconds.",
                  "mark": ["anna"], "move": [[A_K, "req", 0], [A_K, "back", 900, "back"]],
                  "notes": [["top", "each click waits 150 ms for the server", "plain"]]},
                 {"say": "From 2 to 12 s the line is down, and three clicks spin for 5 s, then fail.",
