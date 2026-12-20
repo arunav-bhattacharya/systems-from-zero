@@ -506,6 +506,9 @@ L = {
   {"title": "JDK 25: Networking properties", "url": "https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/net/doc-files/net-properties.html"}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/net09_stage.py)
+from net09_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/net-09.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

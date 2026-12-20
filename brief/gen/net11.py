@@ -487,6 +487,9 @@ L = {
   {"title": "JEP 517: HTTP/3 for the HTTP Client API", "url": "https://openjdk.org/jeps/517"}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/net11_stage.py)
+from net11_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/net-11.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

@@ -557,6 +557,9 @@ L = {
   {"title": "RFC 10024: Post-Quantum Traditional (PQ/T) Hybrid Key Agreement Mechanisms for TLS", "url": RFC + "rfc10024.html"}
  ]
 }
+# the stage: the lesson in steps, at the top of the page (brief/gen/net10_stage.py)
+from net10_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/net-10.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)
