@@ -1,478 +1,463 @@
 {
-  "id": "shard-05",
-  "title": "Inside a Cassandra cluster: the token ring, gossip and failure detection",
-  "minutes": 40,
-  "goal": "By the end, you can explain how a Cassandra cluster, where no machine is in charge, keeps every machine's map of the cluster in step, how any machine finds the three copies of an account by itself, how a machine decides from silence alone that another one is down, and what happens to one write and one read when a copy goes quiet.",
-  "opening": "Picture an office with six clerks and no manager. Each clerk keeps a copy of the staff list: who sits where and who just started. One morning a new clerk arrives, and by lunch every list has her name on it. Nobody sent an email. Every few minutes, each clerk rang one colleague at random, and the two compared lists.\n\nCassandra, a database program that spreads data over many equal computers, runs the same way. No computer is in charge. It's natural to expect a boss somewhere, one machine that knows who's in the group and who's alive, because most offices and most programs work like that. A boss is simple, right up to the day it's the one that fails.\n\nIn Secondary indexes across shards, we asked many shards and waited for the slowest. In this lesson, we'll see how each machine knows the others, where each key lives and who is alive. Then we'll freeze one machine and time how long the others take to notice. Before we start, make a guess, and keep it in mind.",
-  "warmup": {
-    "q": "A Cassandra cluster has three machines, cass1, cass2 and cass3. cass3 freezes: its program stops for a while and sends nothing at all. With Cassandra 5.0's default settings, about how long until cass1 decides that cass3 is down?",
-    "options": [
-      "About 1 second: the machines talk every second, so one missed message is enough",
-      "About 20 seconds: suspicion grows with the silence and passes a threshold after about 18 of the usual gaps",
-      "About 3 hours, to be sure it isn't a short hiccup",
-      "Never by itself: only a person can mark a machine down"
-    ],
-    "answer": 1,
-    "why": "cass1 compares the silence with the usual gap between cass3's heartbeats, the \"still here\" signals that normally arrive about once a second. Its suspicion, called phi, passes the threshold of 8 after about 18.4 such gaps, and the Try it in the fourth section measured 20 seconds. One missed second is normal wobble, so the first option would raise false alarms all day. The 3 hours is how long Cassandra keeps saved writes for a machine it thinks is down. And a person is needed only to remove a machine from the cluster for good: marking it down is automatic, and each machine does it for itself."
+ "id": "shard-05",
+ "format": 2,
+ "title": "Inside a Cassandra cluster: the token ring, gossip and failure detection",
+ "minutes": 75,
+ "goal": "By the end, you can find the replicas of a key on a Cassandra ring by hand. You can read the gossip state of a node, and say why a node marks a peer down.",
+ "before": [
+  {
+   "id": "shard-02",
+   "idea": "Consistent hashing puts each key on a ring of tokens, and each node owns several tokens, its vnodes."
   },
-  "sections": [
-    {
-      "h": "No machine in charge: every node keeps its own map of the cluster",
-      "body": "Let's put the payments app's account balances into Cassandra. Each balance is one row of a table (a list of records with the same fields), found by its account number, such as A-1001. The lab cluster runs Cassandra on three computers, called cass1, cass2 and cass3. Each computer running Cassandra is a node, and the group is a cluster. Every balance is kept on all three nodes, as three copies called replicas, so one failure loses nothing.\n\nSend a write, a change to a balance, for A-1001 to cass2, and cass2 handles it. The node that takes a request and passes it to the replicas is the coordinator, and any node can be one. So before cass2 does anything, it has to answer two questions alone. Which nodes hold A-1001's copies? And which of them are alive right now?\n\nThe obvious design keeps the answers in one place: a master node holds the map, the others ask it, and it decides who is down. HBase, another database program, works that way, and so does Kafka, a program that keeps logs of messages, with a small group of machines it calls the KRaft controller (the Consensus track builds one). It costs something. While the master is down or being replaced, nobody learns about changes, and every change passes through one machine.\n\nCassandra copies a different design, from Dynamo, a system Amazon described in a 2007 paper. Dynamo's rule is symmetry: every node does the same job as every other. So every node keeps its own copy of the whole map. For each node in the cluster, it holds one small record, called that node's endpoint state:\n\n- its address, and a host ID, a unique name the node picks on its first start\n- its datacenter (a building full of computers) and its rack (a cabinet of computers that share power and a network switch)\n- its 16 tokens, its places on the ring, which the next section explains\n- its state (NORMAL, joining, leaving, shut down) and how much data it holds\n- its Cassandra release, and the version of its schema, the list of tables and their columns\n\nThe map is small. A 1,000-node cluster has 16,000 tokens, a few hundred kilobytes of memory. Each node also saves its view in two tables, `system.local` for itself and `system.peers_v2` for everybody else, so it can start from them after a restart.\n\nBack in the office, each clerk is a node, the staff list is the map, and one line on the list is one node's endpoint state. From the map, every node works the rest out alone. Placement is arithmetic: the same map and the same rules give the same replicas on every node, so cass1 and cass3 agree on where A-1001 lives without asking each other. Liveness is different. Each node decides for itself whether a peer is up.\n\n**Every node keeps the whole map, and each one judges for itself who is alive.**\n\nNext, we'll turn the map into the three nodes that hold one account.",
-      "try": {
-        "title": "See the same map from two nodes",
-        "minutes": 5,
-        "steps": [
-          "From the `labs` folder, start the three-node cluster if it isn't running: `docker compose -f env/cassandra-cluster.yml up -d --wait`. Docker runs each node in its own container, a walled-off space that acts like a small computer. Starting takes about 3 to 4 minutes and about 3 GB of Docker's memory. Then load the small `balances` table from Leaderless replication: quorums, hinted handoff and read repair: `docker compose -f env/cassandra-cluster.yml exec cass1 cqlsh -f /sfz/nosql-06-balances.cql`.",
-          "Ask two different nodes for the ring with `nodetool`, Cassandra's admin tool: `nodetool status` on cass1 and `nodetool status payments` on cass2. Predict whether they list the same nodes, tokens and host IDs.",
-          "Read cass1's saved view of itself (`system.local`) and of the others (`system.peers_v2`), then ask it for a cluster summary with `nodetool describecluster`. Leave the cluster running: every Try it in this lesson uses it."
-        ],
-        "code": {
-          "lang": "bash",
-          "title": "from the labs folder",
-          "src": "docker compose -f env/cassandra-cluster.yml up -d --wait\ndocker compose -f env/cassandra-cluster.yml exec cass1 cqlsh -f /sfz/nosql-06-balances.cql\ndocker compose -f env/cassandra-cluster.yml exec cass1 nodetool status\ndocker compose -f env/cassandra-cluster.yml exec cass2 nodetool status payments\ndocker compose -f env/cassandra-cluster.yml exec cass1 cqlsh -e \"SELECT broadcast_address, data_center, rack, host_id, gossip_generation, schema_version, release_version FROM system.local; SELECT peer, data_center, rack, host_id, schema_version, native_address FROM system.peers_v2;\"\ndocker compose -f env/cassandra-cluster.yml exec cass1 nodetool describecluster"
-        },
-        "expect": "On this run cass1 was 172.23.0.2, cass2 172.23.0.3 and cass3 172.23.0.4; your addresses and host IDs will differ. cass1's view, then cass2's (node lines only):\n\n```text\nDatacenter: dc1\n===============\nStatus=Up/Down\n|/ State=Normal/Leaving/Joining/Moving\n--  Address     Load       Tokens  Owns (effective)  Host ID                               Rack\nUN  172.23.0.3  80.05 KiB  16      100.0%            4a7eca5d-876c-46ab-8eb4-de875590faba  rack1\nUN  172.23.0.4  80.05 KiB  16      100.0%            00fa1acf-ce3c-4c6f-9d9f-1146ae6b1fea  rack1\nUN  172.23.0.2  95.87 KiB  16      100.0%            cd7f8c9c-b1f2-4632-ad2d-c7a9e5660a92  rack1\n\nUN  172.23.0.3  107.94 KiB  16      100.0%            4a7eca5d-876c-46ab-8eb4-de875590faba  rack1\nUN  172.23.0.4  80.05 KiB   16      100.0%            00fa1acf-ce3c-4c6f-9d9f-1146ae6b1fea  rack1\nUN  172.23.0.2  119.8 KiB   16      100.0%            cd7f8c9c-b1f2-4632-ad2d-c7a9e5660a92  rack1\n```\n\nSame nodes, same host IDs, same 16 tokens each. `UN` means Up and Normal, and Owns is 100% everywhere, because with three copies on three nodes every node holds everything. Only Load, the data a node stores, differs: each node measures its own and hears the others' through gossip, about once a minute. The saved views (wide columns trimmed):\n\n```text\n broadcast_address | data_center | rack  | host_id                              | gossip_generation | schema_version\n        172.23.0.2 |         dc1 | rack1 | cd7f8c9c-b1f2-4632-ad2d-c7a9e5660a92 |        1794104042 | 7fdfa981-e24c-339a-89b7-7d0cd8c45345\n\n peer       | data_center | rack  | host_id                              | schema_version                       | native_address\n 172.23.0.4 |         dc1 | rack1 | 00fa1acf-ce3c-4c6f-9d9f-1146ae6b1fea | 7fdfa981-e24c-339a-89b7-7d0cd8c45345 |     172.23.0.4\n 172.23.0.3 |         dc1 | rack1 | 4a7eca5d-876c-46ab-8eb4-de875590faba | 7fdfa981-e24c-339a-89b7-7d0cd8c45345 |     172.23.0.3\n\nCluster Information:\n\tName: sfz-ring\n\tSnitch: org.apache.cassandra.locator.GossipingPropertyFileSnitch\n\tDynamicEndPointSnitch: disabled\n\tPartitioner: org.apache.cassandra.dht.Murmur3Partitioner\n\tSchema versions:\n\t\t7fdfa981-e24c-339a-89b7-7d0cd8c45345: [172.23.0.4, 172.23.0.3, 172.23.0.2]\n```\n\n`system.peers_v2` has two rows: a node never lists itself as a peer. `gossip_generation` is the second cass1 started, as a Unix timestamp (seconds since 1970); the gossip section explains why that number matters. One schema version shared by all three nodes means they agree on every table definition."
-      },
-      "refs": [
-        {
-          "title": "Apache Cassandra 5.0: Dynamo (ring, replication, gossip, failure detection)",
-          "url": "https://cassandra.apache.org/doc/5.0/cassandra/architecture/dynamo.html",
-          "kind": "docs"
-        },
-        {
-          "title": "Dynamo: Amazon's Highly Available Key-value Store, section 2.3 (SOSP 2007, PDF)",
-          "url": "https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf",
-          "kind": "read"
-        }
-      ]
-    },
-    {
-      "h": "From an account number to three nodes: tokens, racks and the snitch",
-      "body": "Partitioning: consistent hashing and hot keys built the ring; here's the short version. Murmur3, a hash function (a fixed recipe that turns any text into a number that looks random), turns the account number into a token, a whole number between about minus 9.2 and plus 9.2 billion billion. Bend that range into a circle, like a clock face. Each node owns 16 points on it, its tokens, and a key's copies go to the nodes that own the next tokens clockwise.\n\nThat leaves three questions: where a new node puts its tokens, what happens with racks, and how a node knows the racks of the others.\n\nTokens first. Random points aren't good enough with only 16: in that lesson's demo, one of six nodes got 24.3% of the ring against a fair 16.7%. So Cassandra has a token allocator, switched on in its settings file, `cassandra.yaml`, by `allocate_tokens_for_local_replication_factor: 3`. It places a new node's tokens one at a time, each where it brings every node's load closest to the average, counting every copy a node holds. For six nodes, the busiest ends up at 1.02 times the average. A node picks its tokens once, on its first start, so the setting must be right before then.\n\nThen copies. The number of copies is the replication factor (RF), and Cassandra has two rules, called replication strategies, for picking them. `SimpleStrategy` takes the first RF different nodes clockwise and ignores racks. `NetworkTopologyStrategy` (NTS) gives each datacenter its own count, such as `{'dc1': 3, 'dc2': 3}`, and inside each datacenter it spreads the copies over racks. Its rule: walk the ring once; take a node whose rack holds no copy yet; skip a node whose rack already has one, unless the datacenter has fewer racks than copies. In that case, the first (RF minus racks) repeats are taken. The figure walks one key.\n\nA rack is whatever fails together: one power feed and one network switch in a building, or one availability zone, a separate building, in a cloud provider's region. With three racks and RF 3, losing a whole rack still leaves two copies of every row. So `QUORUM`, a read or write that waits for a majority of the copies (2 of 3), keeps working.\n\nRacks have a trap. One copy per rack means a rack with fewer nodes gives each of its nodes a bigger share. With racks of 2, 2 and 1 nodes and RF 3, the lone node holds a copy of every row; the lab proves it. Keep racks the same size, and grow them together.\n\nWho knows the racks? Each node's snitch, the part of Cassandra that knows where every node sits. `GossipingPropertyFileSnitch`, which the lab uses and the docs recommend, reads the node's own datacenter and rack from a small file, `cassandra-rackdc.properties`, and announces them to the others. The snitch also ranks replicas by closeness for reads. Choose the snitch, datacenters and racks before the first write. Changing them later makes Cassandra expect copies on nodes that don't have them, and `cassandra.yaml` warns that this loses data.\n\nThe map is only the same on every node if every change reaches every node. Next, we'll see how the news travels.",
-      "figure": {
-        "svg": "<svg viewBox=\"0 0 684 244\" role=\"img\" aria-label=\"One key's walk round the ring: NetworkTopologyStrategy takes cass1, skips cass2 because rack1 already has a copy, skips cass1's second token, takes cass4, skips cass3, takes cass6; SimpleStrategy would take cass1, cass2 and cass4\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"20\" y=\"24\" text-anchor=\"start\">walk clockwise from the key's token; RF 3 in dc1; racks of two nodes each</text><line class=\"ln\" x1=\"20\" y1=\"40\" x2=\"664\" y2=\"40\" marker-end=\"url(#arr)\"/><rect class=\"box-a\" x=\"20\" y=\"54\" width=\"96\" height=\"54\" rx=\"8\"/><text class=\"t-s\" x=\"68.0\" y=\"77.0\" text-anchor=\"middle\">cass1</text><text class=\"t-s t-m\" x=\"68.0\" y=\"95.0\" text-anchor=\"middle\">rack1</text><text class=\"t-s t-a\" x=\"68\" y=\"130\" text-anchor=\"middle\">copy 1</text><rect class=\"box-dim\" x=\"130\" y=\"54\" width=\"96\" height=\"54\" rx=\"8\"/><text class=\"t-s\" x=\"178.0\" y=\"77.0\" text-anchor=\"middle\">cass2</text><text class=\"t-s t-m\" x=\"178.0\" y=\"95.0\" text-anchor=\"middle\">rack1</text><text class=\"t-s t-m\" x=\"178\" y=\"130\" text-anchor=\"middle\">skipped</text><text class=\"t-s t-m\" x=\"178\" y=\"148\" text-anchor=\"middle\">rack1 has a copy</text><rect class=\"box-dim\" x=\"240\" y=\"54\" width=\"96\" height=\"54\" rx=\"8\"/><text class=\"t-s\" x=\"288.0\" y=\"77.0\" text-anchor=\"middle\">cass1</text><text class=\"t-s t-m\" x=\"288.0\" y=\"95.0\" text-anchor=\"middle\">rack1</text><text class=\"t-s t-m\" x=\"288\" y=\"130\" text-anchor=\"middle\">skipped</text><text class=\"t-s t-m\" x=\"288\" y=\"148\" text-anchor=\"middle\">already a replica</text><rect class=\"box-a\" x=\"350\" y=\"54\" width=\"96\" height=\"54\" rx=\"8\"/><text class=\"t-s\" x=\"398.0\" y=\"77.0\" text-anchor=\"middle\">cass4</text><text class=\"t-s t-m\" x=\"398.0\" y=\"95.0\" text-anchor=\"middle\">rack2</text><text class=\"t-s t-a\" x=\"398\" y=\"130\" text-anchor=\"middle\">copy 2</text><rect class=\"box-dim\" x=\"460\" y=\"54\" width=\"96\" height=\"54\" rx=\"8\"/><text class=\"t-s\" x=\"508.0\" y=\"77.0\" text-anchor=\"middle\">cass3</text><text class=\"t-s t-m\" x=\"508.0\" y=\"95.0\" text-anchor=\"middle\">rack2</text><text class=\"t-s t-m\" x=\"508\" y=\"130\" text-anchor=\"middle\">skipped</text><text class=\"t-s t-m\" x=\"508\" y=\"148\" text-anchor=\"middle\">rack2 has a copy</text><rect class=\"box-a\" x=\"570\" y=\"54\" width=\"96\" height=\"54\" rx=\"8\"/><text class=\"t-s\" x=\"618.0\" y=\"77.0\" text-anchor=\"middle\">cass6</text><text class=\"t-s t-m\" x=\"618.0\" y=\"95.0\" text-anchor=\"middle\">rack3</text><text class=\"t-s t-a\" x=\"618\" y=\"130\" text-anchor=\"middle\">copy 3</text><rect class=\"box-ok\" x=\"20\" y=\"172\" width=\"310\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"175.0\" y=\"195.0\" text-anchor=\"middle\">NetworkTopologyStrategy: cass1, cass4, cass6</text><rect class=\"box-bad\" x=\"356\" y=\"172\" width=\"308\" height=\"36\" rx=\"8\"/><text class=\"t-s\" x=\"510.0\" y=\"195.0\" text-anchor=\"middle\">SimpleStrategy: cass1, cass2, cass4</text><text class=\"t-s t-ok\" x=\"185\" y=\"228\" text-anchor=\"middle\">one copy in each rack</text><text class=\"t-s t-bad\" x=\"510\" y=\"228\" text-anchor=\"middle\">two copies in rack1: one fault takes both</text></svg>",
-        "caption": "NetworkTopologyStrategy walks the ring once and skips a node whose rack already holds a copy, so three copies land in three racks. SimpleStrategy takes the first three different nodes, and puts two copies in one rack."
-      },
-      "try": {
-        "title": "Run the token allocator, then read the ranges",
-        "minutes": 4,
-        "steps": [
-          "Run Cassandra's token allocator on its own, for six pretend nodes with 16 tokens each and RF 3; it ships in the image as `generatetokens`. Predict how loaded the busiest node will be compared with the average, after 1.46 with random tokens in Partitioning: consistent hashing and hot keys.",
-          "Find the allocator in cass2's startup log.",
-          "List the ranges of the `payments` keyspace (Cassandra's word for a group of tables that share one replication setting) with their replicas. `describering` prints one line per range; look at the first. Then ask for A-2002's replicas."
-        ],
-        "code": {
-          "lang": "bash",
-          "title": "from the labs folder",
-          "src": "docker compose -f env/cassandra-cluster.yml exec cass1 /opt/cassandra/tools/bin/generatetokens -n 6 -t 16 --rf 3 -v\ndocker compose -f env/cassandra-cluster.yml logs cass2 | grep -E \"TokenAllocatorFactory|Selected tokens\"\ndocker compose -f env/cassandra-cluster.yml exec cass1 nodetool describering payments | head -3\ndocker compose -f env/cassandra-cluster.yml exec cass1 nodetool getendpoints payments balances A-2002"
-        },
-        "expect": "Output trimmed (long lines cut with `...`):\n\n```text\nGenerating tokens for 6 nodes with 16 vnodes each for replication factor 3 and partitioner Murmur3Partitioner\nReplicated node load in rack=0 after allocating node 0: max 1.00 min 1.00 stddev 0.0000.\n...\nReplicated node load in rack=0 after allocating node 3: max 1.03 min 0.98 stddev 0.0011.\nReplicated node load in rack=0 after allocating node 4: max 1.02 min 0.98 stddev 0.0005.\nReplicated node load in rack=0 after allocating node 5: max 1.02 min 0.98 stddev 0.0006.\nNode 0 rack 0: [-8729431117430811007, -7911759184818460212, -6836003303592880672, ...\n\ncass2-1  | INFO  [main] 2026-11-08T02:15:43,857 TokenAllocatorFactory.java:44 - Using ReplicationAwareTokenAllocator.\ncass2-1  | INFO  [main] 2026-11-08T02:15:43,880 TokenAllocation.java:106 - Selected tokens [1457039303564410890, -1261968560337565953, ...\n\nSchema Version:7fdfa981-e24c-339a-89b7-7d0cd8c45345\nTokenRange:\n\tTokenRange(start_token:-7101296439766532756, end_token:-6691590743292748305, endpoints:[172.23.0.4, 172.23.0.3, 172.23.0.2], ..., endpoint_details:[EndpointDetails(host:172.23.0.4, datacenter:dc1, rack:rack1), ...])\n\n172.23.0.4\n172.23.0.2\n172.23.0.3\n```\n\nThe allocator keeps every node within 2% of the average (max 1.02, min 0.98). The first three nodes show 1.00, because with three copies on three nodes each one holds everything, so placement can't matter yet. Its tokens differ on every run, because the very first node's are random. `describering` prints 48 ranges, one per token, each with its three replicas and their datacenter and rack. The range ending at -6691590743292748305 is cass3's, then cass2's and cass1's. A-2002's token is 1517767796525818520 on every machine; the worked example finds its three nodes by hand."
-      },
-      "refs": [
-        {
-          "title": "Apache Cassandra 5.0: snitches and the dynamic snitch",
-          "url": "https://cassandra.apache.org/doc/5.0/cassandra/managing/operating/snitch.html",
-          "kind": "docs"
-        },
-        {
-          "title": "NetworkTopologyStrategy.java, Cassandra 5.0 (the rack rule in DatacenterEndpoints)",
-          "url": "https://github.com/apache/cassandra/blob/cassandra-5.0/src/java/org/apache/cassandra/locator/NetworkTopologyStrategy.java",
-          "kind": "read"
-        }
-      ]
-    },
-    {
-      "h": "Gossip: once a second, each node compares notes with one random peer",
-      "body": "Every second, every Cassandra node picks another node at random, and the two compare notes. That's the whole protocol (the set of rules the nodes follow), called gossip. It's what the office clerks did on the phone. Every node must hear each change (a node joins with 16 new tokens, a new table appears), and keep hearing that every other node is still alive. That second job uses a heartbeat, a counter each node raises once a second to say \"still here\".\n\nVersion 1: whoever changes tells everyone, and every node sends its heartbeat to every other node once a second. That's N × (N − 1) messages a second for N nodes: 870 for 30 nodes, about a million for 1,000. And a node that misses a message, because it was restarting or the network lost it, never hears that news again.\n\nVersion 2: once a second, each node tells one random peer what it knows, and that peer passes it on in its own rounds. News spreads like a rumour: one node knows, then two, then about four. The number that knows roughly doubles every round, so it reaches all N nodes in about log2 N rounds, the number of doublings it takes to reach N (about 10 for 1,000). The demo in the Try it measures a median of 2 rounds for 6 nodes and 8 for 6,000, while a round costs 3 × N messages instead of N². Nothing is lost for good, either: a node that missed the news hears it at its next exchange.\n\nVersion 3 shrinks each message. Sending the whole map every second is wasteful when almost nothing changed. So each node keeps one counter, and every heartbeat and every change to its own state takes the next number, its version. Two nodes start by swapping digests, three numbers per node: which node, its generation (below) and its highest version. That's GossipDigestSyn. The receiver replies with GossipDigestAck: the states it has that are newer, plus requests for the ones that are newer at the sender. The sender answers the requests with GossipDigestAck2. Three messages, and only new state travels. The stepper runs it on six nodes.\n\nThe generation handles restarts. A restarted node starts its counter from zero, so its versions look older than what the cluster remembers. The generation is the node's start time, in seconds since 1970, and a higher generation wins before versions are compared at all. In the Try it, cass3 came back with a larger generation and heartbeat 32, and every node replaced its old state.\n\nSeeds are contact points. A new node knows nobody, so `cassandra.yaml` lists a few seeds, and the node asks one of them for the whole map. After that, a seed is an ordinary node that the others gossip with now and then, which keeps the cluster from splitting into groups that never hear each other. One rule matters: a seed never bootstraps, the first-start step where a new node copies its share of data from the others. So a new node must never list itself as a seed, or it joins with no data and answers reads with empty rows.\n\nGossip tells each node what the others say about themselves. A dead node says nothing at all. Next, we'll see how a node reads silence.",
-      "stepper": {
-        "title": "Gossip spreads one change through six nodes",
-        "intro": "cass6 changes its own state. Watch the news reach every node, round by round, three messages per exchange.",
-        "frames": [
-          {
-            "svg": "<svg viewBox=\"0 0 680 330\" role=\"img\" aria-label=\"Six nodes; only cass6 knows its new state, STATUS LEAVING at version 412; the others know cass6 up to version 410\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box\" x=\"150\" y=\"8\" width=\"110\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"205.0\" y=\"27.0\" text-anchor=\"middle\">cass1</text><text class=\"t-s t-code\" x=\"205.0\" y=\"45.0\" text-anchor=\"middle\">cass6 @ v410</text><rect class=\"box\" x=\"290\" y=\"98\" width=\"110\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"345.0\" y=\"117.0\" text-anchor=\"middle\">cass2</text><text class=\"t-s t-code\" x=\"345.0\" y=\"135.0\" text-anchor=\"middle\">cass6 @ v410</text><rect class=\"box\" x=\"290\" y=\"196\" width=\"110\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"345.0\" y=\"215.0\" text-anchor=\"middle\">cass3</text><text class=\"t-s t-code\" x=\"345.0\" y=\"233.0\" text-anchor=\"middle\">cass6 @ v410</text><rect class=\"box\" x=\"150\" y=\"278\" width=\"110\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"205.0\" y=\"297.0\" text-anchor=\"middle\">cass4</text><text class=\"t-s t-code\" x=\"205.0\" y=\"315.0\" text-anchor=\"middle\">cass6 @ v410</text><rect class=\"box\" x=\"10\" y=\"196\" width=\"110\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"65.0\" y=\"215.0\" text-anchor=\"middle\">cass5</text><text class=\"t-s t-code\" x=\"65.0\" y=\"233.0\" text-anchor=\"middle\">cass6 @ v410</text><rect class=\"box-a\" x=\"10\" y=\"98\" width=\"110\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"65.0\" y=\"117.0\" text-anchor=\"middle\">cass6</text><text class=\"t-s t-code t-a\" x=\"65.0\" y=\"135.0\" text-anchor=\"middle\">cass6 @ v412</text><text class=\"t\" x=\"426\" y=\"34\" text-anchor=\"start\">Before round 1</text><rect class=\"box\" x=\"420\" y=\"50\" width=\"250\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"434\" y=\"71\" text-anchor=\"start\">cass6 starts leaving the ring:</text><text class=\"t-s t-a\" x=\"434\" y=\"89\" text-anchor=\"start\">STATUS = LEAVING at version 412</text><rect class=\"box\" x=\"420\" y=\"110\" width=\"250\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"434\" y=\"131\" text-anchor=\"start\">the others last heard of cass6</text><text class=\"t-s\" x=\"434\" y=\"149\" text-anchor=\"start\">at version 410</text><rect class=\"box\" x=\"420\" y=\"170\" width=\"250\" height=\"32\" rx=\"8\"/><text class=\"t-s t-a\" x=\"434\" y=\"191\" text-anchor=\"start\">knows the news: 1 of 6</text></svg>",
-            "say": "Six nodes, each with its own copy of the map. cass6 has just set its own STATUS to LEAVING, and that change took version 412 from cass6's counter (its last heartbeat took 411). Everyone else last heard of cass6 at version 410. Nobody is in charge of telling them."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 330\" role=\"img\" aria-label=\"Round 1: cass6 picks cass2 at random; Syn carries digests, Ack asks for versions after 410, Ack2 carries the heartbeat and STATUS; now two nodes know\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box\" x=\"150\" y=\"8\" width=\"110\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"205.0\" y=\"27.0\" text-anchor=\"middle\">cass1</text><text class=\"t-s t-code\" x=\"205.0\" y=\"45.0\" text-anchor=\"middle\">cass6 @ v410</text><rect class=\"box-a\" x=\"290\" y=\"98\" width=\"110\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"345.0\" y=\"117.0\" text-anchor=\"middle\">cass2</text><text class=\"t-s t-code t-a\" x=\"345.0\" y=\"135.0\" text-anchor=\"middle\">cass6 @ v412</text><rect class=\"box\" x=\"290\" y=\"196\" width=\"110\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"345.0\" y=\"215.0\" text-anchor=\"middle\">cass3</text><text class=\"t-s t-code\" x=\"345.0\" y=\"233.0\" text-anchor=\"middle\">cass6 @ v410</text><rect class=\"box\" x=\"150\" y=\"278\" width=\"110\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"205.0\" y=\"297.0\" text-anchor=\"middle\">cass4</text><text class=\"t-s t-code\" x=\"205.0\" y=\"315.0\" text-anchor=\"middle\">cass6 @ v410</text><rect class=\"box\" x=\"10\" y=\"196\" width=\"110\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"65.0\" y=\"215.0\" text-anchor=\"middle\">cass5</text><text class=\"t-s t-code\" x=\"65.0\" y=\"233.0\" text-anchor=\"middle\">cass6 @ v410</text><rect class=\"box-a\" x=\"10\" y=\"98\" width=\"110\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"65.0\" y=\"117.0\" text-anchor=\"middle\">cass6</text><text class=\"t-s t-code t-a\" x=\"65.0\" y=\"135.0\" text-anchor=\"middle\">cass6 @ v412</text><line class=\"ln-a\" x1=\"126\" y1=\"121\" x2=\"284\" y2=\"121\" marker-end=\"url(#arr)\"/><text class=\"t\" x=\"426\" y=\"34\" text-anchor=\"start\">Round 1: cass6 and cass2</text><rect class=\"box-a\" x=\"420\" y=\"50\" width=\"250\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"434\" y=\"71\" text-anchor=\"start\">1 Syn  cass6 to cass2</text><text class=\"t-s t-code\" x=\"434\" y=\"89\" text-anchor=\"start\">cass6: gen G, max v412</text><rect class=\"box-a\" x=\"420\" y=\"110\" width=\"250\" height=\"68\" rx=\"8\"/><text class=\"t-s\" x=\"434\" y=\"131\" text-anchor=\"start\">2 Ack  cass2 to cass6</text><text class=\"t-s t-code\" x=\"434\" y=\"149\" text-anchor=\"start\">I have cass6 up to v410:</text><text class=\"t-s t-code\" x=\"434\" y=\"167\" text-anchor=\"start\">send me what's newer</text><rect class=\"box-a\" x=\"420\" y=\"188\" width=\"250\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"434\" y=\"209\" text-anchor=\"start\">3 Ack2  cass6 to cass2</text><text class=\"t-s t-code\" x=\"434\" y=\"227\" text-anchor=\"start\">v411 heartbeat, v412 STATUS</text></svg>",
-            "say": "Round 1. cass6 picks cass2 at random and sends GossipDigestSyn: one digest per node it knows, three numbers each. cass2 compares the digest for cass6 (generation G, version 412) with its own copy (410) and replies with GossipDigestAck: send me what's newer than 410. GossipDigestAck2 carries only those two states. Two of six know."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 330\" role=\"img\" aria-label=\"Round 2: cass6 tells cass1 and cass2 tells cass3; cass4 and cass5 exchange only heartbeats; four nodes know\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-a\" x=\"150\" y=\"8\" width=\"110\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"205.0\" y=\"27.0\" text-anchor=\"middle\">cass1</text><text class=\"t-s t-code t-a\" x=\"205.0\" y=\"45.0\" text-anchor=\"middle\">cass6 @ v412</text><rect class=\"box-a\" x=\"290\" y=\"98\" width=\"110\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"345.0\" y=\"117.0\" text-anchor=\"middle\">cass2</text><text class=\"t-s t-code t-a\" x=\"345.0\" y=\"135.0\" text-anchor=\"middle\">cass6 @ v412</text><rect class=\"box-a\" x=\"290\" y=\"196\" width=\"110\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"345.0\" y=\"215.0\" text-anchor=\"middle\">cass3</text><text class=\"t-s t-code t-a\" x=\"345.0\" y=\"233.0\" text-anchor=\"middle\">cass6 @ v412</text><rect class=\"box\" x=\"150\" y=\"278\" width=\"110\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"205.0\" y=\"297.0\" text-anchor=\"middle\">cass4</text><text class=\"t-s t-code\" x=\"205.0\" y=\"315.0\" text-anchor=\"middle\">cass6 @ v410</text><rect class=\"box\" x=\"10\" y=\"196\" width=\"110\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"65.0\" y=\"215.0\" text-anchor=\"middle\">cass5</text><text class=\"t-s t-code\" x=\"65.0\" y=\"233.0\" text-anchor=\"middle\">cass6 @ v410</text><rect class=\"box-a\" x=\"10\" y=\"98\" width=\"110\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"65.0\" y=\"117.0\" text-anchor=\"middle\">cass6</text><text class=\"t-s t-code t-a\" x=\"65.0\" y=\"135.0\" text-anchor=\"middle\">cass6 @ v412</text><line class=\"ln-a\" x1=\"110\" y1=\"92\" x2=\"160\" y2=\"60\" marker-end=\"url(#arr)\"/><line class=\"ln-a\" x1=\"345\" y1=\"150\" x2=\"345\" y2=\"190\" marker-end=\"url(#arr)\"/><line class=\"ln-d\" x1=\"155\" y1=\"272\" x2=\"115\" y2=\"248\" marker-end=\"url(#arr)\"/><text class=\"t\" x=\"426\" y=\"34\" text-anchor=\"start\">Round 2</text><rect class=\"box-a\" x=\"420\" y=\"50\" width=\"250\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"434\" y=\"71\" text-anchor=\"start\">cass6 to cass1: cass1 learns it</text><text class=\"t-s\" x=\"434\" y=\"89\" text-anchor=\"start\">cass2 to cass3: cass3 learns it</text><rect class=\"box\" x=\"420\" y=\"110\" width=\"250\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"434\" y=\"131\" text-anchor=\"start\">cass4 and cass5: neither knows,</text><text class=\"t-s\" x=\"434\" y=\"149\" text-anchor=\"start\">so only heartbeats change hands</text><rect class=\"box\" x=\"420\" y=\"170\" width=\"250\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"434\" y=\"191\" text-anchor=\"start\">every node also bumps its own</text><text class=\"t-s\" x=\"434\" y=\"209\" text-anchor=\"start\">heartbeat once a round</text><rect class=\"box\" x=\"420\" y=\"230\" width=\"250\" height=\"32\" rx=\"8\"/><text class=\"t-s t-a\" x=\"434\" y=\"251\" text-anchor=\"start\">knows the news: 4 of 6</text></svg>",
-            "say": "Round 2. Every node gossips once a round, so now two nodes carry the news. cass6 happens to pick cass1, and cass2 picks cass3: both learn version 412. cass4 and cass5 also gossip, but neither knows yet, so they only swap the heartbeats that moved. The number that knows doubled, from 2 to 4."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 330\" role=\"img\" aria-label=\"Round 3: cass5 pulls the news from cass1 and cass3 pushes it to cass4; all six know after three rounds\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-a\" x=\"150\" y=\"8\" width=\"110\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"205.0\" y=\"27.0\" text-anchor=\"middle\">cass1</text><text class=\"t-s t-code t-a\" x=\"205.0\" y=\"45.0\" text-anchor=\"middle\">cass6 @ v412</text><rect class=\"box-a\" x=\"290\" y=\"98\" width=\"110\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"345.0\" y=\"117.0\" text-anchor=\"middle\">cass2</text><text class=\"t-s t-code t-a\" x=\"345.0\" y=\"135.0\" text-anchor=\"middle\">cass6 @ v412</text><rect class=\"box-a\" x=\"290\" y=\"196\" width=\"110\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"345.0\" y=\"215.0\" text-anchor=\"middle\">cass3</text><text class=\"t-s t-code t-a\" x=\"345.0\" y=\"233.0\" text-anchor=\"middle\">cass6 @ v412</text><rect class=\"box-a\" x=\"150\" y=\"278\" width=\"110\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"205.0\" y=\"297.0\" text-anchor=\"middle\">cass4</text><text class=\"t-s t-code t-a\" x=\"205.0\" y=\"315.0\" text-anchor=\"middle\">cass6 @ v412</text><rect class=\"box-a\" x=\"10\" y=\"196\" width=\"110\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"65.0\" y=\"215.0\" text-anchor=\"middle\">cass5</text><text class=\"t-s t-code t-a\" x=\"65.0\" y=\"233.0\" text-anchor=\"middle\">cass6 @ v412</text><rect class=\"box-a\" x=\"10\" y=\"98\" width=\"110\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"65.0\" y=\"117.0\" text-anchor=\"middle\">cass6</text><text class=\"t-s t-code t-a\" x=\"65.0\" y=\"135.0\" text-anchor=\"middle\">cass6 @ v412</text><line class=\"ln-a\" x1=\"87\" y1=\"190\" x2=\"183\" y2=\"60\" marker-end=\"url(#arr)\"/><line class=\"ln-a\" x1=\"295\" y1=\"248\" x2=\"255\" y2=\"272\" marker-end=\"url(#arr)\"/><text class=\"t\" x=\"426\" y=\"34\" text-anchor=\"start\">Round 3</text><rect class=\"box-a\" x=\"420\" y=\"50\" width=\"250\" height=\"68\" rx=\"8\"/><text class=\"t-s\" x=\"434\" y=\"71\" text-anchor=\"start\">cass5 starts an exchange with</text><text class=\"t-s\" x=\"434\" y=\"89\" text-anchor=\"start\">cass1. Its Syn says v410, so</text><text class=\"t-s\" x=\"434\" y=\"107\" text-anchor=\"start\">cass1's Ack carries v412: a pull</text><rect class=\"box-a\" x=\"420\" y=\"128\" width=\"250\" height=\"32\" rx=\"8\"/><text class=\"t-s\" x=\"434\" y=\"149\" text-anchor=\"start\">cass3 to cass4: a push</text><rect class=\"box\" x=\"420\" y=\"170\" width=\"250\" height=\"50\" rx=\"8\"/><text class=\"t-s t-a\" x=\"434\" y=\"191\" text-anchor=\"start\">knows the news: 6 of 6</text><text class=\"t-s\" x=\"434\" y=\"209\" text-anchor=\"start\">after 3 rounds; log2 6 is 2.6</text></svg>",
-            "say": "Round 3. This time a node without the news starts the exchange. cass5's Syn says it knows cass6 only up to 410, so cass1's Ack already carries version 412. News flows both ways, pushed and pulled, which is why it spreads even faster than doubling. All six know after 3 rounds, about log2 of 6."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 330\" role=\"img\" aria-label=\"Every round after that: nodes whose digests match exchange only heartbeats; three messages per node per second whatever the cluster size\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-a\" x=\"150\" y=\"8\" width=\"110\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"205.0\" y=\"27.0\" text-anchor=\"middle\">cass1</text><text class=\"t-s t-code t-a\" x=\"205.0\" y=\"45.0\" text-anchor=\"middle\">cass6 @ v412</text><rect class=\"box-a\" x=\"290\" y=\"98\" width=\"110\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"345.0\" y=\"117.0\" text-anchor=\"middle\">cass2</text><text class=\"t-s t-code t-a\" x=\"345.0\" y=\"135.0\" text-anchor=\"middle\">cass6 @ v412</text><rect class=\"box-a\" x=\"290\" y=\"196\" width=\"110\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"345.0\" y=\"215.0\" text-anchor=\"middle\">cass3</text><text class=\"t-s t-code t-a\" x=\"345.0\" y=\"233.0\" text-anchor=\"middle\">cass6 @ v412</text><rect class=\"box-a\" x=\"150\" y=\"278\" width=\"110\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"205.0\" y=\"297.0\" text-anchor=\"middle\">cass4</text><text class=\"t-s t-code t-a\" x=\"205.0\" y=\"315.0\" text-anchor=\"middle\">cass6 @ v412</text><rect class=\"box-a\" x=\"10\" y=\"196\" width=\"110\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"65.0\" y=\"215.0\" text-anchor=\"middle\">cass5</text><text class=\"t-s t-code t-a\" x=\"65.0\" y=\"233.0\" text-anchor=\"middle\">cass6 @ v412</text><rect class=\"box-a\" x=\"10\" y=\"98\" width=\"110\" height=\"46\" rx=\"8\"/><text class=\"t-s\" x=\"65.0\" y=\"117.0\" text-anchor=\"middle\">cass6</text><text class=\"t-s t-code t-a\" x=\"65.0\" y=\"135.0\" text-anchor=\"middle\">cass6 @ v412</text><line class=\"ln-d\" x1=\"284\" y1=\"142\" x2=\"126\" y2=\"198\" marker-end=\"url(#arr)\"/><text class=\"t\" x=\"426\" y=\"34\" text-anchor=\"start\">Every round after that</text><rect class=\"box\" x=\"420\" y=\"50\" width=\"250\" height=\"68\" rx=\"8\"/><text class=\"t-s\" x=\"434\" y=\"71\" text-anchor=\"start\">cass2 and cass5: their digests</text><text class=\"t-s\" x=\"434\" y=\"89\" text-anchor=\"start\">match for cass6, so only the</text><text class=\"t-s\" x=\"434\" y=\"107\" text-anchor=\"start\">heartbeats that moved travel</text><rect class=\"box\" x=\"420\" y=\"128\" width=\"250\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"434\" y=\"149\" text-anchor=\"start\">3 messages per node per second,</text><text class=\"t-s\" x=\"434\" y=\"167\" text-anchor=\"start\">however big the cluster</text><rect class=\"box\" x=\"420\" y=\"188\" width=\"250\" height=\"50\" rx=\"8\"/><text class=\"t-s\" x=\"434\" y=\"209\" text-anchor=\"start\">6,000 nodes: about 8 rounds</text><text class=\"t-s\" x=\"434\" y=\"227\" text-anchor=\"start\">(the demo's median)</text></svg>",
-            "say": "Afterwards the digests for cass6 match everywhere, so exchanges carry only the heartbeats that moved since the last one. That's the steady cost: three small messages per node per second, however big the cluster. The demo in the Try it puts 6,000 nodes at about 8 rounds for one change."
-          }
-        ]
-      },
-      "try": {
-        "title": "Read the gossip state, then restart a node",
-        "minutes": 6,
-        "steps": [
-          "Print cass1's whole map with `nodetool gossipinfo` and find cass3's block (172.23.0.4 on this run). Which states have the highest versions?",
-          "Watch the heartbeat move: print the generation and heartbeat lines from cass3, three times, about seven seconds apart.",
-          "Stop cass3, print its block on cass1 straight away, start cass3 again and wait for `UN` (about 30 seconds). Predict its generation and heartbeat after the restart, then check, and find the log line on cass1.",
-          "Optional, no Docker: run the spread demo to see rounds against cluster size."
-        ],
-        "code": {
-          "lang": "bash",
-          "title": "from the labs folder",
-          "src": "docker compose -f env/cassandra-cluster.yml exec cass1 nodetool gossipinfo\nfor i in 1 2 3; do date +%T; docker compose -f env/cassandra-cluster.yml exec cass3 nodetool gossipinfo | grep -E \"^/|generation|heartbeat|LOAD\"; sleep 5; done\n\ndocker compose -f env/cassandra-cluster.yml stop cass3\ndocker compose -f env/cassandra-cluster.yml exec cass1 nodetool gossipinfo\ndocker compose -f env/cassandra-cluster.yml start cass3\ndocker compose -f env/cassandra-cluster.yml exec cass1 nodetool status          # again until 172.23.0.4 shows UN\ndocker compose -f env/cassandra-cluster.yml exec cass1 nodetool gossipinfo\ndocker compose -f env/cassandra-cluster.yml logs cass1 | grep \"has restarted\"\n\n./gradlew :nosql:demo -Pmain=sfz.shard.l05.demo.GossipSpreadDemoKt",
-          "run": "./gradlew :nosql:demo -Pmain=sfz.shard.l05.demo.GossipSpreadDemoKt",
-          "file": "labs/nosql/src/demo/kotlin/sfz/shard/l05/demo/GossipSpreadDemo.kt"
-        },
-        "expect": "cass3's block in cass1's map:\n\n```text\n/172.23.0.4\n  generation:1794104193\n  heartbeat:175\n  LOAD:157:81967.0\n  SCHEMA:163:7fdfa981-e24c-339a-89b7-7d0cd8c45345\n  DC:12:dc1\n  RACK:14:rack1\n  RELEASE_VERSION:5:5.0.9\n  HOST_ID:2:00fa1acf-ce3c-4c6f-9d9f-1146ae6b1fea\n  RPC_READY:110:true\n  INTERNAL_ADDRESS_AND_PORT:8:172.23.0.4:7000\n  NATIVE_ADDRESS_AND_PORT:3:172.23.0.4:9042\n  STATUS_WITH_PORT:98:NORMAL,-237163780254086396\n  TOKENS:97:<hidden>\n```\n\nEach line is `STATE:version:value`. HOST_ID got version 2, at the very start. STATUS (version 98) and TOKENS (97) were set when the node joined the ring. LOAD and SCHEMA change while it runs, and the heartbeat is the newest. The loop, trimmed to cass3's own block each time:\n\n```text\n02:19:00\n/172.23.0.4\n  generation:1794104193\n  heartbeat:188\n  LOAD:157:81967.0\n02:19:07\n/172.23.0.4\n  generation:1794104193\n  heartbeat:195\n  LOAD:157:81967.0\n02:19:14\n/172.23.0.4\n  generation:1794104193\n  heartbeat:201\n  LOAD:157:81967.0\n```\n\nAbout one version a second, as the gossip round runs. Right after `stop`, cass1 shows `heartbeat:2147483647` and `STATUS:485:shutdown,true`: cass3 announced its shutdown. After the restart:\n\n```text\n/172.23.0.4\n  generation:1794104511\n  heartbeat:32\n  LOAD:27:173344.0\n  SCHEMA:17:7fdfa981-e24c-339a-89b7-7d0cd8c45345\n\ncass1-1  | INFO  [GossipStage:1] 2026-11-08T02:21:53,246 Gossiper.java:1546 - Node /172.23.0.4:7000 has restarted, now UP\n```\n\nThe heartbeat went from 2147483647 down to 32, and cass1 accepted it anyway, because the generation is larger. Your numbers will differ; the shape won't. The demo prints:\n\n```text\nnodes   log2(N)   rounds: fastest  median  slowest   messages per round\n    6         3                 1       2        3   18\n   60         6                 3       4        5   180\n  600        10                 5       6        7   1,800\n 6000        13                 7       8        9   18,000\n```\n\nTen times the nodes costs about two more rounds. The model is a little faster than log2 N, because a node that hears the news early in a round can pass it on later in the same round, as real nodes firing at different moments of each second also do."
-      },
-      "refs": [
-        {
-          "title": "Gossiper.java, Cassandra 5.0 (the gossip round, seeds, digests)",
-          "url": "https://github.com/apache/cassandra/blob/cassandra-5.0/src/java/org/apache/cassandra/gms/Gossiper.java",
-          "kind": "read"
-        },
-        {
-          "title": "Das, Gupta, Motivala: SWIM, Scalable Weakly-consistent Infection-style Process Group Membership Protocol (DSN 2002, PDF)",
-          "url": "https://courses.grainger.illinois.edu/cs425/fa2022/dsn02-SWIM.pdf",
-          "kind": "read"
-        }
-      ]
-    },
-    {
-      "h": "Deciding that a node is down: phi turns silence into suspicion",
-      "body": "In the Try it below, cass1 marks a frozen cass3 DOWN 20 seconds after it froze. Silence is the only evidence a node has. A frozen program, a dead machine and a cut cable look the same from the other side: newer heartbeats stop arriving. Here the office picture breaks: a clerk knows when a call fails, while a node only notices that no news arrives. (The Faults, time and truth track looks at timeouts in general.)\n\nVersion 1 is a fixed timeout: no newer heartbeat for 5 seconds means down. It breaks because heartbeats don't arrive on a schedule. A heartbeat reaches cass1 only when some gossip exchange carries it, so the gaps vary, and they grow across an ocean or when a node is busy. A timeout tight enough for nodes in one building marks healthy nodes down, and up again, on a link between continents. One loose enough for that link is slow to notice a death in one building.\n\nVersion 2 learns what normal looks like. That's the phi accrual failure detector, from a 2004 paper by Hayashibara and colleagues, and Cassandra runs a version of it. For every peer, a node keeps the last 1,000 gaps between newer heartbeats, and their average, m. Cassandra assumes each extra moment of silence makes a healthy peer's silence less likely by the same factor, so the chance it stays quiet for t seconds is e^(−t/m). Phi is minus the base-10 logarithm of that chance: phi = t / (m × ln 10), about 0.43 × t/m. In plain words, phi counts zeros: phi 1 means a healthy node is this quiet 1 time in 10, and phi 8 means 1 time in 100 million.\n\nA node convicts a peer, marks it down, when phi passes `phi_convict_threshold`, 8 by default. In 5.0.9's `cassandra.yaml` the line is commented out, with the advice that most users never need to change it.\n\nNow the numbers. A heartbeat moves once a second at its source, so on the lab cluster m is about 1 second, and phi crosses 8 after 8 × 2.303 × 1 s = 18.4 seconds of silence (2.303 is ln 10). The check runs once a second, which is how cass1 got to about 20. Two guards keep the detector sane. Gaps longer than 2 seconds are never recorded, so one outage doesn't teach it patience. And a node that was itself frozen for more than 5 seconds marks nobody down. When cass3 woke up, it logged `Not marking nodes down due to local pause of 35664433642ns > 5000000000ns` (35 seconds, counted in nanoseconds, billionths of a second), because to cass3, everybody had been silent.\n\nA lower threshold would notice a crash sooner, but also mark a healthy node down whenever it's slow for a moment. Akka, a toolkit for building clusters of programs, also uses 8, and suggests 12 on Amazon's rented machines, where gaps vary more.\n\nDown is a local decision, and down isn't gone. UP and DOWN don't travel by gossip: in an earlier freeze on the same cluster, cass2 convicted cass3 half a second before cass1 did. A clean shutdown is announced in gossip, so peers mark that node down within a second, without waiting for phi. And a down node keeps its tokens, because Cassandra never removes a node from the ring unless a person says so. While a coordinator sees cass3 as down, it counts it as missing, sends it no reads, and keeps hints, saved copies of its writes for later delivery, for up to `max_hint_window`, 3 hours. The stepper follows phi through a freeze.\n\nNext, we'll put the map, the ring and the detector together, and follow one write and one read.",
-      "stepper": {
-        "title": "Phi climbs while a node is silent",
-        "intro": "cass1's failure detector for cass3, on the lab cluster, where heartbeats arrive about once a second.",
-        "frames": [
-          {
-            "svg": "<svg viewBox=\"0 0 680 290\" role=\"img\" aria-label=\"Heartbeats from cass3 arrive about once a second; phi climbs to 0.43 between them and drops to 0 at each one\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><line class=\"ln\" x1=\"56\" y1=\"250\" x2=\"486\" y2=\"250\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"56\" y1=\"250\" x2=\"56\" y2=\"42\" marker-end=\"url(#arr)\"/><text class=\"t-s t-m\" x=\"488\" y=\"268\" text-anchor=\"end\">seconds</text><text class=\"t-s t-m\" x=\"64\" y=\"38\" text-anchor=\"start\">phi</text><text class=\"t-s t-m\" x=\"48\" y=\"254.0\" text-anchor=\"end\">0</text><text class=\"t-s t-m\" x=\"48\" y=\"214.0\" text-anchor=\"end\">2</text><text class=\"t-s t-m\" x=\"48\" y=\"174.0\" text-anchor=\"end\">4</text><text class=\"t-s t-m\" x=\"48\" y=\"134.0\" text-anchor=\"end\">6</text><text class=\"t-s t-m\" x=\"48\" y=\"94.0\" text-anchor=\"end\">8</text><text class=\"t-s t-m\" x=\"48\" y=\"54.0\" text-anchor=\"end\">10</text><text class=\"t-s t-m\" x=\"116.6\" y=\"268\" text-anchor=\"middle\">0</text><text class=\"t-s t-m\" x=\"192.3\" y=\"268\" text-anchor=\"middle\">5</text><text class=\"t-s t-m\" x=\"268.0\" y=\"268\" text-anchor=\"middle\">10</text><text class=\"t-s t-m\" x=\"343.7\" y=\"268\" text-anchor=\"middle\">15</text><text class=\"t-s t-m\" x=\"419.4\" y=\"268\" text-anchor=\"middle\">20</text><line class=\"ln-bad\" x1=\"56\" y1=\"90.0\" x2=\"480\" y2=\"90.0\"/><text class=\"t-s t-bad\" x=\"64\" y=\"82.0\" text-anchor=\"start\">phi_convict_threshold 8</text><line class=\"ln-a\" x1=\"56.0\" y1=\"242\" x2=\"56.0\" y2=\"256\"/><line class=\"ln-a\" x1=\"71.1\" y1=\"242\" x2=\"71.1\" y2=\"256\"/><line class=\"ln-a\" x1=\"86.3\" y1=\"242\" x2=\"86.3\" y2=\"256\"/><line class=\"ln-a\" x1=\"101.4\" y1=\"242\" x2=\"101.4\" y2=\"256\"/><line class=\"ln-a\" x1=\"116.6\" y1=\"242\" x2=\"116.6\" y2=\"256\"/><path class=\"ln-a\" d=\"M56.0 250.0 L71.1 241.3 L71.1 250.0 L86.3 241.3 L86.3 250.0 L101.4 241.3 L101.4 250.0 L116.6 241.3 L116.6 250.0 L116.6 250.0\"/><rect class=\"box\" x=\"500\" y=\"60\" width=\"172\" height=\"104\" rx=\"8\"/><text class=\"t-s\" x=\"512\" y=\"81\" text-anchor=\"start\">cass1's view of</text><text class=\"t-s t-a\" x=\"512\" y=\"99\" text-anchor=\"start\">cass3</text><text class=\"t-s\" x=\"512\" y=\"117\" text-anchor=\"start\">mean gap 1.0 s</text><text class=\"t-s t-m\" x=\"512\" y=\"135\" text-anchor=\"start\">(last 1,000 gaps)</text><text class=\"t-s\" x=\"512\" y=\"153\" text-anchor=\"start\">phi stays below 0.5</text></svg>",
-            "say": "cass1 hears a newer cass3 heartbeat about once a second (the blue ticks), because cass3 raises its heartbeat once per gossip round. The detector keeps the last 1,000 gaps, and their average is about 1.0 s. Between two heartbeats phi climbs to 0.43, and drops back to 0 when the next one arrives."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 290\" role=\"img\" aria-label=\"cass3 freezes at time 0; after 5 seconds of silence phi is 2.2\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><line class=\"ln\" x1=\"56\" y1=\"250\" x2=\"486\" y2=\"250\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"56\" y1=\"250\" x2=\"56\" y2=\"42\" marker-end=\"url(#arr)\"/><text class=\"t-s t-m\" x=\"488\" y=\"268\" text-anchor=\"end\">seconds</text><text class=\"t-s t-m\" x=\"64\" y=\"38\" text-anchor=\"start\">phi</text><text class=\"t-s t-m\" x=\"48\" y=\"254.0\" text-anchor=\"end\">0</text><text class=\"t-s t-m\" x=\"48\" y=\"214.0\" text-anchor=\"end\">2</text><text class=\"t-s t-m\" x=\"48\" y=\"174.0\" text-anchor=\"end\">4</text><text class=\"t-s t-m\" x=\"48\" y=\"134.0\" text-anchor=\"end\">6</text><text class=\"t-s t-m\" x=\"48\" y=\"94.0\" text-anchor=\"end\">8</text><text class=\"t-s t-m\" x=\"48\" y=\"54.0\" text-anchor=\"end\">10</text><text class=\"t-s t-m\" x=\"116.6\" y=\"268\" text-anchor=\"middle\">0</text><text class=\"t-s t-m\" x=\"192.3\" y=\"268\" text-anchor=\"middle\">5</text><text class=\"t-s t-m\" x=\"268.0\" y=\"268\" text-anchor=\"middle\">10</text><text class=\"t-s t-m\" x=\"343.7\" y=\"268\" text-anchor=\"middle\">15</text><text class=\"t-s t-m\" x=\"419.4\" y=\"268\" text-anchor=\"middle\">20</text><line class=\"ln-bad\" x1=\"56\" y1=\"90.0\" x2=\"480\" y2=\"90.0\"/><text class=\"t-s t-bad\" x=\"64\" y=\"82.0\" text-anchor=\"start\">phi_convict_threshold 8</text><line class=\"ln-a\" x1=\"56.0\" y1=\"242\" x2=\"56.0\" y2=\"256\"/><line class=\"ln-a\" x1=\"71.1\" y1=\"242\" x2=\"71.1\" y2=\"256\"/><line class=\"ln-a\" x1=\"86.3\" y1=\"242\" x2=\"86.3\" y2=\"256\"/><line class=\"ln-a\" x1=\"101.4\" y1=\"242\" x2=\"101.4\" y2=\"256\"/><line class=\"ln-a\" x1=\"116.6\" y1=\"242\" x2=\"116.6\" y2=\"256\"/><path class=\"ln-a\" d=\"M56.0 250.0 L71.1 241.3 L71.1 250.0 L86.3 241.3 L86.3 250.0 L101.4 241.3 L101.4 250.0 L116.6 241.3 L116.6 250.0 L192.3 206.6\"/><circle class=\"box-b\" cx=\"192.3\" cy=\"206.6\" r=\"5\"/><rect class=\"box-b\" x=\"500\" y=\"60\" width=\"172\" height=\"104\" rx=\"8\"/><text class=\"t-s\" x=\"512\" y=\"81\" text-anchor=\"start\">t = 5 s, silent</text><text class=\"t-s t-code\" x=\"512\" y=\"99\" text-anchor=\"start\">0.434 x 5 / 1.0</text><text class=\"t-s t-b\" x=\"512\" y=\"117\" text-anchor=\"start\">= 2.2</text><text class=\"t-s\" x=\"512\" y=\"135\" text-anchor=\"start\">a healthy node is</text><text class=\"t-s\" x=\"512\" y=\"153\" text-anchor=\"start\">this quiet 1 in 150</text></svg>",
-            "say": "At t = 0, cass3 freezes: a long pause to clean up its memory, or `docker compose pause`. No more heartbeats. Phi now grows in a straight line, 0.434 times the silence divided by the average gap. After 5 seconds it's 2.2, which says a healthy cass3 would stay this quiet about 1 time in 150. Suspicious, but not convicted."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 290\" role=\"img\" aria-label=\"After 12 seconds of silence phi is 5.2\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><line class=\"ln\" x1=\"56\" y1=\"250\" x2=\"486\" y2=\"250\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"56\" y1=\"250\" x2=\"56\" y2=\"42\" marker-end=\"url(#arr)\"/><text class=\"t-s t-m\" x=\"488\" y=\"268\" text-anchor=\"end\">seconds</text><text class=\"t-s t-m\" x=\"64\" y=\"38\" text-anchor=\"start\">phi</text><text class=\"t-s t-m\" x=\"48\" y=\"254.0\" text-anchor=\"end\">0</text><text class=\"t-s t-m\" x=\"48\" y=\"214.0\" text-anchor=\"end\">2</text><text class=\"t-s t-m\" x=\"48\" y=\"174.0\" text-anchor=\"end\">4</text><text class=\"t-s t-m\" x=\"48\" y=\"134.0\" text-anchor=\"end\">6</text><text class=\"t-s t-m\" x=\"48\" y=\"94.0\" text-anchor=\"end\">8</text><text class=\"t-s t-m\" x=\"48\" y=\"54.0\" text-anchor=\"end\">10</text><text class=\"t-s t-m\" x=\"116.6\" y=\"268\" text-anchor=\"middle\">0</text><text class=\"t-s t-m\" x=\"192.3\" y=\"268\" text-anchor=\"middle\">5</text><text class=\"t-s t-m\" x=\"268.0\" y=\"268\" text-anchor=\"middle\">10</text><text class=\"t-s t-m\" x=\"343.7\" y=\"268\" text-anchor=\"middle\">15</text><text class=\"t-s t-m\" x=\"419.4\" y=\"268\" text-anchor=\"middle\">20</text><line class=\"ln-bad\" x1=\"56\" y1=\"90.0\" x2=\"480\" y2=\"90.0\"/><text class=\"t-s t-bad\" x=\"64\" y=\"82.0\" text-anchor=\"start\">phi_convict_threshold 8</text><line class=\"ln-a\" x1=\"56.0\" y1=\"242\" x2=\"56.0\" y2=\"256\"/><line class=\"ln-a\" x1=\"71.1\" y1=\"242\" x2=\"71.1\" y2=\"256\"/><line class=\"ln-a\" x1=\"86.3\" y1=\"242\" x2=\"86.3\" y2=\"256\"/><line class=\"ln-a\" x1=\"101.4\" y1=\"242\" x2=\"101.4\" y2=\"256\"/><line class=\"ln-a\" x1=\"116.6\" y1=\"242\" x2=\"116.6\" y2=\"256\"/><path class=\"ln-a\" d=\"M56.0 250.0 L71.1 241.3 L71.1 250.0 L86.3 241.3 L86.3 250.0 L101.4 241.3 L101.4 250.0 L116.6 241.3 L116.6 250.0 L298.3 145.8\"/><circle class=\"box-b\" cx=\"298.3\" cy=\"145.8\" r=\"5\"/><rect class=\"box-b\" x=\"500\" y=\"60\" width=\"172\" height=\"104\" rx=\"8\"/><text class=\"t-s\" x=\"512\" y=\"81\" text-anchor=\"start\">t = 12 s, silent</text><text class=\"t-s t-b\" x=\"512\" y=\"99\" text-anchor=\"start\">phi = 5.2</text><text class=\"t-s\" x=\"512\" y=\"117\" text-anchor=\"start\">1 in 160,000</text><text class=\"t-s\" x=\"512\" y=\"135\" text-anchor=\"start\">still UP: reads</text><text class=\"t-s\" x=\"512\" y=\"153\" text-anchor=\"start\">and writes still go</text></svg>",
-            "say": "After 12 seconds phi is 5.2: odds of 1 in 160,000. cass3 still counts as UP, so coordinators still send it writes and wait for it. That's why `pause` in Leaderless replication: quorums, hinted handoff and read repair produced a `WriteTimeout`, a write that waited too long, and not an `Unavailable`, a write refused up front."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 290\" role=\"img\" aria-label=\"At 18.4 seconds phi passes 8 and cass1 marks cass3 DOWN\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><line class=\"ln\" x1=\"56\" y1=\"250\" x2=\"486\" y2=\"250\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"56\" y1=\"250\" x2=\"56\" y2=\"42\" marker-end=\"url(#arr)\"/><text class=\"t-s t-m\" x=\"488\" y=\"268\" text-anchor=\"end\">seconds</text><text class=\"t-s t-m\" x=\"64\" y=\"38\" text-anchor=\"start\">phi</text><text class=\"t-s t-m\" x=\"48\" y=\"254.0\" text-anchor=\"end\">0</text><text class=\"t-s t-m\" x=\"48\" y=\"214.0\" text-anchor=\"end\">2</text><text class=\"t-s t-m\" x=\"48\" y=\"174.0\" text-anchor=\"end\">4</text><text class=\"t-s t-m\" x=\"48\" y=\"134.0\" text-anchor=\"end\">6</text><text class=\"t-s t-m\" x=\"48\" y=\"94.0\" text-anchor=\"end\">8</text><text class=\"t-s t-m\" x=\"48\" y=\"54.0\" text-anchor=\"end\">10</text><text class=\"t-s t-m\" x=\"116.6\" y=\"268\" text-anchor=\"middle\">0</text><text class=\"t-s t-m\" x=\"192.3\" y=\"268\" text-anchor=\"middle\">5</text><text class=\"t-s t-m\" x=\"268.0\" y=\"268\" text-anchor=\"middle\">10</text><text class=\"t-s t-m\" x=\"343.7\" y=\"268\" text-anchor=\"middle\">15</text><text class=\"t-s t-m\" x=\"419.4\" y=\"268\" text-anchor=\"middle\">20</text><line class=\"ln-bad\" x1=\"56\" y1=\"90.0\" x2=\"480\" y2=\"90.0\"/><text class=\"t-s t-bad\" x=\"64\" y=\"82.0\" text-anchor=\"start\">phi_convict_threshold 8</text><line class=\"ln-a\" x1=\"56.0\" y1=\"242\" x2=\"56.0\" y2=\"256\"/><line class=\"ln-a\" x1=\"71.1\" y1=\"242\" x2=\"71.1\" y2=\"256\"/><line class=\"ln-a\" x1=\"86.3\" y1=\"242\" x2=\"86.3\" y2=\"256\"/><line class=\"ln-a\" x1=\"101.4\" y1=\"242\" x2=\"101.4\" y2=\"256\"/><line class=\"ln-a\" x1=\"116.6\" y1=\"242\" x2=\"116.6\" y2=\"256\"/><path class=\"ln-a\" d=\"M56.0 250.0 L71.1 241.3 L71.1 250.0 L86.3 241.3 L86.3 250.0 L101.4 241.3 L101.4 250.0 L116.6 241.3 L116.6 250.0 L395.2 90.2\"/><circle class=\"box-bad\" cx=\"395.2\" cy=\"90.2\" r=\"5\"/><rect class=\"box-bad\" x=\"500\" y=\"60\" width=\"172\" height=\"104\" rx=\"8\"/><text class=\"t-s\" x=\"512\" y=\"81\" text-anchor=\"start\">t = 18.4 s</text><text class=\"t-s t-bad\" x=\"512\" y=\"99\" text-anchor=\"start\">phi passes 8</text><text class=\"t-s\" x=\"512\" y=\"117\" text-anchor=\"start\">cass1 logs</text><text class=\"t-s t-bad\" x=\"512\" y=\"135\" text-anchor=\"start\">cass3 is now DOWN</text><text class=\"t-s\" x=\"512\" y=\"153\" text-anchor=\"start\">hints, no reads</text></svg>",
-            "say": "At 8 × ln 10 = 18.4 average gaps, phi passes `phi_convict_threshold`. At its next once-a-second check, cass1 marks cass3 DOWN, about 20 seconds after the freeze. From now on cass1 sends cass3 no reads, keeps hints for its writes, and counts it as missing. cass2 decides the same on its own, at its own moment."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 290\" role=\"img\" aria-label=\"cass3 wakes at 22 seconds; its heartbeat arrives, phi drops to 0 and cass1 marks it UP\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><line class=\"ln\" x1=\"56\" y1=\"250\" x2=\"486\" y2=\"250\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"56\" y1=\"250\" x2=\"56\" y2=\"42\" marker-end=\"url(#arr)\"/><text class=\"t-s t-m\" x=\"488\" y=\"268\" text-anchor=\"end\">seconds</text><text class=\"t-s t-m\" x=\"64\" y=\"38\" text-anchor=\"start\">phi</text><text class=\"t-s t-m\" x=\"48\" y=\"254.0\" text-anchor=\"end\">0</text><text class=\"t-s t-m\" x=\"48\" y=\"214.0\" text-anchor=\"end\">2</text><text class=\"t-s t-m\" x=\"48\" y=\"174.0\" text-anchor=\"end\">4</text><text class=\"t-s t-m\" x=\"48\" y=\"134.0\" text-anchor=\"end\">6</text><text class=\"t-s t-m\" x=\"48\" y=\"94.0\" text-anchor=\"end\">8</text><text class=\"t-s t-m\" x=\"48\" y=\"54.0\" text-anchor=\"end\">10</text><text class=\"t-s t-m\" x=\"116.6\" y=\"268\" text-anchor=\"middle\">0</text><text class=\"t-s t-m\" x=\"192.3\" y=\"268\" text-anchor=\"middle\">5</text><text class=\"t-s t-m\" x=\"268.0\" y=\"268\" text-anchor=\"middle\">10</text><text class=\"t-s t-m\" x=\"343.7\" y=\"268\" text-anchor=\"middle\">15</text><text class=\"t-s t-m\" x=\"419.4\" y=\"268\" text-anchor=\"middle\">20</text><line class=\"ln-bad\" x1=\"56\" y1=\"90.0\" x2=\"480\" y2=\"90.0\"/><text class=\"t-s t-bad\" x=\"64\" y=\"82.0\" text-anchor=\"start\">phi_convict_threshold 8</text><line class=\"ln-a\" x1=\"56.0\" y1=\"242\" x2=\"56.0\" y2=\"256\"/><line class=\"ln-a\" x1=\"71.1\" y1=\"242\" x2=\"71.1\" y2=\"256\"/><line class=\"ln-a\" x1=\"86.3\" y1=\"242\" x2=\"86.3\" y2=\"256\"/><line class=\"ln-a\" x1=\"101.4\" y1=\"242\" x2=\"101.4\" y2=\"256\"/><line class=\"ln-a\" x1=\"116.6\" y1=\"242\" x2=\"116.6\" y2=\"256\"/><line class=\"ln-a\" x1=\"449.7\" y1=\"242\" x2=\"449.7\" y2=\"256\"/><line class=\"ln-a\" x1=\"464.9\" y1=\"242\" x2=\"464.9\" y2=\"256\"/><path class=\"ln-a\" d=\"M56.0 250.0 L71.1 241.3 L71.1 250.0 L86.3 241.3 L86.3 250.0 L101.4 241.3 L101.4 250.0 L116.6 241.3 L116.6 250.0 L449.7 58.9 L449.7 250.0 L464.9 241.3 L464.9 250.0 L480.0 241.3\"/><rect class=\"box-a\" x=\"500\" y=\"60\" width=\"172\" height=\"104\" rx=\"8\"/><text class=\"t-s\" x=\"512\" y=\"81\" text-anchor=\"start\">t = 22 s: it wakes</text><text class=\"t-s\" x=\"512\" y=\"99\" text-anchor=\"start\">a newer heartbeat</text><text class=\"t-s t-a\" x=\"512\" y=\"117\" text-anchor=\"start\">arrives: phi = 0</text><text class=\"t-s t-a\" x=\"512\" y=\"135\" text-anchor=\"start\">cass3 is now UP</text><text class=\"t-s\" x=\"512\" y=\"153\" text-anchor=\"start\">hints are replayed</text></svg>",
-            "say": "cass3 wakes up. Its next gossip round carries a newer heartbeat, phi falls to 0, and cass1 logs `is now UP` within about a second, then replays the hints it kept. The 22-second gap is longer than 2 seconds, so it isn't added to the window: one outage doesn't make the detector more patient next time."
-          }
-        ]
-      },
-      "try": {
-        "title": "Freeze a node and watch phi climb",
-        "minutes": 4,
-        "steps": [
-          "Freeze cass3 without stopping it: `pause` stops its program in place, so it sends no goodbye and no heartbeats.",
-          "Inside cass1, print the failure detector's phi for both peers every two seconds, then the DOWN line from cass1's log. Predict when phi passes 8, and what happens to cass2's phi.",
-          "Unpause cass3 and read its log: what did its own failure detector think of the 40 seconds it missed?"
-        ],
-        "code": {
-          "lang": "bash",
-          "title": "from the labs folder",
-          "src": "docker compose -f env/cassandra-cluster.yml pause cass3\ndocker compose -f env/cassandra-cluster.yml exec cass1 bash -c 'echo \"paused at $(date +%T)\"; for i in $(seq 9); do sleep 2; echo \"$(date +%T) $(nodetool failuredetector | grep 172 | tr -s \" \" | tr \"\\n\" \" \")\"; done; grep \"is now DOWN\" /var/log/cassandra/system.log | tail -1'\ndocker compose -f env/cassandra-cluster.yml unpause cass3\ndocker compose -f env/cassandra-cluster.yml logs cass3 | grep \"local pause\"\ndocker compose -f env/cassandra-cluster.yml exec cass1 nodetool status"
-        },
-        "expect": "```text\npaused at 02:24:26\n02:24:28 /172.23.0.4, 1.49707045 /172.23.0.3, 0.11659541\n02:24:31 /172.23.0.4, 3.20071916 /172.23.0.3, 0.11295236\n02:24:36 /172.23.0.4, 4.91048752 /172.23.0.3, 0.42763601\n02:24:40 /172.23.0.4, 6.18662351 /172.23.0.3, 0.13064025\n02:24:43 /172.23.0.4, 7.88720619 /172.23.0.3, 0.55949341\n02:24:47 /172.23.0.4, 10.17493075 /172.23.0.3, 0.29253456\n02:24:52 /172.23.0.4, 11.88796430 /172.23.0.3, 0.30130924\n02:24:56 /172.23.0.4, 14.12954478 /172.23.0.3, 0.42494684\n02:25:02 /172.23.0.4, 15.84114925 /172.23.0.3, 0.43046300\nINFO  [GossipStage:1] 2026-11-08T02:24:46,274 Gossiper.java:1508 - InetAddress /172.23.0.4:7000 is now DOWN\n\ncass3-1  | WARN  [GossipTasks:1] 2026-11-08T02:21:05,224 FailureDetector.java:347 - Not marking nodes down due to local pause of 35664433642ns > 5000000000ns\n```\n\nThe loop runs slower than every two seconds, because each `nodetool` call starts a new Java program. cass3's phi (172.23.0.4) climbs by about 0.43 a second, which means an average gap of about 1 second, and cass1 marks it DOWN 20 seconds after the freeze. cass2's phi never leaves the range 0.1 to 0.6. `nodetool status` shows `UN` again within a couple of seconds of the unpause. The `local pause` line above is from an earlier freeze of 35 seconds on the same cluster. You get one line per freeze, with your own pause length, and possibly one from cass3's own startup, when its first gossip checks ran late."
-      },
-      "refs": [
-        {
-          "title": "Hayashibara, Défago, Yared, Katayama: The phi accrual failure detector (JAIST research report, 2004)",
-          "url": "https://dspace.jaist.ac.jp/dspace/handle/10119/4784",
-          "kind": "read"
-        },
-        {
-          "title": "FailureDetector.java, Cassandra 5.0 (the window, phi, the local pause guard)",
-          "url": "https://github.com/apache/cassandra/blob/cassandra-5.0/src/java/org/apache/cassandra/gms/FailureDetector.java",
-          "kind": "read"
-        },
-        {
-          "title": "Dadgar, Phillips, Currey: Lifeguard, Local Health Awareness for More Accurate Failure Detection (arXiv 1707.00788)",
-          "url": "https://arxiv.org/abs/1707.00788",
-          "kind": "read"
-        }
-      ],
-      "aside": {
-        "title": "Is gossip the only way to keep a list of members?",
-        "body": "No. SWIM, from a 2002 paper, runs inside tools such as HashiCorp's Consul, which keeps track of which programs run where. Each member pings one random member per round, sending a tiny \"are you there?\" message, and if no answer comes back, it asks k other members to ping that one for it. News rides on the pings and answers that go out anyway: the paper measured about 2 messages per member per round, whatever the group size, with a failure first noticed after about 1.6 rounds on average. A suspected member can deny it by raising a counter only it may raise, and Lifeguard (HashiCorp, 2017) makes each member stretch its own timeouts when it's slow itself, which cut false alarms more than 50 times in their tests. Cassandra's local-pause guard is a blunt version of that idea."
-      }
-    },
-    {
-      "h": "One write and one read, from the account number to the answer",
-      "body": "Follow one write of A-2002's balance at `QUORUM`, sent to cass2. The Try it traces it.\n\n1. cass2 hashes the partition key, the value that decides where a row lives, here the account number: Murmur3 turns `'A-2002'` into the token 1517767796525818520.\n2. It walks its own copy of the ring with NetworkTopologyStrategy. The first token at or after the key is cass3's, the next cass1's, then cass3's again (skipped) and then cass2's. The replicas are cass3, cass1 and cass2, in the order `nodetool getendpoints` printed.\n3. It asks its failure detector which replicas are up, and compares that with the consistency level, the number of replicas that must answer. `QUORUM` of three needs two. All three are up, so it goes ahead. With two down, it would answer `Unavailable` at once and send nothing.\n4. It sends the change, which Cassandra calls a mutation, to every live replica, whatever the consistency level. It writes its own copy the way Wide-column stores with Cassandra described: first to the commit log, a file on disk that every change is added to, then to the memtable, a table in memory. A replica it believes down gets a hint instead.\n5. It answers the client, the program that sent the write, as soon as two replicas have confirmed. In the trace, cass2's own write and cass3's reply made two, and the request finished 0.45 seconds before cass1's reply arrived; cass1 applied the write anyway. If fewer than two replies come back within `write_request_timeout`, 2 seconds here, the client gets `WriteTimeout`, and the coordinator keeps hints for the replicas that stayed silent.\n\nA read at `QUORUM` repeats steps 1 to 3 and then asks fewer nodes. The snitch sorts the live replicas by closeness, the coordinator itself first if it's a replica. The coordinator asks the closest for the data and the next one for a digest, a short hash of its answer. Equal digests end the read. Different ones start a read repair, which fetches the full answers, keeps the newest and fixes the old copy (from the Replication track).\n\nClients usually save a hop. The Java driver, the library a Java program uses to talk to Cassandra, reads the same map from `system.peers_v2` and hears about changes from the node it's connected to. For a prepared statement, a query sent once in advance and then reused, the 4.x driver works out the token itself and sends the request straight to a replica, which coordinates locally. It judges which nodes are up from its own connections; it doesn't run phi.\n\nThis design has a limit. Gossip agrees within seconds, not at once, so two nodes can briefly disagree about who is up, or even about who owns a range while a node joins. That's fine for choosing where to send a read, and risky for deciding who owns data. Cassandra 6.0, now in alpha, moves ownership into one ordered log, as the compare box below shows.",
-      "try": {
-        "title": "Trace one QUORUM write and one QUORUM read",
-        "minutes": 4,
-        "steps": [
-          "Write A-2002's balance at `QUORUM` through cass2, with tracing on, so Cassandra records every step. Before you run it, write down which nodes will receive the change and how many confirmations cass2 waits for.",
-          "Read it back at `QUORUM`. Predict which replica sends the data and which sends a digest.",
-          "That's the end of this lesson's cluster. Setting up and running a Cassandra cluster starts a fresh one, so stop this one and delete its data: `docker compose -f env/cassandra-cluster.yml down -v`."
-        ],
-        "code": {
-          "lang": "bash",
-          "title": "from the labs folder",
-          "src": "docker compose -f env/cassandra-cluster.yml exec cass2 cqlsh -e \"CONSISTENCY QUORUM; TRACING ON; UPDATE payments.balances SET balance_minor = 4200 WHERE account_id = 'A-2002';\"\ndocker compose -f env/cassandra-cluster.yml exec cass2 cqlsh -e \"CONSISTENCY QUORUM; TRACING ON; SELECT * FROM payments.balances WHERE account_id = 'A-2002';\"\ndocker compose -f env/cassandra-cluster.yml down -v"
-        },
-        "expect": "The write's trace, trimmed to activity, timestamp and source:\n\n```text\n Determining replicas for mutation                                       | 02:22:14.743000 | 172.23.0.3\n Appending to commitlog                                                  | 02:22:14.757000 | 172.23.0.3\n Sending MUTATION_REQ message to /172.23.0.4:7000 message size 95 bytes  | 02:22:14.758000 | 172.23.0.3\n Sending MUTATION_REQ message to cass1/172.23.0.2:7000 message size 95 bytes | 02:22:14.758001 | 172.23.0.3\n Adding to balances memtable                                             | 02:22:14.758002 | 172.23.0.3\n MUTATION_REQ message received from /172.23.0.3:7000                     | 02:22:14.767000 | 172.23.0.4\n Appending to commitlog                                                  | 02:22:14.814000 | 172.23.0.4\n Adding to balances memtable                                             | 02:22:14.814001 | 172.23.0.4\n MUTATION_RSP message received from /172.23.0.4:7000                     | 02:22:14.821000 | 172.23.0.3\n Request complete                                                        | 02:22:15.008661 | 172.23.0.3\n MUTATION_REQ message received from /172.23.0.3:7000                     | 02:22:15.316000 | 172.23.0.2\n MUTATION_RSP message received from /172.23.0.2:7000                     | 02:22:15.458000 | 172.23.0.3\n```\n\ncass2 (.3) is a replica, so it writes its own copy and sends the mutation to the other two. Its own write plus cass3's reply is a quorum, and the request completes at 15.008, before cass1 (.2) has even received the mutation. The read:\n\n```text\n Executing single-partition query on balances                            | 02:22:18.835000 | 172.23.0.3\n reading digest from /172.23.0.4:7000                                    | 02:22:18.835001 | 172.23.0.3\n Read 1 live rows and 0 tombstone cells                                  | 02:22:18.836001 | 172.23.0.3\n READ_REQ message received from /172.23.0.3:7000                         | 02:22:18.837000 | 172.23.0.4\n READ_RSP message received from /172.23.0.4:7000                         | 02:22:18.856000 | 172.23.0.3\n Request complete                                                        | 02:22:18.858174 | 172.23.0.3\n```\n\nData from cass2's own copy, a digest from cass3, nothing from cass1: two replicas, a quorum. Times vary with your machine; cass1 was slow on this run because the laptop was busy."
-      },
-      "refs": [
-        {
-          "title": "Apache Cassandra 5.0: Dynamo (tunable consistency, picking consistency levels)",
-          "url": "https://cassandra.apache.org/doc/5.0/cassandra/architecture/dynamo.html",
-          "kind": "docs"
-        }
-      ]
-    }
+  {
+   "id": "repl-07",
+   "idea": "A leaderless write goes to each replica, and a quorum of the replies answers the client."
+  }
+ ],
+ "warmup": {
+  "q": "`cass3` of a three-node Cassandra 5.0 cluster freezes and sends nothing. With the default settings, about how long until `cass1` marks it down?",
+  "options": [
+   "About 1 second, because the nodes gossip each second",
+   "About 20 seconds",
+   "About 3 hours, the hint window",
+   "Never: a person must mark it down"
   ],
-  "compare": {
-    "title": "Who keeps the map: a leader, or every node",
-    "a": {
-      "label": "A leader keeps it (Kafka's KRaft controller)",
-      "lang": "text",
-      "src": "one elected leader holds the cluster metadata\n  changes:   a write to the leader's log, replicated to a quorum\n  followers: learn changes from the leader, in one order\n  liveness:  the leader decides who is in, from heartbeats\n\nleader dies   -> election, a few seconds with no metadata changes\nevery node    -> sees the same order of changes\n"
+  "answer": 1,
+  "why": "On the test Mac, three freezes gave 19.5, 19.8 and 20.3 seconds. Phi grows by about 0.43 for each mean gap of silence, and with gaps of 1 second it passes the threshold 8 after 18.4 seconds. The check runs once a second. Three hours is the hint window, and a person only removes a node for good."
+ },
+ "sections": [
+  {
+   "h": "Each node keeps the full map",
+   "body": "Ask any node for the ring, and it answers from its own copy of the map. No node is in charge of the map.\n\nThe example of this lesson is the table `payments.balances` on the three-node lab cluster: `cass1`, `cass2` and `cass3`, Cassandra 5.0.9. The keyspace keeps 3 copies of each row, so each node holds each balance.\n\nA client sends a write for `A-2002` to `cass2`. The node that takes a request is the coordinator, and any node can be one. Before it acts, `cass2` must answer two questions alone. Which nodes hold the copies of `A-2002`? Which of them are alive now?\n\nMany systems keep the answers on one leader. Kafka with KRaft does this: the Kafka 4.1 docs name one active controller, with hot standbys. Cassandra copies the design of Dynamo instead: each node does the same job. So each node keeps the full map, one record for each node:\n\n1. the address and the host ID, a name that the node picks on its first start;\n2. the datacenter and the rack;\n3. its 16 tokens, its places on the ring;\n4. its state, such as NORMAL or shutdown, and its load;\n5. its release and its schema version.\n\nEach node also saves its view in two tables: `system.local` for itself and `system.peers_v2` for the others. After a restart, it starts from them.\n\nFrom one map, each node computes the replicas alone. The same map and the same rules give the same answer on each node. Liveness is different: each node decides for itself who is up.\n\nThe box asks two nodes for the ring. On the test Mac, the two lists had the same three host IDs and 16 tokens each. Only the load differed, because each node measures its own load and hears the load of the others later.\n\nNext action: run the box, and compare the Host ID columns of the two lists.",
+   "figure": {
+    "title": "Each node holds the map; none asks a leader",
+    "lead": "Where the map of the cluster lives, in two designs. A card is one node.",
+    "svg": "<svg viewBox=\"0 0 700 190\" role=\"img\" aria-label=\"Two versions of one three-node cluster. With a leader, cass1, cass2 and cass3 each ask one leader that holds the map. In Cassandra, each of the three nodes holds the full map itself, and no leader exists.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">One leader (KRaft)</text><rect class=\"card stone\" x=\"110\" y=\"38\" width=\"120\" height=\"44\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"58\" text-anchor=\"middle\">leader</text><text class=\"cap sm\" x=\"170\" y=\"74\" text-anchor=\"middle\">holds the map</text><rect class=\"card lilac\" x=\"18\" y=\"138\" width=\"88\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"62\" y=\"159.5\" text-anchor=\"middle\">cass1</text><line class=\"ln\" x1=\"62\" y1=\"134\" x2=\"140\" y2=\"88\"/><path class=\"ah\" d=\"M140 88L131.3 89.0L134.9 95.2Z\"/><rect class=\"card lilac\" x=\"126\" y=\"138\" width=\"88\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"159.5\" text-anchor=\"middle\">cass2</text><line class=\"ln\" x1=\"170\" y1=\"134\" x2=\"170\" y2=\"88\"/><path class=\"ah\" d=\"M170 88L166.4 96.0L173.6 96.0Z\"/><rect class=\"card lilac\" x=\"234\" y=\"138\" width=\"88\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"278\" y=\"159.5\" text-anchor=\"middle\">cass3</text><line class=\"ln\" x1=\"278\" y1=\"134\" x2=\"200\" y2=\"88\"/><path class=\"ah\" d=\"M200 88L205.1 95.2L208.7 89.0Z\"/><text class=\"lbl\" x=\"530\" y=\"18\" text-anchor=\"middle\">Cassandra</text><rect class=\"card lilac\" x=\"378\" y=\"122\" width=\"88\" height=\"50\" rx=\"6\"/><text class=\"lbl\" x=\"422\" y=\"145\" text-anchor=\"middle\">cass1</text><text class=\"cap sm\" x=\"422\" y=\"161\" text-anchor=\"middle\">full map</text><rect class=\"card acc\" x=\"486\" y=\"122\" width=\"88\" height=\"50\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"530\" y=\"145\" text-anchor=\"middle\">cass2</text><text class=\"cap sm on-acc\" x=\"530\" y=\"161\" text-anchor=\"middle\">full map</text><rect class=\"card lilac\" x=\"594\" y=\"122\" width=\"88\" height=\"50\" rx=\"6\"/><text class=\"lbl\" x=\"638\" y=\"145\" text-anchor=\"middle\">cass3</text><text class=\"cap sm\" x=\"638\" y=\"161\" text-anchor=\"middle\">full map</text><line class=\"ln-b\" x1=\"468\" y1=\"147\" x2=\"484\" y2=\"147\"/><line class=\"ln-b\" x1=\"576\" y1=\"147\" x2=\"592\" y2=\"147\"/><text class=\"cap mute\" x=\"530\" y=\"72\" text-anchor=\"middle\">no leader to ask</text><line class=\"axis\" x1=\"350\" y1=\"8\" x2=\"350\" y2=\"182\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 384\" role=\"img\" aria-label=\"Two versions of one three-node cluster. With a leader, cass1, cass2 and cass3 each ask one leader that holds the map. In Cassandra, each of the three nodes holds the full map itself, and no leader exists.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">One leader (KRaft)</text><rect class=\"card stone\" x=\"110\" y=\"38\" width=\"120\" height=\"44\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"58\" text-anchor=\"middle\">leader</text><text class=\"cap sm\" x=\"170\" y=\"74\" text-anchor=\"middle\">holds the map</text><rect class=\"card lilac\" x=\"18\" y=\"138\" width=\"88\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"62\" y=\"159.5\" text-anchor=\"middle\">cass1</text><line class=\"ln\" x1=\"62\" y1=\"134\" x2=\"140\" y2=\"88\"/><path class=\"ah\" d=\"M140 88L131.3 89.0L134.9 95.2Z\"/><rect class=\"card lilac\" x=\"126\" y=\"138\" width=\"88\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"159.5\" text-anchor=\"middle\">cass2</text><line class=\"ln\" x1=\"170\" y1=\"134\" x2=\"170\" y2=\"88\"/><path class=\"ah\" d=\"M170 88L166.4 96.0L173.6 96.0Z\"/><rect class=\"card lilac\" x=\"234\" y=\"138\" width=\"88\" height=\"34\" rx=\"6\"/><text class=\"lbl\" x=\"278\" y=\"159.5\" text-anchor=\"middle\">cass3</text><line class=\"ln\" x1=\"278\" y1=\"134\" x2=\"200\" y2=\"88\"/><path class=\"ah\" d=\"M200 88L205.1 95.2L208.7 89.0Z\"/><text class=\"lbl\" x=\"170\" y=\"212\" text-anchor=\"middle\">Cassandra</text><rect class=\"card lilac\" x=\"18\" y=\"316\" width=\"88\" height=\"50\" rx=\"6\"/><text class=\"lbl\" x=\"62\" y=\"339\" text-anchor=\"middle\">cass1</text><text class=\"cap sm\" x=\"62\" y=\"355\" text-anchor=\"middle\">full map</text><rect class=\"card acc\" x=\"126\" y=\"316\" width=\"88\" height=\"50\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"339\" text-anchor=\"middle\">cass2</text><text class=\"cap sm on-acc\" x=\"170\" y=\"355\" text-anchor=\"middle\">full map</text><rect class=\"card lilac\" x=\"234\" y=\"316\" width=\"88\" height=\"50\" rx=\"6\"/><text class=\"lbl\" x=\"278\" y=\"339\" text-anchor=\"middle\">cass3</text><text class=\"cap sm\" x=\"278\" y=\"355\" text-anchor=\"middle\">full map</text><line class=\"ln-b\" x1=\"108\" y1=\"341\" x2=\"124\" y2=\"341\"/><line class=\"ln-b\" x1=\"216\" y1=\"341\" x2=\"232\" y2=\"341\"/><text class=\"cap mute\" x=\"170\" y=\"266\" text-anchor=\"middle\">no leader to ask</text><line class=\"axis\" x1=\"10\" y1=\"188\" x2=\"330\" y2=\"188\"/></svg>",
+    "caption": "On the test Mac, `nodetool status` on `cass1` and on `cass2` listed the same host IDs and 16 tokens for each node."
+   },
+   "refs": [
+    {
+     "title": "Cassandra 5.0: Dynamo (architecture)",
+     "url": "https://cassandra.apache.org/doc/5.0/cassandra/architecture/dynamo.html",
+     "kind": "docs"
     },
-    "b": {
-      "label": "Every node keeps it (Cassandra's gossip)",
-      "lang": "text",
-      "src": "every node holds the whole map, versioned per node\n  changes:   a node bumps its own state's version\n  spreading: one random peer a second, Syn / Ack / Ack2\n  liveness:  each node runs its own phi detector\n\nany node dies -> nothing to elect; the others carry on\nevery node    -> converges in about log N rounds, no global order\n"
+    {
+     "title": "Apache Kafka 4.1: KRaft (operations)",
+     "url": "https://kafka.apache.org/41/operations/kraft/",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "See one map from two nodes",
+    "minutes": 7,
+    "steps": [
+     "From the `labs` folder, start the cluster with the first line. On the test Mac, it took 3 minutes 24 seconds.",
+     "Load the table `payments.balances` with the second line.",
+     "Ask `cass1` and `cass2` for the ring, and compare the host IDs.",
+     "Read the saved view of `cass1`. Leave the cluster on for the next boxes."
+    ],
+    "code": {
+     "lang": "bash",
+     "title": "from the labs folder",
+     "src": "docker compose -f env/cassandra-cluster.yml up -d --wait\ndocker compose -f env/cassandra-cluster.yml exec cass1 cqlsh -f /sfz/nosql-06-balances.cql\ndocker compose -f env/cassandra-cluster.yml exec cass1 nodetool status\ndocker compose -f env/cassandra-cluster.yml exec cass2 nodetool status payments\ndocker compose -f env/cassandra-cluster.yml exec cass1 cqlsh -e \"SELECT broadcast_address, data_center, rack, host_id, gossip_generation, release_version FROM system.local; SELECT peer, data_center, rack, host_id FROM system.peers_v2;\"\n"
     },
-    "note": "A leader gives one order of changes and one answer to \"is this node in the cluster?\", and pays with an election, a vote for a new leader, whenever the leader fails. Gossip has no single machine to fail, and costs a little delay and the chance that two nodes briefly disagree: cass1 and cass2 marked cass3 down half a second apart. Cassandra 6.0 (in alpha) moves membership, tokens and schema into a Cluster Metadata Service that puts every change in one log, for exactly that reason, and keeps gossip for heartbeats and load."
+    "expect": "The node lines of the two lists (your addresses and host IDs are different):\n\n```text\nUN  172.22.0.2  95.9 KiB    16      100.0%            19a9ccce-1c06-4ae3-9b2d-9fda5d61e80c  rack1\nUN  172.22.0.3  85.08 KiB   16      100.0%            83f3bc11-56b2-4d08-999c-d27057d82277  rack1\nUN  172.22.0.4  114.62 KiB  16      100.0%            f0c2bb2a-d8ac-4cf7-8e28-70ec11643898  rack1\n\nUN  172.22.0.2  119.81 KiB  16      100.0%            19a9ccce-1c06-4ae3-9b2d-9fda5d61e80c  rack1\nUN  172.22.0.3  112.97 KiB  16      100.0%            83f3bc11-56b2-4d08-999c-d27057d82277  rack1\nUN  172.22.0.4  114.62 KiB  16      100.0%            f0c2bb2a-d8ac-4cf7-8e28-70ec11643898  rack1\n```\n\n`UN` is Up and Normal. Owns is 100% on each node, because 3 copies on 3 nodes put each row on each node. `system.local` showed `release_version` 5.0.9 and `gossip_generation` 1797777571, and `system.peers_v2` listed the two other nodes. On the test Mac, `cass1` was 172.22.0.2, `cass2` 172.22.0.3 and `cass3` 172.22.0.4."
+   }
   },
-  "worked": {
-    "title": "Place A-2002 and follow its write, by hand",
+  {
+   "h": "From a key to three nodes",
+   "body": "Hash the key to a token, find the first token at or after it on the ring, and walk on clockwise. The first three different nodes hold the copies.\n\nMurmur3 turns `A-2002` into the token 1517767796525818520. On the test Mac, `cqlsh` printed that number, and the lab function `TokenRing.murmur3` gives the same one. The ring is the range of 64-bit numbers, bent into a circle. Each node owns 16 tokens, so the ring of the lab has 48 ranges.\n\nWhere does a new node put its tokens? Random places give unequal shares with only 16 tokens. So `cassandra.yaml` in the lab image sets `allocate_tokens_for_local_replication_factor: 3`. The allocator places each token where the load of each node comes nearest to the average. On the test Mac, its tool `generatetokens` gave six nodes a load from 0.98 to 1.02 of the average.\n\nThe number of copies is the replication factor (RF). `NetworkTopologyStrategy` gives each datacenter its own RF, such as `{'dc1': 3}`. Inside a datacenter, it spreads the copies over racks:\n\n1. Walk the ring once from the token of the key.\n2. Take a node in a rack that holds no copy yet.\n3. Skip a node in a used rack, unless the datacenter has fewer racks than copies.\n4. Stop when each datacenter has its copies.\n\nA rack is a set of machines that fail together, such as one power feed or one cloud zone. With three racks and RF 3, the loss of one rack leaves two copies. Keep the racks the same size. With racks of 2, 2 and 1 nodes and RF 3, the lone node holds a copy of each row. The lab test `the only node in its rack holds a copy of everything` checks it.\n\nThe snitch tells each node the datacenter and the rack of each node. The lab uses `GossipingPropertyFileSnitch`: each node reads its own rack from a file and announces it.\n\nNext action: run the box, and find the replicas of `A-2002` in the output.",
+   "figure": {
+    "title": "A-2002 hashes to a token; the walk gives 3",
+    "lead": "The stages from one account number to its three replicas, from left to right.",
+    "svg": "<svg viewBox=\"0 0 700 72\" role=\"img\" aria-label=\"Flow in four stages: the key A-2002, its Murmur3 token 1517767796525818520, the first token at or after it, which cass2 owns, and the walk clockwise that adds cass1 and cass3.\"><rect class=\"card peach\" x=\"10\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"82.25\" y=\"34\" text-anchor=\"middle\">A-2002</text><text class=\"cap sm\" x=\"82.25\" y=\"50\" text-anchor=\"middle\">partition key</text><rect class=\"card stone\" x=\"188.5\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"260.75\" y=\"34\" text-anchor=\"middle\">Murmur3 token</text><text class=\"cap sm\" x=\"260.75\" y=\"50\" text-anchor=\"middle\">1517...818520</text><line class=\"ln\" x1=\"158.5\" y1=\"36\" x2=\"182.5\" y2=\"36\"/><path class=\"ah\" d=\"M182.5 36L174.5 32.4L174.5 39.6Z\"/><rect class=\"card acc\" x=\"367\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"439.25\" y=\"34\" text-anchor=\"middle\">next token</text><text class=\"cap sm on-acc\" x=\"439.25\" y=\"50\" text-anchor=\"middle\">owner: cass2</text><line class=\"ln\" x1=\"337\" y1=\"36\" x2=\"361\" y2=\"36\"/><path class=\"ah\" d=\"M361 36L353.0 32.4L353.0 39.6Z\"/><rect class=\"card lilac\" x=\"545.5\" y=\"8\" width=\"144.5\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"617.75\" y=\"34\" text-anchor=\"middle\">walk clockwise</text><text class=\"cap sm\" x=\"617.75\" y=\"50\" text-anchor=\"middle\">cass1, then cass3</text><line class=\"ln\" x1=\"515.5\" y1=\"36\" x2=\"539.5\" y2=\"36\"/><path class=\"ah\" d=\"M539.5 36L531.5 32.4L531.5 39.6Z\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 298\" role=\"img\" aria-label=\"Flow in four stages: the key A-2002, its token, the first token after it (cass2), and the walk that adds cass1 and cass3.\"><rect class=\"card peach\" x=\"10\" y=\"4\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"28\" text-anchor=\"middle\">A-2002</text><text class=\"cap sm\" x=\"170\" y=\"44\" text-anchor=\"middle\">partition key</text><rect class=\"card stone\" x=\"10\" y=\"82\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"106\" text-anchor=\"middle\">Murmur3 token</text><text class=\"cap sm\" x=\"170\" y=\"122\" text-anchor=\"middle\">1517767796525818520</text><line class=\"ln\" x1=\"170\" y1=\"60\" x2=\"170\" y2=\"77\"/><path class=\"ah\" d=\"M170 77L173.6 69.0L166.4 69.0Z\"/><rect class=\"card acc\" x=\"10\" y=\"160\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"184\" text-anchor=\"middle\">next token</text><text class=\"cap sm on-acc\" x=\"170\" y=\"200\" text-anchor=\"middle\">owner: cass2</text><line class=\"ln\" x1=\"170\" y1=\"138\" x2=\"170\" y2=\"155\"/><path class=\"ah\" d=\"M170 155L173.6 147.0L166.4 147.0Z\"/><rect class=\"card lilac\" x=\"10\" y=\"238\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"262\" text-anchor=\"middle\">walk clockwise</text><text class=\"cap sm\" x=\"170\" y=\"278\" text-anchor=\"middle\">cass1, then cass3</text><line class=\"ln\" x1=\"170\" y1=\"216\" x2=\"170\" y2=\"233\"/><path class=\"ah\" d=\"M170 233L173.6 225.0L166.4 225.0Z\"/></svg>",
+    "caption": "On the test Mac, `nodetool getendpoints payments balances A-2002` printed the addresses of cass2, cass1 and cass3, in this order."
+   },
+   "refs": [
+    {
+     "title": "Cassandra 5.0: Dynamo, replication strategies and snitches",
+     "url": "https://cassandra.apache.org/doc/5.0/cassandra/architecture/dynamo.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Find the replicas of A-2002",
+    "minutes": 4,
     "steps": [
-      {
-        "say": "Hash the partition key. The lab's `TokenRing.murmur3` is the same Murmur3 hash Cassandra uses, and it gives the number that `token(account_id)` prints in cqlsh, Cassandra's query shell.",
-        "code": "TokenRing.murmur3(\"A-2002\")   // 1517767796525818520, on every machine",
-        "lang": "kotlin"
-      },
-      {
-        "say": "Find the first token at or after the key in `nodetool ring`, then walk on clockwise, keeping different nodes until there are three. Here every node is in rack1, so NetworkTopologyStrategy skips only a node that's already a replica.",
-        "code": "1457039303564410890  cass2   the range (1457..., 1888...] holds the key\n1888050784495078973  cass3   first token at or after the key: copy 1\n2154768217990839511  cass1   copy 2\n2554981533416019809  cass3   already a replica: skip\n2807241130139088773  cass2   copy 3",
-        "lang": "text"
-      },
-      {
-        "say": "Check which replicas are alive, and the consistency level, before sending anything. This is the step that turns into `Unavailable` when too many replicas are down.",
-        "code": "replicas          cass3, cass1, cass2\nalive (phi < 8)   all three\nQUORUM of RF 3    2 needed, 3 alive  -> send\n\nwith cass1 and cass3 down: 1 alive -> Unavailable, nothing sent",
-        "lang": "text"
-      },
-      {
-        "say": "Send the change to all live replicas and count confirmations. The coordinator is a replica here, so its own write counts as one.",
-        "code": "t = 0 ms     cass2 writes locally (commit log, memtable)   ack 1\nt = 64 ms    cass3 acknowledges                            ack 2 -> reply to the client\nt = 701 ms   cass1 acknowledges                            applied, nobody waits",
-        "lang": "text"
-      },
-      {
-        "say": "The read repeats placement and liveness, then asks only as many replicas as the level needs: the data from the closest, a digest from the next.",
-        "code": "sorted by the snitch   cass2 (itself), cass3, cass1\ndata                   cass2's own copy: balance_minor 4200\ndigest                 cass3's hash of its answer\nequal                  -> answer the client; cass1 is never asked\ndifferent              -> fetch full data, keep the newest, read repair",
-        "lang": "text"
-      }
-    ]
+     "Run the token allocator for six nodes with 16 tokens each and RF 3.",
+     "Count the ranges of the keyspace `payments`.",
+     "Read the tokens of the three accounts.",
+     "Ask for the replicas of `A-2002`."
+    ],
+    "code": {
+     "lang": "bash",
+     "title": "from the labs folder",
+     "src": "docker compose -f env/cassandra-cluster.yml exec cass1 /opt/cassandra/tools/bin/generatetokens -n 6 -t 16 --rf 3 -v | grep \"after allocating\"\ndocker compose -f env/cassandra-cluster.yml exec cass1 nodetool describering payments | grep -c \"TokenRange(\"\ndocker compose -f env/cassandra-cluster.yml exec cass1 cqlsh -e \"SELECT account_id, token(account_id) FROM payments.balances;\"\ndocker compose -f env/cassandra-cluster.yml exec cass1 nodetool getendpoints payments balances A-2002\n"
+    },
+    "expect": "```text\nReplicated node load in rack=0 after allocating node 0: max 1.00 min 1.00 stddev 0.0000.\nReplicated node load in rack=0 after allocating node 1: max 1.00 min 1.00 stddev 0.0000.\nReplicated node load in rack=0 after allocating node 2: max 1.00 min 1.00 stddev 0.0000.\nReplicated node load in rack=0 after allocating node 3: max 1.03 min 0.98 stddev 0.0011.\nReplicated node load in rack=0 after allocating node 4: max 1.02 min 0.98 stddev 0.0005.\nReplicated node load in rack=0 after allocating node 5: max 1.02 min 0.98 stddev 0.0006.\n48\n\n account_id | system.token(account_id)\n------------+--------------------------\n     A-1001 |     -4994511478997274402\n     A-2002 |      1517767796525818520\n     M-0042 |      5210081981202411406\n\n172.22.0.3\n172.22.0.2\n172.22.0.4\n```\n\nThe first three nodes show 1.00, because with 3 copies on 3 nodes each node holds everything. The tokens of the accounts are the same on each machine. The replicas are `cass2`, `cass1` and `cass3`."
+   }
   },
-  "lab": {
-    "title": "Build gossip, a phi accrual detector and rack-aware placement",
-    "minutes": 15,
-    "needs": [],
-    "files": [
-      "labs/nosql/src/main/kotlin/sfz/shard/l05/PhiAccrual.kt",
-      "labs/nosql/src/main/kotlin/sfz/shard/l05/Placement.kt",
-      "labs/nosql/src/main/kotlin/sfz/shard/l05/Gossip.kt"
-    ],
-    "run": "./gradlew :nosql:test --tests 'sfz.shard.l05.*'",
-    "steps": [
-      "Run the tests from the `labs` folder. They need no Docker. 21 of 22 fail with `NotImplementedError`. The one that passes checks the given `murmur3` against the tokens Cassandra printed in Partitioning: consistent hashing and hot keys.",
-      "In `PhiAccrual.kt`, write `heartbeat` (record the gap, but never one longer than `maxIntervalMillis`, and keep at most `windowSize` gaps) and `phi` (one line). The six `PhiAccrualTest` tests pass, including the one that puts conviction at 18.4 seconds.",
-      "In `Placement.kt`, write `networkTopology`: walk the ring once with the given `walk`, keep a tally per datacenter (copies wanted, rack repeats allowed, racks used) and follow the rule in the KDoc, the comment above the function. The last test checks you against `nodetool getendpoints` output captured from the lab cluster.",
-      "In `Gossip.kt`, write `examine` (the five cases in its KDoc) and `apply` (generation first, then versions). `GossipCluster`, which runs rounds of Syn, Ack and Ack2 between your nodes, is given. All 22 pass.",
-      "Experiment: in `apply`, compare versions only and ignore the generation. Run the tests again. The restart tests fail, because a restarted node's small versions lose to its old life. Put it back."
-    ],
-    "hints": [
-      "`ArrayDeque` has `addLast` and `removeFirst`. The first heartbeat has no previous one, so it records `initialIntervalMillis`; the gap check only applies after that.",
-      "`phi` is `PHI_FACTOR * (nowMillis - last) / meanMillis`. Return 0.0 while `lastHeartbeatMillis` is null.",
-      "For the books, `endpoints.groupBy { it.dc }` gives each datacenter's nodes; the rack count is `nodes.map { it.rack }.toSet().size`. `HashSet.add` returns false when the rack was already there.",
-      "In `examine`, a `when` with the cases in order reads well: unknown or higher generation there, lower generation there, higher version there, lower version there. `local.newerThan(v)!!` is safe because you only call it when ours is newer.",
-      "In `apply`, skip `ep == name`, then replace the whole state when `remote.generation > local.generation`. With equal generations, merge state by state, keeping the higher version, and report the endpoint when `remote.heartbeat > local.heartbeat`."
-    ],
-    "done_when": "All 22 tests in `GossipTest`, `PhiAccrualTest` and `PlacementTest` pass."
-  },
-  "drill": {
-    "title": "The Syn receiver and phi, from memory",
+  {
+   "h": "Gossip: one random peer a second",
+   "body": "Once a second, each node picks one random peer, and the two swap what is new. That protocol is gossip.\n\nEach node must hear each change, such as a new node with 16 tokens. It must also hear, again and again, that each node is alive. For that, each node raises its heartbeat, a counter, once a second.\n\nThe plain way is for each node to send its heartbeat to each other node each second. That is N × (N − 1) messages a second: 870 for 30 nodes. A node that missed a message, during a restart, never hears that news again.\n\nGossip spreads the news like a rumour. One node knows, then two, then about four. The number roughly doubles each round, so the news reaches N nodes in about log2(N) rounds. The demo of the box measured this, with 50 runs for each size:\n\n| Nodes | log2(N) | Median rounds | Messages a round |\n|---|---|---|---|\n| 6 | 3 | 2 | 18 |\n| 600 | 10 | 6 | 1,800 |\n| 6,000 | 13 | 8 | 18,000 |\n\nA node that missed the news hears it at its next exchange, so nothing is lost for good.\n\nEach exchange sends only what is new. Each node numbers its own changes with one counter: each heartbeat and each change of a state takes the next version. An exchange has three messages:\n\n1. Syn: the first node sends a digest, three numbers for each node: the name, the generation and the highest version that it knows.\n2. Ack: the peer sends the states that it has in a newer version, and asks for the ones that are newer at the sender.\n3. Ack2: the first node sends the states that the peer asked for.\n\nOn the test Mac, `nodetool gossipinfo` printed each state as `NAME:version:value`. The heartbeat of `cass3` went from 158 to 165 to 171 in two waits of 5 seconds, about one version a second.\n\nNext action: run the demo of the box, and guess the median for 60 nodes first.",
+   "figure": {
+    "title": "Two nodes swap digests; only new states go",
+    "lead": "One exchange of gossip, from the top to the bottom. The versions 150 and 157 are an example.",
+    "svg": "<svg viewBox=\"0 0 700 307\" role=\"img\" aria-label=\"Sequence between cass1 and cass2. cass1 knows the state of cass3 up to version 150, and cass2 knows it up to 157. cass1 sends a Syn with the digest cass3 at version 150. cass2 replies with an Ack that carries the states of cass3 newer than 150. cass1 answers with an Ack2 that carries what cass2 asked for.\"><line class=\"axis\" x1=\"175\" y1=\"46\" x2=\"175\" y2=\"60\"/><line class=\"axis\" x1=\"175\" y1=\"90\" x2=\"175\" y2=\"259\"/><line class=\"axis\" x1=\"175\" y1=\"289\" x2=\"175\" y2=\"303\"/><line class=\"axis\" x1=\"525\" y1=\"46\" x2=\"525\" y2=\"104\"/><line class=\"axis\" x1=\"525\" y1=\"134\" x2=\"525\" y2=\"303\"/><rect class=\"card lilac\" x=\"12\" y=\"8\" width=\"326\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"175\" y=\"31.5\" text-anchor=\"middle\">cass1</text><rect class=\"card lilac\" x=\"362\" y=\"8\" width=\"326\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"525\" y=\"31.5\" text-anchor=\"middle\">cass2</text><rect class=\"card stone\" x=\"71.125\" y=\"60\" width=\"207.75\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"175\" y=\"79.5\" text-anchor=\"middle\">knows cass3 up to v150</text><rect class=\"card stone\" x=\"421.125\" y=\"104\" width=\"207.75\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"525\" y=\"123.5\" text-anchor=\"middle\">knows cass3 up to v157</text><text class=\"cap\" x=\"350\" y=\"159\" text-anchor=\"middle\">Syn: digest cass3, v150</text><line class=\"ln\" x1=\"178\" y1=\"167\" x2=\"521\" y2=\"167\"/><path class=\"ah\" d=\"M521 167L513.0 163.4L513.0 170.6Z\"/><rect class=\"card acc\" x=\"220.25\" y=\"178\" width=\"259.5\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"350\" y=\"196.5\" text-anchor=\"middle\">Ack: cass3 states after v150</text><line class=\"ln-r\" x1=\"522\" y1=\"214\" x2=\"179\" y2=\"214\"/><path class=\"ah\" d=\"M179 214L187.0 217.6L187.0 210.4Z\"/><text class=\"cap\" x=\"350\" y=\"238\" text-anchor=\"middle\">Ack2: states that cass2 asked for</text><line class=\"ln\" x1=\"178\" y1=\"246\" x2=\"521\" y2=\"246\"/><path class=\"ah\" d=\"M521 246L513.0 242.4L513.0 249.6Z\"/><rect class=\"card mint\" x=\"71.125\" y=\"259\" width=\"207.75\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"175\" y=\"278.5\" text-anchor=\"middle\">knows cass3 up to v157</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 307\" role=\"img\" aria-label=\"Sequence between cass1 and cass2. cass1 knows the state of cass3 up to version 150, and cass2 knows it up to 157. cass1 sends a Syn with the digest cass3 at version 150. cass2 replies with an Ack that carries the states of cass3 newer than 150. cass1 answers with an Ack2 that carries what cass2 asked for.\"><line class=\"axis\" x1=\"85\" y1=\"46\" x2=\"85\" y2=\"60\"/><line class=\"axis\" x1=\"85\" y1=\"90\" x2=\"85\" y2=\"259\"/><line class=\"axis\" x1=\"85\" y1=\"289\" x2=\"85\" y2=\"303\"/><line class=\"axis\" x1=\"255\" y1=\"46\" x2=\"255\" y2=\"104\"/><line class=\"axis\" x1=\"255\" y1=\"134\" x2=\"255\" y2=\"303\"/><rect class=\"card lilac\" x=\"3.5\" y=\"8\" width=\"163\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"85\" y=\"31.5\" text-anchor=\"middle\">cass1</text><rect class=\"card lilac\" x=\"173.5\" y=\"8\" width=\"163\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"255\" y=\"31.5\" text-anchor=\"middle\">cass2</text><rect class=\"card stone\" x=\"28.5625\" y=\"60\" width=\"112.875\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"85\" y=\"79.5\" text-anchor=\"middle\">cass3: v150</text><rect class=\"card stone\" x=\"198.562\" y=\"104\" width=\"112.875\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"255\" y=\"123.5\" text-anchor=\"middle\">cass3: v157</text><text class=\"cap\" x=\"170\" y=\"159\" text-anchor=\"middle\">Syn: cass3 v150</text><line class=\"ln\" x1=\"88\" y1=\"167\" x2=\"251\" y2=\"167\"/><path class=\"ah\" d=\"M251 167L243.0 163.4L243.0 170.6Z\"/><rect class=\"card acc\" x=\"87.6875\" y=\"178\" width=\"164.625\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"196.5\" text-anchor=\"middle\">Ack: newer states</text><line class=\"ln-r\" x1=\"252\" y1=\"214\" x2=\"89\" y2=\"214\"/><path class=\"ah\" d=\"M89 214L97.0 217.6L97.0 210.4Z\"/><text class=\"cap\" x=\"170\" y=\"238\" text-anchor=\"middle\">Ack2: what it asked</text><line class=\"ln\" x1=\"88\" y1=\"246\" x2=\"251\" y2=\"246\"/><path class=\"ah\" d=\"M251 246L243.0 242.4L243.0 249.6Z\"/><rect class=\"card mint\" x=\"28.5625\" y=\"259\" width=\"112.875\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"85\" y=\"278.5\" text-anchor=\"middle\">cass3: v157</text></svg>",
+    "caption": "The order of the three messages is the order of `GossipCluster.exchange` in the lab, and of GossipDigestSyn, Ack and Ack2 in Cassandra."
+   },
+   "refs": [
+    {
+     "title": "Cassandra 5.0: Gossip (architecture)",
+     "url": "https://cassandra.apache.org/doc/5.0/cassandra/architecture/dynamo.html#gossip",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Watch the heartbeat move",
     "minutes": 5,
-    "prompt": "Without looking, write the body of `examine(syn: List<Digest>): Ack` for a gossip node whose map is `endpoints: Map<String, EndpointState>`. Then write the phi formula Cassandra uses, and work out when a peer whose heartbeats arrive on average once a second is marked down.",
-    "answer": {
-      "lang": "kotlin",
-      "src": "fun examine(syn: List<Digest>): Ack {\n    val requests = mutableListOf<Digest>()\n    val states = sortedMapOf<String, EndpointState>()\n    for (d in syn) {\n        val local = endpoints[d.endpoint]\n        when {\n            // never heard of it, or it restarted: ask for everything\n            local == null || d.generation > local.generation -> requests += Digest(d.endpoint, d.generation, 0)\n            // the sender still has the old life of this node: send everything\n            d.generation < local.generation -> states[d.endpoint] = local.newerThan(0)!!\n            // same life: compare one version number\n            d.maxVersion > local.maxVersion -> requests += Digest(d.endpoint, d.generation, local.maxVersion)\n            d.maxVersion < local.maxVersion -> states[d.endpoint] = local.newerThan(d.maxVersion)!!\n        }\n    }\n    return Ack(requests, states)\n}\n\n// phi = (silence / mean gap) / ln 10, about 0.434 * t / m\n// convicted when phi > 8:  t > 8 * ln 10 * m = 18.4 s for m = 1 s"
-    }
+    "steps": [
+     "Print the full map of `cass1`, and find the block of `cass3`.",
+     "Print the generation and the heartbeat of `cass3` three times, 5 seconds apart.",
+     "Run the spread demo. It needs no Docker."
+    ],
+    "code": {
+     "lang": "bash",
+     "title": "from the labs folder",
+     "src": "docker compose -f env/cassandra-cluster.yml exec cass1 nodetool gossipinfo\nfor i in 1 2 3; do docker compose -f env/cassandra-cluster.yml exec cass3 bash -c 'nodetool gossipinfo | grep -A2 \"^/$(hostname -i)\"'; sleep 5; done\n./gradlew :nosql:demo -Pmain=sfz.shard.l05.demo.GossipSpreadDemoKt\n"
+    },
+    "expect": "The block of `cass3` (172.22.0.4 on the test Mac), trimmed:\n\n```text\n/172.22.0.4\n  generation:1797777700\n  heartbeat:157\n  LOAD:95:117371.0\n  SCHEMA:134:e83ea64b-2fe4-3799-913d-68435170a9ef\n  HOST_ID:2:f0c2bb2a-d8ac-4cf7-8e28-70ec11643898\n  STATUS_WITH_PORT:89:NORMAL,-1976979303913303890\n  TOKENS:88:<hidden>\n```\n\nThe loop printed heartbeat 158, 165 and 171. The demo:\n\n```text\nnodes   log2(N)   rounds: fastest  median  slowest   messages per round\n    6         3                 1       2        3   18\n   60         6                 3       4        5   180\n  600        10                 5       6        7   1,800\n 6000        13                 7       8        9   18,000\n```"
+   }
   },
-  "recap": [
-    "No Cassandra node is in charge. Every node keeps the whole map of the cluster (tokens, datacenter, rack, state, load, schema) and works out a key's replicas by itself.",
-    "Each node owns 16 tokens on the ring, placed by an allocator to within about 2% of even. NetworkTopologyStrategy walks the ring per datacenter and puts one copy in each rack, so keep racks the same size.",
-    "Gossip: every second, each node swaps Syn, Ack and Ack2 with one random peer. Versions say what's new, the generation (start time) wins after a restart, and news reaches N nodes in about log2 N rounds. Seeds only introduce new nodes, and a seed never bootstraps.",
-    "Phi accrual: phi is about 0.434 × silence ÷ average gap. Past 8, about 18 to 20 seconds on the lab cluster, a node marks a peer down, for itself only. Down means hints and no reads, not removal. SWIM and Lifeguard do the same job with pings, indirect pings and local health.",
-    "A coordinator hashes the key, walks its ring, checks live replicas against the consistency level, sends the write to every live replica and answers after enough confirmations.",
-    "The limit: gossip agrees within seconds, not at once, so two nodes can briefly disagree about who is up or who owns a range. Cassandra 6.0 moves ownership into one ordered log."
-  ],
-  "closing": "We started with an office with no manager, where news spread because every clerk rang one colleague at random. Cassandra's nodes do the same once a second, and each one decides alone, from silence, when a peer has been quiet too long: about 20 seconds on the lab cluster.\n\nNext time the lab cluster is up, run `nodetool failuredetector` on two nodes a few seconds apart, and watch each peer's phi climb and drop back to zero as heartbeats arrive.\n\nNext, we'll set up a Cassandra cluster from its files and settings, add and remove a node, and find out which data moves when the ring changes.",
-  "quiz": [
+  {
+   "h": "A restart: generation beats version",
+   "body": "A restarted node starts its version counter at 0 again, so each node compares the generation first. A higher generation wins, whatever the versions.\n\nThe generation is the start time of the node, in seconds since 1970. The block of `cass3` in the map of `cass1` shows it on the first line. Below it are the heartbeat and each state with its version. The figure reads one block.\n\nThe box stops `cass3` and starts it again. On the test Mac, this occurred:\n\n1. Right after `stop`, `cass1` showed `heartbeat:2147483647` and `STATUS:314:shutdown,true`. A clean stop announces itself in gossip.\n2. `cass1` and `cass2` each logged `is now DOWN` within 1 millisecond of each other, at once.\n3. After `start`, the block showed the generation 1797777847, in place of 1797777700, and the heartbeat 25, in place of the old 157 and more.\n4. `cass1` logged `Node /172.22.0.4:7000 has restarted, now UP`.\n\nWith versions only, the new heartbeat 25 loses to the old values, and the cluster keeps the old state of `cass3`. The lab has an experiment for that error.\n\nA new node knows nobody. So its settings list seeds, the nodes to ask for the map first. In the lab, `CASSANDRA_SEEDS` is `cass1`. After the first contact, a seed is an ordinary node that the others also gossip with now and then. That keeps the cluster from splitting into two groups.\n\nOne rule matters. A seed does not bootstrap, the first-start step that copies data from the others: `shouldBootstrap` in the Cassandra source checks it. So a new node must not list itself as a seed. If it does, it joins the ring with none of the data of its ranges. The lesson on setting up a cluster runs that join.\n\nNext action: run the box, and write the generation that you expect after the restart.",
+   "figure": {
+    "title": "The generation comes first, then each version",
+    "lead": "The block of `cass3` in the map of `cass1`, after the restart, with the meaning of each line.",
+    "svg": "<svg viewBox=\"0 0 700 200\" role=\"img\" aria-label=\"The gossip block of cass3: the address, then generation 1797777847 (the start time), then heartbeat 25, then states such as DC:13:dc1, written as name, version and value.\"><rect class=\"card stone\" x=\"112\" y=\"12\" width=\"260\" height=\"36\" rx=\"6\"/><text class=\"code\" x=\"242\" y=\"34.5\" text-anchor=\"middle\">/172.22.0.4</text><line class=\"ln-b\" x1=\"378\" y1=\"30\" x2=\"412\" y2=\"30\"/><text class=\"lbl\" x=\"422\" y=\"35\">address of cass3</text><rect class=\"card acc\" x=\"112\" y=\"58\" width=\"260\" height=\"36\" rx=\"6\"/><text class=\"code on-acc\" x=\"242\" y=\"80.5\" text-anchor=\"middle\">generation:1797777847</text><line class=\"ln-b\" x1=\"378\" y1=\"76\" x2=\"412\" y2=\"76\"/><text class=\"lbl\" x=\"422\" y=\"81\">start time: compared first</text><rect class=\"card lilac\" x=\"112\" y=\"104\" width=\"260\" height=\"36\" rx=\"6\"/><text class=\"code\" x=\"242\" y=\"126.5\" text-anchor=\"middle\">heartbeat:25</text><line class=\"ln-b\" x1=\"378\" y1=\"122\" x2=\"412\" y2=\"122\"/><text class=\"lbl\" x=\"422\" y=\"127\">version of the last beat</text><rect class=\"card lilac\" x=\"112\" y=\"150\" width=\"260\" height=\"36\" rx=\"6\"/><text class=\"code\" x=\"242\" y=\"172.5\" text-anchor=\"middle\">DC:13:dc1</text><line class=\"ln-b\" x1=\"378\" y1=\"168\" x2=\"412\" y2=\"168\"/><text class=\"lbl\" x=\"422\" y=\"173\">name : version : value</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 236\" role=\"img\" aria-label=\"The gossip block of cass3: the address, then generation 1797777847 (the start time), then heartbeat 25, then states such as DC:13:dc1, written as name, version and value.\"><rect class=\"card stone\" x=\"65\" y=\"12\" width=\"210\" height=\"30\" rx=\"6\"/><text class=\"code sm\" x=\"170\" y=\"31.5\" text-anchor=\"middle\">/172.22.0.4</text><text class=\"cap sm\" x=\"170\" y=\"58\" text-anchor=\"middle\">address of cass3</text><rect class=\"card acc\" x=\"65\" y=\"67\" width=\"210\" height=\"30\" rx=\"6\"/><text class=\"code sm on-acc\" x=\"170\" y=\"86.5\" text-anchor=\"middle\">generation:1797777847</text><text class=\"cap sm\" x=\"170\" y=\"113\" text-anchor=\"middle\">start time: compared first</text><rect class=\"card lilac\" x=\"65\" y=\"122\" width=\"210\" height=\"30\" rx=\"6\"/><text class=\"code sm\" x=\"170\" y=\"141.5\" text-anchor=\"middle\">heartbeat:25</text><text class=\"cap sm\" x=\"170\" y=\"168\" text-anchor=\"middle\">version of the last beat</text><rect class=\"card lilac\" x=\"65\" y=\"177\" width=\"210\" height=\"30\" rx=\"6\"/><text class=\"code sm\" x=\"170\" y=\"196.5\" text-anchor=\"middle\">DC:13:dc1</text><text class=\"cap sm\" x=\"170\" y=\"223\" text-anchor=\"middle\">name : version : value</text></svg>",
+    "caption": "`nodetool gossipinfo` on the test Mac, trimmed. Before the restart, the same block had generation 1797777700."
+   },
+   "refs": [
     {
-      "q": "Six nodes sit in three racks of two, with RF 3 and NetworkTopologyStrategy. Walking clockwise from a key, you meet cass2 (rack1), cass1 (rack1), cass2 again, cass5 (rack3) and cass3 (rack2). Which nodes hold the key?",
-      "options": [
-        "cass2, cass1 and cass5",
-        "cass2, cass5 and cass3",
-        "cass1, cass3 and cass5, in name order",
-        "cass2 and cass1 only, because they come first"
-      ],
-      "answer": 1,
-      "why": "With three racks and three copies, no rack may repeat. cass2 is taken. cass1 is skipped because rack1 already has a copy, and the second cass2 token is skipped because cass2 is already a replica. cass5 (rack3) and cass3 (rack2) complete the set. The tempting cass2, cass1 and cass5 is what SimpleStrategy would pick, with two copies in one rack."
+     "title": "Cassandra 5.0: seed_provider (configuration)",
+     "url": "https://cassandra.apache.org/doc/5.0/cassandra/managing/configuration/cass_yaml_file.html#seed_provider",
+     "kind": "docs"
     },
     {
-      "q": "A 400-node group runs SWIM. node-7's pings to node-9 go unanswered, because the one network link between those two machines drops messages. node-9 is healthy, and every other member reaches it. What happens?",
-      "options": [
-        "node-7 declares node-9 failed after one missed answer and gossips the news",
-        "node-7 asks k other members to ping node-9 for it; their answers come back, so node-9 isn't even suspected",
-        "node-7 waits until its phi for node-9 passes 8, then marks it down",
-        "Every member starts pinging node-9 at once to check"
-      ],
-      "answer": 1,
-      "why": "A missed direct answer only starts indirect pings: k other members ping node-9 and pass its answer back, which routes around one bad link. Only if those fail too is node-9 suspected, and even then it can deny it. Phi is Cassandra's and Akka's detector, not SWIM's. Everyone pinging one member would bring back the N-squared load SWIM exists to avoid."
-    },
-    {
-      "q": "A node in a second region is reached over a slow link, and its heartbeats reach cass1 on average every 1.5 seconds. With the default threshold, about how long after it dies does cass1 mark it down?",
-      "options": [
-        "About 8 seconds",
-        "About 18 seconds, the same as for local nodes",
-        "About 28 seconds",
-        "It never does, because gaps over 2 seconds aren't recorded"
-      ],
-      "answer": 2,
-      "why": "Phi passes 8 when the silence reaches 8 × ln 10 = 18.4 average gaps, so 18.4 × 1.5 s is about 27.6 seconds. The threshold counts average gaps, not seconds, which is the point of phi accrual, so the tempting 18 seconds is wrong here. The 2-second rule only stops long gaps from being learned as normal; it doesn't stop phi from rising."
-    },
-    {
-      "q": "cass2 coordinates a QUORUM write. Its failure detector says cass3 is down, though cass3 is really alive and only cut off from cass2. What does cass2 do?",
-      "options": [
-        "Refuses the write with Unavailable, because a replica is down",
-        "Sends the write to cass1 and cass3 anyway and waits for both",
-        "Writes its own copy and cass1's, keeps a hint for cass3, and succeeds after two confirmations",
-        "Asks cass1 whether cass3 is really down before deciding"
-      ],
-      "answer": 2,
-      "why": "UP and DOWN are each node's own decision. cass2 believes two of three replicas are alive, which is enough for QUORUM, so it writes to those two and keeps a hint for cass3, to replay when it sees cass3 again. It doesn't consult other nodes. Unavailable would need fewer than two live replicas, so the first option fails."
-    },
-    {
-      "q": "From Leaderless replication: quorums, hinted handoff and read repair. `docker compose pause cass3` made a write at ALL fail with WriteTimeout, not Unavailable. In this lesson's terms, why?",
-      "options": [
-        "ALL ignores the failure detector and always tries every replica",
-        "For the first 20 seconds or so, phi for the frozen cass3 was still under 8, so the coordinator counted it as alive, sent it the write and waited the 2-second write timeout",
-        "A paused container sends a shutdown message, which produces timeouts",
-        "Unavailable only happens when the coordinator itself is down"
-      ],
-      "answer": 1,
-      "why": "Unavailable means the coordinator saw too few live replicas before it tried. A frozen node sends no shutdown message, so it stays UP until phi passes 8, about 18 to 20 seconds. The write ran inside that window: the coordinator tried cass3 and timed out waiting. A clean `stop` would have announced the shutdown and given Unavailable at once, which is why the third option has it backwards.",
-      "from": "repl-07"
+     "title": "Cassandra 5.0 source: StorageService.java (shouldBootstrap)",
+     "url": "https://github.com/apache/cassandra/blob/cassandra-5.0/src/java/org/apache/cassandra/service/StorageService.java",
+     "kind": "read"
     }
-  ],
-  "flashcards": [
-    {
-      "front": "What does one gossip exchange consist of?",
-      "back": "Three messages: GossipDigestSyn (digests: node, generation, highest version), GossipDigestAck (newer states plus requests) and GossipDigestAck2 (the requested states). Each node starts one with a random peer every second."
+   ],
+   "try": {
+    "title": "Restart a node, read its generation",
+    "minutes": 4,
+    "steps": [
+     "Stop `cass3`, and print its block on `cass1` at once.",
+     "Start `cass3`, and wait until `nodetool status` shows `UN` for it.",
+     "Print the block again, and find the log line on `cass1`."
+    ],
+    "code": {
+     "lang": "bash",
+     "title": "from the labs folder",
+     "src": "docker compose -f env/cassandra-cluster.yml stop cass3\ndocker compose -f env/cassandra-cluster.yml exec cass1 nodetool gossipinfo | grep -A4 \"^/172\"\ndocker compose -f env/cassandra-cluster.yml start cass3\ndocker compose -f env/cassandra-cluster.yml exec cass1 nodetool status          # again until each line shows UN\ndocker compose -f env/cassandra-cluster.yml exec cass1 nodetool gossipinfo | grep -A2 \"^/172\"\ndocker compose -f env/cassandra-cluster.yml logs cass1 | grep \"has restarted\"\n"
     },
-    {
-      "front": "Generation or version: which is compared first in gossip, and why?",
-      "back": "The generation, the node's start time in seconds, so a restarted node wins although its counter began again at zero. Versions, one counter per node, are compared within a generation."
-    },
-    {
-      "front": "Cassandra's phi formula and default threshold?",
-      "back": "phi = (silence ÷ average gap) ÷ ln 10, about 0.434 × t ÷ m, over the last 1,000 gaps. Threshold 8: about 18.4 average gaps, so 18 to 20 seconds on the lab cluster."
-    },
-    {
-      "front": "What do seeds do, and what don't they do?",
-      "back": "They're the first contacts for a starting node, and extra gossip partners. They aren't masters, and a seed never bootstraps, so a new node must not list itself."
-    },
-    {
-      "front": "NetworkTopologyStrategy's rack rule?",
-      "back": "Per datacenter, walk the ring once: take a node from a rack with no copy yet; skip a repeat rack unless the datacenter has fewer racks than copies (then the first RF minus racks repeats are taken)."
-    },
-    {
-      "front": "Is DOWN spread by gossip?",
-      "back": "No. Each node's own failure detector decides UP and DOWN. A clean shutdown is announced in gossip, so peers mark that node down within a second."
-    },
-    {
-      "front": "How does SWIM keep one bad link, or a slow member, from killing a healthy one?",
-      "back": "Indirect pings: k other members ping it for the one that got no answer. Suspicion: the member can deny it with a higher incarnation number. Lifeguard adds local health, so a slow member stretches its own timeouts."
-    }
-  ],
-  "terms": [
-    {
-      "term": "Node",
-      "plain": "One computer running Cassandra; a group of them working as one database is a cluster."
-    },
-    {
-      "term": "Coordinator",
-      "plain": "The node that takes a client's request and passes it on to the replicas. Any node can be one."
-    },
-    {
-      "term": "Endpoint state",
-      "plain": "One node's line in the cluster map: its heartbeat plus states such as STATUS, LOAD, SCHEMA, DC, RACK and TOKENS, each with a version."
-    },
-    {
-      "term": "Gossip",
-      "plain": "Cassandra's way of keeping the map in step: every second, each node swaps digests and newer state with one random peer."
-    },
-    {
-      "term": "Generation",
-      "plain": "A node's start time in seconds, sent with its state; a higher generation replaces everything from an older one."
-    },
-    {
-      "term": "Seed",
-      "plain": "A node listed in `cassandra.yaml` as a first contact for starting nodes; otherwise an ordinary peer."
-    },
-    {
-      "term": "Snitch",
-      "plain": "The part of Cassandra that tells a node each peer's datacenter and rack, and ranks replicas by closeness."
-    },
-    {
-      "term": "Phi accrual failure detector",
-      "plain": "A detector that turns silence into a suspicion level, phi, measured against the usual gap between heartbeats."
-    }
-  ],
-  "explain_back": {
-    "prompt": "A friend asks: \"If Cassandra has no machine in charge, how does cass2 know where account A-1001 lives and whether cass3 is alive, and how does it learn that a fourth machine just joined?\" Answer in a few sentences.",
-    "answer": "Every node keeps its own copy of the whole cluster map: for each node, its tokens, datacenter, rack, state, load and schema version. Placement is worked out from that map. cass2 hashes A-1001 with Murmur3, walks the token ring clockwise and takes three different nodes, one per rack with NetworkTopologyStrategy, and every node gets the same answer because the map and the rules are the same. Liveness is each node's own call. cass2's phi accrual detector watches how often newer heartbeats from cass3 arrive, and marks it down when the silence is about 18 times the usual gap. The map stays in step through gossip. Every second, each node swaps digests with one random peer (Syn, Ack, Ack2), and only states with newer versions travel. When cass4 joins, it raises the version of its own STATUS and TOKENS, and within a few rounds every node has heard, because the number of nodes that know roughly doubles each round. A restart is recognised by a larger generation, the node's start time."
+    "expect": "Right after the stop:\n\n```text\n/172.22.0.4\n  generation:1797777700\n  heartbeat:2147483647\n  STATUS:314:shutdown,true\n```\n\nAfter the start (on the test Mac, `UN` came back after about 10 seconds):\n\n```text\n/172.22.0.4\n  generation:1797777847\n  heartbeat:25\ncass1-1  | INFO  [GossipStage:1] 2026-12-20T14:44:08,657 Gossiper.java:1546 - Node /172.22.0.4:7000 has restarted, now UP\n```"
+   }
   },
-  "deeper": {
-    "minutes": 10,
-    "body": "Gossip carries more than this lesson used. `nodetool gossipinfo` on a 5.0 node also shows RPC_READY (the node accepts queries), NET_VERSION, SSTABLE_VERSIONS and, for the local node only, a few old states such as INTERNAL_IP and the old STATUS next to STATUS_WITH_PORT. Since 4.0 every address is sent with its port, so several nodes can share one IP address.\n\nA starting node runs a shadow round before it gossips normally. It sends an empty Syn to its seeds, and they answer with their whole map, so the node can check, for instance, that no live node already uses its address. That is the main thing seeds are for.\n\nThe failure detector's local-pause guard exists because a node coming out of a long pause sees every peer silent for, say, 35 seconds. Without the guard it would mark the whole cluster down and flip everyone back to UP a second later. The cap on recorded gaps (`cassandra.fd_max_interval_ms`, 2 seconds by default, which the startup log mentions as `Overriding cassandra.fd_max_interval_ms`) keeps an outage from raising the average. The original phi accrual paper assumed gaps follow a bell curve (a normal distribution). Cassandra's exponential assumption makes phi a straight line in the silence, which is what `failuredetector` showed.\n\nSWIM's suspicion works with an incarnation number, a counter that only the suspected member may raise. When it hears that others suspect it, it raises the counter and gossips that it's alive, and the higher number overrides the suspicion. Lifeguard also lets a suspicion's timeout start long and shrink as other members independently confirm it.\n\nCassandra 6.0, in alpha, takes membership, tokens and schema away from gossip with Transactional Cluster Metadata (CEP-21). A Cluster Metadata Service on a few nodes puts every change to the ring in one log, so two nodes can't hold different rings, and a join or a removal becomes a sequence of logged steps. Gossip stays for heartbeats and load. The trade is the one in the compare box: one order of changes, in exchange for a small group of nodes that has to be up for the ring to change.\n\nSchema travels by gossip too. Each node gossips SCHEMA, an ID made from its table definitions; a node that sees a different one pulls the schema from that peer, and `nodetool describecluster` lists every version in the cluster (one, when they agree).\n\nThe move away from gossip for ownership is wider than Cassandra. ScyllaDB, a Cassandra-compatible database, switched topology changes to Raft in its 6.0 release, and Kafka 4.0 removed ZooKeeper for its own Raft group. Gossip keeps the job it does well, spreading heartbeats and load cheaply, while ownership of ranges goes to a log that every node reads in the same order.\n\nThe snitch has a dynamic part that re-ranks replicas by their measured speed every 100 ms, so reads drift away from a slow copy. The lab cluster switches it off (`DynamicEndPointSnitch: disabled` in `describecluster`), so a read stays on the local copy and the traces are easy to follow.\n\nOne more way to read this lesson's outputs: `nodetool status` is a view of gossip (state and load from the map) plus the local failure detector (the U or D), while `nodetool ring` and `describering` are pure arithmetic over the tokens in the map."
-  },
-  "sources": [
+  {
+   "h": "Phi: when silence means down",
+   "body": "A node marks a peer down when the silence is far longer than the usual gap between its heartbeats. The measure is phi, and the box freezes `cass3` to watch it.\n\nSilence is the only evidence. A frozen program, a dead machine and a cut cable look the same from the other side: new heartbeats stop.\n\nA fixed timeout fails. Heartbeats arrive only when some exchange carries them, so the gaps vary, and they grow across an ocean. A timeout tight enough for one building marks healthy nodes down on a long link.\n\nThe phi accrual failure detector learns the normal gap. For each peer, Cassandra keeps the last 1,000 gaps and their mean, m. Phi is t / (m × ln 10), with t the silence so far. Phi 1 means that a healthy node is this quiet 1 time in 10, and phi 8 means 1 time in 100 million. The node convicts the peer when phi passes `phi_convict_threshold`, 8 by default.\n\nWith m at 1 second, phi passes 8 after 8 × 2.303 × 1 = 18.4 seconds. On the test Mac, three freezes gave this:\n\n- Phi of `cass3` rose by about 0.42 a second, so m was near 1 second.\n- `cass1` logged `is now DOWN` 19.5, 19.8 and 20.3 seconds after the freeze.\n- Phi of `cass2` stayed under 0.05.\n\nEach node decides alone. In the first freeze, `cass2` marked `cass3` down 1.1 seconds before `cass1` did.\n\nTwo guards come from the Cassandra source. A gap over 2 seconds is not recorded, so one outage does not teach patience. A node that was frozen itself marks nobody down: `cass3` logged `Not marking nodes down due to local pause of 22944249011ns > 5000000000ns`.\n\nDown is not gone. A down node keeps its tokens until a person removes it. A coordinator sends it no reads, and keeps hints of its writes for `max_hint_window`, 3 hours in the lab file.\n\nNext action: run the box, and guess when phi passes 8.",
+   "figure": {
+    "title": "Phi grows with silence, passes 8 near 20 s",
+    "lead": "The phi of `cass3` in the failure detector of `cass1`, by seconds after the freeze.",
+    "svg": "<svg viewBox=\"0 0 700 242\" role=\"img\" aria-label=\"Bars of the phi of cass3 on cass1 after a freeze: 0.87 at 2 seconds, 2.11 at 5, 4.18 at 10, 6.26 at 14, 7.93 at 19 and 9.18 at 22 seconds. A dashed mark shows the threshold 8.\"><line class=\"ln-r\" x1=\"524.9\" y1=\"22\" x2=\"524.9\" y2=\"234\"/><text class=\"cap mute\" x=\"524.9\" y=\"14\" text-anchor=\"middle\">threshold 8</text><line class=\"axis\" x1=\"50.5\" y1=\"30\" x2=\"50.5\" y2=\"234\"/><text class=\"lbl\" x=\"10\" y=\"51\">2 s</text><rect class=\"bar lilac\" x=\"50.5\" y=\"35\" width=\"51.591\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"51\" text-anchor=\"end\">0.87</text><text class=\"lbl\" x=\"10\" y=\"85\">5 s</text><rect class=\"bar lilac\" x=\"50.5\" y=\"69\" width=\"125.123\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"85\" text-anchor=\"end\">2.11</text><text class=\"lbl\" x=\"10\" y=\"119\">10 s</text><rect class=\"bar lilac\" x=\"50.5\" y=\"103\" width=\"247.874\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"119\" text-anchor=\"end\">4.18</text><text class=\"lbl\" x=\"10\" y=\"153\">14 s</text><rect class=\"bar lilac\" x=\"50.5\" y=\"137\" width=\"371.218\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"153\" text-anchor=\"end\">6.26</text><text class=\"lbl\" x=\"10\" y=\"187\">19 s</text><rect class=\"bar lilac\" x=\"50.5\" y=\"171\" width=\"470.249\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"187\" text-anchor=\"end\">7.93</text><text class=\"lbl\" x=\"10\" y=\"221\">22 s</text><rect class=\"bar acc\" x=\"50.5\" y=\"205\" width=\"544.374\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"221\" text-anchor=\"end\">9.18</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 306\" role=\"img\" aria-label=\"Bars of the phi of cass3 on cass1 after a freeze: 0.87 at 2 seconds, 2.11 at 5, 4.18 at 10, 6.26 at 14, 7.93 at 19 and 9.18 at 22 seconds. A dashed mark shows the threshold 8.\"><line class=\"ln-r\" x1=\"228.8\" y1=\"20\" x2=\"228.8\" y2=\"296\"/><text class=\"cap sm mute\" x=\"228.8\" y=\"13\" text-anchor=\"middle\">threshold 8</text><text class=\"lbl\" x=\"10\" y=\"41\">2 s</text><rect class=\"bar lilac\" x=\"10\" y=\"46\" width=\"23.7945\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"60\" text-anchor=\"end\">0.87</text><text class=\"lbl\" x=\"10\" y=\"87\">5 s</text><rect class=\"bar lilac\" x=\"10\" y=\"92\" width=\"57.7085\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"106\" text-anchor=\"end\">2.11</text><text class=\"lbl\" x=\"10\" y=\"133\">10 s</text><rect class=\"bar lilac\" x=\"10\" y=\"138\" width=\"114.323\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"152\" text-anchor=\"end\">4.18</text><text class=\"lbl\" x=\"10\" y=\"179\">14 s</text><rect class=\"bar lilac\" x=\"10\" y=\"184\" width=\"171.211\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"198\" text-anchor=\"end\">6.26</text><text class=\"lbl\" x=\"10\" y=\"225\">19 s</text><rect class=\"bar lilac\" x=\"10\" y=\"230\" width=\"216.886\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"244\" text-anchor=\"end\">7.93</text><text class=\"lbl\" x=\"10\" y=\"271\">22 s</text><rect class=\"bar acc\" x=\"10\" y=\"276\" width=\"251.073\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"290\" text-anchor=\"end\">9.18</text></svg>",
+    "caption": "First freeze on the test Mac, read with `nodetool failuredetector`. `cass1` logged `is now DOWN` 20.3 seconds after the freeze."
+   },
+   "refs": [
     {
-      "title": "Apache Cassandra 5.0 documentation: Dynamo (consistent hashing, vnodes, replication, gossip, failure detection)",
-      "url": "https://cassandra.apache.org/doc/5.0/cassandra/architecture/dynamo.html"
+     "title": "Cassandra 5.0 source: FailureDetector.java",
+     "url": "https://github.com/apache/cassandra/blob/cassandra-5.0/src/java/org/apache/cassandra/gms/FailureDetector.java",
+     "kind": "read"
     },
     {
-      "title": "Das, Gupta, Motivala: SWIM, Scalable Weakly-consistent Infection-style Process Group Membership Protocol, DSN 2002",
-      "url": "https://courses.grainger.illinois.edu/cs425/fa2022/dsn02-SWIM.pdf"
-    },
-    {
-      "title": "Dadgar, Phillips, Currey: Lifeguard, Local Health Awareness for More Accurate Failure Detection, arXiv 1707.00788",
-      "url": "https://arxiv.org/abs/1707.00788"
-    },
-    {
-      "title": "Hayashibara, Défago, Yared, Katayama: The phi accrual failure detector, JAIST IS-RR-2004-010",
-      "url": "https://dspace.jaist.ac.jp/dspace/handle/10119/4784"
-    },
-    {
-      "title": "DeCandia et al., Dynamo: Amazon's Highly Available Key-value Store, SOSP 2007 (sections 2.3, 4.8)",
-      "url": "https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf"
+     "title": "Hayashibara et al.: The phi accrual failure detector (2004)",
+     "url": "https://doi.org/10.1109/RELDIS.2004.1353004",
+     "kind": "read"
     }
+   ],
+   "try": {
+    "title": "Freeze a node, watch phi climb",
+    "minutes": 4,
+    "steps": [
+     "Freeze `cass3` with `pause`: it sends no goodbye and no heartbeat.",
+     "Print the phi of the two peers on `cass1` every 2 seconds. Guess when it passes 8.",
+     "Unpause `cass3`, and read its own log line about the pause."
+    ],
+    "code": {
+     "lang": "bash",
+     "title": "from the labs folder",
+     "src": "docker compose -f env/cassandra-cluster.yml pause cass3\ndocker compose -f env/cassandra-cluster.yml exec cass1 bash -c 'echo \"paused at $(date +%T)\"; for i in $(seq 9); do sleep 2; echo \"$(date +%T) $(nodetool failuredetector | grep 172 | tr -s \" \" | tr \"\\n\" \" \")\"; done; grep \"is now DOWN\" /var/log/cassandra/system.log | tail -1'\ndocker compose -f env/cassandra-cluster.yml unpause cass3\ndocker compose -f env/cassandra-cluster.yml logs cass3 | grep \"local pause\" | tail -1\n"
+    },
+    "expect": "```text\npaused at 14:44:40\n14:44:42 /172.22.0.4, 0.86664562 /172.22.0.3, 0.03427136\n14:44:45 /172.22.0.4, 2.11081675 /172.22.0.3, 0.03433829\n14:44:50 /172.22.0.4, 4.18495035 /172.22.0.3, 0.03442310\n14:44:54 /172.22.0.4, 6.26053301 /172.22.0.3, 0.03557963\n14:44:59 /172.22.0.4, 7.92845359 /172.22.0.3, 0.04360667\n14:45:02 /172.22.0.4, 9.17906570 /172.22.0.3, 0.00637570\nINFO  [GossipStage:1] 2026-12-20T14:45:00,339 Gossiper.java:1508 - InetAddress /172.22.0.4:7000 is now DOWN\n\ncass3-1  | WARN  [GossipTasks:1] 2026-12-20T14:45:02,718 FailureDetector.java:347 - Not marking nodes down due to local pause of 22944249011ns > 5000000000ns\n```\n\nNine lines print; three are cut here. The loop runs slower than every 2 seconds, because each `nodetool` call starts a new JVM. Three freezes on the test Mac gave the DOWN line 19.5, 19.8 and 20.3 seconds after the freeze."
+   }
+  },
+  {
+   "h": "One QUORUM write, one QUORUM read",
+   "body": "A write at `QUORUM` goes to each live replica, and the coordinator answers after two of the three confirm. The box traces one write and one read of `A-2002` through `cass2`.\n\nThe write, step by step:\n\n1. `cass2` hashes `A-2002` and walks its own ring: the replicas are `cass2`, `cass1` and `cass3`.\n2. It asks its failure detector which replicas are up. `QUORUM` of 3 needs 2.\n3. It sends the change, a mutation, to each live replica. As a replica itself, it appends to its commit log and its memtable.\n4. It answers the client when two replicas confirm.\n\nOn the test Mac, the own write of `cass2` and the reply of `cass1` made two. The request completed after 28 milliseconds. `cass3` received the mutation after that, and applied it all the same.\n\nIf too few replicas are up, the coordinator refuses before it sends anything. With `cass3` stopped, a write at `ALL` failed at once: `Cannot achieve consistency level ALL`, with `required_replicas: 3` and `alive_replicas: 2`. The same write at `QUORUM` succeeded.\n\nIf fewer than two replies come within `write_request_timeout`, 2000 ms in the lab file, the client gets a write timeout.\n\nA read at `QUORUM` repeats steps 1 and 2. Then it asks for the data from one replica and a digest, a short hash, from the next. In the trace, `cass2` read its own copy and asked `cass1` for a digest. `cass3` got no request, and the read took 7.4 milliseconds. Equal digests end the read. Different digests start a read repair, the subject of the lesson on leaderless replication.\n\nThe limit: gossip agrees within seconds, not at once. Two nodes can disagree about who is up for a second, as the freeze showed. That is acceptable for the choice of a replica.\n\nNext action: run the box, and write which nodes get the mutation before you read the trace.",
+   "figure": {
+    "title": "Two confirmations of three answer a QUORUM write",
+    "lead": "The messages of one traced write, from the top to the bottom. The arrows to cass1 and cass3 leave together.",
+    "svg": "<svg viewBox=\"0 0 700 327\" role=\"img\" aria-label=\"Sequence with four parties: the client sends an UPDATE at QUORUM to cass2. cass2 writes its own copy and sends the mutation to cass1 and to cass3. cass1 confirms, and with its own write that is two, so cass2 answers the client after 28 milliseconds. cass3 applies the mutation later.\"><line class=\"axis\" x1=\"87.5\" y1=\"46\" x2=\"87.5\" y2=\"323\"/><line class=\"axis\" x1=\"262.5\" y1=\"46\" x2=\"262.5\" y2=\"92\"/><line class=\"axis\" x1=\"262.5\" y1=\"122\" x2=\"262.5\" y2=\"323\"/><line class=\"axis\" x1=\"437.5\" y1=\"46\" x2=\"437.5\" y2=\"165\"/><line class=\"axis\" x1=\"437.5\" y1=\"185\" x2=\"437.5\" y2=\"323\"/><line class=\"axis\" x1=\"612.5\" y1=\"46\" x2=\"612.5\" y2=\"279\"/><line class=\"axis\" x1=\"612.5\" y1=\"309\" x2=\"612.5\" y2=\"323\"/><rect class=\"card sky\" x=\"12\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"87.5\" y=\"31.5\" text-anchor=\"middle\">Client</text><rect class=\"card lilac\" x=\"187\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"262.5\" y=\"31.5\" text-anchor=\"middle\">cass2</text><rect class=\"card lilac\" x=\"362\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"437.5\" y=\"31.5\" text-anchor=\"middle\">cass1</text><rect class=\"card lilac\" x=\"537\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"612.5\" y=\"31.5\" text-anchor=\"middle\">cass3</text><text class=\"cap\" x=\"175\" y=\"71\" text-anchor=\"middle\">UPDATE A-2002, QUORUM</text><line class=\"ln\" x1=\"90.5\" y1=\"79\" x2=\"258.5\" y2=\"79\"/><path class=\"ah\" d=\"M258.5 79L250.5 75.4L250.5 82.6Z\"/><rect class=\"card stone\" x=\"180.188\" y=\"92\" width=\"164.625\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"262.5\" y=\"111.5\" text-anchor=\"middle\">own write: 1 of 2</text><text class=\"cap\" x=\"350\" y=\"147\" text-anchor=\"middle\">mutation</text><line class=\"ln\" x1=\"265.5\" y1=\"155\" x2=\"433.5\" y2=\"155\"/><path class=\"ah\" d=\"M433.5 155L425.5 151.4L425.5 158.6Z\"/><text class=\"cap\" x=\"437.5\" y=\"179\" text-anchor=\"middle\">mutation</text><line class=\"ln\" x1=\"265.5\" y1=\"187\" x2=\"608.5\" y2=\"187\"/><path class=\"ah\" d=\"M608.5 187L600.5 183.4L600.5 190.6Z\"/><text class=\"cap\" x=\"350\" y=\"211\" text-anchor=\"middle\">ack: 2 of 2</text><line class=\"ln-r\" x1=\"434.5\" y1=\"219\" x2=\"266.5\" y2=\"219\"/><path class=\"ah\" d=\"M266.5 219L274.5 222.6L274.5 215.4Z\"/><rect class=\"card acc\" x=\"118.562\" y=\"230\" width=\"112.875\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"175\" y=\"248.5\" text-anchor=\"middle\">done, 28 ms</text><line class=\"ln-r\" x1=\"259.5\" y1=\"266\" x2=\"91.5\" y2=\"266\"/><path class=\"ah\" d=\"M91.5 266L99.5 269.6L99.5 262.4Z\"/><rect class=\"card stone\" x=\"534.5\" y=\"279\" width=\"156\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"612.5\" y=\"298.5\" text-anchor=\"middle\">applies it later</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 327\" role=\"img\" aria-label=\"Sequence with four parties: the client sends an UPDATE at QUORUM to cass2. cass2 writes its own copy and sends the mutation to cass1 and to cass3. cass1 confirms, and with its own write that is two, so cass2 answers the client after 28 milliseconds. cass3 applies the mutation later.\"><line class=\"axis\" x1=\"42.5\" y1=\"46\" x2=\"42.5\" y2=\"57\"/><line class=\"axis\" x1=\"42.5\" y1=\"77\" x2=\"42.5\" y2=\"323\"/><line class=\"axis\" x1=\"127.5\" y1=\"46\" x2=\"127.5\" y2=\"57\"/><line class=\"axis\" x1=\"127.5\" y1=\"77\" x2=\"127.5\" y2=\"92\"/><line class=\"axis\" x1=\"127.5\" y1=\"122\" x2=\"127.5\" y2=\"323\"/><line class=\"axis\" x1=\"212.5\" y1=\"46\" x2=\"212.5\" y2=\"165\"/><line class=\"axis\" x1=\"212.5\" y1=\"185\" x2=\"212.5\" y2=\"323\"/><line class=\"axis\" x1=\"297.5\" y1=\"46\" x2=\"297.5\" y2=\"279\"/><line class=\"axis\" x1=\"297.5\" y1=\"309\" x2=\"297.5\" y2=\"323\"/><rect class=\"card sky\" x=\"3.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"42.5\" y=\"31.5\" text-anchor=\"middle\">Client</text><rect class=\"card lilac\" x=\"88.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"127.5\" y=\"31.5\" text-anchor=\"middle\">cass2</text><rect class=\"card lilac\" x=\"173.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"212.5\" y=\"31.5\" text-anchor=\"middle\">cass1</text><rect class=\"card lilac\" x=\"258.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"297.5\" y=\"31.5\" text-anchor=\"middle\">cass3</text><text class=\"cap\" x=\"85\" y=\"71\" text-anchor=\"middle\">UPDATE, QUORUM</text><line class=\"ln\" x1=\"45.5\" y1=\"79\" x2=\"123.5\" y2=\"79\"/><path class=\"ah\" d=\"M123.5 79L115.5 75.4L115.5 82.6Z\"/><rect class=\"card stone\" x=\"92.625\" y=\"92\" width=\"69.75\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"127.5\" y=\"111.5\" text-anchor=\"middle\">own: 1</text><text class=\"cap\" x=\"170\" y=\"147\" text-anchor=\"middle\">mutation</text><line class=\"ln\" x1=\"130.5\" y1=\"155\" x2=\"208.5\" y2=\"155\"/><path class=\"ah\" d=\"M208.5 155L200.5 151.4L200.5 158.6Z\"/><text class=\"cap\" x=\"212.5\" y=\"179\" text-anchor=\"middle\">mutation</text><line class=\"ln\" x1=\"130.5\" y1=\"187\" x2=\"293.5\" y2=\"187\"/><path class=\"ah\" d=\"M293.5 187L285.5 183.4L285.5 190.6Z\"/><text class=\"cap\" x=\"170\" y=\"211\" text-anchor=\"middle\">ack: 2</text><line class=\"ln-r\" x1=\"209.5\" y1=\"219\" x2=\"131.5\" y2=\"219\"/><path class=\"ah\" d=\"M131.5 219L139.5 222.6L139.5 215.4Z\"/><rect class=\"card acc\" x=\"58.75\" y=\"230\" width=\"52.5\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"85\" y=\"248.5\" text-anchor=\"middle\">done</text><line class=\"ln-r\" x1=\"124.5\" y1=\"266\" x2=\"46.5\" y2=\"266\"/><path class=\"ah\" d=\"M46.5 266L54.5 269.6L54.5 262.4Z\"/><rect class=\"card stone\" x=\"266.938\" y=\"279\" width=\"61.125\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"297.5\" y=\"298.5\" text-anchor=\"middle\">later</text></svg>",
+    "caption": "`TRACING ON` in `cqlsh` on the test Mac: `Request complete` at 28 ms, before `cass3` received the mutation."
+   },
+   "refs": [
+    {
+     "title": "Cassandra 5.0: Tunable consistency",
+     "url": "https://cassandra.apache.org/doc/5.0/cassandra/architecture/dynamo.html#tunable-consistency",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Trace a QUORUM write and read",
+    "minutes": 4,
+    "steps": [
+     "Write the balance of `A-2002` at `QUORUM` through `cass2`, with tracing on.",
+     "Read it back at `QUORUM`, and find which node sends a digest.",
+     "Stop the cluster, and delete its data with the last line."
+    ],
+    "code": {
+     "lang": "bash",
+     "title": "from the labs folder",
+     "src": "docker compose -f env/cassandra-cluster.yml exec cass2 cqlsh -e \"CONSISTENCY QUORUM; TRACING ON; UPDATE payments.balances SET balance_minor = 4200 WHERE account_id = 'A-2002';\"\ndocker compose -f env/cassandra-cluster.yml exec cass2 cqlsh -e \"CONSISTENCY QUORUM; TRACING ON; SELECT * FROM payments.balances WHERE account_id = 'A-2002';\"\ndocker compose -f env/cassandra-cluster.yml down -v\n"
+    },
+    "expect": "The write trace, trimmed to the activity, the time and the source:\n\n```text\n Determining replicas for mutation                      | 14:47:22.753000 | 172.22.0.3\n Sending MUTATION_REQ message to cass1/172.22.0.2:7000  | 14:47:22.755000 | 172.22.0.3\n Sending MUTATION_REQ message to /172.22.0.4:7000       | 14:47:22.755001 | 172.22.0.3\n Appending to commitlog                                 | 14:47:22.755002 | 172.22.0.3\n MUTATION_RSP message received from /172.22.0.2:7000    | 14:47:22.767000 | 172.22.0.3\n Request complete                                       | 14:47:22.768960 | 172.22.0.3\n MUTATION_REQ message received from /172.22.0.3:7000    | 14:47:22.774000 | 172.22.0.4\n```\n\nThe read prints `A-2002 | 4200`, and its trace has `reading digest from /172.22.0.2:7000` and `Request complete` after 7429 microseconds. No line comes from 172.22.0.4. Your times are different."
+   }
+  }
+ ],
+ "analogy": "Picture an office with no manager, where each clerk keeps a copy of the staff list. Once a minute, each clerk calls one colleague at random, and the two copy the newer lines. A new clerk asks one known colleague, the seed, for the full list. A clerk back from leave writes a new start date, so the others replace the old line. The picture breaks at failure: a clerk hears a phone ring out. A node hears only silence, so it guesses from the usual gap between calls.",
+ "in_your_world": "You meet this in each Cassandra or ScyllaDB cluster that your services use. `nodetool status` with a `DN` line is the failure detector of that node, not of the cluster: ask a second node before you act. When a driver logs that a host is down, compare the time with the `is now DOWN` lines of the nodes. A rack per cloud zone, with the same number of nodes in each zone, keeps a zone outage at one copy of three.",
+ "mistake": "The usual mistake is a new node that lists itself in its own seed list. A seed does not bootstrap, so the node joins the ring with none of the data of its ranges. Nothing fails loudly. List only existing nodes as seeds, and check the load of the new node with `nodetool status` after the join.",
+ "compare": {
+  "title": "Who keeps the map: a leader, or each node",
+  "head": [
+   "",
+   "A leader (Kafka with KRaft)",
+   "Each node (Cassandra gossip)"
+  ],
+  "rows": [
+   [
+    "Where the map lives",
+    "on the elected controller, copied to followers",
+    "on each node, in full"
+   ],
+   [
+    "How a change spreads",
+    "one log, in one order",
+    "one random peer a second, Syn, Ack and Ack2"
+   ],
+   [
+    "Who decides that a node is down",
+    "the controller",
+    "each node, with its own phi"
+   ],
+   [
+    "When the decider dies",
+    "an election, with no metadata changes meanwhile",
+    "nothing to elect"
+   ],
+   [
+    "The price",
+    "a second system to run and fail over",
+    "two nodes can disagree for a second"
+   ]
+  ],
+  "note": "On the test Mac, `cass2` marked `cass3` down 1.1 seconds before `cass1` did. The Kafka column comes from the design of KRaft, not from a run in this lesson."
+ },
+ "worked": {
+  "title": "Place A-2002 by hand on the lab ring",
+  "steps": [
+   {
+    "say": "Hash the key. The lab function gives the same token as `token(account_id)` in cqlsh.",
+    "lang": "kotlin",
+    "code": "TokenRing.murmur3(\"A-2002\")   // 1517767796525818520"
+   },
+   {
+    "say": "Find the first token at or after the key in `nodetool ring`, then walk on and keep different nodes until there are three. All nodes are in rack1, so the walk skips only a node that is a replica already.",
+    "lang": "text",
+    "code": "1418945675984440840  cass3   before the key\n1655215616194562872  cass2   first token at or after the key: copy 1\n2108735200632395608  cass1   copy 2\n2481298075654792380  cass3   copy 3"
+   },
+   {
+    "say": "Check the live replicas against the consistency level before anything goes out. This is the step that gives `Unavailable`.",
+    "lang": "text",
+    "code": "replicas          cass2, cass1, cass3\nQUORUM of RF 3    2 needed, 3 alive  -> send\nALL with cass3 down  3 needed, 2 alive  -> Unavailable, nothing sent"
+   }
   ]
+ },
+ "lab": {
+  "title": "Build gossip, phi and rack-aware placement",
+  "minutes": 15,
+  "needs": [
+   "JDK 21"
+  ],
+  "files": [
+   "labs/nosql/src/main/kotlin/sfz/shard/l05/PhiAccrual.kt",
+   "labs/nosql/src/main/kotlin/sfz/shard/l05/Placement.kt",
+   "labs/nosql/src/main/kotlin/sfz/shard/l05/Gossip.kt"
+  ],
+  "run": "./gradlew :nosql:test --tests 'sfz.shard.l05.*'",
+  "steps": [
+   "Run the tests from the `labs` folder. They need no Docker. On the test Mac, 21 of 22 failed; the `murmur3` test passed.",
+   "In `PhiAccrual.kt`, write `heartbeat` and `phi` from their KDoc. The 6 tests of `PhiAccrualTest` pass.",
+   "In `Placement.kt`, write `networkTopology`: one walk, one set of books for each datacenter. The 7 tests of `PlacementTest` pass.",
+   "In `Gossip.kt`, write `examine` (five cases) and `apply` (generation first, then versions). All 22 tests pass.",
+   "In `apply`, compare the versions only, and run the tests. The restart tests fail. Put the generation check back."
+  ],
+  "hints": [
+   "The first heartbeat records `initialIntervalMillis`. A later gap over `maxIntervalMillis` stays out of the window. The heartbeat still becomes the last one.",
+   "In `networkTopology`, `HashSet.add` returns false when the rack is in the set already.",
+   "In `apply`, skip your own name. A higher generation replaces the full state. With equal generations, keep the higher version of each state."
+  ],
+  "done_when": "All 22 tests in `GossipTest`, `PhiAccrualTest` and `PlacementTest` pass."
+ },
+ "drill": {
+  "title": "Write the phi detector from memory",
+  "minutes": 5,
+  "prompt": "Close the lab. Write `heartbeat` and `phi` of `PhiAccrualDetector`. Keep the last 1,000 gaps, and record no gap over 2 seconds. Phi is the silence over the mean gap, times 1 / ln 10. Then compare with the answer.",
+  "answer": {
+   "lang": "kotlin",
+   "title": "PhiAccrual.kt",
+   "src": "package sfz.shard.l05\n\nimport kotlin.math.ln\n\n/**\n * Cassandra's variant of the phi accrual failure detector, for ONE remote endpoint.\n *\n * Every time gossip brings a newer heartbeat of that endpoint, the observer calls [heartbeat]. The\n * detector keeps the gaps between those arrivals (the inter-arrival times) in a window of the last\n * [windowSize]. Asked about the endpoint at some moment, it answers with [phi], a suspicion level\n * that grows the longer it has heard nothing, measured against the usual gap.\n *\n * Cassandra assumes the gaps are exponentially distributed with the window's mean. The chance of a\n * silence at least t long is then e^(-t / mean), and phi is minus its base-10 logarithm:\n * `phi = (t / mean) / ln 10`. Phi 1 means \"a silence this long happens 1 time in 10\", phi 8 \"1 time in\n * 100 million\". Cassandra marks the endpoint down when phi passes `phi_convict_threshold`, 8 by default.\n */\nclass PhiAccrualDetector(\n    val windowSize: Int = 1000,\n    /** Gaps longer than this are not recorded, so one long outage doesn't teach the detector to be patient. */\n    val maxIntervalMillis: Long = 2_000,\n    /** The gap recorded with the very first heartbeat, before there is any history. */\n    val initialIntervalMillis: Long = 2_000,\n) {\n    /** The recorded gaps, oldest first. */\n    private val intervals = ArrayDeque<Long>()\n\n    /** When the last heartbeat arrived, or null before the first. */\n    var lastHeartbeatMillis: Long? = null\n        private set\n\n    /** The recorded gaps, oldest first. Given. */\n    val window: List<Long> get() = intervals.toList()\n\n    /** The mean gap in the window, in milliseconds. Given. */\n    val meanMillis: Double get() = intervals.average()\n\n    /**\n     * Records a heartbeat that arrived at [atMillis].\n     * - The first heartbeat records [initialIntervalMillis] as the gap.\n     * - Later ones record `atMillis - lastHeartbeatMillis`, but only if it is at most [maxIntervalMillis].\n     * - Keep at most [windowSize] gaps: drop the oldest.\n     * - Either way, this heartbeat becomes the last one.\n     */\n    fun heartbeat(atMillis: Long) {\n        val last = lastHeartbeatMillis\n        val gap = if (last == null) initialIntervalMillis else atMillis - last\n        // a gap after an outage says nothing about the normal rhythm: leave it out\n        if (last == null || gap <= maxIntervalMillis) {\n            intervals.addLast(gap)\n            if (intervals.size > windowSize) intervals.removeFirst()\n        }\n        lastHeartbeatMillis = atMillis\n    }\n\n    /**\n     * The suspicion level at [nowMillis]: the silence since the last heartbeat divided by the mean gap,\n     * times [PHI_FACTOR] (1 / ln 10). Zero before the first heartbeat.\n     */\n    fun phi(nowMillis: Long): Double {\n        val last = lastHeartbeatMillis ?: return 0.0\n        return PHI_FACTOR * (nowMillis - last) / meanMillis\n    }\n\n    /** What the gossiper's status check asks once a second: is phi still at or under the threshold? Given. */\n    fun isAvailable(nowMillis: Long, threshold: Double = DEFAULT_THRESHOLD): Boolean = phi(nowMillis) <= threshold\n\n    companion object {\n        /** 1 / ln 10, about 0.434: turns t / mean into minus the base-10 log of e^(-t / mean). */\n        val PHI_FACTOR = 1.0 / ln(10.0)\n\n        /** `phi_convict_threshold` in cassandra.yaml (commented out, so the default applies): 8. */\n        const val DEFAULT_THRESHOLD = 8.0\n    }\n}\n",
+   "file": "labs/nosql/src/solution/kotlin/sfz/shard/l05/PhiAccrual.kt"
+  }
+ },
+ "recap": [
+  "Each Cassandra node keeps the full map of the cluster and computes the replicas of a key alone.",
+  "A key hashes to a token, and a walk clockwise on the ring, with one copy for each rack, gives its replicas.",
+  "Gossip sends each change to one random peer a second, so it reaches 6,000 nodes in a median of 8 rounds.",
+  "The generation of a node is compared before its versions, so a restarted node wins with small versions.",
+  "Phi measures the silence in mean gaps, and on the lab cluster it passed 8 about 20 seconds after a freeze.",
+  "A QUORUM write goes to each live replica and answers after two confirmations; a read asks one node for data and one for a digest."
+ ],
+ "quiz": [
+  {
+   "q": "A cluster has 1,000 nodes, and one node changes its state. About how many rounds of gossip until each node knows?",
+   "options": [
+    "1,000 rounds, one for each node",
+    "About 10 rounds",
+    "1 round, because the node tells each peer",
+    "About 100 rounds"
+   ],
+   "answer": 1,
+   "why": "The number of nodes that know roughly doubles each round, so it takes about log2(1,000), near 10, rounds. The demo measured a median of 6 rounds for 600 nodes and 8 for 6,000."
+  },
+  {
+   "q": "`cass3` restarts. Its heartbeat is now 25, and the other nodes hold its old heartbeat 171. What do they do?",
+   "options": [
+    "Keep the old state, because 171 is higher than 25",
+    "Ask a person to confirm the restart",
+    "Replace the state, because the generation of cass3 is higher",
+    "Mark cass3 down until its versions pass 171"
+   ],
+   "answer": 2,
+   "why": "Gossip compares the generation, the start time of the node, before the versions. On the test Mac, the generation went from 1797777700 to 1797777847, and `cass1` logged `has restarted, now UP`."
+  },
+  {
+   "q": "A link between two datacenters has gaps of about 3 seconds between heartbeats in place of 1. What happens to the time until a dead peer is convicted?",
+   "options": [
+    "It stays at about 18 seconds",
+    "It grows, because phi counts the silence in mean gaps",
+    "It shrinks, because the threshold is lower",
+    "It stops: phi never passes 8"
+   ],
+   "answer": 1,
+   "why": "Phi is t / (m × ln 10). A larger mean gap m needs a longer silence t for the same phi. The lab test `a faster rhythm convicts sooner` checks the same rule in the other direction. Cassandra records no gap over 2 seconds, so the real m has a limit."
+  },
+  {
+   "q": "With RF 3 and all three nodes up, a client writes at `QUORUM` through `cass2`. To how many replicas does `cass2` send the mutation?",
+   "options": [
+    "To one, because two copies are enough with its own",
+    "To two: itself and one other",
+    "To each of the three live replicas",
+    "To a quorum of the cluster, chosen at random"
+   ],
+   "answer": 2,
+   "why": "The coordinator sends each write to each live replica, whatever the level. The level only sets how many confirmations it waits for. In the trace, `cass3` received the mutation after the request was complete.",
+   "from": "repl-07"
+  },
+  {
+   "q": "`nodetool status` on `cass1` shows `DN` for `cass3`. What does that line prove?",
+   "options": [
+    "The failure detector of cass1 convicted cass3",
+    "cass3 crashed and lost its data",
+    "The cluster removed cass3 from the ring",
+    "Each node now sees cass3 as down"
+   ],
+   "answer": 0,
+   "why": "Up and down are local decisions of each node, and they do not travel by gossip. A down node keeps its tokens until a person removes it. On the test Mac, `cass2` convicted `cass3` 1.1 seconds before `cass1` did."
+  }
+ ],
+ "terms": [
+  {
+   "term": "Coordinator",
+   "plain": "The node that takes a request and sends it to the replicas. Any node can be one."
+  },
+  {
+   "term": "Endpoint state",
+   "plain": "The record of one node in the map: generation, heartbeat and states such as DC, RACK, TOKENS and STATUS."
+  },
+  {
+   "term": "Gossip",
+   "plain": "Each second, each node swaps what is new with one random peer, in three messages: Syn, Ack and Ack2."
+  },
+  {
+   "term": "Generation",
+   "plain": "The start time of a node. It is compared before the versions, so a restart wins."
+  },
+  {
+   "term": "Seed",
+   "plain": "A node that a new node asks for the map first. A seed does not bootstrap."
+  },
+  {
+   "term": "Snitch",
+   "plain": "The part of Cassandra that knows the datacenter and the rack of each node."
+  },
+  {
+   "term": "Phi accrual failure detector",
+   "plain": "A detector that measures the silence of a peer in mean gaps, and convicts the peer when phi passes 8."
+  }
+ ],
+ "explain_back": {
+  "prompt": "A teammate sees `DN` for one node on one Cassandra node and wants to run `nodetool removenode` at once. Explain what `DN` means, what you check first, and why.",
+  "answer": "`DN` means that the failure detector of that one node convicted the peer: its silence passed phi 8, about 20 seconds with gaps of 1 second. It is a local view. Other nodes can still see the peer as up, and a frozen or slow node also looks dead. So I ask a second node with `nodetool status`, check the log of the peer, and look at `nodetool gossipinfo` for a shutdown status. A down node keeps its tokens and gets hints for 3 hours. `removenode` is permanent, so I run it only for a node that will not come back."
+ },
+ "deeper": {
+  "minutes": 10,
+  "body": "SWIM is a membership protocol. Each member pings one random member each round, and asks other members to ping it if no answer comes. HashiCorp Consul uses a form of it, with the Lifeguard changes that stretch the timeouts of a slow member. Read the SWIM paper (Das, Gupta and Motivala, 2002) and compare its messages with Syn, Ack and Ack2.\n\nThe lab image ships `generatetokens`. Run it with `-n 12 --rf 3` and with racks, and compare the load lines with random tokens of the lesson on consistent hashing.\n\nThe file `labs/env/cassandra6.yml` starts Cassandra 6. Its Cluster Metadata Service keeps membership and tokens in one ordered log, which is the leader column of the compare table. This lesson did not run it."
+ },
+ "sources": [
+  {
+   "title": "Cassandra 5.0: Dynamo (architecture)",
+   "url": "https://cassandra.apache.org/doc/5.0/cassandra/architecture/dynamo.html"
+  },
+  {
+   "title": "Cassandra 5.0 source: FailureDetector.java",
+   "url": "https://github.com/apache/cassandra/blob/cassandra-5.0/src/java/org/apache/cassandra/gms/FailureDetector.java"
+  },
+  {
+   "title": "Hayashibara et al.: The phi accrual failure detector (2004)",
+   "url": "https://doi.org/10.1109/RELDIS.2004.1353004"
+  },
+  {
+   "title": "DeCandia et al.: Dynamo, Amazon's highly available key-value store (2007)",
+   "url": "https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf"
+  }
+ ]
 }
