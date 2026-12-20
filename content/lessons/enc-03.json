@@ -1,405 +1,359 @@
 {
-  "id": "enc-03",
-  "title": "Data outlives code: rolling upgrades and migrations",
-  "minutes": 40,
-  "goal": "By the end, you can explain why updating a program means running two versions at once over the same data, show how an old version erases a field it doesn't know and fix it, say what went wrong at Knight Capital, and change what a database column means in steps that never break a running version.",
-  "opening": "Picture the owner of a bookshop in Berlin. Every evening she checks her card payments in an app from the company that handles them. One morning the app offers a new setting, and she switches its language to German. By lunchtime it's back in English. She sets German again. Two days later, English again. Nobody touched her settings, and nothing logged an error.\n\nIt's easy to think of an update as a moment: the old version stops and the new one starts. From outside, that's how it looks. Inside, for minutes or days, both versions run side by side over the same stored data, and both write.\n\nIn Schemas that evolve, old code met a field it had never seen and skipped it. In this lesson, we'll run two versions of one program over one table and watch the old one erase what the new one wrote. Then we'll look at a firm that lost $460 million to a mix of versions, and change a column without breaking either. Before we start, make a guess, and keep it in mind.",
-  "warmup": {
-    "q": "The payments company runs its program on ten machines, and it's in the middle of an update: 9 machines run version 2, which adds a language setting to each shop's saved settings, and 1 still runs version 1. Version 1 reads the settings into a class with no language field, changes the shop's status, and saves the class back. After a shop sets its language, its settings get 5 more updates, each on a random machine. Roughly what share of the languages set during the update survive?",
-    "options": [
-      "About 90%, the share of machines on version 2",
-      "About 59%",
-      "100%, because version 1 ignores fields it doesn't know",
-      "0%, because version 1 rejects settings it can't read"
-    ],
-    "answer": 1,
-    "why": "The language survives only if all 5 updates land on version 2: 0.9 x 0.9 x 0.9 x 0.9 x 0.9 is about 0.59. Every update on version 1 reads the settings into a class with no language field and saves that class back, so a single touch by version 1 erases it. \"Ignore fields it doesn't know\" means \"don't fail\", not \"keep them\", which makes the third option tempting and wrong. The second section shows the mechanism and the fix."
+ "id": "enc-03",
+ "format": 2,
+ "title": "Data outlives code: rolling upgrades and migrations",
+ "minutes": 55,
+ "goal": "Change a table and a document under two running versions of your code with no lost field, no error and no blocked read.",
+ "before": [
+  {
+   "id": "enc-02",
+   "idea": "Forward compatible means old code reads new data, and protobuf-java keeps a field that it does not know."
   },
-  "sections": [
-    {
-      "h": "Data outlives code, and an update runs two versions at once",
-      "body": "Let's look at what an update replaces, and what it leaves alone. The payments company keeps its data in PostgreSQL, a database program that stores data in tables: rows and columns, like a spreadsheet. One table, `payouts`, has a row for every payment the company has made to a shop. Some rows were written last night, and some in 2019.\n\nAn update replaces the program in a few minutes, and each new version that ships is called a release. The update doesn't touch those rows. Each row keeps the shape it was written in, and its encoding (the way it was turned into bytes), until something rewrites it. **Data outlives code.** Writing a row is sending a message to a future version of your own program.\n\nSo new code must read rows written by old code. That's backward compatibility, from Schemas that evolve: new code reading old data. In a database it isn't optional, because there is always old data.\n\nThe other direction, forward compatibility, means old code reading new data. It's needed too, because of how programs are updated. Say the payout program runs as six copies on six machines, called instances, with a load balancer in front that hands each request to one of them. A **rolling upgrade** replaces them one at a time. It starts an instance of version 2, waits until a health check (a small test request) says it's ready, stops an instance of version 1, and repeats. For those minutes, some requests are served by v1 and some by v2, against the same tables. A row that v2 writes can be read by v1 a second later.\n\nOther habits stretch that overlap. A canary release runs the new version on a few instances for a day before the rest. A batch job, a program that runs once a night over a big pile of rows, may still be on last month's version. And a rollback, putting the old version back after a bad update, is an update in the other direction. Planned or not, you get a mixed-version fleet: instances of different versions, running at the same moment over the same data.\n\nDatabases help by putting work off. In PostgreSQL, `ALTER TABLE ... ADD COLUMN` adds a column. When the new column has no default value, or a constant one, it only changes the table's description in the system catalog, the database's own list of tables and columns. Old rows aren't touched; PostgreSQL fills in the default when it reads them. Since PostgreSQL 11, that holds even for `NOT NULL DEFAULT 'EUR'`, a column that must always have a value and gets 'EUR' when none is given.\n\nA volatile default, one that changes from call to call, is different. The current time from `clock_timestamp()` is one. Every row needs its own value, so PostgreSQL rewrites the whole table, and its indexes (the lookup structures that find rows fast), into a new file. All the while it holds an exclusive lock, which keeps every other program from reading or writing the table. The Try it shows both on a million rows.\n\nWhat the database can't do for you is change what data means. Turning euros into cents, splitting one field into two, or moving data into a table of its own all mean rewriting rows, while code that expects the old shape is still running. The rest of this lesson is about doing that without breaking either version. Keep this picture: a timeline of program versions that overlap two at a time, over data that spans all of them.\n\nNext, we'll watch the most common way that overlap loses data.",
-      "try": {
-        "title": "Add a column to a million rows, twice",
-        "minutes": 5,
-        "steps": [
-          "From the `labs` folder, start PostgreSQL 18 with `docker compose -f env/postgres.yml up -d --wait`. (Docker runs programs in containers, small sealed-off spaces; this command starts the database in one.) Then open psql, PostgreSQL's command-line window, with `docker compose -f env/postgres.yml exec db psql -U sfz`.",
-          "Create a million-row `payouts` table and note its file number, the name of the file that holds it on disk. Then add a column with a constant default (block below).",
-          "Predict before the last ALTER: will a `clock_timestamp()` default change the file number? How long will it take, compared with the first ALTER?",
-          "Keep the prompt and the table open: the Try its in the third and fourth sections use them."
-        ],
-        "code": {
-          "lang": "postgresql",
-          "title": "psql, database sfz",
-          "src": "CREATE TABLE payouts AS\n  SELECT g AS id, 'merchant-' || (g % 50) AS merchant, (g * 7 / 100.0)::numeric(12,2) AS amount\n  FROM generate_series(1, 1000000) g;\nSELECT pg_relation_filenode('payouts') AS file, pg_size_pretty(pg_relation_size('payouts')) AS size;\n\\timing on\nALTER TABLE payouts ADD COLUMN currency text NOT NULL DEFAULT 'EUR';\nSELECT pg_relation_filenode('payouts') AS file;\nSELECT id, amount, currency FROM payouts WHERE id = 1;\nALTER TABLE payouts ADD COLUMN created_at timestamptz DEFAULT clock_timestamp();\nSELECT pg_relation_filenode('payouts') AS file, pg_size_pretty(pg_relation_size('payouts')) AS size;"
-        },
-        "expect": "```text\n file  | size\n-------+-------\n 16385 | 56 MB\n\nALTER TABLE\nTime: 1.336 ms\n file\n-------\n 16385\n\n id | amount | currency\n----+--------+----------\n  1 |   0.07 | EUR\n\nALTER TABLE\nTime: 731.523 ms\n file  | size\n-------+-------\n 16393 | 65 MB\n```\n(blank lines and row counts trimmed; your file numbers and times will differ). The constant default took about a millisecond and left the same file. The million old rows weren't touched, and PostgreSQL fills in `EUR` when it reads them. The `clock_timestamp()` default rewrote every row into a new, bigger file, and held an exclusive lock the whole time. On a 50 GB table, that's minutes in which nothing else can use it."
-      },
-      "refs": [
-        {
-          "title": "PostgreSQL 18: ALTER TABLE (notes on rewrites and locks)",
-          "url": "https://www.postgresql.org/docs/18/sql-altertable.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Old code that saves a record back deletes what it doesn't know",
-      "body": "Here is the most common way a mixed fleet loses data. The company's customers are the shops, and each one has a settings document, stored as JSON in a `jsonb` column (PostgreSQL's column type for JSON). Version 2 adds `preferredLanguage`, and a settings screen to set it. Version 1 has never heard of it, and handles a status update like this:\n\n```kotlin\ndata class CustomerV1(val id: Int, val name: String, val status: String)\n\nfun updateStatus(stored: String, status: String): String {\n    val c: CustomerV1 = mapper.readValue(stored)        // preferredLanguage has nowhere to go\n    return mapper.writeValueAsString(c.copy(status = status))\n}\n```\n\n`CustomerV1` is version 1's class for a shop's settings. `mapper` is an `ObjectMapper` from Jackson, a library many Java and Kotlin programs use to read and write JSON. `readValue` turns the JSON into a `CustomerV1`, `copy` makes a copy with a new status, and `writeValueAsString` turns it back into JSON.\n\nPlain Jackson fails on a field the class doesn't have, which would at least be loud. But Quarkus and Spring Boot, two popular toolkits for building Java programs, both set up their `ObjectMapper` to ignore unknown fields. So the decode succeeds, the language is dropped, and the encode writes a document without it. Nothing logs anything. That's the bookshop's German setting, and the stepper below walks through it.\n\nHow much is lost? Say a shop sets a language on v2, the only version with that screen. Then it gets five status updates, each on a random instance. The language survives only if all five land on v2. With 90% of the fleet on v2, that's 0.9 to the power of 5, about 59%, so 41% of the languages set during the rollout are gone. At 50%, about 97% are gone. The Try it simulates exactly this, and so does the lab.\n\n**A program that saves a whole record erases what it doesn't know. Change only what you own.** Read the document as a tree, Jackson's `ObjectNode`, a map of whatever fields the JSON has. Set `status` and write the tree back, so fields you don't know ride along. Or don't read and write the whole document at all. SQL is the language programs use to talk to a database, and this SQL command changes one key inside the database: `UPDATE customers SET doc = jsonb_set(doc, '{status}', '\"active\"') WHERE id = ?`.\n\nProtobuf does the first for you, since protobuf-java keeps unknown fields and writes them back (Schemas that evolve). Avro doesn't. Decode with v1's reader's schema, encode with it again, and the new field is gone.\n\nThe same trap appears without JSON columns. A cache that stores whole v1 objects drops new fields the same way. So does a Kafka consumer, a program that reads messages from a log, if it reads a message, adds something and sends it on. A library that maps each row to an object (an ORM) is mostly safe for a new column it doesn't know, because its `UPDATE` never mentions that column. But a v1 `INSERT`, the command that adds a row, leaves the new column empty, NULL in SQL's words, which the last section's migration has to handle.\n\nNext, we'll see what a mixed fleet did to one firm in 45 minutes.",
-      "stepper": {
-        "title": "Old code reads, changes and writes back",
-        "intro": "One shop's settings document, two versions of the program, and nothing happening at the same time. Watch the new field.",
-        "frames": [
-          {
-            "svg": "<svg viewBox=\"0 0 700 280\" role=\"img\" aria-label=\"A v2 instance writes a customer document with a new field; a v1 instance reads it into a class without that field, changes the status and writes it back. written by v1 months ago\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box\" x=\"20\" y=\"20\" width=\"220\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"130\" y=\"44\" text-anchor=\"middle\">v2 instance</text><text class=\"t-s t-m\" x=\"130\" y=\"64\" text-anchor=\"middle\">knows preferredLanguage</text><rect class=\"box\" x=\"460\" y=\"20\" width=\"220\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"570\" y=\"44\" text-anchor=\"middle\">v1 instance</text><text class=\"t-s t-m\" x=\"570\" y=\"64\" text-anchor=\"middle\">knows id, name, status</text><rect class=\"box-dim\" x=\"460\" y=\"92\" width=\"220\" height=\"56\" rx=\"8\"/><text class=\"t-s t-m\" x=\"570\" y=\"124\" text-anchor=\"middle\">nothing loaded</text><text class=\"t-s t-m\" x=\"350\" y=\"182\" text-anchor=\"middle\">customers row 7, column doc (jsonb)</text><rect class=\"box\" x=\"20\" y=\"192\" width=\"660\" height=\"44\" rx=\"8\"/><text class=\"t-s t-code\" x=\"350\" y=\"219\" text-anchor=\"middle\">{\"id\":7,\"status\":\"new\"}</text><text class=\"t-s t-m\" x=\"350\" y=\"266\" text-anchor=\"middle\">written by v1 months ago</text></svg>",
-            "say": "Customer 7's document was written by v1 long before this update. (The code calls the shops customers.) It has `id` and `status`, and a `name`, left out here to save space."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 280\" role=\"img\" aria-label=\"A v2 instance writes a customer document with a new field; a v1 instance reads it into a class without that field, changes the status and writes it back. v2 adds the new field\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-a\" x=\"20\" y=\"20\" width=\"220\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"130\" y=\"44\" text-anchor=\"middle\">v2 instance</text><text class=\"t-s t-m\" x=\"130\" y=\"64\" text-anchor=\"middle\">knows preferredLanguage</text><rect class=\"box\" x=\"460\" y=\"20\" width=\"220\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"570\" y=\"44\" text-anchor=\"middle\">v1 instance</text><text class=\"t-s t-m\" x=\"570\" y=\"64\" text-anchor=\"middle\">knows id, name, status</text><rect class=\"box-dim\" x=\"460\" y=\"92\" width=\"220\" height=\"56\" rx=\"8\"/><text class=\"t-s t-m\" x=\"570\" y=\"124\" text-anchor=\"middle\">nothing loaded</text><text class=\"t-s t-m\" x=\"350\" y=\"182\" text-anchor=\"middle\">customers row 7, column doc (jsonb)</text><rect class=\"box-a\" x=\"20\" y=\"192\" width=\"660\" height=\"44\" rx=\"8\"/><text class=\"t-s t-code\" x=\"350\" y=\"219\" text-anchor=\"middle\">{\"id\":7,\"status\":\"new\",\"preferredLanguage\":\"de\"}</text><line class=\"ln-a\" x1=\"130\" y1=\"78\" x2=\"130\" y2=\"188\" marker-end=\"url(#arr)\"/><text class=\"t-s t-a\" x=\"350\" y=\"266\" text-anchor=\"middle\">v2 adds the new field</text></svg>",
-            "say": "The shop's owner picks German on the new settings screen, which only v2 serves. v2 writes the document back with `preferredLanguage: \"de\"`."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 280\" role=\"img\" aria-label=\"A v2 instance writes a customer document with a new field; a v1 instance reads it into a class without that field, changes the status and writes it back. preferredLanguage has nowhere to go\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box\" x=\"20\" y=\"20\" width=\"220\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"130\" y=\"44\" text-anchor=\"middle\">v2 instance</text><text class=\"t-s t-m\" x=\"130\" y=\"64\" text-anchor=\"middle\">knows preferredLanguage</text><rect class=\"box-a\" x=\"460\" y=\"20\" width=\"220\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"570\" y=\"44\" text-anchor=\"middle\">v1 instance</text><text class=\"t-s t-m\" x=\"570\" y=\"64\" text-anchor=\"middle\">knows id, name, status</text><rect class=\"box-a\" x=\"460\" y=\"92\" width=\"220\" height=\"56\" rx=\"8\"/><text class=\"t-s t-code\" x=\"570\" y=\"116\" text-anchor=\"middle\">CustomerV1(id=7,</text><text class=\"t-s t-code\" x=\"570\" y=\"136\" text-anchor=\"middle\">status=new)</text><text class=\"t-s t-m\" x=\"350\" y=\"182\" text-anchor=\"middle\">customers row 7, column doc (jsonb)</text><rect class=\"box\" x=\"20\" y=\"192\" width=\"660\" height=\"44\" rx=\"8\"/><text class=\"t-s t-code\" x=\"350\" y=\"219\" text-anchor=\"middle\">{\"id\":7,\"status\":\"new\",\"preferredLanguage\":\"de\"}</text><line class=\"ln-a\" x1=\"570\" y1=\"190\" x2=\"570\" y2=\"152\" marker-end=\"url(#arr)\"/><text class=\"t-s t-bad\" x=\"350\" y=\"266\" text-anchor=\"middle\">preferredLanguage has nowhere to go</text></svg>",
-            "say": "A status update lands on an instance still running v1. It decodes the document into `CustomerV1`. That class has no `preferredLanguage`, and the `ObjectMapper` is set to ignore unknown fields (what Quarkus and Spring Boot do by default), so the value isn't kept."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 280\" role=\"img\" aria-label=\"A v2 instance writes a customer document with a new field; a v1 instance reads it into a class without that field, changes the status and writes it back. v1 writes back the class: the language is gone\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box\" x=\"20\" y=\"20\" width=\"220\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"130\" y=\"44\" text-anchor=\"middle\">v2 instance</text><text class=\"t-s t-m\" x=\"130\" y=\"64\" text-anchor=\"middle\">knows preferredLanguage</text><rect class=\"box-a\" x=\"460\" y=\"20\" width=\"220\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"570\" y=\"44\" text-anchor=\"middle\">v1 instance</text><text class=\"t-s t-m\" x=\"570\" y=\"64\" text-anchor=\"middle\">knows id, name, status</text><rect class=\"box-bad\" x=\"460\" y=\"92\" width=\"220\" height=\"56\" rx=\"8\"/><text class=\"t-s t-code\" x=\"570\" y=\"116\" text-anchor=\"middle\">c.copy(status =</text><text class=\"t-s t-code\" x=\"570\" y=\"136\" text-anchor=\"middle\">\"active\")</text><text class=\"t-s t-m\" x=\"350\" y=\"182\" text-anchor=\"middle\">customers row 7, column doc (jsonb)</text><rect class=\"box-bad\" x=\"20\" y=\"192\" width=\"660\" height=\"44\" rx=\"8\"/><text class=\"t-s t-code\" x=\"350\" y=\"219\" text-anchor=\"middle\">{\"id\":7,\"status\":\"active\"}</text><line class=\"ln-bad\" x1=\"570\" y1=\"152\" x2=\"570\" y2=\"188\" marker-end=\"url(#arr)\"/><text class=\"t-s t-bad\" x=\"350\" y=\"266\" text-anchor=\"middle\">v1 writes back the class: the language is gone</text></svg>",
-            "say": "v1 sets `status = \"active\"` and encodes its object, which writes only the fields v1 knows. **The language is deleted.** No exception, no log line, no failed request."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 280\" role=\"img\" aria-label=\"A v2 instance writes a customer document with a new field; a v1 instance reads it into a class without that field, changes the status and writes it back. v2 reads null: the customer gets English again\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-a\" x=\"20\" y=\"20\" width=\"220\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"130\" y=\"44\" text-anchor=\"middle\">v2 instance</text><text class=\"t-s t-m\" x=\"130\" y=\"64\" text-anchor=\"middle\">knows preferredLanguage</text><rect class=\"box\" x=\"460\" y=\"20\" width=\"220\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"570\" y=\"44\" text-anchor=\"middle\">v1 instance</text><text class=\"t-s t-m\" x=\"570\" y=\"64\" text-anchor=\"middle\">knows id, name, status</text><rect class=\"box-dim\" x=\"460\" y=\"92\" width=\"220\" height=\"56\" rx=\"8\"/><text class=\"t-s t-m\" x=\"570\" y=\"124\" text-anchor=\"middle\">nothing loaded</text><text class=\"t-s t-m\" x=\"350\" y=\"182\" text-anchor=\"middle\">customers row 7, column doc (jsonb)</text><rect class=\"box-bad\" x=\"20\" y=\"192\" width=\"660\" height=\"44\" rx=\"8\"/><text class=\"t-s t-code\" x=\"350\" y=\"219\" text-anchor=\"middle\">{\"id\":7,\"status\":\"active\"}</text><text class=\"t-s t-bad\" x=\"350\" y=\"266\" text-anchor=\"middle\">v2 reads null: the customer gets English again</text></svg>",
-            "say": "The next request lands on v2, which finds no language and falls back to English. The owner sets German again, and the next v1 instance erases it again, until the rollout reaches 100%."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 700 280\" role=\"img\" aria-label=\"A v2 instance writes a customer document with a new field; a v1 instance reads it into a class without that field, changes the status and writes it back. v1 changes one property of the tree: nothing lost\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box\" x=\"20\" y=\"20\" width=\"220\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"130\" y=\"44\" text-anchor=\"middle\">v2 instance</text><text class=\"t-s t-m\" x=\"130\" y=\"64\" text-anchor=\"middle\">knows preferredLanguage</text><rect class=\"box-a\" x=\"460\" y=\"20\" width=\"220\" height=\"56\" rx=\"8\"/><text class=\"t\" x=\"570\" y=\"44\" text-anchor=\"middle\">v1 instance</text><text class=\"t-s t-m\" x=\"570\" y=\"64\" text-anchor=\"middle\">knows id, name, status</text><rect class=\"box-ok\" x=\"460\" y=\"92\" width=\"220\" height=\"56\" rx=\"8\"/><text class=\"t-s t-code\" x=\"570\" y=\"116\" text-anchor=\"middle\">ObjectNode with</text><text class=\"t-s t-code\" x=\"570\" y=\"136\" text-anchor=\"middle\">4 properties</text><text class=\"t-s t-m\" x=\"350\" y=\"182\" text-anchor=\"middle\">customers row 7, column doc (jsonb)</text><rect class=\"box-ok\" x=\"20\" y=\"192\" width=\"660\" height=\"44\" rx=\"8\"/><text class=\"t-s t-code\" x=\"350\" y=\"219\" text-anchor=\"middle\">{\"id\":7,\"status\":\"active\",\"preferredLanguage\":\"de\"}</text><line class=\"ln-a\" x1=\"570\" y1=\"152\" x2=\"570\" y2=\"188\" marker-end=\"url(#arr)\"/><text class=\"t-s t-ok\" x=\"350\" y=\"266\" text-anchor=\"middle\">v1 changes one property of the tree: nothing lost</text></svg>",
-            "say": "The fix, in v1: read the document as a JSON tree (`ObjectNode`), set `status`, and write the tree back. Fields v1 doesn't understand ride along untouched. Protobuf's unknown fields, from Schemas that evolve, do the same for binary data."
-          }
-        ]
-      },
-      "try": {
-        "title": "Measure the loss against the rollout percentage",
-        "minutes": 3,
-        "steps": [
-          "Open `RolloutDemo.kt`. 1,000 shops each set a language on v2, then get 5 status updates on random instances. v1 runs either the data-class code or the tree code.",
-          "Predict how many languages the data-class code loses when 50%, 90% and 99% of the fleet runs v2, before you run it.",
-          "Run it from the `labs` folder."
-        ],
-        "code": {
-          "lang": "kotlin",
-          "title": "RolloutDemo.kt (the two v1 versions)",
-          "src": "/** v1 the usual way: decode into the data class, change it, encode it. */\nfun dataClassTouch(stored: String, status: String): String =\n    mapper.writeValueAsString(mapper.readValue<CustomerV1>(stored).copy(status = status))\n\n/** v1 the careful way: change one property of the tree, keep the rest. */\nfun treeTouch(stored: String, status: String): String =\n    mapper.writeValueAsString((mapper.readTree(stored) as ObjectNode).put(\"status\", status))",
-          "file": "labs/flow/src/demo/kotlin/sfz/enc/l03/demo/RolloutDemo.kt",
-          "run": "./gradlew :flow:demo -Pmain=sfz.enc.l03.demo.RolloutDemoKt -q"
-        },
-        "expect": "```text\nv2 share   lost, data class   lost, tree   1 - p^5\n     10%              100.0%          0.0%    100.0%\n     50%               96.5%          0.0%     96.9%\n     90%               41.2%          0.0%     41.0%\n     99%                4.9%          0.0%      4.9%\n    100%                0.0%          0.0%      0.0%\n```\nThe simulation lands on the formula: a value survives only if every later update reaches v2. Even at 99% upgraded, about one language in twenty is erased. With the tree code, nothing is lost at any percentage."
-      },
-      "refs": [
-        {
-          "title": "Quarkus: Writing JSON REST services (Jackson ignores unknown properties by default)",
-          "url": "https://quarkus.io/guides/rest-json",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Knight Capital: one server on old code, one flag with a new meaning",
-      "body": "On 1 August 2012, Knight Capital lost more than $460 million in about 45 minutes. Knight was a large US firm that bought and sold shares, small pieces of a company that people trade, all day, for its customers and for itself. The SEC, the US agency that oversees share trading, set out what happened in a 2013 order, and the cause is a mixed-version fleet.\n\nKnight's program for sending orders to buy and sell shares to the stock exchanges, called SMARS, ran on eight servers (computers that run programs for others). For a new program at the New York Stock Exchange, the Retail Liquidity Program (RLP), developers wrote new code. They also reused a **flag**, a yes-or-no marker in each order that switches some code on. It had once switched on an old feature called Power Peg. Knight had stopped using Power Peg in 2003, but its code was still in SMARS and could still run. In 2005, someone moved the part of the code that counted how many shares of an order had been traded, and nobody tested Power Peg again. Starting on 27 July, Knight installed the RLP code in stages over several days. A technician didn't copy it to one of the eight servers, and no second person checked the work.\n\nOn 1 August, orders arrived with the flag set. Seven servers ran the new RLP code correctly. The eighth ran Power Peg. With its counter gone, Power Peg kept sending smaller orders, and never noticed that the original order was complete. For 212 customer orders it sent millions: 4 million trades in 154 stocks, more than 397 million shares. Knight was left holding about $3.5 billion of shares it had bought, and owing about $3.15 billion of shares it had sold without owning them.\n\nWhile trying to fix it, the team removed the new code from the seven good servers. The flag still arrived, Power Peg was still there, and now all eight servers ran it. Earlier that morning, 97 automatic emails had reported \"Power Peg disabled\" before the market opened. They weren't designed as alerts, and staff generally didn't read them. The SEC fined Knight $12 million.\n\nTake away the trading, and three points carry over to any program:\n\n- A staged update is a mixed-version fleet. One server out of eight was a 12.5% rollout that nobody knew about, and the rollback was another update that made it 100%.\n- Reusing a flag is reusing a Protobuf field number, from Schemas that evolve. The bits stay the same, the meaning changes, and old code acts on the old meaning without an error. Flags, status codes, enum values (named choices from a fixed list) and columns all count.\n- Old code that can still run is part of what you must stay compatible with. Delete it, and let a full release go by before anything reuses what it used.\n\n**An old name with a new meaning is a trap for every old reader. Give a new meaning a new name.**\n\nThe database version of the flag is changing what a column means in place. `ALTER TABLE refunds ALTER COLUMN amount TYPE bigint USING (amount * 100)::bigint` turns euros into cents in one statement (`bigint` is PostgreSQL's 64-bit whole number). Every v1 instance still running keeps inserting `40.00`, meaning forty euros. PostgreSQL stores it in the new column as 40, which now means forty cents. Nobody gets an error.\n\nNext, we'll make the same change in steps that never break either version.",
-      "try": {
-        "title": "Change a column's meaning in place, then watch v1 write",
-        "minutes": 2,
-        "steps": [
-          "In the psql prompt from the first section, run the block below. The `ALTER` is v2's migration, the script that changes the table for v2. The second `INSERT` comes from a v1 instance that hasn't been replaced yet.",
-          "Predict the two amounts before you look."
-        ],
-        "code": {
-          "lang": "postgresql",
-          "title": "psql, database sfz",
-          "src": "CREATE TABLE refunds (id bigint PRIMARY KEY, amount numeric(12,2) NOT NULL);\nINSERT INTO refunds VALUES (1, 40.00);\n-- v2's migration: the same column now holds cents\nALTER TABLE refunds ALTER COLUMN amount TYPE bigint USING (amount * 100)::bigint;\n-- a v1 instance that hasn't been replaced yet inserts 40.00 euros, as it always has\nINSERT INTO refunds VALUES (2, 40.00);\nSELECT * FROM refunds ORDER BY id;"
-        },
-        "expect": "```text\n id | amount\n----+--------\n  1 |   4000\n  2 |     40\n```\nBoth refunds were 40 euros. Row 2 now reads as 40 cents, and every statement succeeded: PostgreSQL rounds a decimal into a `bigint` column without complaint. The fix is never to change a column's meaning in place. Add `amount_minor` next to it, as in the last section."
-      },
-      "refs": [
-        {
-          "title": "SEC order on Knight Capital Americas LLC (Release 34-70694, 2013)",
-          "url": "https://www.sec.gov/files/litigation/admin/2013/34-70694.pdf",
-          "kind": "read"
-        },
-        {
-          "title": "SEC press release: Knight Capital charged over market access rule violations",
-          "url": "https://www.sec.gov/newsroom/press-releases/2013-222",
-          "kind": "read"
-        }
-      ]
-    },
-    {
-      "h": "Change the schema in phases: expand, migrate, contract",
-      "body": "Back to `payouts`. Its `amount` column holds euros as `numeric(12,2)`, an exact decimal with two digits after the point. You want `amount_minor`, a `bigint` of cents, like every other money field in the company. The quick way is one migration, a script that changes the database's tables, which renames and converts the column and ships with the update. The lab tries it. The moment it runs, every v1 instance still in the fleet fails with `column \"amount\" does not exist` (SQLSTATE 42703, PostgreSQL's code for that error) until the rollout ends. Stopping the program first avoids the errors, but the downtime, the time the program is switched off, grows with the table. Stripe, a large payments company, worked out that moving 100 million records at one per second would take more than three years.\n\nWhat works is **expand and contract**, also called parallel change. First, expand the schema so it holds the old shape and the new one at the same time. Then move readers and writers across, one rollout at a time. Then contract the schema to the new shape. Stripe described its version in a 2017 post about moving hundreds of millions of subscriptions (regular payments, such as a monthly plan) into a table of their own. It has four phases: dual-write (write both the old and the new place), switch reads, switch writes, and remove the old data. For `payouts`, it takes six steps:\n\n1. Expand: `ALTER TABLE payouts ADD COLUMN amount_minor bigint`. It may be empty and has no default, so it only changes the catalog. v1's inserts, which don't mention it, keep working.\n2. Deploy v2, which writes both columns in one statement and still reads `amount`. While v1 and v2 overlap, a v1 instance can change `amount` on a row v2 has just written, which leaves `amount_minor` out of date.\n3. Backfill, after the last v1 instance is gone: copy `round(amount * 100)` into `amount_minor` wherever it's NULL or different. Do it in batches of a few thousand rows, each in its own short transaction, a group of changes that succeed or fail together. Then locks and the WAL stay small. The WAL is the log where PostgreSQL first writes every change.\n4. Deploy v3, which reads `amount_minor`. Stripe ran the old and the new read side by side and logged every difference, with Scientist, a library from GitHub, the code-sharing site. That's called a shadow read. The lab's v3 counts mismatches the same way.\n5. Let `amount` be NULL and make `amount_minor` NOT NULL (never empty), then deploy v4, which writes only `amount_minor`. PostgreSQL 18 can add that rule as `NOT VALID`, which checks only new rows, and check the existing rows later with `VALIDATE CONSTRAINT`. That takes a weaker lock, so reads and writes go on.\n6. Contract: once no running version mentions `amount`, drop it.\n\n**Every step must work with the versions on both sides of it.** That's the whole trick, and the figure shows it. Each schema step is its own Flyway migration. (Flyway is a tool that runs numbered migration scripts in order; the SQL track's lesson SQL from the JVM uses it.) So a change that used to be one file becomes a process that takes several updates, and maybe weeks. Ship each contract step one release after the code stopped using the old column, so that rolling back to the version before still works.\n\nOne hazard remains: locks. Every `ALTER TABLE` above except `VALIDATE` takes an ACCESS EXCLUSIVE lock, the strongest kind, even the instant ones. If any open transaction holds a lock on the table, the ALTER waits for it. Every query (a request to read or change data) that arrives after the ALTER then queues behind it. A one-millisecond ALTER behind a forgotten `BEGIN`, a transaction someone started and never finished, stops all reads of the table. Set `lock_timeout` to a few seconds before you change a busy table, and retry when it fails.\n\nHere is where the method stops. It needs several releases, a backfill that may run for hours, and a team that knows what each version may touch. Nothing in the database enforces the order.",
-      "figure": {
-        "svg": "<svg viewBox=\"0 0 720 312\" role=\"img\" aria-label=\"Six phases of an expand and contract migration from amount to amount_minor: expand, dual write, backfill, read new, write new, contract. Both columns exist from phase 1 to 5; reads move to the new column in phase 4.\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><rect class=\"box-a\" x=\"9\" y=\"24\" width=\"112\" height=\"84\" rx=\"8\"/><text class=\"t-s t-m\" x=\"65\" y=\"46\" text-anchor=\"middle\">phase 1</text><text class=\"t\" x=\"65\" y=\"70\" text-anchor=\"middle\">expand</text><text class=\"t-s t-code\" x=\"65\" y=\"94\" text-anchor=\"middle\">ADD COLUMN</text><rect class=\"box\" x=\"127\" y=\"24\" width=\"112\" height=\"84\" rx=\"8\"/><text class=\"t-s t-m\" x=\"183\" y=\"46\" text-anchor=\"middle\">phase 2</text><text class=\"t\" x=\"183\" y=\"70\" text-anchor=\"middle\">dual write</text><text class=\"t-s t-code\" x=\"183\" y=\"94\" text-anchor=\"middle\">v1 -&gt; v2</text><rect class=\"box\" x=\"245\" y=\"24\" width=\"112\" height=\"84\" rx=\"8\"/><text class=\"t-s t-m\" x=\"301\" y=\"46\" text-anchor=\"middle\">phase 3</text><text class=\"t\" x=\"301\" y=\"70\" text-anchor=\"middle\">backfill</text><text class=\"t-s t-code\" x=\"301\" y=\"94\" text-anchor=\"middle\">UPDATE</text><rect class=\"box\" x=\"363\" y=\"24\" width=\"112\" height=\"84\" rx=\"8\"/><text class=\"t-s t-m\" x=\"419\" y=\"46\" text-anchor=\"middle\">phase 4</text><text class=\"t\" x=\"419\" y=\"70\" text-anchor=\"middle\">read new</text><text class=\"t-s t-code\" x=\"419\" y=\"94\" text-anchor=\"middle\">v2 -&gt; v3</text><rect class=\"box\" x=\"481\" y=\"24\" width=\"112\" height=\"84\" rx=\"8\"/><text class=\"t-s t-m\" x=\"537\" y=\"46\" text-anchor=\"middle\">phase 5</text><text class=\"t\" x=\"537\" y=\"70\" text-anchor=\"middle\">write new</text><text class=\"t-s t-code\" x=\"537\" y=\"94\" text-anchor=\"middle\">v3 -&gt; v4</text><rect class=\"box-a\" x=\"599\" y=\"24\" width=\"112\" height=\"84\" rx=\"8\"/><text class=\"t-s t-m\" x=\"655\" y=\"46\" text-anchor=\"middle\">phase 6</text><text class=\"t\" x=\"655\" y=\"70\" text-anchor=\"middle\">contract</text><text class=\"t-s t-code\" x=\"655\" y=\"94\" text-anchor=\"middle\">DROP COLUMN</text><text class=\"t-s t-m\" x=\"9\" y=\"138\" text-anchor=\"start\">columns</text><rect class=\"box\" x=\"9\" y=\"146\" width=\"584\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"301\" y=\"166\" text-anchor=\"middle\">amount (numeric euros)</text><rect class=\"box-a\" x=\"9\" y=\"184\" width=\"702\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"360\" y=\"204\" text-anchor=\"middle\">amount_minor (bigint cents), from phase 1</text><text class=\"t-s t-m\" x=\"9\" y=\"238\" text-anchor=\"start\">what running code reads</text><rect class=\"box\" x=\"9\" y=\"246\" width=\"348\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"183\" y=\"266\" text-anchor=\"middle\">reads amount</text><rect class=\"box-a\" x=\"363\" y=\"246\" width=\"348\" height=\"30\" rx=\"8\"/><text class=\"t-s\" x=\"537\" y=\"266\" text-anchor=\"middle\">reads amount_minor</text><text class=\"t-s t-m\" x=\"360\" y=\"300\" text-anchor=\"middle\">each step works with the code versions on both sides of it</text></svg>",
-        "caption": "The two columns live side by side from phase 1 to phase 5. Each rollout overlaps only two versions, and each schema step works with both."
-      },
-      "try": {
-        "title": "Watch an instant ALTER block every read",
-        "minutes": 5,
-        "steps": [
-          "Open three psql prompts on the same database (`docker compose -f env/postgres.yml exec db psql -U sfz`, in three terminal windows), called A, B and C below.",
-          "In A, start a transaction that reads `payouts`, and leave it open: `BEGIN; SELECT count(*) FROM payouts;`",
-          "In B, run `ALTER TABLE payouts ADD COLUMN amount_minor bigint;`. In C, run `SELECT amount FROM payouts WHERE id = 42;`. Both hang.",
-          "In a fourth prompt, or in A, look at who waits (query below). Then type `COMMIT;` in A, and watch B and C finish.",
-          "Repeat with a timeout: start A's transaction again, and in B run `SET lock_timeout = '2s';` before `ALTER TABLE payouts ADD COLUMN fee_minor bigint;`. Then `COMMIT;` in A. When you're done, `DROP TABLE payouts, refunds;` and stop the database with `docker compose -f env/postgres.yml down`."
-        ],
-        "code": {
-          "lang": "postgresql",
-          "title": "who is waiting for whom",
-          "src": "SELECT pid, state, wait_event_type AS wait, left(query, 50) AS query\nFROM pg_stat_activity\nWHERE datname = 'sfz' AND pid <> pg_backend_pid()\nORDER BY backend_start;"
-        },
-        "expect": "```text\n pid |        state        |  wait  |                       query\n-----+---------------------+--------+----------------------------------------------------\n 191 | idle in transaction | Client | SELECT count(*) FROM payouts;\n 200 | active              | Lock   | ALTER TABLE payouts ADD COLUMN amount_minor2 bigin\n 207 | active              | Lock   | SELECT amount FROM payouts WHERE id = 42\n```\n(captured with a slightly different column name; your pids, the numbers of the database's processes, will differ). A holds a lock that lets others read. B wants an exclusive one and waits. C's plain read waits behind B, because PostgreSQL queues lock requests in order. With the timeout, B gives up instead, and C never waits:\n```text\nERROR:  canceling statement due to lock timeout\nTime: 2001.270 ms (00:02.001)\n```"
-      },
-      "refs": [
-        {
-          "title": "Stripe: Online migrations at scale (2017)",
-          "url": "https://stripe.com/blog/online-migrations",
-          "kind": "read"
-        },
-        {
-          "title": "Martin Fowler's site: ParallelChange",
-          "url": "https://martinfowler.com/bliki/ParallelChange.html",
-          "kind": "read"
-        }
-      ]
-    }
+  {
+   "id": "sql-10",
+   "idea": "Flyway runs the SQL files of a migration in the order of their version numbers."
+  }
+ ],
+ "warmup": {
+  "q": "A shop sets a new setting on v2. Then 5 status updates go to random instances, and 90% of the fleet runs v2. The v1 code reads the full document into its class and writes it back. What share of the new settings is lost?",
+  "options": [
+   "About 10%",
+   "About 41%",
+   "About 90%",
+   "None, because v2 wrote it"
   ],
-  "compare": {
-    "title": "Renaming a column in one step, and in phases",
-    "a": {
-      "label": "In one step",
-      "lang": "sql",
-      "title": "V3__amount_in_cents.sql",
-      "src": "-- runs when the first v2 instance starts\nALTER TABLE payouts RENAME COLUMN amount TO amount_minor;\nALTER TABLE payouts ALTER COLUMN amount_minor TYPE bigint\n    USING (amount_minor * 100)::bigint;   -- rewrites the table\n\n-- every v1 instance still running:\n-- ERROR: column \"amount\" does not exist (42703)"
-    },
-    "b": {
-      "label": "In phases",
-      "lang": "sql",
-      "title": "one migration per release",
-      "src": "-- release 2: expand (instant), code dual-writes\nALTER TABLE payouts ADD COLUMN amount_minor bigint;\n-- between releases: batched backfill job\n-- release 3: code reads amount_minor\n-- release 4: code writes only amount_minor\nALTER TABLE payouts ALTER COLUMN amount DROP NOT NULL;\nALTER TABLE payouts ADD CONSTRAINT payouts_amount_minor_not_null\n    NOT NULL amount_minor NOT VALID;\n-- release 5: contract\nALTER TABLE payouts DROP COLUMN amount;"
-    },
-    "note": "The one-step version is shorter, but it takes an exclusive lock for a full rewrite of the table, breaks every old instance at once, and can't be rolled back. The phased version never has a moment when a running version and the schema disagree. Every step is quick, except the backfill, which runs in small transactions while traffic goes on."
-  },
-  "worked": {
-    "title": "Write the payouts migration as Flyway files and a backfill job",
-    "steps": [
-      {
-        "say": "Release 2 ships the expand migration with the code that writes both columns. `SET LOCAL` limits the timeout to the migration's own transaction, so a long transaction on `payouts` makes the update fail and retry, instead of freezing the table.",
-        "code": "-- V3__payouts_expand.sql (subgoal: add the new column without blocking anyone for long)\nSET LOCAL lock_timeout = '5s';\nALTER TABLE payouts ADD COLUMN amount_minor bigint;",
-        "lang": "sql"
-      },
-      {
-        "say": "The backfill is a job, not a migration: it may run for hours, and it must be safe to stop and restart. It starts only after the last v1 instance is gone. Each batch is its own transaction, and the `WHERE` clause finds the work that's left, so a restart carries on where it stopped.",
-        "code": "// subgoal: copy old to new in small, restartable batches\nfun backfill(conn: Connection, batch: Int = 5_000) {\n    var total = 0\n    while (true) {\n        val n = Migration.backfillBatch(conn, batch)   // UPDATE ... WHERE id IN (... LIMIT ?)\n        if (n == 0) break\n        total += n\n        log.info(\"backfilled $total payouts\")\n        Thread.sleep(50)                               // leave room for live traffic and replication\n    }\n}",
-        "lang": "kotlin"
-      },
-      {
-        "say": "Release 4 switches writes. Split the constraint, the NOT NULL rule, into two migrations. Flyway runs each file in one transaction, and the ACCESS EXCLUSIVE lock from `ADD CONSTRAINT` would otherwise be held for the whole check of every row.",
-        "code": "-- V5__payouts_switch_writes.sql (subgoal: old column optional, new one required for new rows)\nSET LOCAL lock_timeout = '5s';\nALTER TABLE payouts ALTER COLUMN amount DROP NOT NULL;\nALTER TABLE payouts ADD CONSTRAINT payouts_amount_minor_not_null NOT NULL amount_minor NOT VALID;\n\n-- V6__payouts_validate.sql (subgoal: check old rows under a lock that allows reads and writes)\nALTER TABLE payouts VALIDATE CONSTRAINT payouts_amount_minor_not_null;",
-        "lang": "sql"
-      },
-      {
-        "say": "Release 5, at least one release after v4 is everywhere, contracts. By then no running version, and no version you might roll back to, mentions `amount`.",
-        "code": "-- V7__payouts_contract.sql (subgoal: remove the old shape once nothing can use it)\nSET LOCAL lock_timeout = '5s';\nALTER TABLE payouts DROP COLUMN amount;",
-        "lang": "sql"
-      }
-    ]
-  },
-  "lab": {
-    "title": "Measure field loss in a rolling upgrade, then migrate a live table with expand and contract",
-    "minutes": 18,
-    "needs": [
-      "Docker"
-    ],
-    "files": [
-      "labs/flow/src/main/kotlin/sfz/enc/l03/FieldLoss.kt",
-      "labs/flow/src/main/kotlin/sfz/enc/l03/Payouts.kt"
-    ],
-    "run": "./gradlew :flow:test --tests 'sfz.enc.l03.*'",
-    "steps": [
-      "Run the tests once from the `labs` folder. All 12 fail. The first run downloads `postgres:18`, the package Docker uses to start PostgreSQL 18, if you don't have it; after that the database starts in a few seconds.",
-      "In `FieldLoss.kt`, write `PreservingCodec`: read the JSON as an `ObjectNode`, put the new status, and write it back.",
-      "Write `RollingUpgrade.lossRate`. Create the documents, set every language through `V2`, then send each shop's updates to v2 or v1 with `Random(seed)`, and count the documents without a language. The six `FieldLossTest` tests should pass now, including the `1 - p^5` curve.",
-      "In `Payouts.kt`, write `Migration.expand`, `PayoutsV2.save` (one statement that inserts or updates a row and writes both columns), `Migration.backfillBatch` and `Migration.contract`. `PayoutsV1`, `PayoutsV3`, `PayoutsV4` and `prepareSwitchWrites` are complete; read them first.",
-      "Run the tests until all 12 pass. `ExpandContractTest` runs each rollout as 400 interleaved requests on two versions. It checks for zero errors and zero wrong reads, and checks that a backfill or contract done too early does break things."
-    ],
-    "hints": [
-      "`mapper.readTree(stored) as ObjectNode` gives you a tree you can change; `put(\"status\", newStatus)` returns the same node.",
-      "Route each update with `if (rnd.nextInt(100) < v2Percent) V2.touch(doc, \"active\") else v1.touch(doc, \"active\")`. Make all the `Random` calls in the same order every run, or the seed won't repeat.",
-      "The backfill must also fix rows where `amount_minor` is set but wrong, because a v1 instance can change `amount` after v2 wrote both. `amount_minor IS DISTINCT FROM round(amount * 100)::bigint` is true for NULL and for wrong values.",
-      "If only `ExpandContractTest` fails with a Docker error, start Docker Desktop. `FieldLossTest` needs no Docker."
-    ],
-    "done_when": "All 12 tests in `FieldLossTest` and `ExpandContractTest` pass."
-  },
-  "drill": {
-    "title": "Plan a column rename from memory",
+  "answer": 1,
+  "why": "The setting stays only if all 5 updates go to v2: 0.9^5 is about 59%. `RolloutDemo` lost 41.2% of 1,000 settings on the test Mac."
+ },
+ "sections": [
+  {
+   "h": "Data outlives code, and an update runs two versions at once",
+   "body": "Plan each change of a schema for two versions of your code at once, over rows that are older than both. A rolling upgrade runs v1 and v2 together, and the rows stay in the shape that wrote them.\n\nThe payout program keeps one row in `payouts` for each payment to a shop. Some rows are from last night, and some are years old. A release replaces the code in minutes, but it does not touch these rows. Each row keeps its shape until something writes it again.\n\nSo new code reads rows that old code wrote. That is backward compatibility, from the lesson on schemas that evolve. In a database it is always necessary, because old data is always there.\n\nOld code also reads rows that new code wrote. Say the payout program runs as six instances behind a load balancer. A rolling upgrade starts one v2 instance, waits for its health check, and stops one v1 instance. It does this six times. During those minutes, v2 writes a row, and v1 can read it one second later. That is forward compatibility.\n\nA canary release, a nightly batch job on an old version, and a rollback make the overlap longer. A rollback is an upgrade in the other direction.\n\nPostgreSQL helps with one kind of change. The PostgreSQL 18 documentation says that `ADD COLUMN` with a non-volatile default stores the default in the table metadata, with no rewrite. A volatile default, such as `clock_timestamp()`, rewrites the table and its indexes.\n\nOn the test Mac, PostgreSQL 18.7 showed the difference on a table of 1,000,000 rows (56 MB):\n\n1. `ADD COLUMN currency text NOT NULL DEFAULT 'EUR'` took 0.4 to 0.6 ms, and the file number of the table stayed the same.\n2. `ADD COLUMN created_at ... DEFAULT clock_timestamp()` took 525 to 534 ms, and the table moved to a new file of 65 MB.\n\nThe times are from three runs, and they change with the load of the computer. The database cannot change what a value means, for example euros into cents. That needs the steps of the parts below.\n\nNext action: run the box, and write the two file numbers before and after each `ALTER`.",
+   "figure": {
+    "title": "During a rolling upgrade, v1 reads a row that v2 wrote one second before",
+    "lead": "One payout, two requests, two versions of the code, from the top to the bottom.",
+    "svg": "<svg viewBox=\"0 0 700 283\" role=\"img\" aria-label=\"Sequence of a rolling upgrade: the load balancer sends a save of payout 7 to a v2 instance, which writes the row in its new shape to payouts. One second later the load balancer sends a read of payout 7 to a v1 instance that still runs. It reads the row that v2 wrote.\"><line class=\"axis\" x1=\"87.5\" y1=\"46\" x2=\"87.5\" y2=\"279\"/><line class=\"axis\" x1=\"262.5\" y1=\"46\" x2=\"262.5\" y2=\"121\"/><line class=\"axis\" x1=\"262.5\" y1=\"141\" x2=\"262.5\" y2=\"279\"/><line class=\"axis\" x1=\"437.5\" y1=\"46\" x2=\"437.5\" y2=\"89\"/><line class=\"axis\" x1=\"437.5\" y1=\"109\" x2=\"437.5\" y2=\"235\"/><line class=\"axis\" x1=\"437.5\" y1=\"265\" x2=\"437.5\" y2=\"279\"/><line class=\"axis\" x1=\"612.5\" y1=\"46\" x2=\"612.5\" y2=\"279\"/><rect class=\"card stone\" x=\"12\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"87.5\" y=\"31.5\" text-anchor=\"middle\">Load balancer</text><rect class=\"card mint\" x=\"187\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"262.5\" y=\"31.5\" text-anchor=\"middle\">v2</text><rect class=\"card sky\" x=\"362\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"437.5\" y=\"31.5\" text-anchor=\"middle\">v1</text><rect class=\"card lilac\" x=\"537\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"612.5\" y=\"31.5\" text-anchor=\"middle\">payouts</text><text class=\"cap\" x=\"175\" y=\"71\" text-anchor=\"middle\">save payout 7</text><line class=\"ln\" x1=\"90.5\" y1=\"79\" x2=\"258.5\" y2=\"79\"/><path class=\"ah\" d=\"M258.5 79L250.5 75.4L250.5 82.6Z\"/><text class=\"cap\" x=\"437.5\" y=\"103\" text-anchor=\"middle\">row in the v2 shape</text><line class=\"ln\" x1=\"265.5\" y1=\"111\" x2=\"608.5\" y2=\"111\"/><path class=\"ah\" d=\"M608.5 111L600.5 107.4L600.5 114.6Z\"/><text class=\"cap\" x=\"262.5\" y=\"135\" text-anchor=\"middle\">read payout 7, 1 s later</text><line class=\"ln\" x1=\"90.5\" y1=\"143\" x2=\"433.5\" y2=\"143\"/><path class=\"ah\" d=\"M433.5 143L425.5 139.4L425.5 146.6Z\"/><text class=\"cap\" x=\"525\" y=\"167\" text-anchor=\"middle\">select</text><line class=\"ln\" x1=\"440.5\" y1=\"175\" x2=\"608.5\" y2=\"175\"/><path class=\"ah\" d=\"M608.5 175L600.5 171.4L600.5 178.6Z\"/><rect class=\"card acc\" x=\"468.562\" y=\"186\" width=\"112.875\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"525\" y=\"204.5\" text-anchor=\"middle\">a row of v2</text><line class=\"ln-r\" x1=\"609.5\" y1=\"222\" x2=\"441.5\" y2=\"222\"/><path class=\"ah\" d=\"M441.5 222L449.5 225.6L449.5 218.4Z\"/><rect class=\"card stone\" x=\"342.25\" y=\"235\" width=\"190.5\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"437.5\" y=\"254.5\" text-anchor=\"middle\">v1 must cope with it</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 283\" role=\"img\" aria-label=\"Sequence of a rolling upgrade: the load balancer sends a save of payout 7 to a v2 instance, which writes the row in its new shape to payouts. One second later the load balancer sends a read of payout 7 to a v1 instance that still runs. It reads the row that v2 wrote.\"><line class=\"axis\" x1=\"42.5\" y1=\"46\" x2=\"42.5\" y2=\"279\"/><line class=\"axis\" x1=\"127.5\" y1=\"46\" x2=\"127.5\" y2=\"121\"/><line class=\"axis\" x1=\"127.5\" y1=\"141\" x2=\"127.5\" y2=\"279\"/><line class=\"axis\" x1=\"212.5\" y1=\"46\" x2=\"212.5\" y2=\"89\"/><line class=\"axis\" x1=\"212.5\" y1=\"109\" x2=\"212.5\" y2=\"235\"/><line class=\"axis\" x1=\"212.5\" y1=\"265\" x2=\"212.5\" y2=\"279\"/><line class=\"axis\" x1=\"297.5\" y1=\"46\" x2=\"297.5\" y2=\"279\"/><rect class=\"card stone\" x=\"3.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"42.5\" y=\"31.5\" text-anchor=\"middle\">Balancer</text><rect class=\"card mint\" x=\"88.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"127.5\" y=\"31.5\" text-anchor=\"middle\">v2</text><rect class=\"card sky\" x=\"173.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"212.5\" y=\"31.5\" text-anchor=\"middle\">v1</text><rect class=\"card lilac\" x=\"258.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"297.5\" y=\"31.5\" text-anchor=\"middle\">payouts</text><text class=\"cap\" x=\"85\" y=\"71\" text-anchor=\"middle\">save 7</text><line class=\"ln\" x1=\"45.5\" y1=\"79\" x2=\"123.5\" y2=\"79\"/><path class=\"ah\" d=\"M123.5 79L115.5 75.4L115.5 82.6Z\"/><text class=\"cap\" x=\"212.5\" y=\"103\" text-anchor=\"middle\">v2 row</text><line class=\"ln\" x1=\"130.5\" y1=\"111\" x2=\"293.5\" y2=\"111\"/><path class=\"ah\" d=\"M293.5 111L285.5 107.4L285.5 114.6Z\"/><text class=\"cap\" x=\"127.5\" y=\"135\" text-anchor=\"middle\">read 7</text><line class=\"ln\" x1=\"45.5\" y1=\"143\" x2=\"208.5\" y2=\"143\"/><path class=\"ah\" d=\"M208.5 143L200.5 139.4L200.5 146.6Z\"/><text class=\"cap\" x=\"255\" y=\"167\" text-anchor=\"middle\">select</text><line class=\"ln\" x1=\"215.5\" y1=\"175\" x2=\"293.5\" y2=\"175\"/><path class=\"ah\" d=\"M293.5 175L285.5 171.4L285.5 178.6Z\"/><rect class=\"card acc\" x=\"220.125\" y=\"186\" width=\"69.75\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"255\" y=\"204.5\" text-anchor=\"middle\">v2 row</text><line class=\"ln-r\" x1=\"294.5\" y1=\"222\" x2=\"216.5\" y2=\"222\"/><path class=\"ah\" d=\"M216.5 222L224.5 225.6L224.5 218.4Z\"/><rect class=\"card stone\" x=\"151.75\" y=\"235\" width=\"121.5\" height=\"30\" rx=\"6\"/><text class=\"lbl\" x=\"212.5\" y=\"254.5\" text-anchor=\"middle\">v1 must cope</text></svg>",
+    "caption": "Six instances are replaced one at a time, so this order occurs for minutes in each release."
+   },
+   "refs": [
+    {
+     "title": "PostgreSQL 18: ALTER TABLE, Notes",
+     "url": "https://www.postgresql.org/docs/18/sql-altertable.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Add a column to a million rows, two times",
     "minutes": 5,
-    "prompt": "Close the lesson. The `customers` table must rename `email` to `email_address`, with six instances running and no downtime. Write the steps in order: for each one, the SQL (if any), and which program versions run during it. Then check: when does the backfill run, and when is `email` dropped?",
-    "answer": {
-      "lang": "text",
-      "src": "1. Expand:   ALTER TABLE customers ADD COLUMN email_address text;     -- v1 runs, unaffected\n2. Deploy v2: writes email AND email_address, reads email           -- v1 + v2 overlap\n3. Backfill:  UPDATE ... SET email_address = email\n              WHERE email_address IS DISTINCT FROM email (batches)  -- only v2 runs\n4. Deploy v3: reads email_address, still writes both               -- v2 + v3 overlap\n5. ALTER email DROP NOT NULL; email_address NOT NULL (NOT VALID, then VALIDATE)\n   Deploy v4: writes only email_address                             -- v3 + v4 overlap\n6. One release later: ALTER TABLE customers DROP COLUMN email;      -- only v4 runs\nEvery ALTER: SET lock_timeout first."
-    }
+    "steps": [
+     "From the `labs` folder, start PostgreSQL 18: `docker compose -f env/postgres.yml up -d --wait`.",
+     "Open psql: `docker compose -f env/postgres.yml exec db psql -U sfz`.",
+     "Guess if the `clock_timestamp()` default changes the file number. Then run the box.",
+     "Keep the table: the boxes of parts 3 and 5 use it."
+    ],
+    "code": {
+     "lang": "postgresql",
+     "title": "psql, database sfz",
+     "src": "CREATE TABLE payouts AS\n  SELECT g AS id, 'merchant-' || (g % 50) AS merchant, (g * 7 / 100.0)::numeric(12,2) AS amount\n  FROM generate_series(1, 1000000) g;\nSELECT pg_relation_filenode('payouts') AS file, pg_size_pretty(pg_relation_size('payouts')) AS size;\n\\timing on\nALTER TABLE payouts ADD COLUMN currency text NOT NULL DEFAULT 'EUR';\n\\timing off\nSELECT pg_relation_filenode('payouts') AS file;\n\\timing on\nALTER TABLE payouts ADD COLUMN created_at timestamptz NOT NULL DEFAULT clock_timestamp();\n\\timing off\nSELECT pg_relation_filenode('payouts') AS file, pg_size_pretty(pg_relation_size('payouts')) AS size;\n"
+    },
+    "expect": "```text\n file  | size\n-------+-------\n 17602 | 56 MB\nTime: 0.642 ms\n 17602\nTime: 525.429 ms\n 17611 | 65 MB\n```\n\nOne run on the test Mac. Your file numbers are different. The constant default kept the file. The volatile default wrote a new file of 65 MB. Three runs gave 0.4 to 0.6 ms and 525 to 534 ms."
+   }
   },
-  "recap": [
-    "Data outlives code: rows keep the shape they were written in, so new code must read old data (backward compatibility).",
-    "A rolling upgrade, a canary release or a rollback runs two versions at once, so old code also reads data written by new code (forward compatibility).",
-    "Old code that reads a record into its own class and saves the class back deletes fields it doesn't know. With 5 later updates, a field survives a rollout at p% only with probability p^5. Change only what you own.",
-    "Knight Capital lost over $460 million when one of eight servers kept old code and a reused flag switched it on. Never give an old name a new meaning.",
-    "Expand and contract changes a schema in steps that each work with the versions on both sides: add, dual-write, backfill, switch reads, switch writes, drop. Set `lock_timeout` before changing a busy table.",
-    "The limit: it takes several releases and a careful team, and nothing in the database makes the steps happen in order."
-  ],
-  "closing": "We started with a bookshop owner whose German setting kept turning back into English. Nothing was broken: version 1 still ran on some machines, and saved her settings back without the language. Every fix in this lesson came down to one rule: each step must work with the versions on both sides of it.\n\nOpen your phone's app store, find an app you use every day and look at its version history. Every entry on that list ran side by side with the one before it, on phones and on the company's own machines.\n\nNext, we'll leave the database, have two programs talk over a network, and ask what to do when a call to another program gets no answer.",
-  "quiz": [
-    {
-      "q": "Version 1 of a program reads stored Protobuf records with protobuf-java 4.x and its normal reader, changes one field and writes each record back. Version 2 has added field 9. What happens to field 9's value?",
-      "options": [
-        "It's dropped, because version 1's generated class has no field 9",
-        "It's kept: the reader stores it as an unknown field and writes it back out",
-        "The read fails, because field 9 isn't in version 1's schema",
-        "It's kept only if version 1 was built with the newest Protobuf compiler"
-      ],
-      "answer": 1,
-      "why": "protobuf-java has kept unknown fields by default since 3.5.0, and writes them back out when it encodes, so a read, change and write by old code doesn't lose them. Only a `DiscardUnknownFieldsParser`, or proto3 before 3.5, drops them. The first option is what happens with JSON read into a data class, which has no such safety net: that's this lesson's problem.",
-      "from": "enc-02"
+  {
+   "h": "Old code that saves a record back deletes what it does not know",
+   "body": "Change only the fields that your code owns. Old code that reads a whole record into its class and writes it back deletes each field that it does not know.\n\nEach shop has a settings document, stored as JSON in a `jsonb` column. Version 2 adds `preferredLanguage` and a screen to set it. Version 1 changes the status of a shop like this:\n\n```kotlin\ndata class CustomerV1(val id: Int, val name: String, val status: String)\n\nfun dataClassTouch(stored: String, status: String): String =\n    mapper.writeValueAsString(mapper.readValue<CustomerV1>(stored).copy(status = status))\n```\n\nThe class has no field for the language. In the lesson on encodings, plain Jackson failed on an unknown field. The mapper of `RolloutDemo` turns that check off, so the read passes, the language goes nowhere, and the write leaves it out. Nothing logs it.\n\nHow much is lost? A shop sets its language on v2. Then it gets 5 status updates, each on a random instance. The language stays only if all 5 updates go to v2. With a share p of v2, that is p to the power of 5.\n\n`RolloutDemo` runs this for 1,000 shops. On the test Mac, it lost 41.2% of the languages at 90% v2, and 96.5% at 50%. The formula gives 41.0% and 96.9%. Two runs gave the same numbers, because the demo uses a fixed seed.\n\nThe fix is to change one field and keep the rest. Read the document as a tree, set `status`, and write the tree:\n\n```kotlin\nfun treeTouch(stored: String, status: String): String =\n    mapper.writeValueAsString((mapper.readTree(stored) as ObjectNode).put(\"status\", status))\n```\n\nWith the tree code, the demo lost 0.0% at each share. In SQL, `jsonb_set(doc, '{status}', '\"active\"')` changes one key in the database, and the code never holds the full document.\n\nProtobuf does this for you: protobuf-java keeps unknown fields and writes them back, as the lesson on schemas that evolve showed. A cache of whole v1 objects, and a consumer that reads a message and sends it on, lose new fields in the same way.\n\nNext action: run the box, and compare the loss at 90% with 1 - 0.9^5.",
+   "figure": {
+    "title": "At 90% of the fleet on v2, the old code still erases 41% of the new settings",
+    "lead": "Share of the 1,000 languages lost after 5 status updates, by the share of instances on v2.",
+    "svg": "<svg viewBox=\"0 0 700 190\" role=\"img\" aria-label=\"Bar chart of the languages lost with the data-class code of v1, by the share of v2 in the fleet: 10% loses 100.0%, 50% loses 96.5%, 90% loses 41.2%, 99% loses 4.9%, 100% loses 0.0%. The tree code loses 0.0% at each share.\"><line class=\"axis\" x1=\"102.25\" y1=\"12\" x2=\"102.25\" y2=\"182\"/><text class=\"lbl\" x=\"10\" y=\"33\">10% on v2</text><rect class=\"bar stone\" x=\"102.25\" y=\"17\" width=\"524\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"33\" text-anchor=\"end\">100.0%</text><text class=\"lbl\" x=\"10\" y=\"67\">50% on v2</text><rect class=\"bar stone\" x=\"102.25\" y=\"51\" width=\"505.66\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"67\" text-anchor=\"end\">96.5%</text><text class=\"lbl\" x=\"10\" y=\"101\">90% on v2</text><rect class=\"bar acc\" x=\"102.25\" y=\"85\" width=\"215.888\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"101\" text-anchor=\"end\">41.2%</text><text class=\"lbl\" x=\"10\" y=\"135\">99% on v2</text><rect class=\"bar stone\" x=\"102.25\" y=\"119\" width=\"25.676\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"135\" text-anchor=\"end\">4.9%</text><text class=\"lbl\" x=\"10\" y=\"169\">100% on v2</text><rect class=\"bar mint\" x=\"102.25\" y=\"153\" width=\"2\" height=\"24\" rx=\"3\"/><text class=\"lbl num\" x=\"690\" y=\"169\" text-anchor=\"end\">0.0%</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 240\" role=\"img\" aria-label=\"Bar chart of the languages lost with the data-class code of v1, by the share of v2 in the fleet: 10% loses 100.0%, 50% loses 96.5%, 90% loses 41.2%, 99% loses 4.9%, 100% loses 0.0%. The tree code loses 0.0% at each share.\"><text class=\"lbl\" x=\"10\" y=\"21\">10% on v2</text><rect class=\"bar stone\" x=\"10\" y=\"26\" width=\"256.25\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"40\" text-anchor=\"end\">100.0%</text><text class=\"lbl\" x=\"10\" y=\"67\">50% on v2</text><rect class=\"bar stone\" x=\"10\" y=\"72\" width=\"247.281\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"86\" text-anchor=\"end\">96.5%</text><text class=\"lbl\" x=\"10\" y=\"113\">90% on v2</text><rect class=\"bar acc\" x=\"10\" y=\"118\" width=\"105.575\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"132\" text-anchor=\"end\">41.2%</text><text class=\"lbl\" x=\"10\" y=\"159\">99% on v2</text><rect class=\"bar stone\" x=\"10\" y=\"164\" width=\"12.5563\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"178\" text-anchor=\"end\">4.9%</text><text class=\"lbl\" x=\"10\" y=\"205\">100% on v2</text><rect class=\"bar mint\" x=\"10\" y=\"210\" width=\"2\" height=\"18\" rx=\"3\"/><text class=\"lbl num\" x=\"330\" y=\"224\" text-anchor=\"end\">0.0%</text></svg>",
+    "caption": "`RolloutDemo` on the test Mac, two runs with the same seed and the same result. The tree code of v1 lost 0.0% at each share."
+   },
+   "try": {
+    "title": "Measure the loss against the rollout share",
+    "minutes": 3,
+    "steps": [
+     "Read `RolloutDemo.kt`: 1,000 shops, a language on v2, then 5 updates on random instances.",
+     "Write the loss of the data-class code at 50%, 90% and 99% of v2.",
+     "Run the demo from the `labs` folder with the command of the box."
+    ],
+    "code": {
+     "lang": "kotlin",
+     "title": "RolloutDemo.kt",
+     "src": "package sfz.enc.l03.demo\n\nimport com.fasterxml.jackson.databind.DeserializationFeature\nimport com.fasterxml.jackson.databind.node.ObjectNode\nimport com.fasterxml.jackson.module.kotlin.jacksonObjectMapper\nimport com.fasterxml.jackson.module.kotlin.readValue\nimport kotlin.math.pow\nimport kotlin.random.Random\n\n/** What version 1 knows about a customer. Version 2 adds preferredLanguage. */\ndata class CustomerV1(val id: Int, val name: String, val status: String)\n\n// like Quarkus and Spring Boot: unknown properties are ignored, not rejected\nval mapper = jacksonObjectMapper().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)\n\n/** v1 the usual way: decode into the data class, change it, encode it. */\nfun dataClassTouch(stored: String, status: String): String =\n    mapper.writeValueAsString(mapper.readValue<CustomerV1>(stored).copy(status = status))\n\n/** v1 the careful way: change one property of the tree, keep the rest. */\nfun treeTouch(stored: String, status: String): String =\n    mapper.writeValueAsString((mapper.readTree(stored) as ObjectNode).put(\"status\", status))\n\n/** v2: knows everything. */\nfun v2Touch(stored: String, status: String): String = treeTouch(stored, status)\n\n/**\n * 1,000 customers each set a language on v2, then get 5 status updates that land on random instances.\n * Returns the share of languages gone at the end.\n */\nfun lossRate(v2Percent: Int, v1: (String, String) -> String): Double {\n    val rnd = Random(7)\n    val store = (0 until 1000).associateWith { id ->\n        \"\"\"{\"id\":$id,\"name\":\"customer-$id\",\"status\":\"new\",\"preferredLanguage\":\"de\"}\"\"\"\n    }.toMutableMap()\n    repeat(5) {\n        for (id in store.keys) {\n            val doc = store.getValue(id)\n            store[id] = if (rnd.nextInt(100) < v2Percent) v2Touch(doc, \"active\") else v1(doc, \"active\")\n        }\n    }\n    return store.values.count { mapper.readTree(it).get(\"preferredLanguage\") == null } / 1000.0\n}\n\nfun main() {\n    println(\"v2 share   lost, data class   lost, tree   1 - p^5\")\n    for (p in listOf(10, 50, 90, 99, 100)) {\n        println(\"%7d%%   %16.1f%%   %10.1f%%   %6.1f%%\".format(\n            p, 100 * lossRate(p, ::dataClassTouch), 100 * lossRate(p, ::treeTouch), 100 * (1 - (p / 100.0).pow(5))))\n    }\n}\n",
+     "file": "labs/flow/src/demo/kotlin/sfz/enc/l03/demo/RolloutDemo.kt",
+     "run": "./gradlew -q :flow:demo -Pmain=sfz.enc.l03.demo.RolloutDemoKt"
     },
-    {
-      "q": "80% of the instances run v2. After a shop sets the new field, its settings get 3 more updates, each on a random instance, and v1 drops unknown fields when it saves. About how many of these values survive?",
-      "options": [
-        "About 80%",
-        "About 20%",
-        "About 51%",
-        "All of them, once the rollout finishes"
-      ],
-      "answer": 2,
-      "why": "The value survives only if all 3 updates reach v2: 0.8 x 0.8 x 0.8 is about 0.51. Finishing the rollout stops new losses, but it doesn't bring back values already erased. 80% is the tempting answer if you count only one update."
-    },
-    {
-      "q": "In an expand and contract migration from `amount` to `amount_minor`, why must the backfill run after the last v1 instance is gone, and fix rows where `amount_minor` differs, not only where it's NULL?",
-      "options": [
-        "Because v1 can still change `amount` on rows that v2 already wrote both ways, leaving `amount_minor` set but out of date",
-        "Because PostgreSQL locks the whole table during the backfill",
-        "Because v1 would fail on the new column while the backfill runs",
-        "Because NULL values can't be updated in batches"
-      ],
-      "answer": 0,
-      "why": "Writing both columns protects only the rows that v2 writes. While v1 instances run, they can update `amount` on any row and never touch `amount_minor`, so some rows end up set but wrong. A backfill that runs after v1 is gone, and compares values, fixes them all. Batched UPDATEs lock rows, not the table, and v1 never mentions the new column."
-    },
-    {
-      "q": "A migration runs `ALTER TABLE payouts ADD COLUMN note text`, which takes a millisecond on its own. On the live database, all reads of `payouts` stop for two minutes. What's the most likely cause?",
-      "options": [
-        "ADD COLUMN rewrites the whole table",
-        "The new column made every row larger, so reads got slower",
-        "PostgreSQL rebuilds every index on the table after ADD COLUMN",
-        "The ALTER waited behind a long open transaction, and every new query queued behind the ALTER's request for an exclusive lock"
-      ],
-      "answer": 3,
-      "why": "ADD COLUMN with no default only changes the catalog, but it still needs an ACCESS EXCLUSIVE lock. While it waits for an old transaction to finish, later reads queue behind it. `SET lock_timeout` makes the ALTER give up and retry instead. A rewrite, the tempting first option, happens only with a volatile default or a type change."
-    },
-    {
-      "q": "Which change to Knight Capital's process would have stopped that particular failure, even with the missed server?",
-      "options": [
-        "Faster servers, so the runaway orders could be cancelled sooner",
-        "Giving RLP a new flag, and deleting Power Peg's code a release before anything reused its flag",
-        "Installing the code on all eight servers at the same moment",
-        "Sending the 97 automatic emails to a different team"
-      ],
-      "answer": 1,
-      "why": "The damage came from old code giving a reused flag its old meaning. With a new flag, the eighth server would have ignored RLP orders' new flag, and with Power Peg deleted there was nothing to trigger. Installing on every server at once still misses servers and still gets rolled back; nobody can update eight machines in the same instant."
-    }
-  ],
-  "flashcards": [
-    {
-      "front": "What does \"data outlives code\" mean for a change to a schema?",
-      "back": "Rows keep the encoding they were written with until something rewrites them, so every version of the code must read every shape still stored."
-    },
-    {
-      "front": "Why does a rolling upgrade need forward compatibility?",
-      "back": "While v1 and v2 run side by side over the same database, v1 reads rows that v2 has just written."
-    },
-    {
-      "front": "How does old code lose a field it doesn't know?",
-      "back": "It reads the record into its own class (ignoring unknown fields), changes something and saves the whole class back, without the field."
-    },
-    {
-      "front": "What are Stripe's four phases for moving data while the system runs?",
-      "back": "Write to both the old and the new place, switch reads to the new, switch writes to the new, then remove the old data."
-    },
-    {
-      "front": "Why must the backfill run after the last old-code instance is gone?",
-      "back": "Old code keeps writing only the old column, so rows it touches during or after a backfill go out of date again."
-    },
-    {
-      "front": "Why set `lock_timeout` before `ALTER TABLE` on a busy table?",
-      "back": "The ALTER needs an exclusive lock. While it waits behind an open transaction, every later query queues behind it. A timeout makes it fail fast and retry."
-    },
-    {
-      "front": "What did the reused flag do at Knight Capital?",
-      "back": "New code used an old flag to mean \"use RLP\". On the one server still running old code, the flag switched on dead Power Peg code, which sent millions of orders in 45 minutes."
-    }
-  ],
-  "terms": [
-    {
-      "term": "Rolling upgrade",
-      "plain": "Replacing a program's instances one at a time, so the old and new versions run side by side for a while."
-    },
-    {
-      "term": "Mixed-version fleet",
-      "plain": "The set of instances running different versions of the code at the same moment, against the same data."
-    },
-    {
-      "term": "Migration",
-      "plain": "A script, or a planned series of steps, that changes a database's tables and moves the old data to the new shape."
-    },
-    {
-      "term": "Expand and contract",
-      "plain": "Changing a schema in steps: add the new shape next to the old, move the code over, then remove the old shape. Also called parallel change."
-    },
-    {
-      "term": "Dual write",
-      "plain": "Code that writes both the old and the new column (or table), so that either can be read."
-    },
-    {
-      "term": "Backfill",
-      "plain": "A job that fills the new column for existing rows, in small batches, while the system keeps running."
-    },
-    {
-      "term": "Shadow read",
-      "plain": "Reading from both the old and the new place, serving one and logging every difference, to prove the new path is right."
-    },
-    {
-      "term": "lock_timeout",
-      "plain": "A PostgreSQL setting that makes a statement give up if it can't get its lock in time, instead of waiting and blocking everyone behind it."
-    }
-  ],
-  "explain_back": {
-    "prompt": "A teammate wants to change `payouts.amount` from euros to cents with one `ALTER COLUMN ... TYPE bigint USING amount * 100` in the next release's migration. Explain what goes wrong during the rolling upgrade, and what you'd do instead.",
-    "answer": "The migration runs when the first new instance starts, but the old instances keep running for a while, and they keep writing euros into the same column. 40.00 becomes 40, which the new code reads as 40 cents. Nothing fails, so nobody notices until someone checks the money against the bank. The ALTER also rewrites the whole table under an exclusive lock, and a rollback can't undo the change in meaning. Instead I'd expand and contract. Add a nullable `amount_minor`, which is instant. Ship code that writes both columns. Backfill `amount_minor` in batches once no old instance is left. Ship code that reads `amount_minor`, with a shadow read that compares it with `amount`. Then ship code that writes only `amount_minor`, and drop `amount` a release later. Every step works with the versions on either side, and each ALTER gets a `lock_timeout`."
+    "expect": "```text\nv2 share   lost, data class   lost, tree   1 - p^5\n     10%              100.0%          0.0%    100.0%\n     50%               96.5%          0.0%     96.9%\n     90%               41.2%          0.0%     41.0%\n     99%                4.9%          0.0%      4.9%\n    100%                0.0%          0.0%      0.0%\n```\n\nThe data-class code follows 1 - p^5. The tree code lost nothing."
+   }
   },
-  "deeper": {
-    "minutes": 10,
-    "body": "Designing Data-Intensive Applications (2nd edition, chapter 5) describes a database as a message to your future self, and calls keeping compatibility across complex migrations an open research problem. Project Cambria (Ink & Switch, 2020) is one research answer: \"lenses\" that translate each record between schema versions as it's read and written, so old and new code each see their own shape.\n\n**Tools for expand and contract.** Tools now automate parts of the method on PostgreSQL. pgroll, for example, puts a set of views (saved queries that look like tables) over the real tables for each version. It backfills a new column from the old one, and keeps the two in step with triggers, small functions the database runs on every change, until the migration completes. Old and new code each pick their version through `search_path`. For MySQL, another database program, gh-ost and pt-online-schema-change copy the table in the background and switch over at the end. They solve the locking and the copying. They don't solve meaning: deciding that `amount` is euros and `amount_minor` is cents, and that no flag is ever reused, is still your job.\n\n**Ship the contract step late.** A common mistake is to move reads and writes to `amount_minor` in v4, and put `ALTER TABLE payouts DROP COLUMN amount` in the same release's migration. Flyway runs it when the first v4 instance starts, while the others are still v3 and still write `amount`. Every v3 write fails with SQLSTATE 42703 until the rollout ends, and a rollback to v3 is now impossible, because the column is gone. A release must work with the schema of the release before it.\n\n**Stripe's post** is worth reading in full for the parts this lesson skipped: how Stripe used Hadoop jobs over copies of the database to find the records to move, and how it compared millions of reads with Scientist before trusting the new path."
-  },
-  "sources": [
+  {
+   "h": "Knight Capital: one server on old code, one flag with a new meaning",
+   "body": "Give a new meaning a new name. Knight Capital gave an old flag a new meaning while one server of eight still had the old code. The firm lost more than $460 million in about 45 minutes.\n\nThe SEC described the events in its order of 2013 (Release 34-70694):\n\n1. Knight sent orders to the exchanges with a program called SMARS, on eight servers. New code for the Retail Liquidity Program (RLP) reused a flag that once switched on old code, Power Peg.\n2. Knight stopped using Power Peg in 2003, but its code stayed in SMARS. In 2005 Knight moved the function that counted the filled shares, and it did not test Power Peg again.\n3. From July 27, 2012, Knight installed the RLP code in stages. A technician did not copy it to one of the eight servers, and no second person checked.\n4. On August 1, orders came with the flag set. Seven servers ran RLP. The eighth server ran Power Peg, and it sent child orders without end.\n\nFor 212 orders, SMARS made 4 million executions in 154 stocks, for more than 397 million shares. In one try to fix it, Knight removed the new code from the seven good servers. Then those servers ran Power Peg too. Before the market opened, 97 automatic emails said \"Power Peg disabled\". They were not alerts, and staff did not read them. The SEC fine was $12 million.\n\nThree points carry over to your code. A staged install is a fleet of mixed versions: one server of eight was a rollout that nobody knew about. A reused flag is a reused Protobuf field number. And old code that can still run is a reader that you must stay compatible with.\n\nA database has the same trap. On the test Mac, this changed a column from euros to cents in place:\n\n```sql\nALTER TABLE refunds ALTER COLUMN amount TYPE bigint USING (amount * 100)::bigint;\n```\n\nThen a v1 instance inserted 40.00, as it always does. PostgreSQL stored 40, which now means 40 cents. No statement failed.\n\nNext action: run the box, and guess the two amounts before you read them.",
+   "figure": {
+    "title": "One reused flag meant RLP to seven servers and Power Peg to the eighth",
+    "lead": "The same order on two versions of SMARS. A card is an order, a server or a result.",
+    "svg": "<svg viewBox=\"0 0 700 254\" role=\"img\" aria-label=\"Two versions of one order. An order with the reused flag goes to the seven servers with the new RLP code, which handle it. The same order goes to the eighth server, which still has the old Power Peg code and sends child orders without end.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Seven servers with the new code</text><rect class=\"card peach\" x=\"50\" y=\"36\" width=\"240\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"57\" text-anchor=\"middle\">an order with the flag</text><text class=\"cap sm\" x=\"170\" y=\"73\" text-anchor=\"middle\">the same bits on each server</text><line class=\"ln\" x1=\"170\" y1=\"86\" x2=\"170\" y2=\"110\"/><path class=\"ah\" d=\"M170 110L173.6 102.0L166.4 102.0Z\"/><rect class=\"card sky\" x=\"50\" y=\"116\" width=\"240\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"137\" text-anchor=\"middle\">seven servers</text><text class=\"cap sm\" x=\"170\" y=\"153\" text-anchor=\"middle\">new code: RLP</text><line class=\"ln\" x1=\"170\" y1=\"166\" x2=\"170\" y2=\"190\"/><path class=\"ah\" d=\"M170 190L173.6 182.0L166.4 182.0Z\"/><rect class=\"card mint\" x=\"30\" y=\"196\" width=\"280\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"217\" text-anchor=\"middle\">the order is handled</text><text class=\"cap sm\" x=\"170\" y=\"233\" text-anchor=\"middle\">as planned</text><text class=\"lbl\" x=\"530\" y=\"18\" text-anchor=\"middle\">One server with the old code</text><rect class=\"card peach\" x=\"410\" y=\"36\" width=\"240\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"530\" y=\"57\" text-anchor=\"middle\">an order with the flag</text><text class=\"cap sm\" x=\"530\" y=\"73\" text-anchor=\"middle\">the same bits on each server</text><line class=\"ln\" x1=\"530\" y1=\"86\" x2=\"530\" y2=\"110\"/><path class=\"ah\" d=\"M530 110L533.6 102.0L526.4 102.0Z\"/><rect class=\"card sky\" x=\"410\" y=\"116\" width=\"240\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"530\" y=\"137\" text-anchor=\"middle\">the eighth server</text><text class=\"cap sm\" x=\"530\" y=\"153\" text-anchor=\"middle\">old code: Power Peg</text><line class=\"ln\" x1=\"530\" y1=\"166\" x2=\"530\" y2=\"190\"/><path class=\"ah\" d=\"M530 190L533.6 182.0L526.4 182.0Z\"/><rect class=\"card acc\" x=\"390\" y=\"196\" width=\"280\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"530\" y=\"217\" text-anchor=\"middle\">child orders without end</text><text class=\"cap sm on-acc\" x=\"530\" y=\"233\" text-anchor=\"middle\">no error</text><line class=\"axis\" x1=\"350\" y1=\"8\" x2=\"350\" y2=\"246\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 512\" role=\"img\" aria-label=\"Two versions of one order. An order with the reused flag goes to the seven servers with the new RLP code, which handle it. The same order goes to the eighth server, which still has the old Power Peg code and sends child orders without end.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">Seven servers with the new code</text><rect class=\"card peach\" x=\"50\" y=\"36\" width=\"240\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"57\" text-anchor=\"middle\">an order with the flag</text><text class=\"cap sm\" x=\"170\" y=\"73\" text-anchor=\"middle\">the same bits on each server</text><line class=\"ln\" x1=\"170\" y1=\"86\" x2=\"170\" y2=\"110\"/><path class=\"ah\" d=\"M170 110L173.6 102.0L166.4 102.0Z\"/><rect class=\"card sky\" x=\"50\" y=\"116\" width=\"240\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"137\" text-anchor=\"middle\">seven servers</text><text class=\"cap sm\" x=\"170\" y=\"153\" text-anchor=\"middle\">new code: RLP</text><line class=\"ln\" x1=\"170\" y1=\"166\" x2=\"170\" y2=\"190\"/><path class=\"ah\" d=\"M170 190L173.6 182.0L166.4 182.0Z\"/><rect class=\"card mint\" x=\"30\" y=\"196\" width=\"280\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"217\" text-anchor=\"middle\">the order is handled</text><text class=\"cap sm\" x=\"170\" y=\"233\" text-anchor=\"middle\">as planned</text><text class=\"lbl\" x=\"170\" y=\"276\" text-anchor=\"middle\">One server with the old code</text><rect class=\"card peach\" x=\"50\" y=\"294\" width=\"240\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"315\" text-anchor=\"middle\">an order with the flag</text><text class=\"cap sm\" x=\"170\" y=\"331\" text-anchor=\"middle\">the same bits on each server</text><line class=\"ln\" x1=\"170\" y1=\"344\" x2=\"170\" y2=\"368\"/><path class=\"ah\" d=\"M170 368L173.6 360.0L166.4 360.0Z\"/><rect class=\"card sky\" x=\"50\" y=\"374\" width=\"240\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"395\" text-anchor=\"middle\">the eighth server</text><text class=\"cap sm\" x=\"170\" y=\"411\" text-anchor=\"middle\">old code: Power Peg</text><line class=\"ln\" x1=\"170\" y1=\"424\" x2=\"170\" y2=\"448\"/><path class=\"ah\" d=\"M170 448L173.6 440.0L166.4 440.0Z\"/><rect class=\"card acc\" x=\"30\" y=\"454\" width=\"280\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"475\" text-anchor=\"middle\">child orders without end</text><text class=\"cap sm on-acc\" x=\"170\" y=\"491\" text-anchor=\"middle\">no error</text><line class=\"axis\" x1=\"10\" y1=\"252\" x2=\"330\" y2=\"252\"/></svg>",
+    "caption": "From the SEC order, Release 34-70694, paragraphs 15 and 16. Not measured: a source only."
+   },
+   "refs": [
     {
-      "title": "SEC order on Knight Capital Americas LLC (Release 34-70694)",
-      "url": "https://www.sec.gov/files/litigation/admin/2013/34-70694.pdf"
-    },
-    {
-      "title": "Stripe: Online migrations at scale",
-      "url": "https://stripe.com/blog/online-migrations"
-    },
-    {
-      "title": "PostgreSQL 18: ALTER TABLE",
-      "url": "https://www.postgresql.org/docs/18/sql-altertable.html"
-    },
-    {
-      "title": "Designing Data-Intensive Applications, 2nd edition, chapter 5",
-      "url": "https://dataintensive.net/"
+     "title": "SEC order on Knight Capital Americas LLC (Release 34-70694)",
+     "url": "https://www.sec.gov/files/litigation/admin/2013/34-70694.pdf",
+     "kind": "read"
     }
+   ],
+   "try": {
+    "title": "Change the meaning of a column in place, then let v1 write",
+    "minutes": 2,
+    "steps": [
+     "In the psql prompt of part 1, read the box. The `ALTER` is the migration of v2.",
+     "Write the two amounts that you expect.",
+     "Run the box."
+    ],
+    "code": {
+     "lang": "postgresql",
+     "title": "psql, database sfz",
+     "src": "CREATE TABLE refunds (id bigint PRIMARY KEY, amount numeric(12,2) NOT NULL);\nINSERT INTO refunds VALUES (1, 40.00);\n-- the migration of v2: the same column now holds cents\nALTER TABLE refunds ALTER COLUMN amount TYPE bigint USING (amount * 100)::bigint;\n-- a v1 instance that still runs inserts 40.00 euros\nINSERT INTO refunds VALUES (2, 40.00);\nSELECT * FROM refunds ORDER BY id;\n"
+    },
+    "expect": "```text\n id | amount\n----+--------\n  1 |   4000\n  2 |     40\n```\n\nThe two refunds were 40 euros. Row 2 now reads as 40 cents, and each statement passed."
+   }
+  },
+  {
+   "h": "Change the schema in phases: expand, migrate, contract",
+   "body": "Change a column in steps, and make each step work with the version before it and the version after it. The method is expand and contract, also called parallel change.\n\nThe `amount` column of `payouts` holds euros as `numeric(12,2)`. You want `amount_minor`, a `bigint` of cents. One migration that renames and converts the column breaks each v1 instance that still runs. On the test Mac, a v1 insert after the rename failed with `column \"amount\" of relation ... does not exist`, SQLSTATE 42703. To stop the program first costs downtime, and the downtime grows with the table. Stripe wrote that at one second for each object, one hundred million objects take more than three years.\n\nExpand and contract has these steps for `payouts`:\n\n1. Expand: `ALTER TABLE payouts ADD COLUMN amount_minor bigint`. The column has no default, so it changes only the metadata. v1 inserts do not name it, so they keep working.\n2. Deploy v2. It writes the two columns in one statement and still reads `amount`.\n3. Backfill, after the last v1 instance stops: copy `round(amount * 100)` where `amount_minor` is NULL or different, in small batches.\n4. Deploy v3, which reads `amount_minor`. For a time it also reads `amount`, and it counts each difference: a shadow read.\n5. Let `amount` be NULL, require `amount_minor`, and deploy v4, which writes only `amount_minor`.\n\nLast, contract: when no running version names `amount`, drop it.\n\nWhy wait for v1 to stop before the backfill? A v1 instance can change `amount` on a row that v2 wrote, and it leaves `amount_minor` as it was. So the backfill also fixes rows that are different, not only empty ones. The lab test shows the stale rows of an early backfill, and the shadow read finds them.\n\nStripe described the same method in 2017 for its Subscriptions objects. Its four steps: dual writing, change all read paths, change all write paths, remove old data. It compared old and new reads with GitHub's Scientist library.\n\nIn step 5, PostgreSQL 18 can add the NOT NULL rule as `NOT VALID`, and check the old rows later with `VALIDATE CONSTRAINT`. The documentation says that `VALIDATE` takes a `SHARE UPDATE EXCLUSIVE` lock, so reads and writes go on.\n\nShip each contract step one release after the code stops using the old column, so that a rollback still works.\n\nNext action: run the lab test `ExpandContractTest`, and read which test runs the backfill too early.",
+   "figure": {
+    "title": "The backfill waits for the last v1 instance, because v1 still changes the old column",
+    "lead": "The steps of the column change, from left to right. Each step runs with the versions on both sides of it.",
+    "svg": "<svg viewBox=\"0 0 700 72\" role=\"img\" aria-label=\"Flow of the column change: expand adds amount_minor, v2 writes both columns, the backfill copies the old values after the last v1 instance stops, v3 and v4 switch reads and writes to amount_minor, and contract drops amount.\"><rect class=\"card lilac\" x=\"10\" y=\"8\" width=\"108.8\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"64.4\" y=\"34\" text-anchor=\"middle\">Expand</text><text class=\"cap sm\" x=\"64.4\" y=\"50\" text-anchor=\"middle\">new column</text><rect class=\"card mint\" x=\"152.8\" y=\"8\" width=\"108.8\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"207.2\" y=\"34\" text-anchor=\"middle\">Dual write</text><text class=\"cap sm\" x=\"207.2\" y=\"50\" text-anchor=\"middle\">both columns</text><line class=\"ln\" x1=\"122.8\" y1=\"36\" x2=\"146.8\" y2=\"36\"/><path class=\"ah\" d=\"M146.8 36L138.8 32.4L138.8 39.6Z\"/><rect class=\"card acc\" x=\"295.6\" y=\"8\" width=\"108.8\" height=\"56\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"350\" y=\"34\" text-anchor=\"middle\">Backfill</text><text class=\"cap sm on-acc\" x=\"350\" y=\"50\" text-anchor=\"middle\">once v1 ends</text><line class=\"ln\" x1=\"265.6\" y1=\"36\" x2=\"289.6\" y2=\"36\"/><path class=\"ah\" d=\"M289.6 36L281.6 32.4L281.6 39.6Z\"/><rect class=\"card mint\" x=\"438.4\" y=\"8\" width=\"108.8\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"492.8\" y=\"34\" text-anchor=\"middle\">Switch</text><text class=\"cap sm\" x=\"492.8\" y=\"50\" text-anchor=\"middle\">new column</text><line class=\"ln\" x1=\"408.4\" y1=\"36\" x2=\"432.4\" y2=\"36\"/><path class=\"ah\" d=\"M432.4 36L424.4 32.4L424.4 39.6Z\"/><rect class=\"card lilac\" x=\"581.2\" y=\"8\" width=\"108.8\" height=\"56\" rx=\"6\"/><text class=\"lbl\" x=\"635.6\" y=\"34\" text-anchor=\"middle\">Contract</text><text class=\"cap sm\" x=\"635.6\" y=\"50\" text-anchor=\"middle\">drop amount</text><line class=\"ln\" x1=\"551.2\" y1=\"36\" x2=\"575.2\" y2=\"36\"/><path class=\"ah\" d=\"M575.2 36L567.2 32.4L567.2 39.6Z\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 376\" role=\"img\" aria-label=\"Flow of the column change: expand adds amount_minor, v2 writes both columns, the backfill copies the old values after the last v1 instance stops, v3 and v4 switch reads and writes to amount_minor, and contract drops amount.\"><rect class=\"card lilac\" x=\"10\" y=\"4\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"28\" text-anchor=\"middle\">1 Expand</text><text class=\"cap sm\" x=\"170\" y=\"44\" text-anchor=\"middle\">add amount_minor, empty</text><rect class=\"card mint\" x=\"10\" y=\"82\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"106\" text-anchor=\"middle\">2 Dual write</text><text class=\"cap sm\" x=\"170\" y=\"122\" text-anchor=\"middle\">v2 writes both columns</text><line class=\"ln\" x1=\"170\" y1=\"60\" x2=\"170\" y2=\"77\"/><path class=\"ah\" d=\"M170 77L173.6 69.0L166.4 69.0Z\"/><rect class=\"card acc\" x=\"10\" y=\"160\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"170\" y=\"184\" text-anchor=\"middle\">3 Backfill</text><text class=\"cap sm on-acc\" x=\"170\" y=\"200\" text-anchor=\"middle\">copy in batches, after v1 stops</text><line class=\"ln\" x1=\"170\" y1=\"138\" x2=\"170\" y2=\"155\"/><path class=\"ah\" d=\"M170 155L173.6 147.0L166.4 147.0Z\"/><rect class=\"card mint\" x=\"10\" y=\"238\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"262\" text-anchor=\"middle\">4 and 5 Switch</text><text class=\"cap sm\" x=\"170\" y=\"278\" text-anchor=\"middle\">v3 reads new, v4 writes new</text><line class=\"ln\" x1=\"170\" y1=\"216\" x2=\"170\" y2=\"233\"/><path class=\"ah\" d=\"M170 233L173.6 225.0L166.4 225.0Z\"/><rect class=\"card lilac\" x=\"10\" y=\"316\" width=\"320\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"170\" y=\"340\" text-anchor=\"middle\">Last: contract</text><text class=\"cap sm\" x=\"170\" y=\"356\" text-anchor=\"middle\">drop amount, one release later</text><line class=\"ln\" x1=\"170\" y1=\"294\" x2=\"170\" y2=\"311\"/><path class=\"ah\" d=\"M170 311L173.6 303.0L166.4 303.0Z\"/></svg>",
+    "caption": "The order that `ExpandContractTest` checks with 400 requests on two versions for each rollout."
+   },
+   "refs": [
+    {
+     "title": "Stripe: Online migrations at scale",
+     "url": "https://stripe.com/blog/online-migrations",
+     "kind": "read"
+    },
+    {
+     "title": "PostgreSQL 18: ALTER TABLE",
+     "url": "https://www.postgresql.org/docs/18/sql-altertable.html",
+     "kind": "docs"
+    }
+   ]
+  },
+  {
+   "h": "An instant ALTER can still stop each read",
+   "body": "Set `lock_timeout` before each `ALTER TABLE` on a busy table. An `ALTER` that takes 1 ms can still stop each read, because it waits for its lock and each new query waits behind it.\n\nThe PostgreSQL 18 documentation says that `ALTER TABLE` takes an `ACCESS EXCLUSIVE` lock unless it notes another lock. Even the fast `ADD COLUMN` of the first part takes it, for less than 1 ms. A transaction that holds a lock on the table makes it wait.\n\nThe box shows the queue with three sessions on the table of 1,000,000 rows:\n\n1. Session A opens a transaction, reads `payouts`, and stays in the transaction for 8 seconds.\n2. Session B runs `ADD COLUMN amount_minor bigint` one second later. It waits for A.\n3. Session C runs `SELECT amount FROM payouts WHERE id = 42` one second after B. It waits for B, not only for A.\n\nOn the test Mac, `pg_stat_activity` showed B and C with the wait type `Lock`. In three runs, the `ALTER` took 7.00 to 7.02 seconds, and the `SELECT` took 6.01 to 6.06 seconds. Both waited until A ended. Without A, the same kind of `ALTER` took less than 1 ms.\n\nA plain read waits behind the `ALTER` because PostgreSQL gives locks in order. The read needs only a weak lock, and A holds only a weak lock too. But B asked first for the strong lock.\n\nWith `SET lock_timeout = '2s'`, the `ALTER` failed after 2.00 seconds with `canceling statement due to lock timeout`, in each of the three runs. The reads behind it went on. The migration can then retry later.\n\nThe method has a cost. A change that was one file is now several releases and a backfill that can run for hours. The team must know what each version touches. The database does not enforce the order.\n\nNext action: run the box in three terminals, and read the `wait` column while B and C hang.",
+   "figure": {
+    "title": "A read that needs no strong lock still waits behind an ALTER that waits",
+    "lead": "Three sessions on one table, from the top to the bottom, with the measured times.",
+    "svg": "<svg viewBox=\"0 0 700 271\" role=\"img\" aria-label=\"Sequence of three sessions on payouts: session A reads in an open transaction. Session B asks for the ACCESS EXCLUSIVE lock for ALTER TABLE and waits. Session C asks to read and waits behind B. A commits at 8 seconds. Then B runs, and C reads after it.\"><line class=\"axis\" x1=\"87.5\" y1=\"46\" x2=\"87.5\" y2=\"267\"/><line class=\"axis\" x1=\"262.5\" y1=\"46\" x2=\"262.5\" y2=\"57\"/><line class=\"axis\" x1=\"262.5\" y1=\"77\" x2=\"262.5\" y2=\"267\"/><line class=\"axis\" x1=\"437.5\" y1=\"46\" x2=\"437.5\" y2=\"57\"/><line class=\"axis\" x1=\"437.5\" y1=\"77\" x2=\"437.5\" y2=\"89\"/><line class=\"axis\" x1=\"437.5\" y1=\"109\" x2=\"437.5\" y2=\"121\"/><line class=\"axis\" x1=\"437.5\" y1=\"156\" x2=\"437.5\" y2=\"200\"/><line class=\"axis\" x1=\"437.5\" y1=\"220\" x2=\"437.5\" y2=\"267\"/><line class=\"axis\" x1=\"612.5\" y1=\"46\" x2=\"612.5\" y2=\"121\"/><line class=\"axis\" x1=\"612.5\" y1=\"156\" x2=\"612.5\" y2=\"267\"/><rect class=\"card sky\" x=\"12\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"87.5\" y=\"31.5\" text-anchor=\"middle\">Session A</text><rect class=\"card peach\" x=\"187\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"262.5\" y=\"31.5\" text-anchor=\"middle\">B: ALTER</text><rect class=\"card sky\" x=\"362\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"437.5\" y=\"31.5\" text-anchor=\"middle\">C: SELECT</text><rect class=\"card lilac\" x=\"537\" y=\"8\" width=\"151\" height=\"38\" rx=\"6\"/><text class=\"lbl\" x=\"612.5\" y=\"31.5\" text-anchor=\"middle\">payouts</text><text class=\"cap\" x=\"350\" y=\"71\" text-anchor=\"middle\">BEGIN; SELECT count(*)</text><line class=\"ln\" x1=\"90.5\" y1=\"79\" x2=\"608.5\" y2=\"79\"/><path class=\"ah\" d=\"M608.5 79L600.5 75.4L600.5 82.6Z\"/><text class=\"cap\" x=\"437.5\" y=\"103\" text-anchor=\"middle\">ADD COLUMN, waits</text><line class=\"ln\" x1=\"265.5\" y1=\"111\" x2=\"608.5\" y2=\"111\"/><path class=\"ah\" d=\"M608.5 111L600.5 107.4L600.5 114.6Z\"/><rect class=\"card acc\" x=\"421.125\" y=\"122\" width=\"207.75\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"525\" y=\"140.5\" text-anchor=\"middle\">SELECT, waits behind B</text><line class=\"ln\" x1=\"440.5\" y1=\"158\" x2=\"608.5\" y2=\"158\"/><path class=\"ah\" d=\"M608.5 158L600.5 154.4L600.5 161.6Z\"/><text class=\"cap\" x=\"350\" y=\"182\" text-anchor=\"middle\">COMMIT, at 8 s</text><line class=\"ln\" x1=\"90.5\" y1=\"190\" x2=\"608.5\" y2=\"190\"/><path class=\"ah\" d=\"M608.5 190L600.5 186.4L600.5 193.6Z\"/><text class=\"cap\" x=\"437.5\" y=\"214\" text-anchor=\"middle\">ALTER done, 7.0 s</text><line class=\"ln-r\" x1=\"609.5\" y1=\"222\" x2=\"266.5\" y2=\"222\"/><path class=\"ah\" d=\"M266.5 222L274.5 225.6L274.5 218.4Z\"/><text class=\"cap\" x=\"525\" y=\"246\" text-anchor=\"middle\">row 42, 6.0 s</text><line class=\"ln-r\" x1=\"609.5\" y1=\"254\" x2=\"441.5\" y2=\"254\"/><path class=\"ah\" d=\"M441.5 254L449.5 257.6L449.5 250.4Z\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 271\" role=\"img\" aria-label=\"Sequence of three sessions on payouts: session A reads in an open transaction. Session B asks for the ACCESS EXCLUSIVE lock for ALTER TABLE and waits. Session C asks to read and waits behind B. A commits at 8 seconds. Then B runs, and C reads after it.\"><line class=\"axis\" x1=\"42.5\" y1=\"46\" x2=\"42.5\" y2=\"267\"/><line class=\"axis\" x1=\"127.5\" y1=\"46\" x2=\"127.5\" y2=\"168\"/><line class=\"axis\" x1=\"127.5\" y1=\"188\" x2=\"127.5\" y2=\"267\"/><line class=\"axis\" x1=\"212.5\" y1=\"46\" x2=\"212.5\" y2=\"89\"/><line class=\"axis\" x1=\"212.5\" y1=\"109\" x2=\"212.5\" y2=\"121\"/><line class=\"axis\" x1=\"212.5\" y1=\"156\" x2=\"212.5\" y2=\"168\"/><line class=\"axis\" x1=\"212.5\" y1=\"188\" x2=\"212.5\" y2=\"200\"/><line class=\"axis\" x1=\"212.5\" y1=\"220\" x2=\"212.5\" y2=\"267\"/><line class=\"axis\" x1=\"297.5\" y1=\"46\" x2=\"297.5\" y2=\"121\"/><line class=\"axis\" x1=\"297.5\" y1=\"156\" x2=\"297.5\" y2=\"267\"/><rect class=\"card sky\" x=\"3.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"42.5\" y=\"31.5\" text-anchor=\"middle\">A</text><rect class=\"card peach\" x=\"88.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"127.5\" y=\"31.5\" text-anchor=\"middle\">B</text><rect class=\"card sky\" x=\"173.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"212.5\" y=\"31.5\" text-anchor=\"middle\">C</text><rect class=\"card lilac\" x=\"258.5\" y=\"8\" width=\"78\" height=\"38\" rx=\"6\"/><text class=\"lbl sm\" x=\"297.5\" y=\"31.5\" text-anchor=\"middle\">payouts</text><text class=\"cap\" x=\"170\" y=\"71\" text-anchor=\"middle\">read</text><line class=\"ln\" x1=\"45.5\" y1=\"79\" x2=\"293.5\" y2=\"79\"/><path class=\"ah\" d=\"M293.5 79L285.5 75.4L285.5 82.6Z\"/><text class=\"cap\" x=\"212.5\" y=\"103\" text-anchor=\"middle\">ALTER waits</text><line class=\"ln\" x1=\"130.5\" y1=\"111\" x2=\"293.5\" y2=\"111\"/><path class=\"ah\" d=\"M293.5 111L285.5 107.4L285.5 114.6Z\"/><rect class=\"card acc\" x=\"185.625\" y=\"122\" width=\"138.75\" height=\"28\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"255\" y=\"140.5\" text-anchor=\"middle\">waits behind B</text><line class=\"ln\" x1=\"215.5\" y1=\"158\" x2=\"293.5\" y2=\"158\"/><path class=\"ah\" d=\"M293.5 158L285.5 154.4L285.5 161.6Z\"/><text class=\"cap\" x=\"170\" y=\"182\" text-anchor=\"middle\">COMMIT, 8 s</text><line class=\"ln\" x1=\"45.5\" y1=\"190\" x2=\"293.5\" y2=\"190\"/><path class=\"ah\" d=\"M293.5 190L285.5 186.4L285.5 193.6Z\"/><text class=\"cap\" x=\"212.5\" y=\"214\" text-anchor=\"middle\">7.0 s</text><line class=\"ln-r\" x1=\"294.5\" y1=\"222\" x2=\"131.5\" y2=\"222\"/><path class=\"ah\" d=\"M131.5 222L139.5 225.6L139.5 218.4Z\"/><text class=\"cap\" x=\"255\" y=\"246\" text-anchor=\"middle\">6.0 s</text><line class=\"ln-r\" x1=\"294.5\" y1=\"254\" x2=\"216.5\" y2=\"254\"/><path class=\"ah\" d=\"M216.5 254L224.5 257.6L224.5 250.4Z\"/></svg>",
+    "caption": "The box on the test Mac, PostgreSQL 18.7, three runs: ALTER 7.00 to 7.02 s, SELECT 6.01 to 6.06 s."
+   },
+   "refs": [
+    {
+     "title": "PostgreSQL 18: ALTER TABLE, lock levels",
+     "url": "https://www.postgresql.org/docs/18/sql-altertable.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Watch an instant ALTER block a read",
+    "minutes": 5,
+    "steps": [
+     "Open four terminals in the `labs` folder, and run `docker compose -f env/postgres.yml exec db psql -U sfz` in each one.",
+     "Run A in terminal 1, then B in terminal 2, then C in terminal 3, within 8 seconds.",
+     "In terminal 4, run the last query while B and C hang.",
+     "Then run `SET lock_timeout = '2s';` and `ALTER TABLE payouts ADD COLUMN fee_minor bigint;` in B while A runs again."
+    ],
+    "code": {
+     "lang": "postgresql",
+     "title": "three psql sessions, then a fourth",
+     "src": "-- A, in terminal 1:\nBEGIN; SELECT count(*) FROM payouts; SELECT pg_sleep(8); COMMIT;\n-- B, in terminal 2, within 8 seconds:\n\\timing on\nALTER TABLE payouts ADD COLUMN amount_minor bigint;\n-- C, in terminal 3, while B waits:\n\\timing on\nSELECT amount FROM payouts WHERE id = 42;\n-- in terminal 4, while B and C wait:\nSELECT pid, state, wait_event_type AS wait, left(query, 50) AS query\nFROM pg_stat_activity\nWHERE datname = 'sfz' AND pid <> pg_backend_pid()\nORDER BY backend_start;\n"
+    },
+    "expect": "```text\n pid | state  |  wait   |                       query\n-----+--------+---------+----------------------------------------------------\n 273 | active | Timeout | SELECT pg_sleep(8);\n 282 | active | Lock    | ALTER TABLE payouts ADD COLUMN amount_minor bigint\n 297 | active | Lock    | SELECT amount FROM payouts WHERE id = 42;\n```\n\nB printed `Time: 7017.145 ms` and C printed `Time: 6060.156 ms`: both waited for A. With the timeout, B printed `ERROR:  canceling statement due to lock timeout` after 2002 ms. When you are done, run `DROP TABLE payouts, refunds;` and `docker compose -f env/postgres.yml down`."
+   }
+  }
+ ],
+ "analogy": "A town replaces an old bridge. It does not blow up the old bridge on a Monday and hope that each driver reads the news. It builds the new bridge next to it and moves the traffic lane by lane. It takes the old bridge down when nobody uses it. The old bridge is the column `amount`, the new one is `amount_minor`, and the drivers are the instances, some with an old map. The picture breaks on the values: a bridge carries cars and keeps none, but a column holds values, so the backfill must copy them across.",
+ "in_your_world": "You meet this in each release of a service with more than one instance, and in each Flyway or Liquibase migration. Before a migration ships, ask which running version reads or writes each column that it changes. Search for code that reads a full JSON document into a class and writes it back. Set `lock_timeout` in each migration on a busy table, and ship each drop one release after the code stops using the column.",
+ "mistake": "The usual mistake is to put the contract step in the same release as the code that stops using the column. Flyway runs `DROP COLUMN amount` when the first v4 instance starts, while the other instances still run v3 and write `amount`. Each of their writes fails with SQLSTATE 42703 until the rollout ends, and a rollback to v3 is no longer possible. Ship the drop one release later.",
+ "worked": {
+  "title": "Write the payouts migration as Flyway files",
+  "steps": [
+   {
+    "say": "Release 2 ships the expand migration with the code that writes the two columns. `SET LOCAL` limits the timeout to the transaction of the migration, so a long transaction on `payouts` makes the migration fail and retry.",
+    "lang": "sql",
+    "code": "-- V3__payouts_expand.sql\nSET LOCAL lock_timeout = '5s';\nALTER TABLE payouts ADD COLUMN amount_minor bigint;"
+   },
+   {
+    "say": "The backfill is a job, not a migration. Each batch is its own transaction, and its `WHERE` finds the rows that are still wrong, so a restart goes on where it stopped.",
+    "lang": "sql",
+    "code": "UPDATE payouts SET amount_minor = round(amount * 100)::bigint\nWHERE id IN (SELECT id FROM payouts\n             WHERE amount_minor IS DISTINCT FROM round(amount * 100)::bigint\n             ORDER BY id LIMIT 5000);"
+   },
+   {
+    "say": "Release 4 switches the writes. The NOT NULL rule goes in as `NOT VALID`, and a second file validates the old rows under the weaker lock.",
+    "lang": "sql",
+    "code": "-- V5__payouts_switch_writes.sql\nSET LOCAL lock_timeout = '5s';\nALTER TABLE payouts ALTER COLUMN amount DROP NOT NULL;\nALTER TABLE payouts ADD CONSTRAINT payouts_amount_minor_not_null NOT NULL amount_minor NOT VALID;\n\n-- V6__payouts_validate.sql\nALTER TABLE payouts VALIDATE CONSTRAINT payouts_amount_minor_not_null;"
+   },
+   {
+    "say": "Release 5, one release after v4 is on each instance, contracts. On the test Mac, each `ALTER` and the `UPDATE` of these steps ran on PostgreSQL 18.7 with no error.",
+    "lang": "sql",
+    "code": "-- V7__payouts_contract.sql\nSET LOCAL lock_timeout = '5s';\nALTER TABLE payouts DROP COLUMN amount;"
+   }
   ]
+ },
+ "lab": {
+  "title": "Measure field loss in a rolling upgrade, then migrate a live table with expand and contract",
+  "minutes": 15,
+  "needs": [
+   "Docker"
+  ],
+  "files": [
+   "labs/flow/src/main/kotlin/sfz/enc/l03/FieldLoss.kt",
+   "labs/flow/src/main/kotlin/sfz/enc/l03/Payouts.kt"
+  ],
+  "run": "./gradlew :flow:test --tests 'sfz.enc.l03.*'",
+  "steps": [
+   "Run the tests from the `labs` folder. On the test Mac, all 12 failed. Testcontainers starts `postgres:18`.",
+   "In `FieldLoss.kt`, write `PreservingCodec`: read an `ObjectNode`, put the status, and write it back.",
+   "Write `RollingUpgrade.lossRate`. The six tests of `FieldLossTest` then pass, also the `1 - p^5` curve.",
+   "In `Payouts.kt`, write `Migration.expand`, `PayoutsV2.save`, `Migration.backfillBatch` and `Migration.contract`.",
+   "Run the tests until all 12 pass. `ExpandContractTest` runs each rollout as 400 requests on two versions."
+  ],
+  "hints": [
+   "`mapper.readTree(stored) as ObjectNode` gives a tree that you can change, and `put(\"status\", newStatus)` returns the same node.",
+   "Make the `Random` calls in the same order in each run, or the seed does not repeat.",
+   "The backfill also fixes wrong rows: `amount_minor IS DISTINCT FROM round(amount * 100)::bigint` is true for NULL and for wrong values."
+  ],
+  "done_when": "All 12 tests in `FieldLossTest` and `ExpandContractTest` pass."
+ },
+ "drill": {
+  "title": "Write the preserving update from memory",
+  "minutes": 3,
+  "prompt": "Close the lab. Write `touch(stored: String, newStatus: String): String` so that it changes only `status` and keeps each other field of the JSON. Then check: does your code name the class `CustomerV1` anywhere?",
+  "answer": {
+   "lang": "kotlin",
+   "title": "FieldLoss.kt",
+   "src": "package sfz.enc.l03\n\nimport com.fasterxml.jackson.databind.DeserializationFeature\nimport com.fasterxml.jackson.databind.ObjectMapper\nimport com.fasterxml.jackson.databind.node.ObjectNode\nimport com.fasterxml.jackson.module.kotlin.jacksonObjectMapper\nimport com.fasterxml.jackson.module.kotlin.readValue\nimport kotlin.random.Random\n\ndata class CustomerV1(val id: Int, val name: String, val status: String)\n\nfun interface V1Codec {\n    fun touch(stored: String, newStatus: String): String\n}\n\nval mapper: ObjectMapper = jacksonObjectMapper().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)\n\nval DataClassCodec = V1Codec { stored, newStatus ->\n    val c: CustomerV1 = mapper.readValue(stored)\n    mapper.writeValueAsString(c.copy(status = newStatus))\n}\n\n// change only what this version owns; the tree carries every other property through untouched\nval PreservingCodec = V1Codec { stored, newStatus ->\n    val tree = mapper.readTree(stored) as ObjectNode\n    tree.put(\"status\", newStatus)\n    mapper.writeValueAsString(tree)\n}\n\nobject V2 {\n    fun create(id: Int): String = mapper.writeValueAsString(CustomerV1(id, \"customer-$id\", \"new\"))\n\n    fun setLanguage(stored: String, language: String): String =\n        mapper.writeValueAsString((mapper.readTree(stored) as ObjectNode).put(\"preferredLanguage\", language))\n\n    fun touch(stored: String, newStatus: String): String =\n        mapper.writeValueAsString((mapper.readTree(stored) as ObjectNode).put(\"status\", newStatus))\n\n    fun languageOf(stored: String): String? = mapper.readTree(stored).get(\"preferredLanguage\")?.asText()\n}\n\nobject RollingUpgrade {\n    fun lossRate(v2Percent: Int, v1: V1Codec, customers: Int = 1_000, updatesPerCustomer: Int = 5, seed: Long = 7): Double {\n        require(v2Percent in 1..100) { \"with no v2 instance nobody can set a language\" }\n        val rnd = Random(seed)\n        val store = HashMap<Int, String>()\n        for (id in 0 until customers) store[id] = V2.setLanguage(V2.create(id), \"de\") // new data, written by v2\n        repeat(updatesPerCustomer) {\n            for (id in 0 until customers) {\n                val doc = store.getValue(id)\n                // the load balancer doesn't know which version understands the document\n                store[id] = if (rnd.nextInt(100) < v2Percent) V2.touch(doc, \"active\") else v1.touch(doc, \"active\")\n            }\n        }\n        val lost = store.values.count { V2.languageOf(it) == null }\n        return lost.toDouble() / customers\n    }\n}\n",
+   "file": "labs/flow/src/solution/kotlin/sfz/enc/l03/FieldLoss.kt"
+  }
+ },
+ "recap": [
+  "Rows keep the shape that wrote them, and a rolling upgrade runs two versions over them, so each change needs backward and forward compatibility.",
+  "Old code that reads a full record into its class and writes it back erases new fields, so change only the fields that you own.",
+  "A reused flag or a column with a new meaning gives old code the old meaning with no error, as at Knight Capital.",
+  "Expand, dual write, backfill, switch and contract change a column with each step safe for the versions next to it.",
+  "Each `ALTER TABLE` takes a strong lock that queues behind open transactions and blocks reads, so set `lock_timeout` and retry."
+ ],
+ "quiz": [
+  {
+   "q": "A v2 instance writes the setting `preferredLanguage`. A v1 instance then reads the document into a data class with unknown fields ignored, changes the status and writes it. What is in the database?",
+   "options": [
+    "The document with the new status and the language",
+    "An error, because v1 does not know the field",
+    "The document with the new status and no language",
+    "The old document, because v1 fails"
+   ],
+   "answer": 2,
+   "why": "The class has no place for the language, so the write leaves it out, with no error. `RolloutDemo` lost 41.2% of the languages at 90% v2. A tree update keeps them."
+  },
+  {
+   "q": "Why must the backfill of `amount_minor` wait until the last v1 instance stops?",
+   "options": [
+    "v1 cannot read a table with a new column",
+    "v1 can change `amount` and leave `amount_minor` with the old value",
+    "The backfill needs an exclusive lock that v1 holds",
+    "v2 cannot write while the backfill runs"
+   ],
+   "answer": 1,
+   "why": "v1 knows only `amount`. A row that v2 wrote with the two columns can change in v1, and its `amount_minor` is then stale. The lab test shows these stale rows and the shadow read that finds them."
+  },
+  {
+   "q": "A migration runs `ALTER TABLE payouts ADD COLUMN note text`, which takes less than 1 ms alone. A report holds a transaction open on `payouts`. What occurs to new reads of `payouts`?",
+   "options": [
+    "They run, because a read needs no strong lock",
+    "They wait behind the ALTER, which waits for the report",
+    "They fail with a lock timeout at once",
+    "They read the table without the new column"
+   ],
+   "answer": 1,
+   "why": "The ALTER waits for its ACCESS EXCLUSIVE lock, and PostgreSQL gives locks in order, so each new read waits behind it. On the test Mac a `SELECT` waited 6.0 seconds. Set `lock_timeout`."
+  },
+  {
+   "q": "What did the eighth server of Knight Capital have in common with a reused Protobuf field number?",
+   "options": [
+    "It used a different wire format",
+    "Old code read the same bits with the old meaning, and no error came",
+    "The server rejected the new orders",
+    "The flag was too large for the old code"
+   ],
+   "answer": 1,
+   "why": "The flag once switched on Power Peg. The new code gave it the meaning RLP, but the eighth server still ran Power Peg. The SEC order says that it sent child orders without end."
+  },
+  {
+   "q": "The lesson on schemas that evolve showed that protobuf-java keeps unknown fields. Which v1 update of a v2 Protobuf record keeps the new field?",
+   "options": [
+    "Only an update that names each field",
+    "A parse, a change and a write with the normal parser",
+    "No update, because Protobuf drops new fields",
+    "Only an update through `DiscardUnknownFieldsParser`"
+   ],
+   "answer": 1,
+   "why": "The normal parser keeps field 6 as an unknown field and writes it back: the v2 reader read 87. `DiscardUnknownFieldsParser` dropped it and gave 0. A JSON data class acts like the discarding parser.",
+   "from": "enc-02"
+  }
+ ],
+ "terms": [
+  {
+   "term": "Rolling upgrade",
+   "plain": "An upgrade that replaces instances one at a time, so two versions run together for a time."
+  },
+  {
+   "term": "Mixed-version fleet",
+   "plain": "Instances of different versions that run at the same time over the same data."
+  },
+  {
+   "term": "Expand and contract",
+   "plain": "A change of a schema in steps: add the new shape, move readers and writers, then remove the old shape."
+  },
+  {
+   "term": "Backfill",
+   "plain": "A job that copies old values into the new shape, in small batches."
+  },
+  {
+   "term": "Shadow read",
+   "plain": "A read of the old and the new place that counts each difference before the new place is trusted."
+  },
+  {
+   "term": "lock_timeout",
+   "plain": "A PostgreSQL setting: a statement that waits longer than this for a lock fails."
+  }
+ ],
+ "explain_back": {
+  "prompt": "A teammate wants to ship one migration that renames `amount` to `amount_minor` and multiplies it by 100, with the release that uses the new name. Explain what breaks, and what you do.",
+  "answer": "During the rollout, the old instances still write and read `amount`. After the rename, each of their statements fails with SQLSTATE 42703 until the rollout ends, and a rollback breaks too. I expand first with a new column, let v2 write the two columns, backfill after the last v1 stops, switch reads and writes, and drop `amount` one release later. Each migration sets `lock_timeout`."
+ },
+ "deeper": {
+  "minutes": 10,
+  "body": "The Stripe post describes how Stripe found the records to move and compared millions of reads with Scientist before it trusted the new path.\n\nThe PostgreSQL 18 page on `ALTER TABLE` lists the lock of each subcommand. A few subcommands take a weaker lock than `ACCESS EXCLUSIVE`, for example `VALIDATE CONSTRAINT`.\n\nThe SEC order on Knight Capital also lists the controls that the firm did not have. It had no written procedure for a second check of a deployment, and none for an incident."
+ },
+ "sources": [
+  {
+   "title": "SEC order on Knight Capital Americas LLC (Release 34-70694)",
+   "url": "https://www.sec.gov/files/litigation/admin/2013/34-70694.pdf"
+  },
+  {
+   "title": "Stripe: Online migrations at scale",
+   "url": "https://stripe.com/blog/online-migrations"
+  },
+  {
+   "title": "PostgreSQL 18: ALTER TABLE",
+   "url": "https://www.postgresql.org/docs/18/sql-altertable.html"
+  }
+ ]
 }
