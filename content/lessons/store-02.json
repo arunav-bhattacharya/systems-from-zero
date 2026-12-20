@@ -1,402 +1,397 @@
 {
-  "id": "store-02",
-  "title": "Pages, tuples and heap files",
-  "minutes": 40,
-  "goal": "By the end, you can explain why a database that changes data in place cuts each table into pages of a fixed size, read one PostgreSQL page byte by byte, say how a page keeps rows of any length behind slot numbers that never change, and build a page that inserts, deletes and tidies itself.",
-  "opening": "Picture your phone telling you its storage is full. You delete 2,000 old photos, check again, and the bar hasn't moved. The photos went to an album called Recently Deleted, where they wait in case you change your mind.\n\nA database can surprise you the same way. The team behind a coffee-shop payments app deletes a year of old payments, millions of rows, to free disk space. The next morning, the table's file is exactly as big as before.\n\nIt's easy to expect a delete to erase. That's what deleting a file does, and the rows really are gone from every answer the database gives. But inside the file, their bytes are still there.\n\nIn Bytes, pages and durability, our store kept one file that only grew, plus every key in memory. A table of a billion rows needs a different design. In this lesson, we'll cut a table's file into pages, read one page byte by byte, and follow a deleted row until its space comes back. Before we start, make a guess, and keep it in mind.",
-  "warmup": {
-    "q": "PostgreSQL gives each row an address: the page it's on, and its slot number inside that page. A row sits at (0,4), page 0, slot 4. You delete the rows in slots 2 and 3 of the same page, then run `VACUUM`, the command that cleans up deleted rows. What is the row's address now?",
-    "options": [
-      "(0,2), because the rows after the gap move up to fill it",
-      "Still (0,4): VACUUM may move the row's bytes inside the page, but never its slot number",
-      "Somewhere on a new page, because VACUUM moves rows off pages that have holes",
-      "Every address changes, because VACUUM rewrites the whole table file"
-    ],
-    "answer": 1,
-    "why": "Indexes, the lookup structures that find rows fast, store the address (page, slot), so the slot number must not change while the row lives. VACUUM tidies the page by moving row bytes and updating the slot's note of where the row starts. In the Try it below, the row in slot 4 moves from byte 8000 to byte 8096 and stays in slot 4. The first option is the tempting one, and it's exactly what would break every index. The last option describes `VACUUM FULL`, which rewrites the table into a new file and locks everyone else out while it works. Plain VACUUM doesn't."
+ "id": "store-02",
+ "format": 2,
+ "title": "Pages, tuples and heap files",
+ "minutes": 60,
+ "goal": "By the end, you can read one PostgreSQL page byte by byte, and say why a page keeps rows behind slot numbers that never change. You can also build a slotted page that inserts, deletes and compacts.",
+ "before": [
+  {
+   "id": "store-01",
+   "idea": "The log store appends each change, keeps each key in RAM, and never changes a byte in place."
   },
-  "sections": [
-    {
-      "h": "Cutting a table's file into 8 KB pages",
-      "body": "Picture a table that lists every payment a busy payments app has ever taken: a billion rows, far more than fit in memory. The store from Bytes, pages and durability kept every key in memory, so it can't hold this one. And a table needs more. Rows get changed and deleted. And an index must be able to point at a row and find it again later. An index is a lookup structure that finds a row by a value, such as its id, without reading everything. This lesson starts the second family of storage engines from that lesson: the kind that keeps data in pages of a fixed size and changes them where they lie. So let's start from scratch. How should rows sit in a file?\n\nFirst, the words. A table is a named set of rows, like one sheet of a spreadsheet, and each column has a name and a type. Our running example is a `ledger` table, a list of money moving in and out of accounts, one row per movement. Each row has an `id`, an `account` name and an amount in cents. (Whole cents add up exactly, while a computer's decimal fractions sometimes don't.)\n\nThe hardware answers the first part of the question. Drives and the kernel, the core of the operating system, move data in blocks, never single bytes; the previous lesson showed blocks of 4 KB and 16 KB. So a database cuts every table file into fixed-size **pages**, and always reads and writes a whole page. PostgreSQL, a free database program that many companies run, uses pages of 8 KB, 8,192 bytes. Page 0 is bytes 0 to 8,191 of the file, page 1 the next 8,192 bytes, and page `n` always starts at byte `n × 8192`. To read one row, PostgreSQL reads its page. The page is also what the cache in the next lesson holds.\n\nInsert 1,000 small ledger rows into a new PostgreSQL table and look at its file: 57,344 bytes, exactly 7 pages. PostgreSQL stores each table as its own file under its data directory, the folder where the server keeps everything (`base/<database id>/<file number>`), and grows it one page at a time. A table over 1 GB (about a billion bytes) is split into several files of 1 GB, but it's still one numbered row of pages.\n\nNow every row can have an address: which page, and which row inside that page. PostgreSQL calls it the **ctid** and writes it `(page, item)`, where the item is the row's number inside its page. `(0,1)` is the first row on page 0. In the Try it, rows 1 to 157 fill page 0, and row 158 starts page 1 at `(1,1)`. An index stores that address next to each value (lesson 4 of this track builds one). So a row's item number must not change while the row stays on its page, or every index entry that points at it breaks. The figure shows the picture for this lesson: a numbered row of pages, and inside each page a list of slots that point at rows.\n\nPostgreSQL's table file is a **heap**: rows go wherever there's room, in no particular order. That raises a practical question. Which page has room for the next insert? Checking every page of a 100 GB table, 13 million pages, for each insert is out of the question. So PostgreSQL keeps a small side file, the **free space map**, that records roughly how many free bytes each page has. An insert asks it for a page with enough room. Only when no page has room does PostgreSQL add a new page at the end of the file. You'll see it work in the third Try it, when a new row lands in space freed on page 0 instead of on a new page 7.\n\nEvery row of our ledger is the same small size, so the rows pack neatly. Real rows aren't so polite. Next, we'll fit rows of different lengths into one page, and keep the promise that their addresses never change.",
-      "figure": {
-        "svg": "<svg viewBox=\"0 0 680 224\" role=\"img\" aria-label=\"The ledger table&#x27;s file is 7 pages; inside page 1, slot 1 points to row 158 at the end of the page, so its ctid is (1,1).\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"20\" y=\"22\" text-anchor=\"start\">the ledger table&#x27;s file: 7 pages of 8,192 bytes</text><rect class=\"box\" x=\"20\" y=\"34\" width=\"84\" height=\"50\" rx=\"8\"/><text class=\"t\" x=\"62\" y=\"56\" text-anchor=\"middle\">page 0</text><text class=\"t-s t-m\" x=\"62\" y=\"74\" text-anchor=\"middle\">157 rows</text><rect class=\"box-a\" x=\"112\" y=\"34\" width=\"84\" height=\"50\" rx=\"8\"/><text class=\"t t-a\" x=\"154\" y=\"56\" text-anchor=\"middle\">page 1</text><text class=\"t-s t-m\" x=\"154\" y=\"74\" text-anchor=\"middle\">157 rows</text><rect class=\"box\" x=\"204\" y=\"34\" width=\"84\" height=\"50\" rx=\"8\"/><text class=\"t\" x=\"246\" y=\"56\" text-anchor=\"middle\">page 2</text><text class=\"t-s t-m\" x=\"246\" y=\"74\" text-anchor=\"middle\">157 rows</text><rect class=\"box\" x=\"296\" y=\"34\" width=\"84\" height=\"50\" rx=\"8\"/><text class=\"t\" x=\"338\" y=\"56\" text-anchor=\"middle\">page 3</text><text class=\"t-s t-m\" x=\"338\" y=\"74\" text-anchor=\"middle\">157 rows</text><rect class=\"box\" x=\"388\" y=\"34\" width=\"84\" height=\"50\" rx=\"8\"/><text class=\"t\" x=\"430\" y=\"56\" text-anchor=\"middle\">page 4</text><text class=\"t-s t-m\" x=\"430\" y=\"74\" text-anchor=\"middle\">157 rows</text><rect class=\"box\" x=\"480\" y=\"34\" width=\"84\" height=\"50\" rx=\"8\"/><text class=\"t\" x=\"522\" y=\"56\" text-anchor=\"middle\">page 5</text><text class=\"t-s t-m\" x=\"522\" y=\"74\" text-anchor=\"middle\">157 rows</text><rect class=\"box\" x=\"572\" y=\"34\" width=\"84\" height=\"50\" rx=\"8\"/><text class=\"t\" x=\"614\" y=\"56\" text-anchor=\"middle\">page 6</text><text class=\"t-s t-m\" x=\"614\" y=\"74\" text-anchor=\"middle\">58 rows</text><line class=\"ln-a\" x1=\"154\" y1=\"86\" x2=\"154\" y2=\"112\" marker-end=\"url(#arr)\"/><text class=\"t-s t-a\" x=\"166\" y=\"104\" text-anchor=\"start\">inside page 1</text><rect class=\"box\" x=\"20\" y=\"118\" width=\"640\" height=\"52\" rx=\"8\"/><rect class=\"box\" x=\"28\" y=\"124\" width=\"44\" height=\"40\" rx=\"8\"/><text class=\"t-s t-m\" x=\"50\" y=\"149\" text-anchor=\"middle\">hdr</text><rect class=\"box-a\" x=\"78\" y=\"124\" width=\"32\" height=\"40\" rx=\"8\"/><text class=\"t-s t-code\" x=\"94\" y=\"149\" text-anchor=\"middle\">1</text><rect class=\"box\" x=\"116\" y=\"124\" width=\"32\" height=\"40\" rx=\"8\"/><text class=\"t-s t-code\" x=\"132\" y=\"149\" text-anchor=\"middle\">2</text><rect class=\"box\" x=\"154\" y=\"124\" width=\"32\" height=\"40\" rx=\"8\"/><text class=\"t-s t-code\" x=\"170\" y=\"149\" text-anchor=\"middle\">3</text><text class=\"t-s t-m\" x=\"214\" y=\"149\" text-anchor=\"start\">...</text><text class=\"t-s t-m\" x=\"340\" y=\"149\" text-anchor=\"middle\">free space</text><rect class=\"box\" x=\"440\" y=\"124\" width=\"70\" height=\"40\" rx=\"8\"/><text class=\"t-s t-m\" x=\"475\" y=\"149\" text-anchor=\"middle\">...</text><rect class=\"box\" x=\"516\" y=\"124\" width=\"66\" height=\"40\" rx=\"8\"/><text class=\"t-s\" x=\"549\" y=\"149\" text-anchor=\"middle\">row 159</text><rect class=\"box-a\" x=\"588\" y=\"124\" width=\"66\" height=\"40\" rx=\"8\"/><text class=\"t-s t-a\" x=\"621\" y=\"149\" text-anchor=\"middle\">row 158</text><path class=\"ln-a\" d=\"M94 166 C94 196 621 196 621 168\" marker-end=\"url(#arr)\"/><text class=\"t-s t-a\" x=\"358\" y=\"212\" text-anchor=\"middle\">ctid (1,1): page 1, slot 1, which holds row 158&#x27;s offset and length</text></svg>",
-        "caption": "The picture for this lesson: a table is a numbered row of 8 KB pages, and inside each page an array of slots points at the rows."
-      },
-      "try": {
-        "title": "Find a table's pages",
-        "minutes": 4,
-        "steps": [
-          "From the `labs` folder, start PostgreSQL with `docker compose -f env/postgres.yml up -d --wait`. Docker runs programs in containers, each with its own private view of the computer, and this command starts PostgreSQL 18 in one. Then open psql, PostgreSQL's small program where you type commands and read the answers: `docker compose -f env/postgres.yml exec db psql -U sfz`.",
-          "Predict: 1,000 rows of three small columns. How many 8 KB pages?",
-          "Paste the block below. `CREATE TABLE` makes the table, and `generate_series(1, 1000)` makes the numbers 1 to 1,000, one row each. The second query takes the page number out of each row's ctid and counts the rows on each page. The last line runs `ls -l`, which lists a file with its size, inside the container."
-        ],
-        "code": {
-          "lang": "postgresql",
-          "title": "psql",
-          "src": "CREATE TABLE ledger (id bigint, account text, amount_cents bigint);\nINSERT INTO ledger SELECT g, 'acct-' || (g % 50), g * 100 FROM generate_series(1, 1000) g;\n\nSELECT pg_relation_filepath('ledger') AS file, pg_relation_size('ledger') AS bytes;\nSELECT (ctid::text::point)[0]::int AS page, count(*) AS rows FROM ledger GROUP BY 1 ORDER BY 1;\nSELECT ctid, * FROM ledger WHERE id IN (1, 2, 157, 158);\n\nSELECT pg_relation_filepath('ledger') AS f \\gset\n\\setenv F :f\n\\! ls -l /var/lib/postgresql/18/docker/$F"
-        },
-        "expect": "Seven pages: 157 rows on each of pages 0 to 5, and 58 on page 6. Row 157 is `(0,157)`, and row 158 is `(1,1)`:\n\n```text\n       file       | bytes\n------------------+-------\n base/16384/17600 | 57344\n\n  ctid   | id  | account | amount_cents\n---------+-----+---------+--------------\n (0,1)   |   1 | acct-1  |          100\n (0,2)   |   2 | acct-2  |          200\n (0,157) | 157 | acct-7  |        15700\n (1,1)   | 158 | acct-8  |        15800\n```\n\nThe file number (17600 here) differs on your machine. `ls -l` shows the same 57,344 bytes. The next sections explain why exactly 157 rows fit."
-      },
-      "refs": [
-        {
-          "title": "PostgreSQL 18: Database file layout",
-          "url": "https://www.postgresql.org/docs/18/storage-file-layout.html",
-          "kind": "docs"
-        },
-        {
-          "title": "PostgreSQL 18: Free space map",
-          "url": "https://www.postgresql.org/docs/18/storage-fsm.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Rows of different sizes in one page: the slotted page",
-      "body": "Rows have different lengths. A ledger row for account `acct-1` takes 48 bytes; one with a 500-letter note takes over 500. So how do we place them in an 8 KB page, and find row 4 again quickly?\n\nVersion 1 packs them back to back from the start of the page. To find row 4, read row 1's length and skip it, read row 2's length and skip it, and so on. That's slow, but it works until we delete row 2. Then we either leave a hole, which every later walk must recognise and skip, or slide rows 3 onwards down to close it. Sliding moves every one of those rows to a different offset, a different count of bytes from the start of the page. An index that noted where row 3 was is now wrong.\n\nVersion 2 puts a small array, a numbered list, at the start of the page. Entry 4 holds row 4's offset and length, so finding it is one lookup, and a row can move as long as its entry is updated. But how big is the array? A fixed size caps the number of rows per page. And if the rows start right after the array, the array can't grow without moving every row.\n\nVersion 3 lets the two grow toward each other. A filing drawer shows the idea. Picture a drawer of folders with a numbered list taped inside the front: line 4 says where folder 4 sits. When you pull two folders out and push the rest together, you correct the positions on the list, but line 4 is still line 4. Anyone who noted \"drawer 0, line 4\" still finds the folder. In a page, the drawer is the page, the list is an array of slots, and each folder is a row. This is the **slotted page**. PostgreSQL uses it, and so do SQLite, a small database that lives in a single file and runs inside most phones, and Oracle, a database many large companies pay for. A slotted page has four parts:\n\n- a small header at the start of the page,\n- an array of slots right after it, one per row, each holding the row's offset and length (PostgreSQL calls a slot a **line pointer**),\n- the rows themselves, packed from the end of the page backwards,\n- free space in the middle.\n\nThe drawer picture breaks on space. A list taped inside a drawer takes no room from the folders. On a page, the slots and the rows grow toward each other and compete for the same 8 KB.\n\nThe header keeps two offsets. `pd_lower` is where the slot array ends, and `pd_upper` is where the rows begin. An insert copies the row in right below `pd_upper`, adds a slot right after `pd_lower`, and moves both toward each other. The page is full when they would cross. Free space is always one gap in the middle, whatever sizes the rows have.\n\nPostgreSQL's numbers, from its page layout docs, are a 24-byte page header, 4-byte line pointers, and an optional special area at the very end that table pages don't use. In the Try it, page 0 of `ledger` has `lower = 652` and `upper = 656`. That's 24 bytes of header plus 157 line pointers of 4 bytes, then 4 free bytes, then 157 rows of 48 bytes reaching to byte 8,192. The page is full: one more 48-byte row needs 52 bytes with its line pointer.\n\nThe slot array adds one step to every lookup: an index points at the slot, and the slot points at the row. What that step buys is one promise. **A row's slot number never changes while the row lives, even when its bytes move.** An index entry says \"page 0, slot 4\". The page can rearrange its bytes freely, as long as it updates slot 4's offset. The stepper shows this on the 4 KB page you build in the lab.\n\nSo a page can move its bytes around safely. Next, we'll delete a row and watch where its bytes go.",
-      "stepper": {
-        "title": "A slotted page: insert, delete, compact",
-        "intro": "The lab's 4 KB page. Watch `lower`, `upper` and the offset in each slot.",
-        "frames": [
-          {
-            "svg": "<svg viewBox=\"0 0 680 220\" role=\"img\" aria-label=\"An empty 4 KB page: lower is 4, upper is 4096.\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"20\" y=\"18\" text-anchor=\"start\">a 4 KB slotted page (the lab&#x27;s SlottedPage)</text><rect class=\"box\" x=\"20\" y=\"70\" width=\"640\" height=\"58\" rx=\"8\"/><rect class=\"box\" x=\"24\" y=\"76\" width=\"44\" height=\"46\" rx=\"8\"/><text class=\"t-s t-m\" x=\"46\" y=\"104\" text-anchor=\"middle\">hdr</text><text class=\"t-s t-a\" x=\"364.0\" y=\"104\" text-anchor=\"middle\">free 4,092 B</text><line class=\"ln\" x1=\"70\" y1=\"130\" x2=\"70\" y2=\"138\"/><text class=\"t-s t-a\" x=\"70\" y=\"154\" text-anchor=\"middle\">lower = 4</text><line class=\"ln\" x1=\"656.0\" y1=\"130\" x2=\"656.0\" y2=\"138\"/><text class=\"t-s t-a\" x=\"660.0\" y=\"154\" text-anchor=\"end\">upper = 4,096</text><text class=\"t-s t-m\" x=\"20\" y=\"182\" text-anchor=\"start\">slots, as (offset, length):</text><text class=\"t-s t-code\" x=\"20\" y=\"204\" text-anchor=\"start\">(none)</text></svg>",
-            "say": "An empty page. The 4-byte header holds two numbers: `lower`, where the slot array ends (4, right after the header), and `upper`, where the records begin (4096, the end of the page). Everything between them is free."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 220\" role=\"img\" aria-label=\"Record A, 300 bytes, is written at the end of the page and slot 0 points to it.\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"20\" y=\"18\" text-anchor=\"start\">a 4 KB slotted page (the lab&#x27;s SlottedPage)</text><rect class=\"box\" x=\"20\" y=\"70\" width=\"640\" height=\"58\" rx=\"8\"/><rect class=\"box\" x=\"24\" y=\"76\" width=\"44\" height=\"46\" rx=\"8\"/><text class=\"t-s t-m\" x=\"46\" y=\"104\" text-anchor=\"middle\">hdr</text><rect class=\"box-a\" x=\"72\" y=\"76\" width=\"44\" height=\"46\" rx=\"8\"/><text class=\"t t-code\" x=\"94\" y=\"98\" text-anchor=\"middle\">0</text><text class=\"t-s t-m\" x=\"94\" y=\"115\" text-anchor=\"middle\">slot</text><rect class=\"box-a\" x=\"578.0\" y=\"76\" width=\"78.0\" height=\"46\" rx=\"8\"/><text class=\"t\" x=\"617.0\" y=\"98\" text-anchor=\"middle\">A</text><text class=\"t-s t-m\" x=\"617.0\" y=\"115\" text-anchor=\"middle\">300 B</text><text class=\"t-s t-a\" x=\"349.0\" y=\"104\" text-anchor=\"middle\">free 3,788 B</text><path class=\"ln-a\" d=\"M94 76 C94 20 617.0 20 617.0 73\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"118\" y1=\"130\" x2=\"118\" y2=\"138\"/><text class=\"t-s t-a\" x=\"118\" y=\"154\" text-anchor=\"middle\">lower = 8</text><line class=\"ln\" x1=\"578.0\" y1=\"130\" x2=\"578.0\" y2=\"138\"/><text class=\"t-s t-a\" x=\"578.0\" y=\"154\" text-anchor=\"middle\">upper = 3,796</text><text class=\"t-s t-m\" x=\"20\" y=\"182\" text-anchor=\"start\">slots, as (offset, length):</text><text class=\"t-s t-code\" x=\"20\" y=\"204\" text-anchor=\"start\">0 = (3796, 300)</text></svg>",
-            "say": "`insert(A)` with a 300-byte record. The record goes at the back: `upper` drops by 300 to 3796, and A is copied there. Slot 0 is added at the front and holds (3796, 300), A's offset and length. `lower` grows by 4."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 220\" role=\"img\" aria-label=\"Record B, 200 bytes, goes just below A and slot 1 points to it.\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"20\" y=\"18\" text-anchor=\"start\">a 4 KB slotted page (the lab&#x27;s SlottedPage)</text><rect class=\"box\" x=\"20\" y=\"70\" width=\"640\" height=\"58\" rx=\"8\"/><rect class=\"box\" x=\"24\" y=\"76\" width=\"44\" height=\"46\" rx=\"8\"/><text class=\"t-s t-m\" x=\"46\" y=\"104\" text-anchor=\"middle\">hdr</text><rect class=\"box\" x=\"72\" y=\"76\" width=\"44\" height=\"46\" rx=\"8\"/><text class=\"t t-code\" x=\"94\" y=\"98\" text-anchor=\"middle\">0</text><text class=\"t-s t-m\" x=\"94\" y=\"115\" text-anchor=\"middle\">slot</text><rect class=\"box-a\" x=\"120\" y=\"76\" width=\"44\" height=\"46\" rx=\"8\"/><text class=\"t t-code\" x=\"142\" y=\"98\" text-anchor=\"middle\">1</text><text class=\"t-s t-m\" x=\"142\" y=\"115\" text-anchor=\"middle\">slot</text><rect class=\"box\" x=\"578.0\" y=\"76\" width=\"78.0\" height=\"46\" rx=\"8\"/><text class=\"t\" x=\"617.0\" y=\"98\" text-anchor=\"middle\">A</text><text class=\"t-s t-m\" x=\"617.0\" y=\"115\" text-anchor=\"middle\">300 B</text><rect class=\"box-a\" x=\"526.0\" y=\"76\" width=\"52.0\" height=\"46\" rx=\"8\"/><text class=\"t\" x=\"552.0\" y=\"98\" text-anchor=\"middle\">B</text><text class=\"t-s t-m\" x=\"552.0\" y=\"115\" text-anchor=\"middle\">200 B</text><text class=\"t-s t-a\" x=\"347.0\" y=\"104\" text-anchor=\"middle\">free 3,584 B</text><path class=\"ln\" d=\"M94 76 C94 20 617.0 20 617.0 73\" marker-end=\"url(#arr)\"/><path class=\"ln-a\" d=\"M142 76 C142 30 552.0 30 552.0 73\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"166\" y1=\"130\" x2=\"166\" y2=\"138\"/><text class=\"t-s t-a\" x=\"166\" y=\"154\" text-anchor=\"middle\">lower = 12</text><line class=\"ln\" x1=\"526.0\" y1=\"130\" x2=\"526.0\" y2=\"138\"/><text class=\"t-s t-a\" x=\"526.0\" y=\"154\" text-anchor=\"middle\">upper = 3,596</text><text class=\"t-s t-m\" x=\"20\" y=\"182\" text-anchor=\"start\">slots, as (offset, length):</text><text class=\"t-s t-code\" x=\"20\" y=\"204\" text-anchor=\"start\">0 = (3796, 300)   1 = (3596, 200)</text></svg>",
-            "say": "`insert(B)`, 200 bytes, returns slot 1. Slots grow from the front and records from the back, so the free space is always one gap in the middle."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 220\" role=\"img\" aria-label=\"Record C, 400 bytes, goes below B and slot 2 points to it.\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"20\" y=\"18\" text-anchor=\"start\">a 4 KB slotted page (the lab&#x27;s SlottedPage)</text><rect class=\"box\" x=\"20\" y=\"70\" width=\"640\" height=\"58\" rx=\"8\"/><rect class=\"box\" x=\"24\" y=\"76\" width=\"44\" height=\"46\" rx=\"8\"/><text class=\"t-s t-m\" x=\"46\" y=\"104\" text-anchor=\"middle\">hdr</text><rect class=\"box\" x=\"72\" y=\"76\" width=\"44\" height=\"46\" rx=\"8\"/><text class=\"t t-code\" x=\"94\" y=\"98\" text-anchor=\"middle\">0</text><text class=\"t-s t-m\" x=\"94\" y=\"115\" text-anchor=\"middle\">slot</text><rect class=\"box\" x=\"120\" y=\"76\" width=\"44\" height=\"46\" rx=\"8\"/><text class=\"t t-code\" x=\"142\" y=\"98\" text-anchor=\"middle\">1</text><text class=\"t-s t-m\" x=\"142\" y=\"115\" text-anchor=\"middle\">slot</text><rect class=\"box-a\" x=\"168\" y=\"76\" width=\"44\" height=\"46\" rx=\"8\"/><text class=\"t t-code\" x=\"190\" y=\"98\" text-anchor=\"middle\">2</text><text class=\"t-s t-m\" x=\"190\" y=\"115\" text-anchor=\"middle\">slot</text><rect class=\"box\" x=\"578.0\" y=\"76\" width=\"78.0\" height=\"46\" rx=\"8\"/><text class=\"t\" x=\"617.0\" y=\"98\" text-anchor=\"middle\">A</text><text class=\"t-s t-m\" x=\"617.0\" y=\"115\" text-anchor=\"middle\">300 B</text><rect class=\"box\" x=\"526.0\" y=\"76\" width=\"52.0\" height=\"46\" rx=\"8\"/><text class=\"t\" x=\"552.0\" y=\"98\" text-anchor=\"middle\">B</text><text class=\"t-s t-m\" x=\"552.0\" y=\"115\" text-anchor=\"middle\">200 B</text><rect class=\"box-a\" x=\"422.0\" y=\"76\" width=\"104.0\" height=\"46\" rx=\"8\"/><text class=\"t\" x=\"474.0\" y=\"98\" text-anchor=\"middle\">C</text><text class=\"t-s t-m\" x=\"474.0\" y=\"115\" text-anchor=\"middle\">400 B</text><text class=\"t-s t-a\" x=\"319.0\" y=\"104\" text-anchor=\"middle\">free 3,180 B</text><path class=\"ln\" d=\"M94 76 C94 20 617.0 20 617.0 73\" marker-end=\"url(#arr)\"/><path class=\"ln\" d=\"M142 76 C142 30 552.0 30 552.0 73\" marker-end=\"url(#arr)\"/><path class=\"ln-a\" d=\"M190 76 C190 40 474.0 40 474.0 73\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"214\" y1=\"130\" x2=\"214\" y2=\"138\"/><text class=\"t-s t-a\" x=\"214\" y=\"154\" text-anchor=\"middle\">lower = 16</text><line class=\"ln\" x1=\"422.0\" y1=\"130\" x2=\"422.0\" y2=\"138\"/><text class=\"t-s t-a\" x=\"422.0\" y=\"154\" text-anchor=\"middle\">upper = 3,196</text><text class=\"t-s t-m\" x=\"20\" y=\"182\" text-anchor=\"start\">slots, as (offset, length):</text><text class=\"t-s t-code\" x=\"20\" y=\"204\" text-anchor=\"start\">0 = (3796, 300)   1 = (3596, 200)   2 = (3196, 400)</text></svg>",
-            "say": "`insert(C)`, 400 bytes, returns slot 2. An index elsewhere could now store \"page 7, slot 2\" to find C. It never stores the byte offset."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 220\" role=\"img\" aria-label=\"Slot 1 is marked dead; B&#x27;s bytes are still on the page and the free gap has not grown.\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"20\" y=\"18\" text-anchor=\"start\">a 4 KB slotted page (the lab&#x27;s SlottedPage)</text><rect class=\"box\" x=\"20\" y=\"70\" width=\"640\" height=\"58\" rx=\"8\"/><rect class=\"box\" x=\"24\" y=\"76\" width=\"44\" height=\"46\" rx=\"8\"/><text class=\"t-s t-m\" x=\"46\" y=\"104\" text-anchor=\"middle\">hdr</text><rect class=\"box\" x=\"72\" y=\"76\" width=\"44\" height=\"46\" rx=\"8\"/><text class=\"t t-code\" x=\"94\" y=\"98\" text-anchor=\"middle\">0</text><text class=\"t-s t-m\" x=\"94\" y=\"115\" text-anchor=\"middle\">slot</text><rect class=\"box-dim\" x=\"120\" y=\"76\" width=\"44\" height=\"46\" rx=\"8\"/><text class=\"t t-code\" x=\"142\" y=\"98\" text-anchor=\"middle\">1</text><text class=\"t-s t-bad\" x=\"142\" y=\"115\" text-anchor=\"middle\">dead</text><rect class=\"box\" x=\"168\" y=\"76\" width=\"44\" height=\"46\" rx=\"8\"/><text class=\"t t-code\" x=\"190\" y=\"98\" text-anchor=\"middle\">2</text><text class=\"t-s t-m\" x=\"190\" y=\"115\" text-anchor=\"middle\">slot</text><rect class=\"box\" x=\"578.0\" y=\"76\" width=\"78.0\" height=\"46\" rx=\"8\"/><text class=\"t\" x=\"617.0\" y=\"98\" text-anchor=\"middle\">A</text><text class=\"t-s t-m\" x=\"617.0\" y=\"115\" text-anchor=\"middle\">300 B</text><rect class=\"box-dim\" x=\"526.0\" y=\"76\" width=\"52.0\" height=\"46\" rx=\"8\"/><text class=\"t\" x=\"552.0\" y=\"98\" text-anchor=\"middle\">B</text><text class=\"t-s t-m\" x=\"552.0\" y=\"115\" text-anchor=\"middle\">200 B</text><rect class=\"box\" x=\"422.0\" y=\"76\" width=\"104.0\" height=\"46\" rx=\"8\"/><text class=\"t\" x=\"474.0\" y=\"98\" text-anchor=\"middle\">C</text><text class=\"t-s t-m\" x=\"474.0\" y=\"115\" text-anchor=\"middle\">400 B</text><text class=\"t-s t-m\" x=\"319.0\" y=\"104\" text-anchor=\"middle\">free 3,180 B</text><path class=\"ln\" d=\"M94 76 C94 20 617.0 20 617.0 73\" marker-end=\"url(#arr)\"/><path class=\"ln\" d=\"M190 76 C190 40 474.0 40 474.0 73\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"214\" y1=\"130\" x2=\"214\" y2=\"138\"/><text class=\"t-s\" x=\"214\" y=\"154\" text-anchor=\"middle\">lower = 16</text><line class=\"ln\" x1=\"422.0\" y1=\"130\" x2=\"422.0\" y2=\"138\"/><text class=\"t-s\" x=\"422.0\" y=\"154\" text-anchor=\"middle\">upper = 3,196</text><text class=\"t-s t-m\" x=\"20\" y=\"182\" text-anchor=\"start\">slots, as (offset, length):</text><text class=\"t-s t-code\" x=\"20\" y=\"204\" text-anchor=\"start\">0 = (3796, 300)   1 = (0, 0)   2 = (3196, 400)</text></svg>",
-            "say": "`delete(1)` only marks slot 1 dead, as (0, 0). B's 200 bytes are still on the page, now a hole between A and C. The free gap is still 3,180 bytes: the hole can't be used until the page is tidied."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 220\" role=\"img\" aria-label=\"After compaction C has slid up against A, slot 2 points to C&#x27;s new offset, and the free gap is 200 bytes bigger.\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"20\" y=\"18\" text-anchor=\"start\">a 4 KB slotted page (the lab&#x27;s SlottedPage)</text><rect class=\"box\" x=\"20\" y=\"70\" width=\"640\" height=\"58\" rx=\"8\"/><rect class=\"box\" x=\"24\" y=\"76\" width=\"44\" height=\"46\" rx=\"8\"/><text class=\"t-s t-m\" x=\"46\" y=\"104\" text-anchor=\"middle\">hdr</text><rect class=\"box\" x=\"72\" y=\"76\" width=\"44\" height=\"46\" rx=\"8\"/><text class=\"t t-code\" x=\"94\" y=\"98\" text-anchor=\"middle\">0</text><text class=\"t-s t-m\" x=\"94\" y=\"115\" text-anchor=\"middle\">slot</text><rect class=\"box-dim\" x=\"120\" y=\"76\" width=\"44\" height=\"46\" rx=\"8\"/><text class=\"t t-code\" x=\"142\" y=\"98\" text-anchor=\"middle\">1</text><text class=\"t-s t-bad\" x=\"142\" y=\"115\" text-anchor=\"middle\">dead</text><rect class=\"box-a\" x=\"168\" y=\"76\" width=\"44\" height=\"46\" rx=\"8\"/><text class=\"t t-code\" x=\"190\" y=\"98\" text-anchor=\"middle\">2</text><text class=\"t-s t-m\" x=\"190\" y=\"115\" text-anchor=\"middle\">slot</text><rect class=\"box\" x=\"578.0\" y=\"76\" width=\"78.0\" height=\"46\" rx=\"8\"/><text class=\"t\" x=\"617.0\" y=\"98\" text-anchor=\"middle\">A</text><text class=\"t-s t-m\" x=\"617.0\" y=\"115\" text-anchor=\"middle\">300 B</text><rect class=\"box-a\" x=\"474.0\" y=\"76\" width=\"104.0\" height=\"46\" rx=\"8\"/><text class=\"t\" x=\"526.0\" y=\"98\" text-anchor=\"middle\">C</text><text class=\"t-s t-m\" x=\"526.0\" y=\"115\" text-anchor=\"middle\">400 B</text><text class=\"t-s t-a\" x=\"345.0\" y=\"104\" text-anchor=\"middle\">free 3,380 B</text><path class=\"ln\" d=\"M94 76 C94 20 617.0 20 617.0 73\" marker-end=\"url(#arr)\"/><path class=\"ln-a\" d=\"M190 76 C190 40 526.0 40 526.0 73\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"214\" y1=\"130\" x2=\"214\" y2=\"138\"/><text class=\"t-s\" x=\"214\" y=\"154\" text-anchor=\"middle\">lower = 16</text><line class=\"ln\" x1=\"474.0\" y1=\"130\" x2=\"474.0\" y2=\"138\"/><text class=\"t-s t-a\" x=\"474.0\" y=\"154\" text-anchor=\"middle\">upper = 3,396</text><text class=\"t-s t-m\" x=\"20\" y=\"182\" text-anchor=\"start\">slots, as (offset, length):</text><text class=\"t-s t-code\" x=\"20\" y=\"204\" text-anchor=\"start\">0 = (3796, 300)   1 = (0, 0)   2 = (3396, 400)</text></svg>",
-            "say": "`compact()` slides every live record toward the end of the page. C moves up 200 bytes, from 3196 to 3396, and slot 2 gets the new offset. **Slot 2 is still slot 2**, so the index entry \"page 7, slot 2\" still finds C. The gap grows by exactly B's 200 bytes."
-          },
-          {
-            "svg": "<svg viewBox=\"0 0 680 220\" role=\"img\" aria-label=\"Record D gets the new slot 3, not the dead slot 1.\"><defs><marker id=\"arr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M0 0L10 5L0 10z\" class=\"ln\"/></marker></defs><text class=\"t-s t-m\" x=\"20\" y=\"18\" text-anchor=\"start\">a 4 KB slotted page (the lab&#x27;s SlottedPage)</text><rect class=\"box\" x=\"20\" y=\"70\" width=\"640\" height=\"58\" rx=\"8\"/><rect class=\"box\" x=\"24\" y=\"76\" width=\"44\" height=\"46\" rx=\"8\"/><text class=\"t-s t-m\" x=\"46\" y=\"104\" text-anchor=\"middle\">hdr</text><rect class=\"box\" x=\"72\" y=\"76\" width=\"44\" height=\"46\" rx=\"8\"/><text class=\"t t-code\" x=\"94\" y=\"98\" text-anchor=\"middle\">0</text><text class=\"t-s t-m\" x=\"94\" y=\"115\" text-anchor=\"middle\">slot</text><rect class=\"box-dim\" x=\"120\" y=\"76\" width=\"44\" height=\"46\" rx=\"8\"/><text class=\"t t-code\" x=\"142\" y=\"98\" text-anchor=\"middle\">1</text><text class=\"t-s t-bad\" x=\"142\" y=\"115\" text-anchor=\"middle\">dead</text><rect class=\"box\" x=\"168\" y=\"76\" width=\"44\" height=\"46\" rx=\"8\"/><text class=\"t t-code\" x=\"190\" y=\"98\" text-anchor=\"middle\">2</text><text class=\"t-s t-m\" x=\"190\" y=\"115\" text-anchor=\"middle\">slot</text><rect class=\"box-a\" x=\"216\" y=\"76\" width=\"44\" height=\"46\" rx=\"8\"/><text class=\"t t-code\" x=\"238\" y=\"98\" text-anchor=\"middle\">3</text><text class=\"t-s t-m\" x=\"238\" y=\"115\" text-anchor=\"middle\">slot</text><rect class=\"box\" x=\"578.0\" y=\"76\" width=\"78.0\" height=\"46\" rx=\"8\"/><text class=\"t\" x=\"617.0\" y=\"98\" text-anchor=\"middle\">A</text><text class=\"t-s t-m\" x=\"617.0\" y=\"115\" text-anchor=\"middle\">300 B</text><rect class=\"box\" x=\"474.0\" y=\"76\" width=\"104.0\" height=\"46\" rx=\"8\"/><text class=\"t\" x=\"526.0\" y=\"98\" text-anchor=\"middle\">C</text><text class=\"t-s t-m\" x=\"526.0\" y=\"115\" text-anchor=\"middle\">400 B</text><rect class=\"box-a\" x=\"409.0\" y=\"76\" width=\"65.0\" height=\"46\" rx=\"8\"/><text class=\"t\" x=\"441.5\" y=\"98\" text-anchor=\"middle\">D</text><text class=\"t-s t-m\" x=\"441.5\" y=\"115\" text-anchor=\"middle\">250 B</text><text class=\"t-s t-a\" x=\"336.5\" y=\"104\" text-anchor=\"middle\">free 3,126 B</text><path class=\"ln\" d=\"M94 76 C94 20 617.0 20 617.0 73\" marker-end=\"url(#arr)\"/><path class=\"ln\" d=\"M190 76 C190 40 526.0 40 526.0 73\" marker-end=\"url(#arr)\"/><path class=\"ln-a\" d=\"M238 76 C238 50 441.5 50 441.5 73\" marker-end=\"url(#arr)\"/><line class=\"ln\" x1=\"262\" y1=\"130\" x2=\"262\" y2=\"138\"/><text class=\"t-s t-a\" x=\"262\" y=\"154\" text-anchor=\"middle\">lower = 20</text><line class=\"ln\" x1=\"409.0\" y1=\"130\" x2=\"409.0\" y2=\"138\"/><text class=\"t-s t-a\" x=\"409.0\" y=\"154\" text-anchor=\"middle\">upper = 3,146</text><text class=\"t-s t-m\" x=\"20\" y=\"182\" text-anchor=\"start\">slots, as (offset, length):</text><text class=\"t-s t-code\" x=\"20\" y=\"204\" text-anchor=\"start\">0 = (3796, 300)   1 = (0, 0)   2 = (3396, 400)   3 = (3146, 250)</text></svg>",
-            "say": "`insert(D)`, 250 bytes, gets slot 3, not the dead slot 1. If the page handed out slot 1 again, an old index entry pointing at \"slot 1\" would find D instead of nothing. PostgreSQL reuses a dead slot only after VACUUM has removed every index entry that points at it. The lab never reuses one."
-          }
-        ]
-      },
-      "try": {
-        "title": "Read page 0 with pageinspect",
-        "minutes": 4,
-        "steps": [
-          "In the same psql session, predict `lower` and `upper` for page 0 from what you know: a 24-byte header, 157 rows, 4-byte line pointers and 48-byte rows.",
-          "Run the two queries below. pageinspect is an extension, an add-on that ships with PostgreSQL, for looking at raw pages, and this course's database turns it on when it starts. `get_raw_page` copies one 8 KB page, and `page_header` and `heap_page_items` turn its bytes into readable columns."
-        ],
-        "code": {
-          "lang": "postgresql",
-          "title": "psql",
-          "src": "SELECT lower, upper, special, pagesize FROM page_header(get_raw_page('ledger', 0));\n\nSELECT lp, lp_off, lp_flags, lp_len, t_hoff\nFROM heap_page_items(get_raw_page('ledger', 0))\nWHERE lp <= 3 OR lp >= 156;"
-        },
-        "expect": "```text\n lower | upper | special | pagesize\n-------+-------+---------+----------\n   652 |   656 |    8192 |     8192\n\n lp  | lp_off | lp_flags | lp_len | t_hoff\n-----+--------+----------+--------+--------\n   1 |   8144 |        1 |     48 |     24\n   2 |   8096 |        1 |     48 |     24\n   3 |   8048 |        1 |     48 |     24\n 156 |    704 |        1 |     48 |     24\n 157 |    656 |        1 |     48 |     24\n```\n\n`lower` is 24 + 157 × 4 = 652. Row 1 sits at the very end of the page, and each next row 48 bytes lower, until row 157 starts at 656, which is `upper`. `special = 8192` means the special area is empty. `lp_flags = 1` means the slot is in normal use. `t_hoff` is the size of each row's header, which the last section takes apart."
-      },
-      "refs": [
-        {
-          "title": "PostgreSQL 18: Database page layout",
-          "url": "https://www.postgresql.org/docs/18/storage-page-layout.html",
-          "kind": "docs"
-        },
-        {
-          "title": "PostgreSQL 18: pageinspect",
-          "url": "https://www.postgresql.org/docs/18/pageinspect.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "Deleting a row: a mark now, the space later",
-      "body": "Delete row 2 from a full page. What should happen to its 48 bytes?\n\nThe simplest answer is to remove them at once and slide the neighbours over the gap. PostgreSQL can't do that. A query that started before your DELETE must still be able to read row 2 until it finishes, so that every query sees the data as it was when it began. (MVCC: versions, snapshots and VACUUM, lesson 4 of the Transactions track later in the course, explains why in full.) So the DELETE only writes a number into the row. Every change runs inside a transaction, a group of changes that becomes final all at once, and every transaction gets a number, its transaction id. The DELETE writes its id into the row's **`t_xmax`** field, which means \"deleted by\". Run `DELETE FROM ledger WHERE id IN (2, 3)` and look at page 0: rows 2 and 3 are still there, at the same offsets with the same length, with `t_xmax` set.\n\nThat's the surprise from the opening. The rows are gone from every answer, and their bytes are still in the file, like photos waiting in Recently Deleted.\n\nThe space comes back later, through **VACUUM**, PostgreSQL's cleanup command. You rarely run it by hand: a background helper called autovacuum runs it for you. Once no running query can still need the dead rows, VACUUM does two things you can see on the page:\n\n1. The line pointers of rows 2 and 3 become unused: offset 0, length 0, `lp_flags = 0`.\n2. The page is compacted: its live rows slide together, so the free space is one piece again. Row 4 moves from byte 8,000 to byte 8,096, right below row 1, and `upper` rises from 656 to 752. That's 96 more bytes of free space in one piece, two rows' worth.\n\nRow 4 is still `(0,4)`. Its bytes moved and its slot didn't, which is the reason the slot array exists. And the table file is still 57,344 bytes. VACUUM makes space reusable inside the file. It gives space back to the operating system only when whole pages at the very end of the file are empty.\n\nThis is where the photo picture breaks. Emptying Recently Deleted frees room on your phone, while VACUUM frees room for new rows of the same table. That's usually what you want, because new rows will fill it. If you really need the disk back, `VACUUM FULL` rewrites the table into a new file. It locks everyone else out of the table until it's done, though, so save it for a quiet hour.\n\nThen insert a new row. It lands at `(0,2)`, in a slot VACUUM has freed. Reusing a slot number is dangerous: if an old index entry still said \"page 0, slot 2\", a lookup would find the new row instead of nothing. PostgreSQL reuses a slot only after VACUUM has removed every index entry pointing at it. This table has no index, so VACUUM could mark the slots unused straight away. With an index, a dead slot first waits in a dead state (`lp_flags = 3`) until the index entries are gone.\n\nYour lab page is simpler and stricter. It has no VACUUM and no indexes to clean, so it never reuses a slot number. A deleted slot stays dead for the life of the page, and compaction moves bytes but leaves every slot where it is.\n\nOne number from the Try its still needs explaining: 48 bytes for a row that holds two numbers and a short name. Next, we'll take a row apart.",
-      "try": {
-        "title": "Watch VACUUM tidy a page",
-        "minutes": 5,
-        "steps": [
-          "Delete two rows and look at the first four slots. Predict before each query: what changes? `t_xmin` is the id of the transaction that inserted the row.",
-          "Run `VACUUM`, then look at the header and the slots again.",
-          "Check the file size, then insert one row and note its ctid. `RETURNING ctid` asks the INSERT to print the new row's address."
-        ],
-        "code": {
-          "lang": "postgresql",
-          "title": "psql",
-          "src": "DELETE FROM ledger WHERE id IN (2, 3);\nSELECT lp, lp_off, lp_flags, lp_len, t_xmin, t_xmax\nFROM heap_page_items(get_raw_page('ledger', 0)) WHERE lp <= 4;\n\nVACUUM ledger;\nSELECT lower, upper FROM page_header(get_raw_page('ledger', 0));\nSELECT lp, lp_off, lp_flags, lp_len, t_xmin, t_xmax\nFROM heap_page_items(get_raw_page('ledger', 0)) WHERE lp <= 4;\n\nSELECT pg_relation_size('ledger') AS bytes;\nINSERT INTO ledger VALUES (5000, 'acct-x', 1) RETURNING ctid;"
-        },
-        "expect": "After the DELETE, rows 2 and 3 are untouched except for `t_xmax`:\n\n```text\n lp | lp_off | lp_flags | lp_len | t_xmin | t_xmax\n----+--------+----------+--------+--------+--------\n  1 |   8144 |        1 |     48 |    857 |      0\n  2 |   8096 |        1 |     48 |    857 |    858\n  3 |   8048 |        1 |     48 |    857 |    858\n  4 |   8000 |        1 |     48 |    857 |      0\n```\n\nAfter VACUUM, `upper` is 752 (up from 656), slots 2 and 3 are empty, and row 4 has moved:\n\n```text\n lp | lp_off | lp_flags | lp_len | t_xmin | t_xmax\n----+--------+----------+--------+--------+--------\n  1 |   8144 |        1 |     48 |    857 |      0\n  2 |      0 |        0 |      0 |        |\n  3 |      0 |        0 |      0 |        |\n  4 |   8096 |        1 |     48 |    857 |      0\n```\n\nThe file is still 57,344 bytes, and the new row comes back as `(0,2)`. Your transaction ids differ."
-      },
-      "refs": [
-        {
-          "title": "PostgreSQL 18: Routine vacuuming",
-          "url": "https://www.postgresql.org/docs/18/routine-vacuuming.html",
-          "kind": "docs"
-        }
-      ]
-    },
-    {
-      "h": "What a row costs: its header, and where big values go",
-      "body": "Two questions are left from the Try its. Why does a row holding two numbers and a 6-letter name take 48 bytes? And what happens to a row too big for an 8 KB page?\n\nThe figure takes row 1 apart. The first 24 bytes are the **tuple header** (PostgreSQL calls a stored row a tuple). That's 23 bytes of fields, plus one byte of padding: an unused byte that keeps what follows lined up. Three of the fields matter here. `t_xmin` is the transaction that inserted the row, and `t_xmax` the one that deleted or replaced it (0 if none). `t_ctid` is this row's own address, or the address of a newer version of it. The rest are flags. The columns follow. `id` takes 8 bytes. `'acct-1'` takes 7: a 1-byte length, then 6 letters. Then comes 1 byte of padding, so that `amount_cents` starts at an offset divisible by 8, and the amount takes the last 8 bytes. PostgreSQL lines up 8-byte values this way because the processor reads them in one step when they start at a multiple of 8.\n\nSo half of this row is overhead, and each row also costs a 4-byte line pointer. Narrow tables pay the most: a table of two `int` columns (whole numbers of 4 bytes each) spends 28 bytes per row on header and slot, before any data. Count it when you estimate how big a table will get.\n\nNow the big row. The simplest idea is to let it spill over into the next page. That breaks the picture this lesson built: a slot can only point inside its own page, and reading one row could take several page reads. So a row must fit in one page. Your lab page is stricter still: it refuses any record bigger than a quarter of the page.\n\nPostgreSQL keeps rows small with **TOAST** (The Oversized-Attribute Storage Technique). When a row is wider than about 2 KB, it works on the row's biggest values. First it tries to compress them, which means storing the same data in fewer bytes, for example by writing a long run of one letter once, with its count. If the row is still too wide, it moves values out into a separate TOAST table, cut into chunks of about 2,000 bytes (four fit on one page). The row keeps an 18-byte pointer to them. A single value can be up to 1 GB this way.\n\nThe Try it fills a `receipts` table with two long texts and shows both outcomes. A string of 20,000 copies of one letter compresses to 241 bytes and stays in the row. A string of 12,800 hexadecimal digits (0 to 9 and a to f) that look random barely compresses, so it moves out. The row on the page shrinks to 46 bytes (24 of header, 4 for the `int`, 18 for the pointer), and the text lives in seven TOAST chunks. Reading that column means reading those chunks too. `SELECT id FROM receipts` never touches them, while `SELECT *`, which asks for every column, does. That's one honest reason to name the columns you want.\n\nThat's also where today's design stops. A heap keeps rows in no order, so finding one payment by its id still means reading every page. And every query, quick or slow, reads pages, often the same ones again and again.",
-      "figure": {
-        "svg": "<svg viewBox=\"0 0 680 176\" role=\"img\" aria-label=\"One 48-byte ledger row: a 24-byte tuple header, the 8-byte id, the 7-byte account text, one byte of padding, and the 8-byte amount.\"><rect class=\"box-b\" x=\"20\" y=\"44\" width=\"240\" height=\"50\" rx=\"8\"/><text class=\"t\" x=\"140.0\" y=\"74\" text-anchor=\"middle\">tuple header</text><rect class=\"box\" x=\"260\" y=\"44\" width=\"80\" height=\"50\" rx=\"8\"/><text class=\"t\" x=\"300.0\" y=\"74\" text-anchor=\"middle\">id</text><rect class=\"box\" x=\"340\" y=\"44\" width=\"70\" height=\"50\" rx=\"8\"/><text class=\"t\" x=\"375.0\" y=\"74\" text-anchor=\"middle\">account</text><rect class=\"box-dim\" x=\"410\" y=\"44\" width=\"10\" height=\"50\" rx=\"8\"/><rect class=\"box\" x=\"420\" y=\"44\" width=\"80\" height=\"50\" rx=\"8\"/><text class=\"t\" x=\"460.0\" y=\"74\" text-anchor=\"middle\">amount</text><text class=\"t-s t-m\" x=\"20\" y=\"34\" text-anchor=\"middle\">0</text><text class=\"t-s t-m\" x=\"260\" y=\"34\" text-anchor=\"middle\">24</text><text class=\"t-s t-m\" x=\"340\" y=\"34\" text-anchor=\"middle\">32</text><text class=\"t-s t-m\" x=\"420\" y=\"34\" text-anchor=\"middle\">40</text><text class=\"t-s t-m\" x=\"500\" y=\"34\" text-anchor=\"middle\">48</text><line class=\"ln-d\" x1=\"415\" y1=\"97\" x2=\"415\" y2=\"103\"/><text class=\"t-s t-m\" x=\"415\" y=\"116\" text-anchor=\"middle\">1 byte of padding</text><text class=\"t-s t-code\" x=\"20\" y=\"140\" text-anchor=\"start\">t_xmin, t_xmax, t_cid, t_ctid, t_infomask2, t_infomask, t_hoff: 23 bytes + 1</text><text class=\"t t-code\" x=\"520\" y=\"62\" text-anchor=\"start\">lp_len = 48</text><text class=\"t-s t-m\" x=\"520\" y=\"84\" text-anchor=\"start\">row id = 1, &#x27;acct-1&#x27;</text><text class=\"t-s\" x=\"20\" y=\"164\" text-anchor=\"start\">every heap row also costs a 4-byte line pointer at the front of the page</text></svg>",
-        "caption": "Row 1 of the ledger table, as `heap_page_items` reports it: 48 bytes, half of them header and padding."
-      },
-      "try": {
-        "title": "Push a value out to TOAST",
-        "minutes": 4,
-        "steps": [
-          "Create a table, then insert one long value that compresses well and one that barely compresses. `md5` turns any text into 32 hexadecimal digits that look random, and `string_agg` joins 400 of them into one string.",
-          "Predict which one stays in the row on the page.",
-          "Compare each value's length with its stored size (`pg_column_size`), look at the row lengths on page 0, then read the TOAST table's chunks.",
-          "When you're done with this lesson, stop and delete the database: `docker compose -f env/postgres.yml down -v`."
-        ],
-        "code": {
-          "lang": "postgresql",
-          "title": "psql",
-          "src": "CREATE TABLE receipts (id int, body text);\nINSERT INTO receipts VALUES (1, repeat('A', 20000));\nINSERT INTO receipts VALUES (2, (SELECT string_agg(md5(g::text), '') FROM generate_series(1, 400) g));\n\nSELECT id, length(body) AS chars, pg_column_size(body) AS stored_bytes FROM receipts;\nSELECT lp, lp_len FROM heap_page_items(get_raw_page('receipts', 0));\n\nSELECT reltoastrelid::regclass AS toast FROM pg_class WHERE relname = 'receipts' \\gset\nSELECT chunk_seq, length(chunk_data) AS bytes FROM :toast ORDER BY chunk_seq;"
-        },
-        "expect": "```text\n id | chars | stored_bytes\n----+-------+--------------\n  1 | 20000 |          241\n  2 | 12800 |        12800\n\n lp | lp_len\n----+--------\n  1 |    269\n  2 |     46\n```\n\nRow 1 was compressed and stays in the page, 269 bytes with its header. Row 2 is a 46-byte stub that holds an 18-byte pointer. The TOAST table holds its text in chunks 0 to 5 of 1,996 bytes each and a last chunk of 824 bytes: 12,800 bytes in all."
-      },
-      "refs": [
-        {
-          "title": "PostgreSQL 18: TOAST",
-          "url": "https://www.postgresql.org/docs/18/storage-toast.html",
-          "kind": "docs"
-        }
-      ]
-    }
+  {
+   "id": "os-09",
+   "idea": "The kernel moves file data between the drive and the page cache in whole pages, not in single bytes."
+  }
+ ],
+ "warmup": {
+  "q": "Row 4 of a PostgreSQL table is at `(0,4)`: page 0, slot 4. You delete the rows in slots 2 and 3 of the same page, and run `VACUUM`. What is the address of row 4 now?",
+  "options": [
+   "`(0,2)`, because the later rows move up into the gap",
+   "Still `(0,4)`, although its bytes move inside the page",
+   "An address on a new page, because VACUUM moves rows off pages with holes",
+   "A new address on each page, because VACUUM writes the table again"
   ],
-  "compare": {
-    "title": "PostgreSQL heap page vs SQLite b-tree page",
-    "a": {
-      "label": "PostgreSQL heap page",
-      "lang": "text",
-      "title": "8 KB",
-      "src": "24-byte page header (pd_lower, pd_upper, ...)\nline pointers: 4 bytes each, in insertion order\n  offset (15 bits), flags (2 bits), length (15 bits)\nfree space\ntuples, packed from the end of the page\nspecial space (empty for heap pages)\n\nrow address: ctid = (page, line pointer number)"
+  "answer": 1,
+  "why": "On the test Mac, VACUUM moved row 4 from byte 8,000 to byte 8,096 of page 0, and the row stayed in slot 4. An index stores `(page, slot)`, so the slot number must not change while the row lives. `VACUUM FULL` writes a new file; plain VACUUM does not."
+ },
+ "sections": [
+  {
+   "h": "A table is a file of 8 KB pages",
+   "body": "Cut each table file into pages of one fixed size, and read and write only whole pages. PostgreSQL uses pages of 8 KB, 8,192 bytes, so page `n` starts at byte `n × 8192` of the file.\n\nThe log store of the lesson \"Bytes, pages and durability\" kept each key in RAM and never changed a byte in place. A table of a billion payments does not fit in RAM, and its rows change. This lesson starts the other family of storage engines: data in pages of a fixed size, changed where they lie.\n\nThe example is a table `ledger` with 1,000 rows of three columns: `id`, `account` and `amount_cents`. On the test Mac, PostgreSQL 18.7 stored it in a file of 57,344 bytes, exactly 7 pages. Pages 0 to 5 held 157 rows each, and page 6 held 58.\n\nThe PostgreSQL docs give the layout on disk:\n\n- Each table is a separate file under `base/<database>/<filenode>`.\n- A table over 1 GB is cut into files of 1 GB, still one numbered row of pages.\n- A small side file, the free space map, keeps one byte for each page with its free space. On the test Mac its file was `17602_fsm`.\n\nNow each row has an address: its page, and its item number inside the page. PostgreSQL calls it the ctid, written `(page, item)`. Row 157 is `(0,157)`, and row 158 starts page 1 at `(1,1)`. An index stores this address next to each value. So the item number of a row must not change while the row stays on its page.\n\nThe table file is a heap: a row goes to any page with room, in no order. An insert asks the free space map for a page with room. Only when no page has room does PostgreSQL add a page at the end of the file.\n\nNext action: run the box, and write the number of pages that you expect before you read it.",
+   "figure": {
+    "title": "Page n starts at byte n × 8192",
+    "lead": "The file of `ledger` after 1,000 inserts, page by page, with the first byte of each page.",
+    "svg": "<svg viewBox=\"0 0 700 150\" role=\"img\" aria-label=\"The file of ledger as 7 pages of 8 KB: page 0 at byte 0 with 157 rows and ctids (0,1) to (0,157), page 1 at byte 8,192 with row 158 at (1,1), pages 2 to 5 with 157 rows each, and page 6 at byte 49,152 with 58 rows. The file is 57,344 bytes.\"><text class=\"cap mute\" x=\"350\" y=\"18\" text-anchor=\"middle\">file base/16384/17602, 57,344 bytes</text><rect class=\"card lilac\" x=\"20\" y=\"30\" width=\"150\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"95\" y=\"54\" text-anchor=\"middle\">page 0</text><text class=\"cap sm\" x=\"95\" y=\"70\" text-anchor=\"middle\">157 rows</text><rect class=\"card acc\" x=\"180\" y=\"30\" width=\"150\" height=\"52\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"255\" y=\"54\" text-anchor=\"middle\">page 1</text><text class=\"cap sm on-acc\" x=\"255\" y=\"70\" text-anchor=\"middle\">157 rows</text><rect class=\"card lilac\" x=\"340\" y=\"30\" width=\"180\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"430\" y=\"54\" text-anchor=\"middle\">pages 2 to 5</text><text class=\"cap sm\" x=\"430\" y=\"70\" text-anchor=\"middle\">157 rows each</text><rect class=\"card lilac\" x=\"530\" y=\"30\" width=\"150\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"605\" y=\"54\" text-anchor=\"middle\">page 6</text><text class=\"cap sm\" x=\"605\" y=\"70\" text-anchor=\"middle\">58 rows</text><text class=\"cap sm mute\" x=\"24\" y=\"102\">byte 0</text><text class=\"cap sm mute\" x=\"184\" y=\"102\">byte 8,192</text><text class=\"cap sm mute\" x=\"344\" y=\"102\">byte 16,384</text><text class=\"cap sm mute\" x=\"534\" y=\"102\">byte 49,152</text><text class=\"cap\" x=\"255\" y=\"132\" text-anchor=\"middle\">row 158 is (1,1)</text><text class=\"cap\" x=\"95\" y=\"132\" text-anchor=\"middle\">row 1 is (0,1)</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 226\" role=\"img\" aria-label=\"The file of ledger as 7 pages of 8 KB: page 0 at byte 0, page 1 at byte 8,192 with row 158 at (1,1), pages 2 to 5, and page 6 at byte 49,152 with 58 rows.\"><text class=\"cap mute\" x=\"170\" y=\"16\" text-anchor=\"middle\">file of ledger, 57,344 bytes</text><rect class=\"card lilac\" x=\"32\" y=\"28\" width=\"190\" height=\"44\" rx=\"6\"/><text class=\"lbl\" x=\"127\" y=\"48\" text-anchor=\"middle\">page 0</text><text class=\"cap sm\" x=\"127\" y=\"64\" text-anchor=\"middle\">157 rows, (0,1) first</text><text class=\"cap sm mute\" x=\"236\" y=\"55\">byte 0</text><rect class=\"card acc\" x=\"32\" y=\"78\" width=\"190\" height=\"44\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"127\" y=\"98\" text-anchor=\"middle\">page 1</text><text class=\"cap sm on-acc\" x=\"127\" y=\"114\" text-anchor=\"middle\">row 158 is (1,1)</text><text class=\"cap sm mute\" x=\"236\" y=\"105\">byte 8,192</text><rect class=\"card lilac\" x=\"32\" y=\"128\" width=\"190\" height=\"44\" rx=\"6\"/><text class=\"lbl\" x=\"127\" y=\"148\" text-anchor=\"middle\">pages 2 to 5</text><text class=\"cap sm\" x=\"127\" y=\"164\" text-anchor=\"middle\">157 rows each</text><text class=\"cap sm mute\" x=\"236\" y=\"155\">byte 16,384</text><rect class=\"card lilac\" x=\"32\" y=\"178\" width=\"190\" height=\"44\" rx=\"6\"/><text class=\"lbl\" x=\"127\" y=\"198\" text-anchor=\"middle\">page 6</text><text class=\"cap sm\" x=\"127\" y=\"214\" text-anchor=\"middle\">58 rows</text><text class=\"cap sm mute\" x=\"236\" y=\"205\">byte 49,152</text></svg>",
+    "caption": "Run of the box on the test Mac (PostgreSQL 18.7). Your file number is different."
+   },
+   "refs": [
+    {
+     "title": "PostgreSQL 18: Database file layout",
+     "url": "https://www.postgresql.org/docs/18/storage-file-layout.html",
+     "kind": "docs"
     },
-    "b": {
-      "label": "SQLite table b-tree page",
-      "lang": "text",
-      "title": "page size: a power of two, 512 to 65536",
-      "src": "8-byte header (leaf) or 12-byte header (interior)\ncell pointers: 2 bytes each, sorted in key order\nunallocated space\ncell content, packed from the end of the page\n  holes tracked as freeblocks and 1 to 3 byte fragments\n\nrow address: the rowid key, found through the b-tree"
+    {
+     "title": "PostgreSQL 18: Free space map",
+     "url": "https://www.postgresql.org/docs/18/storage-fsm.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Find the pages of a table",
+    "minutes": 4,
+    "steps": [
+     "From the `labs` folder, start PostgreSQL: `docker compose -f env/postgres.yml up -d --wait`.",
+     "Open psql: `docker compose -f env/postgres.yml exec db psql -U sfz`.",
+     "Write how many 8 KB pages you expect for 1,000 rows of three small columns. Then run the box."
+    ],
+    "code": {
+     "lang": "postgresql",
+     "title": "psql",
+     "src": "CREATE TABLE ledger (id bigint, account text, amount_cents bigint);\nINSERT INTO ledger SELECT g, 'acct-' || (g % 50), g * 100 FROM generate_series(1, 1000) g;\n\nSELECT pg_relation_filepath('ledger') AS file, pg_relation_size('ledger') AS bytes;\nSELECT (ctid::text::point)[0]::int AS page, count(*) AS rows FROM ledger GROUP BY 1 ORDER BY 1;\nSELECT ctid, * FROM ledger WHERE id IN (1, 2, 157, 158);\n\nSELECT pg_relation_filepath('ledger') AS f \\gset\n\\setenv F :f\n\\! ls -l /var/lib/postgresql/18/docker/$F\n"
     },
-    "note": "Both are slotted pages: pointers at the front, content at the back, free space between. The difference is what the order of the pointers means. PostgreSQL's line pointers are in the order the rows arrived, and a pointer's number is a fixed address, so indexes can point straight at it. SQLite keeps its pointers sorted by key, because each of its pages is one node of a B-tree, the sorted index that lesson 4 of this track builds. So a row's place in that array changes as other rows come and go, and SQLite finds rows by key instead."
+    "expect": "Seven pages: 157 rows on each of pages 0 to 5, and 58 on page 6.\n\n```text\n       file       | bytes\n------------------+-------\n base/16384/17602 | 57344\n\n  ctid   | id  | account | amount_cents\n---------+-----+---------+--------------\n (0,1)   |   1 | acct-1  |          100\n (0,2)   |   2 | acct-2  |          200\n (0,157) | 157 | acct-7  |        15700\n (1,1)   | 158 | acct-8  |        15800\n```\n\n`ls -l` shows the same 57,344 bytes. Your file number is different."
+   }
   },
-  "worked": {
-    "title": "Read a page's state from its header",
+  {
+   "h": "The slotted page",
+   "body": "Put an array of slots at the front of the page and the rows at the back, and let the two grow toward each other. Each slot holds the offset and the length of one row. That is the slotted page.\n\nRows have different lengths, so why not pack them back to back from the start? To find row 4, you then read the length of rows 1 to 3. A delete leaves a hole, or it moves each later row. A moved row has a new offset, and an index that kept the old offset points into the middle of a row.\n\nA slot array fixes the lookup: entry 4 holds the offset of row 4. A row can move, if its slot gets the new offset. And if the slots grow from the front and the rows from the back, neither one has a fixed size. Free space is always one gap in the middle.\n\nThe PostgreSQL 18 docs give these sizes:\n\n- A page header of 24 bytes, with `pd_lower` (the end of the slots) and `pd_upper` (the start of the rows).\n- A slot, which PostgreSQL calls a line pointer, of 4 bytes.\n- Rows from the end of the page backwards. A table page has no special area at the end.\n\nOn the test Mac, page 0 of `ledger` had `lower = 652` and `upper = 656`. That is 24 bytes of header and 157 line pointers of 4 bytes. Then come 4 free bytes, and 157 rows of 48 bytes up to byte 8,192. One more row needs 52 bytes, so the page is full.\n\nThe slot adds one step to each lookup: the index points at the slot, and the slot points at the row. For that step you get one promise. The docs say that a line pointer is never moved until it is freed. So the slot number of a row stays the same while the row lives, also when its bytes move.\n\nThe lab page is 4,096 bytes, with a header of 4 bytes and slots of 4 bytes. It never gives out a slot number a second time.\n\nNext action: compute `lower` and `upper` of page 0 from the sizes above, then run the box.",
+   "figure": {
+    "title": "Slots fill from the front, rows from the back",
+    "lead": "Page 0 of `ledger` as `page_header` and `heap_page_items` reported it, with the byte offset of each border.",
+    "svg": "<svg viewBox=\"0 0 700 150\" role=\"img\" aria-label=\"Page 0 of ledger, 8,192 bytes: a page header of 24 bytes, then 157 line pointers up to lower at 652, then 4 free bytes, then 157 rows of 48 bytes from upper at 656 to the end of the page.\"><rect class=\"card stone\" x=\"10\" y=\"40\" width=\"110\" height=\"54\" rx=\"6\"/><text class=\"lbl\" x=\"65\" y=\"65\" text-anchor=\"middle\">header</text><text class=\"cap sm\" x=\"65\" y=\"81\" text-anchor=\"middle\">24 bytes</text><rect class=\"card acc\" x=\"126\" y=\"40\" width=\"196\" height=\"54\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"224\" y=\"65\" text-anchor=\"middle\">157 line pointers</text><text class=\"cap sm on-acc\" x=\"224\" y=\"81\" text-anchor=\"middle\">4 bytes each</text><rect class=\"card stone\" x=\"328\" y=\"40\" width=\"90\" height=\"54\" rx=\"6\"/><text class=\"lbl\" x=\"373\" y=\"65\" text-anchor=\"middle\">free</text><text class=\"cap sm\" x=\"373\" y=\"81\" text-anchor=\"middle\">4 bytes</text><rect class=\"card lilac\" x=\"424\" y=\"40\" width=\"266\" height=\"54\" rx=\"6\"/><text class=\"lbl\" x=\"557\" y=\"65\" text-anchor=\"middle\">157 rows</text><text class=\"cap sm\" x=\"557\" y=\"81\" text-anchor=\"middle\">48 bytes each</text><text class=\"cap mute\" x=\"350\" y=\"22\" text-anchor=\"middle\">page 0 of ledger, 8,192 bytes</text><text class=\"cap sm\" x=\"10\" y=\"116\">0</text><text class=\"cap sm\" x=\"126\" y=\"116\">24</text><text class=\"cap sm\" x=\"328\" y=\"116\">lower = 652</text><text class=\"cap sm\" x=\"424\" y=\"116\">upper = 656</text><text class=\"cap sm\" x=\"690\" y=\"116\" text-anchor=\"end\">8192</text><text class=\"cap sm mute\" x=\"227\" y=\"140\" text-anchor=\"middle\">slots grow toward the end</text><text class=\"cap sm mute\" x=\"557\" y=\"140\" text-anchor=\"middle\">rows grow toward the start</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 262\" role=\"img\" aria-label=\"Page 0 of ledger from top to bottom: a 24-byte header, 157 line pointers up to lower 652, 4 free bytes, and 157 rows of 48 bytes from upper 656 to byte 8,192.\"><text class=\"cap mute\" x=\"170\" y=\"16\" text-anchor=\"middle\">page 0 of ledger, 8,192 bytes</text><rect class=\"card stone\" x=\"32\" y=\"28\" width=\"190\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"127\" y=\"49\" text-anchor=\"middle\">header</text><text class=\"cap sm\" x=\"127\" y=\"65\" text-anchor=\"middle\">24 bytes</text><text class=\"cap sm\" x=\"236\" y=\"56\">byte 0</text><rect class=\"card acc\" x=\"32\" y=\"82\" width=\"190\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"127\" y=\"103\" text-anchor=\"middle\">157 line pointers</text><text class=\"cap sm on-acc\" x=\"127\" y=\"119\" text-anchor=\"middle\">4 bytes each</text><text class=\"cap sm\" x=\"236\" y=\"110\">byte 24</text><rect class=\"card stone\" x=\"32\" y=\"136\" width=\"190\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"127\" y=\"157\" text-anchor=\"middle\">free</text><text class=\"cap sm\" x=\"127\" y=\"173\" text-anchor=\"middle\">4 bytes</text><text class=\"cap sm\" x=\"236\" y=\"164\">lower = 652</text><rect class=\"card lilac\" x=\"32\" y=\"190\" width=\"190\" height=\"46\" rx=\"6\"/><text class=\"lbl\" x=\"127\" y=\"211\" text-anchor=\"middle\">157 rows</text><text class=\"cap sm\" x=\"127\" y=\"227\" text-anchor=\"middle\">48 bytes each</text><text class=\"cap sm\" x=\"236\" y=\"218\">upper = 656</text><text class=\"cap sm\" x=\"236\" y=\"250\">end: 8192</text></svg>",
+    "caption": "Run of the box on the test Mac. Sizes from the PostgreSQL 18 docs on the page layout."
+   },
+   "refs": [
+    {
+     "title": "PostgreSQL 18: Database page layout",
+     "url": "https://www.postgresql.org/docs/18/storage-page-layout.html",
+     "kind": "docs"
+    },
+    {
+     "title": "PostgreSQL 18: pageinspect",
+     "url": "https://www.postgresql.org/docs/18/pageinspect.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Read page 0 with pageinspect",
+    "minutes": 4,
     "steps": [
-      {
-        "say": "`page_header` says `lower = 652` and `upper = 656` for an 8 KB table page. Count the line pointers: the slot array runs from the end of the 24-byte header to `lower`, at 4 bytes per pointer.",
-        "code": "slots = (lower - 24) / 4 = (652 - 24) / 4 = 157",
-        "lang": "text"
-      },
-      {
-        "say": "Find the free space: it's the gap between the two offsets.",
-        "code": "free = upper - lower = 656 - 652 = 4 bytes",
-        "lang": "text"
-      },
-      {
-        "say": "Find the average row size. The rows fill everything from `upper` to the end of the page, because the special area is empty (`special = 8192`).",
-        "code": "row bytes = 8192 - upper = 7536\nper row   = 7536 / 157 = 48 bytes",
-        "lang": "text"
-      },
-      {
-        "say": "Decide whether one more 48-byte row fits. It needs its bytes plus a new line pointer, and only 4 bytes are free, so this page is full, and the free space map sends the next insert elsewhere. Here's the same check in the lab's page:",
-        "code": "val need = record.size + SLOT_SIZE      // 48 + 4 = 52\nif (freeSpace() < need) {\n    // only holes from deleted records could help: compact, or give up\n}",
-        "lang": "kotlin"
-      }
-    ]
+     "In the same psql session, write the `lower` and `upper` that you expect for page 0.",
+     "Run the two queries of the box. The extension pageinspect is on in the database of the course."
+    ],
+    "code": {
+     "lang": "postgresql",
+     "title": "psql",
+     "src": "SELECT lower, upper, special, pagesize FROM page_header(get_raw_page('ledger', 0));\n\nSELECT lp, lp_off, lp_flags, lp_len, t_hoff\nFROM heap_page_items(get_raw_page('ledger', 0))\nWHERE lp <= 3 OR lp >= 156;\n"
+    },
+    "expect": "```text\n lower | upper | special | pagesize\n-------+-------+---------+----------\n   652 |   656 |    8192 |     8192\n\n lp  | lp_off | lp_flags | lp_len | t_hoff\n-----+--------+----------+--------+--------\n   1 |   8144 |        1 |     48 |     24\n   2 |   8096 |        1 |     48 |     24\n   3 |   8048 |        1 |     48 |     24\n 156 |    704 |        1 |     48 |     24\n 157 |    656 |        1 |     48 |     24\n```\n\n`lower` is 24 + 157 × 4 = 652. Row 1 is at the end of the page, and each next row is 48 bytes lower, until row 157 starts at 656. `special = 8192` means no special area. `lp_flags = 1` is a slot in normal use."
+   }
   },
-  "lab": {
-    "title": "Build a slotted page",
-    "minutes": 15,
-    "files": [
-      "labs/internals/src/main/kotlin/sfz/store/l02/SlottedPage.kt"
-    ],
-    "run": "./gradlew :internals:test --tests 'sfz.store.l02.*'",
-    "steps": [
-      "Open `SlottedPage.kt`. The helpers at the bottom for the header and the slots (`lower`, `upper`, `slotOffset`, `slotLength`, `setSlot`) are done. Use them instead of raw positions in the buffer.",
-      "Run the tests once. All 10 fail.",
-      "Write `freeSpace` (one line) and `get` (a length of 0 means a dead slot; check that the slot number exists).",
-      "Write `insert`: reject empty and too-large records, then place the record right below `upper`, add its slot at `slotCount()`, and move `lower` and `upper`.",
-      "Write `delete` (mark the slot dead) and `compact` (slide live records to the end of the page, then update their offsets and `upper`).",
-      "Make `insert` call `compact` when the holes would make room. Run the tests until all 10 pass."
-    ],
-    "hints": [
-      "Free space after a compaction is `PAGE_SIZE - lower - (sum of live record lengths)`. Compare that with `record.size + SLOT_SIZE` to choose between compacting and returning null.",
-      "In `compact`, handle live records from the highest offset down (the one closest to the end first). Each one then moves only into space that's already free, and `System.arraycopy` on `buf.array()` is safe even when the source and the target overlap.",
-      "`buf.put(index, bytes)` and `buf.get(index, bytes)` copy at a fixed position; they don't move the buffer's own position.",
-      "The layout test reads the raw bytes: `lower` at offset 0, `upper` at offset 2, slot 0 at offset 4. If it fails while the others pass, check that the first record ends exactly at byte 4096."
-    ],
-    "done_when": "All 10 tests in `SlottedPageTest` pass."
-  },
-  "drill": {
-    "title": "Write insert and compact from memory",
+  {
+   "h": "A delete marks, VACUUM frees",
+   "body": "A DELETE only marks the row, and VACUUM gives the space back later. VACUUM moves the bytes of live rows, and their slot numbers stay.\n\nWhy not remove the bytes at once? A query that started before the DELETE can still need the row, because it reads the data as it was when it started. So the DELETE writes its transaction id into the field `t_xmax` of the row, \"deleted by\". The lesson on MVCC opens this rule.\n\nOn the test Mac, `DELETE FROM ledger WHERE id IN (2, 3)` left rows 2 and 3 at the same offsets, with the same length, and with `t_xmax = 858`. The rows were gone from each answer, and their bytes were still in the file.\n\n`VACUUM ledger` then did two things on page 0:\n\n1. Slots 2 and 3 became unused: offset 0, length 0, `lp_flags = 0`.\n2. The live rows slid together. Row 4 moved from byte 8,000 to byte 8,096, and `upper` rose from 656 to 752: 96 free bytes in one gap, two rows.\n\nRow 4 is still `(0,4)`. Its bytes moved, and its slot did not. That is the reason for the slot array.\n\nThe file was still 57,344 bytes. VACUUM makes space free for new rows of the same table, and it does not give the file back to the operating system. The next INSERT returned `(0,2)`: a slot that VACUUM freed, on page 0, not on a new page 7. The free space map sent it there.\n\nThe lab page is stricter. It has no VACUUM and no index, so it never gives out a slot number a second time. A deleted slot stays dead for the life of the page. `compact` moves the bytes of the live records and keeps each slot number. An insert calls `compact` when the holes make enough room.\n\nNext action: run the box, and write which numbers change before each query.",
+   "figure": {
+    "title": "VACUUM moves row 4, and its slot stays 4",
+    "lead": "The first four slots of page 0 of `ledger`, with the offset of each row.",
+    "svg": "<svg viewBox=\"0 0 700 190\" role=\"img\" aria-label=\"Two versions of the first four slots of page 0. After the DELETE, slots 2 and 3 still point at their rows, marked deleted, and slot 4 points at byte 8000; upper is 656. After VACUUM, slots 2 and 3 are unused, slot 4 points at byte 8096, and upper is 752.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">After DELETE</text><rect class=\"card lilac\" x=\"20\" y=\"38\" width=\"145\" height=\"48\" rx=\"6\"/><text class=\"lbl\" x=\"92.5\" y=\"60\" text-anchor=\"middle\">slot 1</text><text class=\"cap sm\" x=\"92.5\" y=\"76\" text-anchor=\"middle\">at 8144</text><rect class=\"card stone\" x=\"175\" y=\"38\" width=\"145\" height=\"48\" rx=\"6\"/><text class=\"lbl\" x=\"247.5\" y=\"60\" text-anchor=\"middle\">slot 2</text><text class=\"cap sm\" x=\"247.5\" y=\"76\" text-anchor=\"middle\">at 8096, deleted</text><rect class=\"card stone\" x=\"20\" y=\"96\" width=\"145\" height=\"48\" rx=\"6\"/><text class=\"lbl\" x=\"92.5\" y=\"118\" text-anchor=\"middle\">slot 3</text><text class=\"cap sm\" x=\"92.5\" y=\"134\" text-anchor=\"middle\">at 8048, deleted</text><rect class=\"card lilac\" x=\"175\" y=\"96\" width=\"145\" height=\"48\" rx=\"6\"/><text class=\"lbl\" x=\"247.5\" y=\"118\" text-anchor=\"middle\">slot 4</text><text class=\"cap sm\" x=\"247.5\" y=\"134\" text-anchor=\"middle\">at 8000</text><text class=\"cap\" x=\"170\" y=\"172\" text-anchor=\"middle\">upper = 656</text><text class=\"lbl\" x=\"530\" y=\"18\" text-anchor=\"middle\">After VACUUM</text><rect class=\"card lilac\" x=\"380\" y=\"38\" width=\"145\" height=\"48\" rx=\"6\"/><text class=\"lbl\" x=\"452.5\" y=\"60\" text-anchor=\"middle\">slot 1</text><text class=\"cap sm\" x=\"452.5\" y=\"76\" text-anchor=\"middle\">at 8144</text><rect class=\"card stone\" x=\"535\" y=\"38\" width=\"145\" height=\"48\" rx=\"6\"/><text class=\"lbl\" x=\"607.5\" y=\"60\" text-anchor=\"middle\">slot 2</text><text class=\"cap sm\" x=\"607.5\" y=\"76\" text-anchor=\"middle\">unused</text><rect class=\"card stone\" x=\"380\" y=\"96\" width=\"145\" height=\"48\" rx=\"6\"/><text class=\"lbl\" x=\"452.5\" y=\"118\" text-anchor=\"middle\">slot 3</text><text class=\"cap sm\" x=\"452.5\" y=\"134\" text-anchor=\"middle\">unused</text><rect class=\"card acc\" x=\"535\" y=\"96\" width=\"145\" height=\"48\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"607.5\" y=\"118\" text-anchor=\"middle\">slot 4</text><text class=\"cap sm on-acc\" x=\"607.5\" y=\"134\" text-anchor=\"middle\">at 8096</text><text class=\"cap\" x=\"530\" y=\"172\" text-anchor=\"middle\">upper = 752</text><line class=\"axis\" x1=\"350\" y1=\"8\" x2=\"350\" y2=\"182\"/></svg>",
+    "phone": "<svg viewBox=\"0 0 340 384\" role=\"img\" aria-label=\"Two versions of the first four slots of page 0. After the DELETE, slots 2 and 3 still point at their rows, marked deleted, and slot 4 points at byte 8000; upper is 656. After VACUUM, slots 2 and 3 are unused, slot 4 points at byte 8096, and upper is 752.\"><text class=\"lbl\" x=\"170\" y=\"18\" text-anchor=\"middle\">After DELETE</text><rect class=\"card lilac\" x=\"20\" y=\"38\" width=\"145\" height=\"48\" rx=\"6\"/><text class=\"lbl\" x=\"92.5\" y=\"60\" text-anchor=\"middle\">slot 1</text><text class=\"cap sm\" x=\"92.5\" y=\"76\" text-anchor=\"middle\">at 8144</text><rect class=\"card stone\" x=\"175\" y=\"38\" width=\"145\" height=\"48\" rx=\"6\"/><text class=\"lbl\" x=\"247.5\" y=\"60\" text-anchor=\"middle\">slot 2</text><text class=\"cap sm\" x=\"247.5\" y=\"76\" text-anchor=\"middle\">at 8096, deleted</text><rect class=\"card stone\" x=\"20\" y=\"96\" width=\"145\" height=\"48\" rx=\"6\"/><text class=\"lbl\" x=\"92.5\" y=\"118\" text-anchor=\"middle\">slot 3</text><text class=\"cap sm\" x=\"92.5\" y=\"134\" text-anchor=\"middle\">at 8048, deleted</text><rect class=\"card lilac\" x=\"175\" y=\"96\" width=\"145\" height=\"48\" rx=\"6\"/><text class=\"lbl\" x=\"247.5\" y=\"118\" text-anchor=\"middle\">slot 4</text><text class=\"cap sm\" x=\"247.5\" y=\"134\" text-anchor=\"middle\">at 8000</text><text class=\"cap\" x=\"170\" y=\"172\" text-anchor=\"middle\">upper = 656</text><text class=\"lbl\" x=\"170\" y=\"212\" text-anchor=\"middle\">After VACUUM</text><rect class=\"card lilac\" x=\"20\" y=\"232\" width=\"145\" height=\"48\" rx=\"6\"/><text class=\"lbl\" x=\"92.5\" y=\"254\" text-anchor=\"middle\">slot 1</text><text class=\"cap sm\" x=\"92.5\" y=\"270\" text-anchor=\"middle\">at 8144</text><rect class=\"card stone\" x=\"175\" y=\"232\" width=\"145\" height=\"48\" rx=\"6\"/><text class=\"lbl\" x=\"247.5\" y=\"254\" text-anchor=\"middle\">slot 2</text><text class=\"cap sm\" x=\"247.5\" y=\"270\" text-anchor=\"middle\">unused</text><rect class=\"card stone\" x=\"20\" y=\"290\" width=\"145\" height=\"48\" rx=\"6\"/><text class=\"lbl\" x=\"92.5\" y=\"312\" text-anchor=\"middle\">slot 3</text><text class=\"cap sm\" x=\"92.5\" y=\"328\" text-anchor=\"middle\">unused</text><rect class=\"card acc\" x=\"175\" y=\"290\" width=\"145\" height=\"48\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"247.5\" y=\"312\" text-anchor=\"middle\">slot 4</text><text class=\"cap sm on-acc\" x=\"247.5\" y=\"328\" text-anchor=\"middle\">at 8096</text><text class=\"cap\" x=\"170\" y=\"366\" text-anchor=\"middle\">upper = 752</text><line class=\"axis\" x1=\"10\" y1=\"188\" x2=\"330\" y2=\"188\"/></svg>",
+    "caption": "Run of the box on the test Mac. Your transaction ids are different; the offsets are the same."
+   },
+   "refs": [
+    {
+     "title": "PostgreSQL 18: Routine vacuuming",
+     "url": "https://www.postgresql.org/docs/18/routine-vacuuming.html",
+     "kind": "docs"
+    }
+   ],
+   "try": {
+    "title": "Watch VACUUM compact a page",
     "minutes": 5,
-    "prompt": "Close the lab. Using only the helpers `lower`, `upper`, `slotOffset`, `slotLength`, `setSlot` and `slotCount`, write `insert` for a slotted page (compacting when the holes help) and `compact`. Then check: does a record keep its slot number through `compact`?",
-    "answer": {
-      "lang": "kotlin",
-      "src": "fun insert(record: ByteArray): Int? {\n    if (record.size > MAX_RECORD) throw RecordTooLargeException(record.size)\n    val need = record.size + SLOT_SIZE\n    if (freeSpace() < need) {\n        val live = (0 until slotCount()).sumOf { slotLength(it) }\n        if (PAGE_SIZE - lower - live < need) return null   // even compaction can't help\n        compact()\n    }\n    upper -= record.size                 // rows grow down from the end\n    buf.put(upper, record)\n    val slot = slotCount()               // new slots always go at the end of the array\n    setSlot(slot, upper, record.size)\n    lower += SLOT_SIZE\n    return slot\n}\n\nfun compact() {\n    var top = PAGE_SIZE\n    for (s in (0 until slotCount()).filter { slotLength(it) > 0 }.sortedByDescending { slotOffset(it) }) {\n        top -= slotLength(s)\n        System.arraycopy(buf.array(), slotOffset(s), buf.array(), top, slotLength(s))\n        setSlot(s, top, slotLength(s))   // same slot id, new offset\n    }\n    upper = top\n}"
-    }
+    "steps": [
+     "Run the DELETE and the first SELECT. Write what changes on rows 2 and 3.",
+     "Run `VACUUM` and the next two queries. Find the new offset of row 4.",
+     "Run the last two lines, and read the file size and the ctid of the new row."
+    ],
+    "code": {
+     "lang": "postgresql",
+     "title": "psql",
+     "src": "DELETE FROM ledger WHERE id IN (2, 3);\nSELECT lp, lp_off, lp_flags, lp_len, t_xmin, t_xmax\nFROM heap_page_items(get_raw_page('ledger', 0)) WHERE lp <= 4;\n\nVACUUM ledger;\nSELECT lower, upper FROM page_header(get_raw_page('ledger', 0));\nSELECT lp, lp_off, lp_flags, lp_len, t_xmin, t_xmax\nFROM heap_page_items(get_raw_page('ledger', 0)) WHERE lp <= 4;\n\nSELECT pg_relation_size('ledger') AS bytes;\nINSERT INTO ledger VALUES (5000, 'acct-x', 1) RETURNING ctid;\n"
+    },
+    "expect": "After the DELETE, rows 2 and 3 change only in `t_xmax`:\n\n```text\n lp | lp_off | lp_flags | lp_len | t_xmin | t_xmax\n----+--------+----------+--------+--------+--------\n  1 |   8144 |        1 |     48 |    857 |      0\n  2 |   8096 |        1 |     48 |    857 |    858\n  3 |   8048 |        1 |     48 |    857 |    858\n  4 |   8000 |        1 |     48 |    857 |      0\n```\n\nAfter VACUUM, `upper` is 752, slots 2 and 3 are unused, and row 4 moved:\n\n```text\n lp | lp_off | lp_flags | lp_len | t_xmin | t_xmax\n----+--------+----------+--------+--------+--------\n  1 |   8144 |        1 |     48 |    857 |      0\n  2 |      0 |        0 |      0 |        |\n  3 |      0 |        0 |      0 |        |\n  4 |   8096 |        1 |     48 |    857 |      0\n```\n\nThe file is still 57,344 bytes, and the new row is `(0,2)`. Your transaction ids are different."
+   }
   },
-  "recap": [
-    "A PostgreSQL table is a heap: a file of 8 KB pages, with rows wherever there's room. The free space map points each insert at a page with room.",
-    "A slotted page keeps a header, an array of slots (line pointers) that grows from the front, and rows packed from the back. Free space is the gap between `pd_lower` and `pd_upper`.",
-    "A row's address is (page, slot). The slot number stays fixed while the row lives, so a page can move its bytes without breaking indexes.",
-    "DELETE leaves the row in place with `t_xmax` set. VACUUM frees the slot and tidies the page, but the file doesn't shrink: the space goes to new rows.",
-    "Each row costs a 24-byte header plus a 4-byte line pointer. Rows wider than about 2 KB get compressed, or have big values moved to a TOAST table in chunks of about 2,000 bytes.",
-    "The limit: a heap keeps rows in no order, so finding one row by a value means reading every page, until an index points straight at its address."
-  ],
-  "closing": "We started with a team that deleted a year of payments and found the table's file the same size, to the byte. A delete only marks the row. VACUUM makes its space reusable inside the file, and the file shrinks only when whole pages at its end are empty.\n\nOn any PostgreSQL database you can reach, run `SELECT ctid, * FROM ledger LIMIT 5;` (any table will do) to see each row's address. Delete a row, run VACUUM, and check which addresses stay the same.\n\nNext, we'll keep the pages that queries read again and again in memory, and find out how a database chooses which page to throw out when memory is full.",
-  "quiz": [
+  {
+   "h": "What a row costs, and TOAST",
+   "body": "Count 24 bytes of header and 4 bytes of line pointer for each row, before its data. A row that is wider than about 2 KB goes through TOAST.\n\nRow 1 of `ledger` holds two numbers and a name of 6 letters, and it takes 48 bytes. The figure takes it apart, from the bytes that `heap_page_items` printed on the test Mac:\n\n- The tuple header: 23 bytes of fields in the docs, plus 1 byte of padding, so the data starts at `t_hoff = 24`.\n- `id`: 8 bytes.\n- `'acct-1'`: 7 bytes, a length byte and 6 letters.\n- 1 byte of padding, so that the next 8-byte value starts at a multiple of 8.\n- `amount_cents`: 8 bytes.\n\nThe header holds `t_xmin`, the transaction that inserted the row, and `t_xmax`, the transaction that deleted it. So half of this row is overhead, and narrow tables pay the most. Count it when you estimate the size of a table.\n\nA row must fit in one page, because a slot points only inside its own page. What happens to a long value? The PostgreSQL 18 docs on TOAST give the rules:\n\n1. TOAST starts when a row is wider than about 2 kB.\n2. It compresses the large values first.\n3. If the row is still too wide, it moves values to a separate TOAST table, in chunks of about 2,000 bytes. Four chunks fit on a page.\n4. The row keeps a pointer of 18 bytes. One value can be up to 1 GB.\n\nOn the test Mac, 20,000 letters `A` compressed to 241 bytes and stayed in the row, 269 bytes in all. A string of 12,800 hex digits from `md5` did not compress. It moved out, and its row on the page shrank to 46 bytes. The TOAST table held 6 chunks of 1,996 bytes and one of 824. `SELECT id` does not read those chunks, and `SELECT *` does.\n\nThe lab page is stricter: it refuses a record over a quarter of its 4 KB.\n\nA heap keeps rows in no order. So a search for one payment by its id reads each page, until an index points at the address.\n\nNext action: run the box, and write which of the two values stays in the row before you read the sizes.",
+   "figure": {
+    "title": "Half of row 1 is its header",
+    "lead": "The 48 bytes of row 1 of `ledger`, with the offset where each part starts.",
+    "svg": "<svg viewBox=\"0 0 700 130\" role=\"img\" aria-label=\"Row 1 of ledger, 48 bytes: a tuple header of 24 bytes (23 of fields and 1 of padding), id 8 bytes, acct-1 7 bytes, 1 byte of padding, amount_cents 8 bytes.\"><rect class=\"card acc\" x=\"10\" y=\"30\" width=\"300\" height=\"52\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"160\" y=\"54\" text-anchor=\"middle\">tuple header</text><text class=\"cap sm on-acc\" x=\"160\" y=\"70\" text-anchor=\"middle\">24 bytes</text><rect class=\"card lilac\" x=\"320\" y=\"30\" width=\"100\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"370\" y=\"54\" text-anchor=\"middle\">id</text><text class=\"cap sm\" x=\"370\" y=\"70\" text-anchor=\"middle\">8 bytes</text><rect class=\"card lilac\" x=\"430\" y=\"30\" width=\"100\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"480\" y=\"54\" text-anchor=\"middle\">&#x27;acct-1&#x27;</text><text class=\"cap sm\" x=\"480\" y=\"70\" text-anchor=\"middle\">7 bytes</text><rect class=\"card stone\" x=\"540\" y=\"30\" width=\"40\" height=\"52\" rx=\"6\"/><rect class=\"card lilac\" x=\"590\" y=\"30\" width=\"100\" height=\"52\" rx=\"6\"/><text class=\"lbl\" x=\"640\" y=\"54\" text-anchor=\"middle\">amount</text><text class=\"cap sm\" x=\"640\" y=\"70\" text-anchor=\"middle\">8 bytes</text><text class=\"cap mute\" x=\"350\" y=\"18\" text-anchor=\"middle\">row 1 of ledger, 48 bytes</text><text class=\"cap sm mute\" x=\"560\" y=\"104\" text-anchor=\"middle\">1 byte pad</text><text class=\"cap sm mute\" x=\"160\" y=\"104\" text-anchor=\"middle\">xmin, xmax, ctid, flags</text><text class=\"cap sm\" x=\"10\" y=\"122\">0</text><text class=\"cap sm\" x=\"320\" y=\"122\">24</text><text class=\"cap sm\" x=\"430\" y=\"122\">32</text><text class=\"cap sm\" x=\"590\" y=\"122\">40</text></svg>",
+    "phone": "<svg viewBox=\"0 0 340 232\" role=\"img\" aria-label=\"Row 1 of ledger, 48 bytes, from top to bottom: a tuple header of 24 bytes, id 8 bytes, acct-1 7 bytes, 1 byte of padding, amount_cents 8 bytes.\"><text class=\"cap mute\" x=\"170\" y=\"16\" text-anchor=\"middle\">row 1 of ledger, 48 bytes</text><rect class=\"card acc\" x=\"36\" y=\"26\" width=\"210\" height=\"46\" rx=\"6\"/><text class=\"lbl on-acc\" x=\"141\" y=\"47\" text-anchor=\"middle\">tuple header</text><text class=\"cap sm on-acc\" x=\"141\" y=\"63\" text-anchor=\"middle\">xmin, xmax, ctid, flags</text><text class=\"cap sm\" x=\"260\" y=\"53\">24 bytes</text><rect class=\"card lilac\" x=\"36\" y=\"78\" width=\"210\" height=\"32\" rx=\"6\"/><text class=\"lbl\" x=\"141\" y=\"98.5\" text-anchor=\"middle\">id</text><text class=\"cap sm\" x=\"260\" y=\"98\">8 bytes</text><rect class=\"card lilac\" x=\"36\" y=\"116\" width=\"210\" height=\"32\" rx=\"6\"/><text class=\"lbl\" x=\"141\" y=\"136.5\" text-anchor=\"middle\">&#x27;acct-1&#x27;</text><text class=\"cap sm\" x=\"260\" y=\"136\">7 bytes</text><rect class=\"card stone\" x=\"36\" y=\"154\" width=\"210\" height=\"32\" rx=\"6\"/><text class=\"lbl\" x=\"141\" y=\"174.5\" text-anchor=\"middle\">padding</text><text class=\"cap sm\" x=\"260\" y=\"174\">1 byte</text><rect class=\"card lilac\" x=\"36\" y=\"192\" width=\"210\" height=\"32\" rx=\"6\"/><text class=\"lbl\" x=\"141\" y=\"212.5\" text-anchor=\"middle\">amount_cents</text><text class=\"cap sm\" x=\"260\" y=\"212\">8 bytes</text></svg>",
+    "caption": "From `t_data` of `heap_page_items` on the test Mac. The 23 bytes of header fields come from the PostgreSQL 18 docs."
+   },
+   "refs": [
     {
-      "q": "Every row in a table is 120 bytes, counting its 24-byte header. About how many rows fit on one 8 KB PostgreSQL page?",
-      "options": [
-        "68",
-        "65",
-        "85",
-        "64"
-      ],
-      "answer": 1,
-      "why": "The page has a 24-byte header, and each row needs its 120 bytes plus a 4-byte line pointer: (8192 - 24) / 124 = 65.9, so 65. 68 forgets the line pointers (8168 / 120). 85 counts only the 96 bytes of column data, and forgets that every row carries its own header."
-    },
-    {
-      "q": "An index entry points at (page 12, slot 7). VACUUM then tidies page 12, and the row in slot 7 moves 300 bytes. What happens on the next lookup through the index?",
-      "options": [
-        "The lookup fails until the index is rebuilt",
-        "VACUUM changed the index entry to the row's new byte offset",
-        "The lookup reads slot 7, which now holds the row's new offset, and finds the row",
-        "The row was moved to a new page, so the lookup follows a note left behind"
-      ],
-      "answer": 2,
-      "why": "Indexes never store byte offsets, only (page, slot). Tidying moves the bytes and updates the slot's offset, so the same index entry keeps working, and nobody touches the index at all. That extra step through the slot is the reason slotted pages exist."
-    },
-    {
-      "q": "Your lab page has 36 bytes of free space in one piece and 300 bytes in holes left by deleted records. What should `insert` do with a 250-byte record?",
-      "options": [
-        "Return null, because only 36 bytes are free",
-        "Put the record into the biggest hole",
-        "Reuse the slot of one of the deleted records",
-        "Compact the page first, then insert into the single 336-byte gap"
-      ],
-      "answer": 3,
-      "why": "The record needs 254 bytes (250 plus a 4-byte slot). After compaction the free gap is 36 + 300 = 336 bytes, so it fits. A record can't be split across holes, and reusing a dead slot number would let an old index entry find the wrong record."
-    },
-    {
-      "q": "Each row of a payments table stores the bank's full reply as `text`, about 50 KB that barely compresses. What does the row on the page hold for that column?",
-      "options": [
-        "An 18-byte pointer to chunks of about 2,000 bytes in the table's TOAST table",
-        "The full 50 KB, spread across seven pages in a row",
-        "Nothing: PostgreSQL refuses rows bigger than one page",
-        "The first 2 KB of the text, with the rest in the WAL"
-      ],
-      "answer": 0,
-      "why": "A row must fit in one page, so PostgreSQL compresses wide values and, if the row is still over about 2 KB, moves them out into the TOAST table and leaves an 18-byte pointer. Rows never stretch across pages. And the WAL is a log of changes, not a place to keep column values."
-    },
-    {
-      "q": "From Bytes, pages and durability: a payment is inserted, PostgreSQL appends the change to its write-ahead log (the WAL), and COMMIT returns. The 8 KB page with the new row is still only in memory when the server crashes. Is the row there after the restart?",
-      "options": [
-        "No, because the page was never written to the drive",
-        "Yes, because recovery replays the WAL and makes the insert on the page again",
-        "Only if a checkpoint had finished after the commit",
-        "Only if the table has a primary key"
-      ],
-      "answer": 1,
-      "why": "COMMIT returns only after the WAL up to the commit record has been forced to the drive. On restart, recovery replays WAL records from the last checkpoint and applies the insert to the page again. That's why the database doesn't need to write table pages at commit time. The first option is the tempting one for anyone who thinks the table file is the only copy.",
-      "from": "store-01"
+     "title": "PostgreSQL 18: TOAST",
+     "url": "https://www.postgresql.org/docs/18/storage-toast.html",
+     "kind": "docs"
     }
+   ],
+   "try": {
+    "title": "Push a value out to TOAST",
+    "minutes": 4,
+    "steps": [
+     "Run the CREATE and the two INSERTs of the box.",
+     "Write which value stays in the row, then run the next two queries.",
+     "Run the last two lines, and read the chunks of the TOAST table.",
+     "When you finish the lesson, run `docker compose -f env/postgres.yml down -v`."
+    ],
+    "code": {
+     "lang": "postgresql",
+     "title": "psql",
+     "src": "CREATE TABLE receipts (id int, body text);\nINSERT INTO receipts VALUES (1, repeat('A', 20000));\nINSERT INTO receipts VALUES (2, (SELECT string_agg(md5(g::text), '') FROM generate_series(1, 400) g));\n\nSELECT id, length(body) AS chars, pg_column_size(body) AS stored_bytes FROM receipts;\nSELECT lp, lp_len FROM heap_page_items(get_raw_page('receipts', 0));\n\nSELECT reltoastrelid::regclass AS toast FROM pg_class WHERE relname = 'receipts' \\gset\nSELECT chunk_seq, length(chunk_data) AS bytes FROM :toast ORDER BY chunk_seq;\n"
+    },
+    "expect": "```text\n id | chars | stored_bytes\n----+-------+--------------\n  1 | 20000 |          241\n  2 | 12800 |        12800\n\n lp | lp_len\n----+--------\n  1 |    269\n  2 |     46\n```\n\nRow 1 is compressed and stays in the page. Row 2 is a 46-byte row with an 18-byte pointer. The TOAST table holds chunks 0 to 5 of 1,996 bytes and chunk 6 of 824 bytes: 12,800 bytes in all."
+   }
+  }
+ ],
+ "analogy": "Picture one level of a car park with a numbered board at the entrance. Line 4 of the board says in which space car 4 stands. When two cars leave, staff move the others closer together and correct the board, but line 4 is still line 4. A driver with the ticket \"level 0, line 4\" still finds the car. The level is the page, the board is the slot array, each car is a row, and the ticket is the ctid.\n\nThe picture breaks on space. The board at the entrance takes no room from the cars. On a page, the slots and the rows grow toward each other in the same 8 KB.",
+ "in_your_world": "You meet the page each time you size a table. Each row pays 24 bytes of header and 4 bytes of line pointer. So a row of two `int` columns pays 28 bytes for 8 bytes of data. You meet TOAST when a JSON or text column holds a full API reply. `SELECT *` reads the chunks, and a list of named columns can skip them. And a table that does not shrink after a large DELETE is normal: VACUUM keeps the space for new rows.",
+ "mistake": "The usual mistake is to expect the file to shrink after a DELETE and a VACUUM. On the test Mac the file stayed at 57,344 bytes. VACUUM frees space inside the file for new rows of the same table. If you need the disk back, `VACUUM FULL` writes a new file. The PostgreSQL docs say that it holds an `ACCESS EXCLUSIVE` lock on the table for the full run.",
+ "compare": {
+  "title": "A PostgreSQL heap page and the lab page",
+  "head": [
+   "",
+   "PostgreSQL heap page",
+   "Lab page (`SlottedPage.kt`)"
   ],
-  "flashcards": [
-    {
-      "front": "What is a ctid in PostgreSQL?",
-      "back": "A row's address: (page number, line pointer number). Indexes store it."
-    },
-    {
-      "front": "What do `pd_lower` and `pd_upper` mark on a page?",
-      "back": "`pd_lower` is the end of the line pointer array; `pd_upper` is the start of the row data. The free space is between them."
-    },
-    {
-      "front": "Why can a page move its rows without breaking indexes?",
-      "back": "Indexes point at (page, slot). Tidying moves the bytes and updates the slot's offset, so the slot number stays the same."
-    },
-    {
-      "front": "What does a PostgreSQL DELETE do to the row on the page?",
-      "back": "It leaves the bytes where they are and sets the row's `t_xmax` to the deleting transaction's id. VACUUM makes the space reusable later."
-    },
-    {
-      "front": "How big is a PostgreSQL row header, and what does a line pointer cost?",
-      "back": "23 bytes, padded to 24 when the row has no empty (NULL) values. Each row also needs a 4-byte line pointer."
-    },
-    {
-      "front": "When does TOAST start, and what is left in the row?",
-      "back": "When a row is wider than about 2 KB. Big values are compressed and, if still too big, moved to the TOAST table in chunks of about 2,000 bytes; the row keeps an 18-byte pointer."
-    }
+  "rows": [
+   [
+    "Size",
+    "8,192 bytes",
+    "4,096 bytes"
+   ],
+   [
+    "Header",
+    "24 bytes, with `pd_lower` and `pd_upper`",
+    "4 bytes, with `lower` and `upper`"
+   ],
+   [
+    "Slot",
+    "4-byte line pointer: offset, flags, length",
+    "4 bytes: offset and length; length 0 is dead"
+   ],
+   [
+    "Free a slot",
+    "VACUUM marks it unused, and a new row can take it",
+    "Never: a dead slot stays dead"
+   ],
+   [
+    "Largest row",
+    "TOAST keeps a row under about 2 kB",
+    "A record over 1,024 bytes is refused"
+   ]
   ],
-  "terms": [
-    {
-      "term": "Page",
-      "plain": "The fixed-size block (8 KB in PostgreSQL) that a database reads, writes and caches as one piece."
-    },
-    {
-      "term": "Heap file",
-      "plain": "A table file whose rows sit wherever there's room, in no order."
-    },
-    {
-      "term": "Slotted page",
-      "plain": "A page with an array of slots at the front that point to rows of any length packed at the back."
-    },
-    {
-      "term": "Line pointer",
-      "plain": "PostgreSQL's 4-byte slot: where the row starts, how long it is, and its state."
-    },
-    {
-      "term": "ctid",
-      "plain": "A PostgreSQL row's address: (page, line pointer number)."
-    },
-    {
-      "term": "Free space map",
-      "plain": "A small side file that records roughly how much room each page has, so an insert can find one quickly."
-    },
-    {
-      "term": "VACUUM",
-      "plain": "PostgreSQL's cleanup command: it frees the slots of dead rows and makes their space reusable inside the file."
-    },
-    {
-      "term": "TOAST",
-      "plain": "PostgreSQL's way of storing big column values compressed, or out of the row in a separate table."
-    }
-  ],
-  "explain_back": {
-    "prompt": "A friend asks why a PostgreSQL page keeps an array of line pointers instead of packing rows one after another. Explain it to them, and say what would break if VACUUM renumbered the rows after tidying a page.",
-    "answer": "Rows have different lengths, so you can't find row 4 by multiplying 4 by a row size. The line pointer array gives each row a slot of fixed size that holds where the row starts and how long it is. Indexes store (page, slot), never a byte position. So the page can move row bytes around, for example when VACUUM closes the holes left by deleted rows, as long as it updates the slot. If VACUUM renumbered the rows instead, every index entry pointing at that page would suddenly point at the wrong row, or at nothing. The database would have to rewrite its indexes every time it tidied a page."
-  },
-  "deeper": {
-    "minutes": 10,
-    "body": "**Line pointer states.** `lp_flags` has four values: 0 unused, 1 normal, 2 redirect, 3 dead. You saw 0 and 1. A dead pointer (3) has lost its row but may still be pointed at by index entries, so it can't be reused yet. A redirect (2) appears with **HOT updates** (heap-only tuples). When an UPDATE, the SQL command that changes a row, changes no column that an index covers, and the new version fits on the same page, PostgreSQL writes the new version on that page and adds no new index entries. Later, when PostgreSQL tidies the page, the old version's pointer becomes a redirect to the new one, so the index entry still leads to the live row. HOT updates are much cheaper than ordinary ones, which must add an entry to every index.\n\n**fillfactor.** For tables, the default `fillfactor` is 100: inserts pack pages full. A table whose rows change all the time, say a balance row rewritten on every payment, can be created `WITH (fillfactor = 80)`, so each page keeps 20% free for HOT updates. You trade disk space for fewer index writes.\n\n**Oracle does the same.** An Oracle data block (8 KB by default on most systems) has a block header, a row directory and row data that fills from the bottom up. A ROWID, Oracle's row address, holds the row's slot number inside its block, much like a ctid.\n\n**Where the lab and PostgreSQL part ways.** The lab's page compacts whenever an insert needs the room. PostgreSQL tidies a table page when a query visits it and finds it nearly full, and during VACUUM. To move row bytes it needs a cleanup lock: an exclusive lock, held while it's the only process using the page. Another process could be holding a pointer straight into the page's memory, and moving bytes under it would make it read the wrong row. That rule belongs to the buffer pool, which is the next lesson."
-  },
-  "sources": [
-    {
-      "title": "PostgreSQL 18: Database page layout",
-      "url": "https://www.postgresql.org/docs/18/storage-page-layout.html"
-    },
-    {
-      "title": "PostgreSQL 18: pageinspect",
-      "url": "https://www.postgresql.org/docs/18/pageinspect.html"
-    },
-    {
-      "title": "PostgreSQL 18: TOAST",
-      "url": "https://www.postgresql.org/docs/18/storage-toast.html"
-    },
-    {
-      "title": "SQLite database file format",
-      "url": "https://www.sqlite.org/fileformat2.html"
-    }
+  "note": "Both pages keep the slots at the front and the rows at the back, and both keep the slot number of a live row. The lab page is stricter, because it has no VACUUM to make sure that no index still points at a dead slot."
+ },
+ "worked": {
+  "title": "Read the state of a page from its header",
+  "steps": [
+   {
+    "say": "`page_header` says `lower = 652` and `upper = 656` for a table page of 8 KB. Count the line pointers: they run from the end of the 24-byte header to `lower`, 4 bytes each.",
+    "lang": "text",
+    "code": "slots = (lower - 24) / 4 = (652 - 24) / 4 = 157"
+   },
+   {
+    "say": "The free space is the gap between the two offsets.",
+    "lang": "text",
+    "code": "free = upper - lower = 656 - 652 = 4 bytes"
+   },
+   {
+    "say": "The rows fill the page from `upper` to the end, because the special area is empty (`special = 8192`). Divide by the number of slots.",
+    "lang": "text",
+    "code": "row bytes = 8192 - upper = 7536\nper row   = 7536 / 157 = 48 bytes"
+   },
+   {
+    "say": "One more row of 48 bytes needs a new line pointer too, so 52 bytes. Only 4 are free, so the page is full, and the free space map sends the next insert to another page.",
+    "lang": "text",
+    "code": "need = 48 + 4 = 52 > free = 4   ->  page full"
+   }
   ]
+ },
+ "lab": {
+  "title": "Build a slotted page",
+  "minutes": 15,
+  "needs": [
+   "JDK 21"
+  ],
+  "files": [
+   "labs/internals/src/main/kotlin/sfz/store/l02/SlottedPage.kt"
+  ],
+  "run": "./gradlew :internals:test --tests 'sfz.store.l02.*'",
+  "steps": [
+   "Run the tests from the `labs` folder. On the test Mac, all 10 failed.",
+   "Read `SlottedPage.kt`. Use the done helpers `lower`, `upper`, `slotOffset`, `slotLength` and `setSlot`.",
+   "Write `freeSpace` and `get`. A slot with length 0 is dead.",
+   "Write `insert` and `delete`: a new record goes below `upper`, and its slot goes at `slotCount()`.",
+   "Write `compact`, and call it from `insert` when the holes make room. Run the tests until all 10 pass."
+  ],
+  "hints": [
+   "Free space after a compaction is `PAGE_SIZE - lower - (sum of live record lengths)`. Compare it with `record.size + SLOT_SIZE`.",
+   "In `compact`, move the live records from the highest offset down. Each one then moves only into free space, and `System.arraycopy` is safe when the source and the target overlap.",
+   "The layout test reads the raw bytes: `lower` at offset 0, `upper` at offset 2, slot 0 at offset 4. The first record must end at byte 4096."
+  ],
+  "done_when": "All 10 tests in `SlottedPageTest` pass."
+ },
+ "drill": {
+  "title": "Write insert and compact from memory",
+  "minutes": 5,
+  "prompt": "Close the lab. Use the helpers of the page and a `liveBytes` of your own. Write `insert` (with a compaction when the holes help) and `compact`. Then answer: does a record keep its slot number through `compact`?",
+  "answer": {
+   "lang": "kotlin",
+   "src": "    fun insert(record: ByteArray): Int? {\n        require(record.isNotEmpty()) { \"empty records are not allowed: length 0 marks a dead slot\" }\n        if (record.size > MAX_RECORD) throw RecordTooLargeException(record.size)\n        val need = record.size + SLOT_SIZE                    // the record plus its new slot\n        if (freeSpace() < need) {\n            // after compaction, free space = everything that is not header, slots or live records\n            if (PAGE_SIZE - lower - liveBytes() < need) return null\n            compact()\n        }\n        upper -= record.size                                  // records grow down from the end\n        buf.put(upper, record)\n        val slot = slotCount()\n        setSlot(slot, upper, record.size)\n        lower += SLOT_SIZE                                    // the slot array grows up from the header\n        return slot\n    }\n\n    fun compact() {\n        // live records, nearest the end of the page first, so each move only goes up into space already vacated\n        val live = (0 until slotCount()).filter { slotLength(it) > 0 }.sortedByDescending { slotOffset(it) }\n        var top = PAGE_SIZE\n        val bytes = buf.array()\n        for (slot in live) {\n            val len = slotLength(slot)\n            top -= len\n            System.arraycopy(bytes, slotOffset(slot), bytes, top, len)   // safe for overlapping ranges\n            setSlot(slot, top, len)                                      // same slot id, new offset\n        }\n        upper = top\n    }\n\n    private fun liveBytes(): Int = (0 until slotCount()).sumOf { slotLength(it) }"
+  }
+ },
+ "recap": [
+  "A PostgreSQL table is a heap: a file of 8 KB pages, and the free space map sends each insert to a page with room.",
+  "A slotted page keeps its line pointers at the front and its rows at the back, with the free space between `pd_lower` and `pd_upper`.",
+  "A DELETE sets `t_xmax`, and VACUUM frees the slot and compacts the page, while row 4 keeps its slot and the file keeps its size.",
+  "Each row costs a 24-byte header and a 4-byte line pointer, and TOAST shrinks or moves out the values of a wide row."
+ ],
+ "quiz": [
+  {
+   "q": "Each row of a table is 120 bytes with its 24-byte header. About how many rows fit on one 8 KB PostgreSQL page?",
+   "options": [
+    "68",
+    "65",
+    "85",
+    "64"
+   ],
+   "answer": 1,
+   "why": "The page has a 24-byte header. Each row needs its 120 bytes and a 4-byte line pointer. (8192 - 24) / 124 = 65.9, so 65 rows fit. 68 forgets the line pointers. 85 counts only the 96 bytes of column data."
+  },
+  {
+   "q": "An index entry points at (page 12, slot 7). VACUUM compacts page 12, and the row of slot 7 moves 300 bytes. What occurs at the next lookup through the index?",
+   "options": [
+    "The lookup fails until the index is built again",
+    "VACUUM wrote the new byte offset into the index entry",
+    "The lookup reads slot 7, which holds the new offset, and finds the row",
+    "The lookup follows a note to a new page"
+   ],
+   "answer": 2,
+   "why": "An index stores (page, slot), never a byte offset. The compaction moves the bytes and writes the new offset into the slot, so the same index entry still works. That extra step through the slot is the reason for slotted pages."
+  },
+  {
+   "q": "Your lab page has 36 bytes of free space in one gap, and 300 bytes in holes of deleted records. What does `insert` do with a record of 250 bytes?",
+   "options": [
+    "Return null, because only 36 bytes are free",
+    "Put the record into the largest hole",
+    "Take the slot of a deleted record",
+    "Compact the page, then insert into the gap of 336 bytes"
+   ],
+   "answer": 3,
+   "why": "The record needs 254 bytes with its slot. After the compaction, the gap is 36 + 300 = 336 bytes, so it fits. A record cannot be split across holes, and the lab never gives out a dead slot number again."
+  },
+  {
+   "q": "Each row of a payments table keeps the reply of the bank as `text`, about 50 KB that does not compress. What does the row on the page hold for that column?",
+   "options": [
+    "A pointer of 18 bytes to chunks in the TOAST table",
+    "The full 50 KB, across seven pages in a row",
+    "Nothing, because PostgreSQL refuses the row",
+    "The first 2 KB, and the rest in the WAL"
+   ],
+   "answer": 0,
+   "why": "A row must fit in one page. TOAST compresses wide values. If the row is still over about 2 kB, TOAST moves them to chunks of about 2,000 bytes and leaves an 18-byte pointer. On the test Mac, the row with 12,800 hex digits was 46 bytes on the page."
+  },
+  {
+   "q": "A Bitcask-style store keeps the newest offset of each key in a hash map in RAM. Why does a PostgreSQL index store `(page, slot)` and not a byte offset?",
+   "options": [
+    "A byte offset needs more bytes than a page number",
+    "The page can move the bytes of a row, and the slot number stays",
+    "PostgreSQL never moves a row inside a page",
+    "The index must read the page header first in any case"
+   ],
+   "answer": 1,
+   "why": "In the log store, a record never moves, so an offset stays good until a merge. A heap page moves row bytes when it compacts, so a byte offset in an index can point into the middle of another row. The slot adds one step and keeps the address stable.",
+   "from": "store-01"
+  }
+ ],
+ "terms": [
+  {
+   "term": "Page",
+   "plain": "The fixed-size block (8 KB in PostgreSQL) that a database reads, writes and caches as one piece."
+  },
+  {
+   "term": "Heap file",
+   "plain": "A table file whose rows sit on any page with room, in no order."
+  },
+  {
+   "term": "Slotted page",
+   "plain": "A page with an array of slots at the front that point at rows of any length at the back."
+  },
+  {
+   "term": "Line pointer",
+   "plain": "The 4-byte slot of PostgreSQL: where the row starts, its length and its state."
+  },
+  {
+   "term": "ctid",
+   "plain": "The address of a PostgreSQL row: (page, line pointer number)."
+  },
+  {
+   "term": "Free space map",
+   "plain": "A side file with one byte for each page, which tells an insert where room is."
+  },
+  {
+   "term": "VACUUM",
+   "plain": "The cleanup command that frees the slots of dead rows and makes their space free inside the file."
+  },
+  {
+   "term": "TOAST",
+   "plain": "The way PostgreSQL keeps large values compressed, or out of the row in a separate table."
+  }
+ ],
+ "explain_back": {
+  "prompt": "A teammate asks why a PostgreSQL page keeps an array of line pointers, and does not pack the rows one after another. Explain it, and say what breaks if VACUUM gave the rows new numbers after it compacts a page.",
+  "answer": "Rows have different lengths, so you cannot find row 4 from a fixed row size. The line pointer array gives each row a slot of fixed size with its offset and length. An index stores (page, slot), never a byte offset. So the page can move row bytes, for example when VACUUM closes the holes of deleted rows, if it writes the new offset into the slot. If VACUUM gave the rows new numbers, each index entry for that page would point at the wrong row or at nothing, and the database would have to write its indexes again after each compaction."
+ },
+ "deeper": {
+  "minutes": 10,
+  "body": "In the box you saw two states of `lp_flags`: 0 (unused) and 1 (normal). The PostgreSQL docs on HOT give a third state, the redirect. It comes with HOT updates (heap-only tuples). An UPDATE that changes no indexed column, with a new version that fits on the same page, adds no index entries. Later, the old line pointer becomes a redirect to the newer version.\n\nThe setting `fillfactor` keeps part of each page free for such updates. A table whose rows change all the time, such as a balance row for each account, can keep 20% free with `WITH (fillfactor = 80)`. You pay disk space for fewer index writes. The docs on HOT describe it.\n\nSQLite also uses slotted pages, but it keeps its cell pointers in key order, because each page is one node of a B-tree. So SQLite finds a row by its key, not by a fixed slot number. The lesson on B+trees builds such a page."
+ },
+ "sources": [
+  {
+   "title": "PostgreSQL 18: Database page layout",
+   "url": "https://www.postgresql.org/docs/18/storage-page-layout.html"
+  },
+  {
+   "title": "PostgreSQL 18: Database file layout",
+   "url": "https://www.postgresql.org/docs/18/storage-file-layout.html"
+  },
+  {
+   "title": "PostgreSQL 18: Heap-only tuples (HOT)",
+   "url": "https://www.postgresql.org/docs/18/storage-hot.html"
+  },
+  {
+   "title": "PostgreSQL 18: TOAST",
+   "url": "https://www.postgresql.org/docs/18/storage-toast.html"
+  },
+  {
+   "title": "SQLite database file format",
+   "url": "https://www.sqlite.org/fileformat2.html"
+  }
+ ]
 }
