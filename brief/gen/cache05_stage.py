@@ -9,7 +9,7 @@ The seven lines of the story:
    ticket number.
 3. The stake: a payment note that vanishes lets a retry charge a card twice. A note that never leaves fills the desk:
    at 35 payments a second, that is about 3 million notes a day.
-4. The search: watch the return-by slips. A plain SET drops the slip, and an old note leaves only when somebody touches
+4. The search: watch the use-by stamps. A plain SET drops the stamp, and an old note leaves only when somebody touches
    it or the cleanup round finds it.
 5. The first fix that fails: a desk with no limit (maxmemory 0) grows with no end. With 4 MB and noeviction, batch 3
    stops after 604 notes, and that error is right for notes.
@@ -20,7 +20,7 @@ The seven lines of the story:
 
 The picture follows the owner's rule for analogies (brief/LESSON2.md, rule 7): the desk and the shelf of the lesson on
 the buffer pool (store-03), for the same idea (a small fast place, a full desk, which book goes back). The paper tabs of
-that lesson are the visited bits of SIEVE, and the return-by slip is the TTL. Each number of the stage is a number of
+that lesson are the visited bits of SIEVE, and the use-by stamp is the TTL. Each number of the stage is a number of
 the lesson text.
 
 Layout: a place is [u, v]. Node (u, v) mirrors node (-v, -u). Ivy stands on the centre line. The notes desk and the
@@ -32,7 +32,7 @@ Ivy runs along u = 0.
 LI, IN, IC, CS = "li", "in", "ic", "cs"     # Leo and Ivy, Ivy and the notes desk, Ivy and the copies desk, copies and shelf
 
 NOTES = ["navy", "red", "camel", "green"]
-SLIPS = [["navy", "slip"], ["red", "slip"], ["camel", "slip"], ["green", "slip"]]
+STAMPS = [["navy", "slip"], ["red", "slip"], ["camel", "slip"], ["green", "slip"]]
 COPIES = ["plum", "grey", "camel", "navy"]
 
 STAGE = {
@@ -69,9 +69,9 @@ STAGE = {
         CS: ["copies", "shelf", {"heads": "both"}],
     },
     "steps": [
-        {   # chapter 1, part 1: the note with its return-by slip, and the SET that drops it
+        {   # chapter 1, part 1: the note with its use-by stamp, and the SET that drops it
             "part": 0,
-            "title": "A plain SET drops the return-by slip",
+            "title": "A plain SET drops the use-by stamp",
             "chips": ["`SET idem:7f3a pending EX 86400`", "A plain `SET` makes `TTL` answer -1",
                       "A lost note charges a card twice"],
             "callout": ["warn", "Rule", "A plain SET makes a key permanent. Add KEEPTTL to keep the deadline."],
@@ -84,15 +84,15 @@ STAGE = {
                  "notes": [["top", "the desk: the memory of Redis", "sand"]]},
                 {"say": "A retry with the same ticket gets the first answer, so the card is not charged twice.",
                  "mark": ["notes"], "move": [[LI, "req", 0], [LI, "back", 900, "back"]]},
-                {"say": "In the code, the note is an idempotency key. Its return-by slip is a TTL: `EX 86400`.",
-                 "voice": "In the code, the note is an idempotency key. Its return-by slip is a time to live of one day.",
+                {"say": "In the code, the note is an idempotency key. Its use-by stamp is a TTL: `EX 86400`.",
+                 "voice": "In the code, the note is an idempotency key. Its use-by stamp is a time to live of one day.",
                  "mark": ["notes"],
-                 "notes": [["left", "a slip: the TTL of the key", "sand"]]},
+                 "notes": [["left", "a stamp: the TTL of the key", "sand"]]},
                 {"say": "At 35 payments a second, that is about 3 million notes a day.",
                  "voice": "At thirty-five payments a second, that is about three million notes a day.",
-                 "mark": ["notes"], "set": {"notes": {"books": SLIPS}}},
-                {"say": "Then a refactor writes a plain `SET`. The slip falls out, and `TTL` answers -1.",
-                 "voice": "Then a refactor writes a plain set. The slip falls out, and the time to live answers minus one.",
+                 "mark": ["notes"], "set": {"notes": {"books": STAMPS}}},
+                {"say": "Then a refactor writes a plain `SET`. The stamp falls out, and `TTL` answers -1.",
+                 "voice": "Then a refactor writes a plain set. The stamp falls out, and the time to live answers minus one.",
                  "mark": ["notes"], "set": {"notes": {"books": [["navy", "slip"], ["red", "slip"], ["camel", "mark"], ["green", "slip"]]}},
                  "notes": [["left", "plain SET: TTL -1, it lives forever", "danger"]]},
             ],
@@ -104,14 +104,14 @@ STAGE = {
                       "A wave holds the thread in 25 ms slices"],
             "show": ["ivy", "notes", "copies", "shelf", "leo", "gauge"],
             "links": {IC: "hide", CS: "hide"},
-            "set": {"notes": {"books": SLIPS}, "copies": {"books": [None, None, None, None]}},
+            "set": {"notes": {"books": STAMPS}, "copies": {"books": [None, None, None, None]}},
             "beats": [
-                {"say": "When Leo asks for a note past its slip, Ivy throws it away. She answers as if it never existed.",
+                {"say": "When Leo asks for a note past its stamp, Ivy throws it away. She answers as if it never existed.",
                  "mark": ["notes"], "set": {"notes": {"books": [["navy", "slip"], ["red", "late"], ["camel", "slip"], ["green", "slip"]]}},
                  "move": [[LI, "req", 0], [LI, "back", 900, "back"]],
                  "notes": [["left", "lazy expiry: checked on each read", "plain"]]},
-                {"say": "Most notes get no second read. So 10 times a second, Ivy checks 20 notes with a slip.",
-                 "voice": "Most notes get no second read. So ten times a second, Ivy checks twenty notes with a slip.",
+                {"say": "Most notes get no second read. So 10 times a second, Ivy checks 20 notes with a stamp.",
+                 "voice": "Most notes get no second read. So ten times a second, Ivy checks twenty notes with a stamp.",
                  "mark": ["ivy"], "move": [[IN, "req", 0]]},
                 {"say": "If over 10% are old, she checks 20 more. She stops after 25 ms.",
                  "voice": "If over ten percent are old, she checks twenty more. She stops after twenty-five milliseconds.",
@@ -122,7 +122,7 @@ STAGE = {
                  "mark": ["notes"], "set": {"notes": {"books": [None, None, None, None]}},
                  "notes": [["left", "500,000 keys: gone after 1.7 to 2.1 s", "mint"]]},
                 {"say": "So old notes leave on their own. But what stops new notes from filling the desk?",
-                 "mark": ["gauge"], "set": {"notes": {"books": SLIPS}, "gauge": {"value": .6}}},
+                 "mark": ["gauge"], "set": {"notes": {"books": STAMPS}, "gauge": {"value": .6}}},
             ],
         },
         {   # chapter 3, part 3: a full notes desk refuses the write
@@ -132,7 +132,7 @@ STAGE = {
                       "With `maxmemory 0`, nothing stops it"],
             "show": ["ivy", "notes", "copies", "shelf", "leo", "gauge"],
             "links": {IC: "hide", CS: "hide"},
-            "set": {"notes": {"books": SLIPS}, "copies": {"books": [None, None, None, None]}, "gauge": {"value": .6}},
+            "set": {"notes": {"books": STAMPS}, "copies": {"books": [None, None, None, None]}, "gauge": {"value": .6}},
             "beats": [
                 {"say": "By default, Ivy's desk has no limit: `maxmemory` answers 0. Nothing stops the notes from growing.",
                  "voice": "By default, Ivy's desk has no limit: max memory answers zero. Nothing stops the notes from growing.",
@@ -140,19 +140,19 @@ STAGE = {
                  "notes": [["right", "maxmemory 0: no limit", "danger"]]},
                 {"say": "So a lab desk gets 4 MB and `noeviction`. Then it takes batches of 800 keys.",
                  "voice": "So a lab desk gets four megabytes and no eviction. Then it takes batches of eight hundred keys.",
-                 "mark": ["notes"], "set": {"notes": {"books": SLIPS, "sign": "4 MB"}, "gauge": {"value": .5}},
+                 "mark": ["notes"], "set": {"notes": {"books": STAMPS, "sign": "4 MB"}, "gauge": {"value": .5}},
                  "move": [[LI, "req", 0], [IN, "write", 700]]},
                 {"say": "Batch 3 stopped after 604 keys with an out-of-memory error. Reads and deletes still worked.",
                  "voice": "Batch three stopped after six hundred four keys with an out-of-memory error. Reads and deletes still worked.",
-                 "mark": ["notes"], "set": {"notes": {"books": SLIPS, "sign": "4 MB", "bad": True}, "gauge": {"value": .95}},
+                 "mark": ["notes"], "set": {"notes": {"books": STAMPS, "sign": "4 MB", "bad": True}, "gauge": {"value": .95}},
                  "move": [[LI, "req", 0], [LI, "back", 900, "back"]],
                  "notes": [["left", "OOM command not allowed", "danger"]]},
                 {"say": "For payment notes, that error is right. A lost note lets a retry charge twice.",
-                 "mark": ["notes"], "set": {"notes": {"books": SLIPS, "sign": "4 MB", "bad": True}, "gauge": {"value": .95}},
+                 "mark": ["notes"], "set": {"notes": {"books": STAMPS, "sign": "4 MB", "bad": True}, "gauge": {"value": .95}},
                  "notes": [["left", "an error gets seen; a lost note does not", "mint"]]},
                 {"say": "In the code, keep `maxmemory` well below the container memory. But a desk of copies must make room.",
                  "voice": "In the code, keep max memory well below the container memory. But a desk of copies must make room.",
-                 "mark": ["copies"], "set": {"notes": {"books": SLIPS, "sign": "4 MB", "bad": True}, "copies": {"books": COPIES}},
+                 "mark": ["copies"], "set": {"notes": {"books": STAMPS, "sign": "4 MB", "bad": True}, "copies": {"books": COPIES}},
                  "links": {IC: "solid", CS: "solid"}},
             ],
         },
@@ -162,7 +162,7 @@ STAGE = {
             "chips": ["`PolicyDemo`: a million Zipf requests", "Misses: FIFO 29.8%, LRU 26.1%, SIEVE 21.6%",
                       "A scan pushes LRU to 29.0%"],
             "show": ["ivy", "notes", "copies", "shelf", "leo", "gauge"],
-            "set": {"notes": {"books": SLIPS, "sign": "notes", "bad": False}, "copies": {"books": COPIES}, "gauge": {"value": .9}},
+            "set": {"notes": {"books": STAMPS, "sign": "notes", "bad": False}, "copies": {"books": COPIES}, "gauge": {"value": .9}},
             "beats": [
                 {"say": "The copies desk holds copies of shelf books. When it is full, one copy goes back.",
                  "mark": ["copies"], "move": [[CS, "empty", 0], [CS, "write", 1100, "back"]],
@@ -190,7 +190,7 @@ STAGE = {
                       "`allkeys-lru` on the notes charges twice"],
             "callout": ["insight", "Rule", "Data gets noeviction and an alert. A cache gets allkeys-lru."],
             "show": ["ivy", "notes", "copies", "shelf", "leo", "gauge"],
-            "set": {"notes": {"books": SLIPS, "sign": "notes", "bad": False}, "copies": {"books": COPIES}, "gauge": {"value": .9}},
+            "set": {"notes": {"books": STAMPS, "sign": "notes", "bad": False}, "copies": {"books": COPIES}, "gauge": {"value": .9}},
             "beats": [
                 {"say": "Redis keeps no exact list. It picks 5 random keys, and keeps the best in a pool of 16.",
                  "voice": "Redis keeps no exact list. It picks five random keys, and keeps the best in a pool of sixteen.",
