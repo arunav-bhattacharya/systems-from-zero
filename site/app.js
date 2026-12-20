@@ -147,6 +147,9 @@
     check: '<svg width="15" height="15" viewBox="0 0 20 20" aria-hidden="true"><path d="M4.8 10.6 8.4 14.2 15.2 6.4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     unfold: '<svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><path d="M6 12.5l4 4 4-4M6 7.5l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     fold: '<svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><path d="M6 16.5l4-4 4 4M6 3.5l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    lessons: '<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.2 1.8 7.4 10 11.6l8.2-4.2z"/><path d="M5.2 9.2v4.1c1.3 1.4 3 2.1 4.8 2.1s3.5-.7 4.8-2.1V9.2"/><path d="M18.2 7.4v4.4"/></svg>',
+    railfold: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 6l-6 6 6 6M19 6l-6 6 6 6"/></svg>',
+    chev: '<svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 7.5 5 5 5-5"/></svg>',
     menu: '<svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
     sun: '<svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10 1.8v2.2M10 16v2.2M1.8 10H4M16 10h2.2M4.2 4.2l1.6 1.6M14.2 14.2l1.6 1.6M4.2 15.8l1.6-1.6M14.2 5.8l1.6-1.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
     moon: '<svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><path d="M16.5 12.4A7 7 0 0 1 7.6 3.5a7 7 0 1 0 8.9 8.9z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>',
@@ -179,18 +182,18 @@
 
   /* ---------------- frame ---------------- */
   const app = $("#app");
-  let mobileOpen = false, deskOpen = true, homeSide = false;
+  let mobileOpen = false;
+  const deskOpen = () => !S.navFold;   // the sidebar on a wide screen: open, or folded to a rail (kept in this browser)
   const onHome = () => !L[route()] && !route().startsWith("track-") && !["progress", "glossary", "setup", "videos", "cheatsheets"].includes(route().split("/")[0]);
-  const sideOpen = () => (onHome() ? homeSide : deskOpen);
+  const sideOpen = () => !onHome() && deskOpen();   // the course map has no sidebar
   // the Style menu (site/origin-style.js) owns the theme, the accent, the paper and the fonts
   function frame() {
     const here = route().split("/")[0];
     app.innerHTML = `
     <header class="top">
-      <button class="iconbtn" data-act="menu" aria-label="Show or hide contents">${icon.menu}</button>
       <button class="brand" data-go="home" aria-label="Systems from Zero home">${brandMark}<b>Systems <i>from Zero</i></b></button>
       <span class="spacer"></span>
-      <nav class="topnav" aria-label="Pages">${[["home", "Course map", "map", "map"], ...(PL.length ? [["videos", "Videos", "films"]] : []), ["cheatsheets", "Cheat sheets", "sheet"], ["glossary", "Glossary", "glossary"], ["setup", "Set up the labs", "setup"], ["home", "About this course", "info", "about"]].map(([go, label, ic, sub]) => `<button class="tip${here === go && !sub ? " on" : ""}" data-go="${go}"${sub ? ` data-sub="${sub}"` : ""} aria-label="${label}" data-tip="${label}">${icon[ic]}</button>`).join("")}</nav>
+      <nav class="topnav" aria-label="Pages">${[...(onHome() && ORDER.length ? [[ORDER[0], "Lessons: start at lesson 1", "lessons"]] : []), ["home", "Course map", "map", "map"], ...(PL.length ? [["videos", "Videos", "films"]] : []), ["cheatsheets", "Cheat sheets", "sheet"], ["glossary", "Glossary", "glossary"], ["setup", "Set up the labs", "setup"], ["home", "About this course", "info", "about"]].map(([go, label, ic, sub]) => `<button class="tip${here === go && !sub ? " on" : ""}" data-go="${go}"${sub ? ` data-sub="${sub}"` : ""} aria-label="${label}" data-tip="${label}">${icon[ic]}</button>`).join("")}</nav>
       <div class="gsearch tip" id="gsearch-box" data-tip="Search (/)"><span class="gs-ic">${icon.search}</span>
         <input id="gsearch" type="search" autocomplete="off" spellcheck="false" placeholder="Search everything" aria-label="Search lessons, labs, quizzes, cheat sheets and terms" aria-controls="gres" aria-expanded="false">
         <kbd class="gs-k hide-sm">/</kbd><div class="gres" id="gres" role="listbox" hidden></div></div>
@@ -198,8 +201,11 @@
       <button class="iconbtn tip" data-act="style" aria-label="Style" data-tip="Style: theme, accent, fonts, video" aria-haspopup="dialog">${icon.look}</button>
     </header>
     <div class="scrim ${mobileOpen ? "on" : ""}" data-act="close-menu"></div>
-    <nav class="side ${(isDesk() ? !sideOpen() : !mobileOpen) ? "closed" : ""}" aria-label="Contents" id="side"></nav>
-    <main class="main ${isDesk() && !sideOpen() ? "wide" : ""}" id="main"><div class="wrap" id="page"></div></main>
+    <nav class="side ${onHome() ? "gone" : (isDesk() ? !sideOpen() : !mobileOpen) ? "closed" : ""}" aria-label="Contents" id="side"></nav>
+    ${onHome() ? "" : `<button class="railtab${isDesk() && !sideOpen() ? " on" : ""}" data-act="unfold-side" aria-label="Show the course list"><span>Course</span></button>`}
+    <main class="main ${onHome() ? "wide" : isDesk() && !sideOpen() ? "railed" : ""}" id="main">
+      ${onHome() ? "" : `<button class="coursebar" data-act="menu" aria-expanded="${mobileOpen}" aria-controls="side"><span>Course contents</span>${icon.chev}</button>`}
+      <div class="wrap" id="page"></div></main>
     <div id="timer-slot"></div>`;
   }
   const isDesk = () => matchMedia("(min-width: 1024px)").matches;
@@ -354,8 +360,8 @@
     const curTrack = L[cur] ? L[cur].track : cur.startsWith("track-") ? cur.slice(6) : null;
     const nx = nextUp();
     const nxTrack = nx ? L[nx].track : null;
-    let h = `<div class="navsec"><div class="navrow"><span class="label">Contents · ${doneCount()} of ${ORDER.length} done</span>
-      <span class="xall"><button class="iconbtn" data-act="expand-all" aria-label="Expand all" title="Expand all">${icon.unfold}</button><button class="iconbtn" data-act="collapse-all" aria-label="Collapse all" title="Collapse all">${icon.fold}</button></span></div>
+    let h = `<div class="navsec"><div class="navrow"><span class="label">Contents<small>${doneCount()} of ${ORDER.length} done</small></span>
+      <span class="xall"><button class="iconbtn" data-act="expand-all" aria-label="Expand all" title="Expand all">${icon.unfold}</button><button class="iconbtn" data-act="collapse-all" aria-label="Collapse all" title="Collapse all">${icon.fold}</button><button class="iconbtn railfold" data-act="fold-side" aria-label="Hide the course list" title="Hide">${icon.railfold}</button></span></div>
     <input class="field filter" id="lesson-filter" type="search" placeholder="Find a lesson" aria-label="Find a lesson" value="${esc(filterText)}"></div>`;
     const hereTrack = curTrack || nxTrack;
     const partOpen = (p) => filterText ? true : S.open["part-" + p.id] ?? p.tracks.includes(hereTrack);
@@ -1324,7 +1330,9 @@
     if (!a) return;
     const act = a.dataset.act, id = a.dataset.id;
     switch (act) {
-      case "menu": if (isDesk()) { if (onHome()) homeSide = !homeSide; else deskOpen = !deskOpen; } else mobileOpen = !mobileOpen; render(true); break;
+      case "menu": mobileOpen = !mobileOpen; render(true); break;
+      case "fold-side": S.navFold = true; save(); render(true); break;
+      case "unfold-side": S.navFold = false; save(); render(true); break;
       case "close-menu": mobileOpen = false; render(true); break;
       case "style": ev.stopImmediatePropagation(); styleBtn.click(); break;   // the menu must not see this click as a click outside it
       case "toc-toggle": {
