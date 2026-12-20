@@ -409,6 +409,9 @@ L = {
   {"title": "Java Language Specification SE 25, chapter 17", "url": JLS}
  ]
 }
+# the stage: the lesson in five steps, at the top of the page (brief/gen/cons02_stage.py)
+from cons02_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/cons-02.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

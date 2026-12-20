@@ -421,6 +421,9 @@ L = {
   {"title": "Hunt et al.: ZooKeeper (USENIX ATC 2010)", "url": ZK}
  ]
 }
+# the stage: the lesson in five steps, at the top of the page (brief/gen/cons03_stage.py)
+from cons03_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/cons-03.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)

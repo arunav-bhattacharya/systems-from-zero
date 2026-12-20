@@ -477,6 +477,9 @@ L = {
   {"title": "MongoDB 9.0 manual: read concern", "url": MONGO_RC}
  ]
 }
+# the stage: the lesson in five steps, at the top of the page (brief/gen/cons01_stage.py)
+from cons01_stage import STAGE
+L["stage"] = STAGE
 out = ROOT / "content/lessons/cons-01.json"
 out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
 print(out)
