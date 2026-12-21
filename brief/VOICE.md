@@ -3,7 +3,7 @@
 Every lesson is being rewritten in the voice described by the **venkat-voice** skill, the way the sister
 course JVM Workbench rewrote its first tracks. Read the skill first:
 
-    /Users/arunav/Library/Application Support/Claude/local-agent-mode-sessions/433d709e-8728-4258-b10c-98909f71fe68/5c806f8d-0769-4e35-ac24-a3ea18081c67/rpm/plugin_01RBJ25sgvudUTwxgSg1gwLb/skills/venkat-voice/SKILL.md
+    ~/Library/Application Support/Claude/local-agent-mode-sessions/433d709e-8728-4258-b10c-98909f71fe68/5c806f8d-0769-4e35-ac24-a3ea18081c67/rpm/plugin_01RBJ25sgvudUTwxgSg1gwLb/skills/venkat-voice/SKILL.md
 
 (It may not load with the Skill tool; read the file.) This file says what is specific to this course: who the
 reader is now, how the skill's moves map onto the lesson JSON, the house rules that win over the skill, and the

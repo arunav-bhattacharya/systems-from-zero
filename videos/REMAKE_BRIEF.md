@@ -8,7 +8,7 @@ says what changes. Where they disagree, this file wins.
 ## Read first
 
 - The skill, from disk (it may not load with the Skill tool):
-  `/Users/arunav/Library/Application Support/Claude/local-agent-mode-sessions/433d709e-8728-4258-b10c-98909f71fe68/5c806f8d-0769-4e35-ac24-a3ea18081c67/rpm/plugin_016d3EqtH26wG3KkkcCwp4FJ/skills/venkat-style-video/SKILL.md`
+  `~/Library/Application Support/Claude/local-agent-mode-sessions/433d709e-8728-4258-b10c-98909f71fe68/5c806f8d-0769-4e35-ac24-a3ea18081c67/rpm/plugin_016d3EqtH26wG3KkkcCwp4FJ/skills/venkat-style-video/SKILL.md`
   and, in its `references/` folder, `teaching-arcs.md`, `analogy-bank.md`, `humor-and-voice.md` and
   `script-template.md`. Read all four before scripting your first video.
 - `brief/VOICE.md`, "The reader is a complete newcomer".

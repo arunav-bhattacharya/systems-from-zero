@@ -42,7 +42,7 @@ open by naming the concepts they put together, and point to the lessons that tau
   product details.
 - *Designing Data-Intensive Applications*, 2nd edition (Kleppmann and Riccomini), is one source among
   many. The PDF is at
-  `/Users/arunav/Documents/learn/books & pdfs/architecture and software design/Designing Data-Intensive Applications The Big Ideas Behind Reliable, Scalable, and Maintainable Systems (Martin Kleppmann, Chris Riccomini).pdf`
+  `~/Documents/learn/books & pdfs/architecture and software design/Designing Data-Intensive Applications The Big Ideas Behind Reliable, Scalable, and Maintainable Systems (Martin Kleppmann, Chris Riccomini).pdf`
   and its outline with PDF page numbers is in
   `/private/tmp/claude-501/-Users-arunav-Library-Application-Support-Claude-scratch-workspaces-433d709e-8728-4258-b10c-98909f71fe68-5c806f8d-0769-4e35-ac24-a3ea18081c67-scratch-2026-11-07-647cf0/9899906b-a1e7-4ac7-ab32-bdd63a66df04/scratchpad/ddia/outline.txt`.
   Read pages with `pypdf` if you want the book's framing. Rules: never the only source for a lesson;

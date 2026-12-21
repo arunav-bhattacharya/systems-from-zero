@@ -81,7 +81,7 @@ thing is, the problem it solves, the parts and how they talk) for a reader start
 
 Write like a strong engineer's personal blog post that teaches one idea well. Follow the
 human-writing skill at
-`/Users/arunav/Library/Application Support/Claude/local-agent-mode-sessions/skills-plugin/5c806f8d-0769-4e35-ac24-a3ea18081c67/433d709e-8728-4258-b10c-98909f71fe68/skills/human-writing/SKILL.md`
+`~/Library/Application Support/Claude/local-agent-mode-sessions/skills-plugin/5c806f8d-0769-4e35-ac24-a3ea18081c67/433d709e-8728-4258-b10c-98909f71fe68/skills/human-writing/SKILL.md`
 (read it once, and use it in write mode). The parts that matter most here:
 
 - Very simple English. Short sentences. One idea per sentence. A non-native reader should never
