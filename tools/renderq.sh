@@ -6,7 +6,7 @@
 #   tools/renderq.sh stop             the lanes stop after the video that each one renders now
 # A slug is done when web/video/story/<slug>.mp4, .jpg, .vtt and .json exist. Logs are in build/renderq/.
 R=$(git -C "$(dirname "$0")" rev-parse --show-toplevel); Q="$R/build/renderq"; mkdir -p "$Q/lock"; touch "$Q/todo"
-done_() { for x in mp4 jpg vtt json; do [ -f "$R/web/video/story/$1.$x" ] || return 1; done; }
+done_() { local x; for x in mp4 jpg vtt json; do [ -f "$R/web/video/story/$1.$x" ] || return 1; done; }
 lane() {
   cd "$R"
   while [ ! -f "$Q/stop" ]; do
