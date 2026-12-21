@@ -39,7 +39,8 @@ def cues(vtt):
     return out
 
 
-norm = lambda s: re.sub(r"[^a-z0-9]+", " ", re.sub(r"<[^>]+>|`", "", s).lower()).strip()
+# a spelled acronym ("A W S") and its caption ("AWS") must compare the same
+norm = lambda s: re.sub(r"\b([a-z]) (?=[a-z]\b)", r"\1", re.sub(r"[^a-z0-9]+", " ", re.sub(r"<[^>]+>|`", "", s).lower()).strip())
 
 
 def mood(i, n, st):
