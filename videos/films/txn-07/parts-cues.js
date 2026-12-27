@@ -1,0 +1,17 @@
+// signs on the things that the voice explains, made from signs.txt by cv.py DIR signs
+KIT.cues = {"2": [[2, "less", "bad", "Wallet: $30 less", 1], [5, "seventy", "bad", "Wallet: $70.00", 1], [5, "zero", "bad", "Café: $0.00", 1], [6, "half", "bad", "=Half done", 1], [7, "fail", "bad", "It can fail too", 1], [7, "stop", "bad", "Or the program stops first", 1]],
+ "3": [[2, "lose", "bad", "No money, no key", 1], [3, "lose", "bad", "No house, no money", 1], [4, "lawyer", "good", "Nobody gives first", 1]],
+ "4": [[2, "nobody", "good", "Nobody takes a part back", 0], [3, "sold", "good", "House 14: sold", 0], [4, "gets#2", "good", "Seller: check. Buyer: key", 0], [5, "back", "good", "The key goes back", 1]],
+ "5": [[4, "final", "look", "Saved, but not final", 0]],
+ "6": [[2, "nobody", "look", "Others still read $100.00", 0], [4, "yes", "good", "=Yes", 1], [5, "yes", "good", "=Yes##2", 1], [6, "final", "look", "Ready, but not final", 0]],
+ "7": [[3, "happens", "good", "The payment is decided", 1], [5, "shows", "good", "All read $70.00", 0], [5, "shows", "good", "All read $30.00", 0]],
+ "8": [[2, "closed", "bad", "The account is closed", 1], [3, "no", "bad", "=No", 1], [5, "hundred", "good", "All read $100.00", 1], [6, "rule", "look", "No line, no payment", 0]],
+ "9": [[4, "still", "look", "10000", 0], [6, "seventy", "good", "7000", 1]],
+ "10": [[2, "fails", "bad", "=one fails", 0], [5, "protects", "good", "All or none", 1], [5, "first", "bad", "=Half a payment", 1]],
+ "11": [[3, "cannot", "bad", "It cannot commit", 1], [4, "cannot", "bad", "It cannot roll back", 1], [5, "doubt", "bad", "In doubt: it waits with its lock", 1]],
+ "12": [[1, "price", "bad", "Locked by the lunch", 1], [2, "waits", "bad", "=It waits", 0], [4, "locks", "bad", "With their locks", 1], [5, "blocks", "bad", "It blocks other payments", 1], [5, "shows", "good", "Only its log shows the right end", 1]],
+ "13": [[1, "again", "good", "It runs again", 0]],
+ "14": [[2, "job", "look", "A library: it does the job of the coordinator", 0], [3, "agree", "good", "=One order", 0], [4, "no", "bad", "Zero: it cannot prepare", 1]],
+ "15": [[2, "enough", "good", "BEGIN and COMMIT are enough", 1], [3, "use", "good", "=Two-phase commit", 1], [4, "no", "bad", "Most have no prepare command", 1], [5, "refund", "bad", "Café: fails", 1], [5, "repairs", "good", "Refund +$30", 1], [6, "locks", "good", "Short locks", 1], [6, "half", "bad", "=Half done", 1]],
+ "16": [[2, "keep", "good", "Keep the log on a disk that stays", 1], [2, "nobody", "bad", "Without it, nobody knows the decision", 0], [3, "alarm", "good", "Alarm: prepared for over 1 minute", 1], [3, "holds", "bad", "It holds a lock", 0], [4, "read", "good", "Let the coordinator read its log", 1], [5, "roll", "bad", "Roll back by hand at once", 1], [5, "read", "good", "Read the log first", 0], [6, "call", "bad", "Call a slow service in between", 1], [6, "locked", "bad", "The rows stay locked", 0], [7, "use", "bad", "Use it inside one database", 1]],
+ "17": [[2, "yes", "good", "=Yes", 0], [2, "yes", "good", "=Yes##2", 0], [4, "complete", "good", "$70.00", 0], [4, "complete", "good", "$30.00", 0], [6, "good", "good", "All good", 1], [6, "read", "good", "Read its log", 1]]};

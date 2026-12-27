@@ -13,6 +13,8 @@
 //    always sends the whole file. A player needs partial answers (206) to seek, and Safari asks for the first two bytes
 //    of an audio file and does not play it without a partial answer, so this script cuts the part that was asked for.
 
+import { film } from "./filmjoin.js";
+
 // A remade video replaces its release file under the same URL, so never let Cloudflare cache GitHub's answer
 // (it cached an old redirect once and kept serving the replaced file).
 const NO_CACHE = { cacheTtl: -1 };
@@ -21,6 +23,8 @@ const RELEASE = "https://github.com/arunav-bhattacharya/systems-from-zero/releas
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    // the films with chapters (web/video/film/): assets in pieces of 8 MiB (tools/filmcut.py), joined here
+    if (url.pathname.startsWith("/video/film/")) { const whole = await film(request, env); return whole || assetWithRange(request, env, ctx); }
     const m = /^\/video\/(story\/)?([a-z0-9-]+)\.mp4$/.exec(url.pathname);
     if (!m) return assetWithRange(request, env, ctx);
     return fromRelease(request, (m[1] ? "story-" : "") + m[2] + ".mp4");

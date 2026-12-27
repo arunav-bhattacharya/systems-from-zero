@@ -31,7 +31,9 @@ const L = JSON.parse(fs.readFileSync(path.join(ROOT, "content/lessons", id + ".j
 if (!L.stage) { console.log(`${id} has no stage`); process.exit(2); }
 const read = (f) => fs.readFileSync(path.join(ROOT, "site", f), "utf8");
 const css = read("style.css") + read("stage/stage.css");
-const js = ["bundle.js", "library.js", ...fs.readdirSync(path.join(ROOT, "site/stage")).filter((f) => /^things-.*\.js$/.test(f)).sort(), "player.js"].map((f) => read("stage/" + f)).join("\n").replace(/<\/script/g, "<\\/script");
+// a lesson with a film has the new soft 3D objects (site/film/stage/), as on its page
+const FD = fs.readdirSync(path.join(ROOT, "site/film/stage")).filter((f) => /^things-.*\.js$/.test(f)).sort();
+const js = (L.film ? ["film/stage/bundle.js", "film/stage/library.js", ...FD.map((f) => "film/stage/" + f), "stage/player.js"].map(read).join("\n;") : ["bundle.js", "library.js", ...fs.readdirSync(path.join(ROOT, "site/stage")).filter((f) => /^things-.*\.js$/.test(f)).sort(), "player.js"].map((f) => read("stage/" + f)).join("\n")).replace(/<\/script/g, "<\\/script");
 const fonts = [["Inter", 400, "inter-400.woff2"], ["Inter", 500, "inter-500.woff2"], ["Inter", 600, "inter-600.woff2"], ["Inter", 700, "inter-700.woff2"],
   ["JetBrains Mono", 400, "jetbrains-mono-400.woff2"], ["JetBrains Mono", 600, "jetbrains-mono-600.woff2"]]
   .map(([f, w, file]) => `@font-face{font-family:'${f}';font-weight:${w};src:url(data:font/woff2;base64,${fs.readFileSync(path.join(ROOT, "site/fonts", file)).toString("base64")}) format('woff2')}`).join("");

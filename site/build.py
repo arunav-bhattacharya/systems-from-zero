@@ -232,6 +232,7 @@ def lesson(L, n, track):
                     "expect": md(t.get("expect", ""))} if t else None,
             "refs": [{"title": inline(r["title"]), "url": r["url"], "kind": r.get("kind", "read")} for r in s.get("refs", [])],
             "aside": {"title": inline(s["aside"].get("title", "")), "html": md(s["aside"].get("body", ""))} if s.get("aside") else None,
+            **({"q": inline(s.get("q", "")), "next": inline(s.get("next", "")), "box": s.get("box", "")} if L.get("film") else {}),
         })
     lab = L.get("lab") or {}
     return {
@@ -262,8 +263,80 @@ def lesson(L, n, track):
         "explain": {"prompt": inline(L["explain_back"]["prompt"]), "answer": md(L["explain_back"]["answer"])} if L.get("explain_back") else None,
         "deeper": {"minutes": L["deeper"].get("minutes", 10), "html": md(L["deeper"].get("body", ""))} if L.get("deeper") else None,
         "sources": [{"title": inline(s["title"]), "url": s["url"]} for s in L.get("sources", [])],
-        **stage_of(L),
+        **stage_of(L), **film_of(L),
     }
+
+
+FILMS, FILM_MEDIA = ROOT / "videos/films", ROOT / "web/video/film"
+
+
+def film_of(L):
+    """A lesson with a film (the key "film": its folder in videos/films): the lead, and the film with one chapter for each part.
+    A part names its steps of the film in "steps": [from, to] and the moment of its picture in "still": "9.6" (step 9, at 60 %).
+    The first picture is the opening, just before its title comes. The four files of `cv.py publish` are in web/video/film/."""
+    slug = L.get("film")
+    if not slug:
+        return {}
+    out = {"lead": inline(L.get("lead", ""))}
+    S = json.loads((FILMS / slug / "story.json").read_text())
+    f = {x: FILM_MEDIA / f"{slug}.{x}" for x in ("mp4", "jpg", "vtt", "json")}
+    if not all(p.exists() for p in f.values()):
+        print(f"film {slug} is not made yet: the page of {L['id']} shows no film", file=sys.stderr)
+        return dict(out, film={"slug": slug, "claim": inline(S["claim"]), "chapters": []})
+    import hashlib, subprocess
+    J, vtt = json.loads(f["json"].read_text()), f["vtt"].read_text()
+    sec = lambda x: sum(float(a) * 60 ** i for i, a in enumerate(reversed(x.split(":"))))
+    cues = [sec(a) for a in re.findall(r"(\S+) --> \S+", vtt)]
+    if len(cues) != sum(len(s["lines"]) for s in S["steps"]):
+        sys.exit(f"film {slug}: {len(cues)} captions, but the story has {sum(len(s['lines']) for s in S['steps'])} lines")
+    at, q = [], 0
+    for s in S["steps"]:
+        at.append(max(0, cues[q] - .6)); q += len(s["lines"])
+    end = at + [J["secs"]]
+    ch, last = [], 0
+    for i, s in enumerate(L["sections"]):
+        if not s.get("steps"):
+            continue
+        a, b = s["steps"]
+        if a != last + 1 or b < a or b > len(at):
+            sys.exit(f"{L['id']}: the steps {a} to {b} of part {i + 1} do not follow the part before (the film has {len(at)} steps)")
+        last = b
+        k, part = str(s.get("still") or f"{a}.8").split(".")
+        t = end[int(k) - 1] + (end[int(k)] - end[int(k) - 1]) * float("0." + part)
+        if i == 0:   # the sentence of the title is named in scenes0.js: off: [6, '@two']
+            m = re.search(r"\boff:\s*\[(\d+)\s*,", (FILMS / slug / "scenes0.js").read_text())
+            t = cues[int(m[1]) - 1] - .15 if m else t
+        pic = FILM_MEDIA / slug / f"part-{i + 1}.jpg"
+        pic.parent.mkdir(exist_ok=True)
+        if not pic.exists() or pic.stat().st_mtime < max(f["mp4"].stat().st_mtime, (ROOT / f"content/lessons/{L['id']}.json").stat().st_mtime):
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{t:.2f}", "-i", f["mp4"], "-frames:v", "1", "-vf", "scale=1280:-2", "-q:v", "4", pic], check=True)
+        ch.append({"title": inline(s["h"]), "part": i, "from": 0 if i == 0 else round(at[a - 1], 2), "to": J["secs"] if b == len(at) else round(at[b] - .15, 2),
+                   "still": f"video/film/{slug}/part-{i + 1}.jpg?v={hashlib.sha1(pic.read_bytes()).hexdigest()[:8]}"})
+    v = hashlib.sha1(f["json"].read_bytes() + str(f["mp4"].stat().st_size).encode()).hexdigest()[:8]   # a new film has a new address
+    u = lambda x: f"video/film/{slug}.{x}?v={v}"
+    film = {"slug": slug, "claim": inline(S["claim"]), "secs": J["secs"], "src": u("mp4"), "poster": u("jpg"), "vtt": u("vtt"), "mix": J.get("score") or "film", "chapters": ch}
+    if J.get("voice"):
+        film.update(voice=u("voice.mp4"), scores="scores/scores.json")
+    if (FILM_MEDIA / f"{slug}.m4a").exists():
+        film["audio"] = u("m4a")
+    return dict(out, film=film)
+
+
+def film_assets():
+    """The code that only a lesson with a film loads: the player, the page of the film, and the lesson diagram with the new soft 3D objects
+    (site/film/stage/, from the store iso-objects). The names of the diagram engine get the ending Film, so the old engine stays as it is."""
+    F = SITE / "film"
+    js = "\n;".join(p.read_text() for p in [F / "stage/bundle.js", F / "stage/library.js", *sorted((F / "stage").glob("things-*.js")), SITE / "stage/player.js"])
+    for a in ("IsoDiagram", "JWStage", "PRO"):
+        js = re.sub(rf"\bwindow\.{a}\b", f"window.{a}Film", js)
+    js += "\n;" + (F / "player.js").read_text() + "\n;" + (F / "film.js").read_text()
+    css = (F / "stage/iso.css").read_text() + (F / "player.css").read_text().replace(":root { --accent: #F5B400; --on-accent: #17233F; }", "") + (F / "film.css").read_text()
+    d = WEB / "film"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "film.js").write_text(js)
+    (d / "film.css").write_text(css)
+    import hashlib
+    return hashlib.sha1((js + css).encode()).hexdigest()[:8]
 
 
 def stage_of(L):
@@ -603,6 +676,7 @@ def main():
     WEB.mkdir(parents=True, exist_ok=True)
     copy_fonts()
     copy_stage_audio()
+    course["filmv"] = film_assets()
     core, bodies = split(course)
     les = WEB / "lessons"
     les.mkdir(exist_ok=True)

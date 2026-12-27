@@ -505,9 +505,11 @@
     // the stage of a lesson keeps its step and its play state while the page is drawn again; each other page stops it
     if (window.JWStage) {
       const sg = $("#stage[data-stage]");
-      if (sg && L[cur] && L[cur].stage) JWStage.mount(sg, L[cur].stage, { id: cur, parts: L[cur].sections.map((x) => x.h) });
+      if (L[cur] && L[cur].film) JWStage.drop();   // a lesson with a film has the diagram of film.js
+      else if (sg && L[cur] && L[cur].stage) JWStage.mount(sg, L[cur].stage, { id: cur, parts: L[cur].sections.map((x) => x.h) });
       else JWStage.drop();
     }
+    filmPage(L[cur]);
     if ($("#hero-fig")) heroMount(); else clearInterval(heroTimer);
     $$(".sim[data-sim]").forEach((el) => simRender(el));
     $$(".stepper[data-stepper]").forEach((el) => stepRender(el));
@@ -800,6 +802,46 @@
   const resetPageState = () => { pageState = { quiz: {}, hints: {}, tab: {}, retry: {} }; };
   resetPageState();
 
+  /* A lesson with a film (the key "film"): web/film/film.js has the player with chapters and the diagram with the new objects.
+     It loads only for such a lesson. */
+  let filmLoad = null;
+  function filmPage(l) {
+    if (!l || !l.film) { if (window.FilmPage) FilmPage.drop(); if (window.JWStageFilm) JWStageFilm.drop(); return; }
+    const go = () => {
+      if (route() !== l.id) return;
+      const sg = $("#stage[data-stage]");
+      if (sg && l.stage) JWStageFilm.mount(sg, l.stage, { id: l.id, parts: l.sections.map((x) => x.h) });
+      FilmPage.mount(l.id, l.film, l.title, C.title);
+    };
+    if (window.FilmPage) return go();
+    filmLoad = filmLoad || new Promise((ok, no) => {
+      const c = document.createElement("link"), s = document.createElement("script");
+      c.rel = "stylesheet"; c.href = "film/film.css?v=" + C.filmv; s.src = "film/film.js?v=" + C.filmv; s.onload = ok; s.onerror = no;
+      document.head.append(c, s);
+    });
+    filmLoad.then(go).catch(() => { filmLoad = null; });
+  }
+  const PLAYIC = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.6v10.8L13 8z" fill="currentColor"/></svg>';
+  const DOWNIC = '<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M9 3v11M4.500 9.800 9 14.200l4.500-4.400" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  const filmCard = (l) => {
+    const F = l.film, old = [l.concept, ...(l.videos || []), ...l.sections.map((s) => s.video)].filter(Boolean);
+    if (!F.chapters.length) return "";
+    return `<section class="block cvid" id="concept"><div class="cvid__head"><span class="label">Lesson video</span><span class="group__meta">${F.chapters.length} chapters · ${mmss(F.secs)}</span></div>
+      <p class="cvid__claim">${F.claim}</p><div id="park"></div>
+      <ol class="chaps" aria-label="Chapters of the lesson video">${F.chapters.map((c, i) => `<li><button class="chap" type="button" data-film="top" data-i="${i}"><span class="no" aria-hidden="true">${c.part + 1}</span><span>${c.title}</span><time>${mmss(c.from)}</time></button></li>`).join("")}</ol>
+      <p class="cvid__note">Each chapter is also in its part below.</p>
+      ${old.length ? `<details class="reveal oldvids"><summary>Older videos of this lesson</summary><div class="reveal-body stack">${old.map(videoFig).join("")}</div></details>` : ""}</section>`;
+  };
+  const filmSlot = (l, si) => {
+    const C2 = l.film.chapters, i = C2.findIndex((c) => c.part === si); if (i < 0) return "";
+    const c = C2[i], n = C2[i + 1], d = mmss(c.to - c.from);
+    return `<div class="slot" data-ch="${i}"><button class="still" type="button" data-film="part" data-i="${i}" aria-label="Watch part ${si + 1}, ${d} minutes"><span class="still__pic"><img src="${c.still}" width="1280" height="720" alt="" loading="lazy"></span><span class="still__go">${PLAYIC}Watch this part, ${d}</span></button>
+      <div class="slot__foot"><button class="pbtn" type="button" data-film="part" data-i="${i}">Play part ${si + 1} again</button>${n ? `<button class="pbtn" type="button" data-film="next" data-i="${i + 1}">${PLAYIC}Watch part ${n.part + 1}</button>` : ""}</div></div>`;
+  };
+  const listenRow = (l) => (l.film.audio ? `<div class="listen" id="listen"><button class="listen__play" type="button" aria-label="Listen to this lesson"><svg class="p1" viewBox="0 0 16 16"><path d="M4 2.6v10.8L13 8z" fill="currentColor"/></svg><svg class="p2" viewBox="0 0 16 16"><path d="M4 3h3v10H4zM9 3h3v10H9z" fill="currentColor"/></svg></button>
+    <span><b>Listen to this lesson</b><small>The voice of the video</small></span><span class="listen__bar"><input type="range" min="0" max="1000" value="0" aria-label="Position"></span><span class="listen__time"></span>
+    <span class="listen__rates" role="group" aria-label="Speed"><button type="button" data-rate="0.9" aria-pressed="false">Slow</button><button type="button" data-rate="1" aria-pressed="true">Medium</button><button type="button" data-rate="1.15" aria-pressed="false">Fast</button></span><audio preload="none"></audio></div>` : "");
+
   function lessonPage(l) {
     const t = T[l.track];
     const i = ORDER.indexOf(l.id);
@@ -825,14 +867,16 @@
       const meta = counts.filter(([n]) => n).map(([n, w]) => `${n} ${w}${n === 1 ? "" : "s"}`).join(" · ");
       return `<section class="group" id="${id}" aria-labelledby="${id}-h"><div class="group__head"><h2 class="group__title" id="${id}-h">${title}</h2><span class="group__meta">${meta}</span></div>${body}</section>`;
     };
-    let h = `<div class="lgrid ${S.tocHide ? "toc-off" : ""}"><article>
-      <header class="lhead">${crumb}<h1>${esc(l.title)}</h1>${meta}<p class="goal">${l.goal}</p></header>`;
+    const film = l.film;
+    let h = `<div class="lgrid ${S.tocHide ? "toc-off" : ""}"><article${film ? ' class="is-film"' : ""}>
+      <header class="lhead">${crumb}<h1>${esc(l.title)}</h1>${meta}${film ? `<p class="lead">${l.lead}</p>` : ""}<p class="goal">${l.goal}</p>${film ? listenRow(l) : ""}</header>`;
     // the stage: the lesson in steps, as the first thing under the head (site/stage/player.js fills it after the page is drawn)
     if (l.stage && window.JWStage) { contents.push(["stage", "Lesson diagram"]); h += `<div id="stage" data-stage="${l.id}"></div>`; }
     // the concept video: a story video that explains the whole page, after the stage and before the first part. Nothing loads before play
-    if (l.concept && sv.story) { contents.push(["concept", "Concept video"]); h += `<section class="block concept" id="concept"><span class="label">Concept video</span>${videoFig(l.concept)}</section>`; }
+    if (film) { const fc = filmCard(l); if (fc) { contents.push(["concept", "Lesson video"]); h += fc; } }
+    else if (l.concept && sv.story) { contents.push(["concept", "Concept video"]); h += `<section class="block concept" id="concept"><span class="label">Concept video</span>${videoFig(l.concept)}</section>`; }
     const top = h;
-    h = sv.manim ? (l.videos || []).map(videoFig).join("") : "";
+    h = sv.manim && !film ? (l.videos || []).map(videoFig).join("") : "";
     if (l.opening) {
       toc.push(["opening", "Introduction"]);
       h += `<section class="block opening flush" id="opening"><div class="prose lede">${l.opening}</div></section>`;
@@ -846,9 +890,10 @@
       h += `<section class="block" id="warmup"><span class="label">Before you read · guess, no score</span>${mcqCard(l.warmup, "w:" + l.id, 0, { warm: true })}</section>`;
     }
     l.sections.forEach((s, si) => {
-      toc.push([`s${si}`, s.h + (s.video && sv.manim ? `<span class="vbadge" title="Has a video">${icon.video}</span>` : ""), pad(si + 1)]);
-      h += `<section class="lsec" id="s${si}"><div class="shead"><span class="sn">${pad(si + 1)}</span><h2>${s.h}</h2></div>
-        ${s.video && sv.manim ? videoFig(s.video) : ""}
+      toc.push([`s${si}`, s.h + (s.video && sv.manim && !film ? `<span class="vbadge" title="Has a video">${icon.video}</span>` : ""), pad(si + 1)]);
+      h += `<section class="lsec" id="s${si}"><div class="shead">${film ? `<span class="no" aria-hidden="true">${si + 1}</span>` : `<span class="sn">${pad(si + 1)}</span>`}<h2>${s.h}</h2></div>
+        ${film && !si && s.q ? `<p class="part__q">${s.q}</p>` : ""}${film ? filmSlot(l, si) : ""}
+        ${s.video && sv.manim && !film ? videoFig(s.video) : ""}
         <div class="prose">${splitNext(s.html)[0]}</div>
         ${s.aside ? callout("aside", s.aside.title || "You might be wondering", s.aside.html) : ""}
         ${s.uml ? figBlock(s.uml, si, "UML") : ""}
@@ -856,11 +901,12 @@
         ${s.sim ? `<div class="sim" data-sim="${l.id}-${si}"></div>` : ""}
         ${s.stepper ? `<div class="stepper" data-stepper="${l.id}-${si}" tabindex="-1"></div>` : ""}
         ${splitNext(s.html)[1] ? `<div class="prose">${splitNext(s.html)[1]}</div>` : ""}
-        ${si === 0 && l.analogy ? callout("analogy", "Picture it", l.analogy) : ""}
-        ${si === Math.min(1, l.sections.length - 1) && l.world ? callout("world", l.format === 2 ? "In real work" : "In your services", l.world) : ""}
+        ${(film ? s.box === "analogy" : si === 0) && l.analogy ? callout("analogy", "Picture it", l.analogy) : ""}
+        ${(film ? s.box === "world" : si === Math.min(1, l.sections.length - 1)) && l.world ? callout("world", l.format === 2 ? "In real work" : "In your services", l.world) : ""}
         ${si === l.sections.length - 1 && l.mistake ? callout("mistake", "Common mistake", l.mistake) : ""}
         ${s.try ? tryIt(s.try) : ""}
         ${s.refs && s.refs.length ? `<div class="refs">${s.refs.map((r) => `<div><span class="kind">${esc(r.kind)}</span><a href="${esc(r.url)}" target="_blank" rel="noopener">${r.title}</a></div>`).join("")}</div>` : ""}
+        ${film && s.next ? `<button class="nextq" type="button" data-act="scroll" data-id="${si + 1 < l.sections.length ? "s" + (si + 1) : "lab"}"><small>${si + 1 < l.sections.length ? "Next question" : "Now do it yourself"}</small><b>${s.next}</b><i>${DOWNIC}</i></button>` : ""}
       </section>`;
     });
     if (l.compare) {
@@ -906,7 +952,7 @@
         <textarea class="field" id="explain-${l.id}" rows="5" data-explain="${l.id}" placeholder="Write it in your own words. Rough is fine. It stays in this browser.">${esc(S.explain[l.id] || "")}</textarea>
         <details class="reveal"><summary>Compare with a model answer</summary><div class="call analogy reveal-body"><div class="prose">${l.explain.answer}</div></div></details></section>`;
     }
-    const lesson = group("g-lesson", "Lesson and practice", [[l.sections.length, "part"], [l.sections.filter((s) => s.video).length, "video"], [l.lab ? 1 : 0, "lab"], [l.quiz.length, "question"]], h);
+    const lesson = group("g-lesson", "Lesson and practice", [[l.sections.length, "part"], [film ? 0 : l.sections.filter((s) => s.video).length, "video"], [l.lab ? 1 : 0, "lab"], [l.quiz.length, "question"]], h);
     h = "";
     if (l.recap.length) {
       toc.push(["recap", "Remember"]);

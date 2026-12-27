@@ -436,8 +436,8 @@ def check_lesson(path):
                 r.err(f"{w}.refs[{j}]: url must start with https://")
             if ref.get("kind") not in ("docs", "read", "watch", "listen"):
                 r.err(f"{w}.refs[{j}]: kind must be docs, read, watch or listen")
-    if no_try > 1:
-        r.err(f"{no_try} sections have no 'try'; at most one may skip it")
+    if no_try > (2 if L.get("film") else 1):
+        r.err(f"{no_try} sections have no 'try'; at most {2 if L.get('film') else 1} may skip it")
     if visuals == 0:
         r.err("add at least one figure or sim")
     if F2:
@@ -683,15 +683,18 @@ def check_stage(L, r):
         if not isinstance(st, dict):
             r.err(f"{w}: must be an object")
             continue
-        need(st, ["title", "chips", "show", "beats"], w, r)
+        film = bool(L.get("film"))   # a lesson with a film: the stage is the map of the page, with the names of the parts and no chips (brief/FILM.md)
+        need(st, ["title", "show", "beats"] if film else ["title", "chips", "show", "beats"], w, r)
         if st.get("part") != i:
             r.err(f"{w}.part: must be {i} (step {i + 1} is the summary of part {i + 1})")
         title = st.get("title", "")
         if len(title.replace("`", "")) > 64:
             r.err(f"{w}.title: {len(title)} characters (64 or fewer, so it takes two lines)")
-        if i < len(secs) and " ".join(title.lower().split()) == " ".join(secs[i].get("h", "").lower().split()):
+        if film and i < len(secs) and title != secs[i].get("h"):
+            r.err(f"{w}.title: must be the name of the part, {secs[i].get('h')!r}")
+        if not film and i < len(secs) and " ".join(title.lower().split()) == " ".join(secs[i].get("h", "").lower().split()):
             r.err(f"{w}.title: only repeats the title of the part (write the claim of the picture)")
-        if len(st.get("chips", [])) != 3:
+        if not film and len(st.get("chips", [])) != 3:
             r.err(f"{w}.chips: needs 3 values, one for each question of stage.labels")
         if st.get("callout") is not None:
             calls += 1
