@@ -49,20 +49,24 @@ TRY0 = psql("one psql session", r"""
 CREATE DATABASE wallets;
 CREATE DATABASE payouts;
 \c wallets
-CREATE TABLE wallets (id text PRIMARY KEY, balance_minor bigint NOT NULL CHECK (balance_minor >= 0));
+CREATE TABLE wallets (id text PRIMARY KEY,
+  balance_minor bigint NOT NULL CHECK (balance_minor >= 0));
 INSERT INTO wallets VALUES ('w-17', 10000), ('w-18', 5000);
 \c payouts
-CREATE TABLE merchant_balances (id text PRIMARY KEY, balance_minor bigint NOT NULL);
+CREATE TABLE merchant_balances (id text PRIMARY KEY,
+  balance_minor bigint NOT NULL);
 INSERT INTO merchant_balances VALUES ('m-cafe', 0);
 
 -- the plain plan: commit one side, then the other
 \c wallets
 BEGIN;
-UPDATE wallets SET balance_minor = balance_minor - 3000 WHERE id = 'w-17';
+UPDATE wallets SET balance_minor = balance_minor - 3000
+  WHERE id = 'w-17';
 COMMIT;
 \c payouts
 BEGIN;
-UPDATE merchant_balances SET balance_minor = balance_minor + 3000 WHERE id = 'm-cafe';
+UPDATE merchant_balances SET balance_minor = balance_minor + 3000
+  WHERE id = 'm-cafe';
 \c wallets
 SELECT balance_minor FROM wallets WHERE id = 'w-17';
 \c payouts
@@ -76,8 +80,10 @@ UPDATE wallets SET balance_minor = 10000 WHERE id = 'w-17';
 TRY1 = psql("two psql sessions", r"""
 -- terminal 1 (wallets): open the package, two changes, look
 BEGIN;
-UPDATE wallets SET balance_minor = balance_minor - 1000 WHERE id = 'w-17';
-UPDATE wallets SET balance_minor = balance_minor + 1000 WHERE id = 'w-18';
+UPDATE wallets SET balance_minor = balance_minor - 1000
+  WHERE id = 'w-17';
+UPDATE wallets SET balance_minor = balance_minor + 1000
+  WHERE id = 'w-18';
 SELECT * FROM wallets ORDER BY id;
 
 -- terminal 2 (wallets): the other side looks
@@ -123,7 +129,8 @@ FIG1 = figure(
 TRY2 = psql("two psql sessions", r"""
 -- terminal 1 (wallets): the feature is off
 BEGIN;
-UPDATE wallets SET balance_minor = balance_minor - 3000 WHERE id = 'w-17';
+UPDATE wallets SET balance_minor = balance_minor - 3000
+  WHERE id = 'w-17';
 PREPARE TRANSACTION 'txf-1@wallets';
 ALTER SYSTEM SET max_prepared_transactions = 10;
 -- now restart the server, and open the terminals again
@@ -131,13 +138,15 @@ ALTER SYSTEM SET max_prepared_transactions = 10;
 -- terminal 1 (wallets): phase 1
 SHOW max_prepared_transactions;
 BEGIN;
-UPDATE wallets SET balance_minor = balance_minor - 3000 WHERE id = 'w-17';
+UPDATE wallets SET balance_minor = balance_minor - 3000
+  WHERE id = 'w-17';
 PREPARE TRANSACTION 'txf-1@wallets';
 SELECT balance_minor FROM wallets WHERE id = 'w-17';
 
 -- terminal 2 (payouts): phase 1
 BEGIN;
-UPDATE merchant_balances SET balance_minor = balance_minor + 3000 WHERE id = 'm-cafe';
+UPDATE merchant_balances SET balance_minor = balance_minor + 3000
+  WHERE id = 'm-cafe';
 PREPARE TRANSACTION 'txf-1@payouts';
 SELECT gid, database FROM pg_prepared_xacts ORDER BY gid;
 
@@ -172,16 +181,19 @@ FIG3 = figure(
 TRY3 = psql("three psql sessions", r"""
 -- terminal 1 (wallets): phase 1 only
 BEGIN;
-UPDATE wallets SET balance_minor = balance_minor - 3000 WHERE id = 'w-17';
+UPDATE wallets SET balance_minor = balance_minor - 3000
+  WHERE id = 'w-17';
 PREPARE TRANSACTION 'txf-2@wallets';
 -- terminal 2 (payouts): phase 1 only
 BEGIN;
-UPDATE merchant_balances SET balance_minor = balance_minor + 3000 WHERE id = 'm-cafe';
+UPDATE merchant_balances SET balance_minor = balance_minor + 3000
+  WHERE id = 'm-cafe';
 PREPARE TRANSACTION 'txf-2@payouts';
 
 -- terminal 3 (wallets): the next payment from the same wallet waits
 SET lock_timeout = '10s';
-UPDATE wallets SET balance_minor = balance_minor - 500 WHERE id = 'w-17';
+UPDATE wallets SET balance_minor = balance_minor - 500
+  WHERE id = 'w-17';
 
 -- terminal 1 (wallets): who blocks terminal 3?
 SELECT pid, pg_blocking_pids(pid) AS blocked_by, wait_event
@@ -273,6 +285,7 @@ L = {
  "format": 2,
  "title": "Atomic commit across machines: two-phase commit and XA",
  "film": "txn-07",
+ "terminal": {"dir": "labs"},
  "minutes": 70,
  "lead": "A payment fails, but 30.00 is gone from the wallet, and the café did not get it. One payment changed two databases, and the connection broke between the two commits.",
  "goal": "By the end, you can run two-phase commit in PostgreSQL, build a coordinator that recovers from a crash, and choose a saga when it fits.",

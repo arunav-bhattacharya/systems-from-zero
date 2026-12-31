@@ -27,7 +27,7 @@ def draw(w, h, co, clog, dbs, ways):
     x, y, W, H = clog; s.group("clog"); s.box(x, y, W, H, "cpl"); s.tile("log", x + 26, y + H / 2, 34); s.nm(x + 52, y + H / 2 + 5, "txf-1 COMMIT"); s.end(); V["clog"] = [x, y, W, H]
     for (x, y, W, H), side, name, row, amount, change in zip(dbs, "wc", ("wallets", "payouts"), ("w-17", "m-cafe"), ("100.00", "0.00"), ("−30.00", "+30.00")):
         s.group("db", side); s.box(x, y, W, H, "cl", 14); s.tile("database", x + 24, y + 22, 28); s.nm(x + 44, y + 27, name); s.end()
-        ry = y + 44; s.group("row", side); s.box(x + 12, ry, W - 24, 56, "card nd"); s.tile("memory", x + 34, ry + 28, 26); s.nm(x + 54, ry + 33, row); s.nm(x + W - 58, ry + 33, amount, "end"); s.end()
+        ry = y + 44; s.group("row", side); s.box(x + 12, ry, W - 24, 56, "card nd"); (s.tile("memory", x + 34, ry + 28, 26) if W > 200 else None); s.nm(x + (54 if W > 200 else 20), ry + 33, row); s.nm(x + W - 58, ry + 33, amount, "end"); s.end()
         s.group("lock", side); s.tile("lock", x + W - 34, ry + 28, 30); s.end()
         ly = ry + 68; lh = H - 124; s.group("wal", side); s.box(x + 12, ly, W - 24, lh, "card nd"); s.tile("wal", x + 34, ly + 24, 28); s.nm(x + 54, ly + 29, "Log on the disk"); s.nm(x + 26, ly + 60, f"{row} {change}"); s.nm(x + 26, ly + 84, "PREPARE txf-1"); s.end()
         if side == "w": V.update(db=[x, y, W, H], row=[x + 12, ry, W - 24, 56], lock=[x + W - 60, ry, 52, 56], wal=[x + 12, ly, W - 24, lh])

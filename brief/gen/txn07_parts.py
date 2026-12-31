@@ -64,19 +64,19 @@ P2 = """PostgreSQL writes each change to a log on the disk before it answers "co
 The tool `pg_waldump` shows its lines. This is the full record of one transaction with two changes, shortened:
 
 ```text
-Heap         len  72, tx: 767, desc: HOT_UPDATE ... blk 0
-Heap         len  72, tx: 767, desc: HOT_UPDATE ... blk 0
-Transaction  len  34, tx: 767, desc: COMMIT
+Heap         len 72  HOT_UPDATE
+Heap         len 72  HOT_UPDATE
+Transaction  len 34  COMMIT
 ```
 
-`HOT_UPDATE` is a kind of row change, and `blk 0` is the number of its page. Two lines are the two changes, and the last line decides. It has 34 bytes. Each line has a check value (CRC), so a line that is only half there does not count.
+`HOT_UPDATE` is a kind of row change. Two lines are the two changes, and the last line decides. It has 34 bytes. Each line has a check value (CRC), so a line that is only half there does not count.
 
 Why not write the rows to their places at once? PostgreSQL keeps a table in pages of 8 kB, and one transaction can change pages at many places of the disk. The log gets all lines at its end, in one go. The pages follow later.
 
 After a crash, the server reads the log and makes the changes again. Its messages say so. `0/1BC6F30` is a position in the log:
 
 ```text
-LOG:  database system was not properly shut down; automatic recovery in progress
+LOG:  ... automatic recovery in progress
 LOG:  redo starts at 0/1BC6F30
 LOG:  redo done at 0/2479EE0
 ```
@@ -113,8 +113,8 @@ P4 = """In PostgreSQL, `PREPARE TRANSACTION 'txf-1@wallets'` is the yes vote, an
 The promise is a line in the write-ahead log. This is what `pg_waldump` shows for the two commands, shortened:
 
 ```text
-Transaction  len 301, desc: PREPARE gid txf-1@wallets
-Transaction  len  42, desc: COMMIT_PREPARED 757
+len 301  PREPARE gid txf-1@wallets
+len  42  COMMIT_PREPARED 757
 ```
 
 After `PREPARE TRANSACTION`, the change belongs to no session. It stays on the disk with its locks until a session sends `COMMIT PREPARED` or `ROLLBACK PREPARED` with the same id. These rules apply:
@@ -129,7 +129,8 @@ The docs also say that these commands are for transaction managers, not for appl
 Look out for one trap. PostgreSQL says no only if a statement or the PREPARE fails. An UPDATE of a row that does not exist is no error:
 
 ```text
-payouts=*# UPDATE merchant_balances SET balance_minor = balance_minor + 3000 WHERE id = 'm-gone';
+payouts=*# UPDATE merchant_balances SET balance_minor = balance_minor + 3000
+payouts-*#   WHERE id = 'm-gone';
 UPDATE 0
 payouts=*# PREPARE TRANSACTION 'txf-9@payouts';
 PREPARE TRANSACTION
@@ -237,7 +238,7 @@ def sections(figs, tries, refs, zoom):
     """figs: sequence, crash, map. tries: lose, package, kill, trace, byhand, doubt, xa, choose. zoom: the big picture that the reader goes into."""
     return [
         {"h": "Two commits, one payment", "q": "How can a payment fail and still take the money?", "next": "How does one database keep two changes together?",
-         "steps": [1, 5], "body": P0, "no_figure": "The film shows the two balances and the broken connection. The log and the table give the exact values.", "try": tries["lose"], "box": "analogy"},
+         "steps": [1, 5], "terminal": {"dir": "payments"}, "body": P0, "no_figure": "The film shows the two balances and the broken connection. The log and the table give the exact values.", "try": tries["lose"], "box": "analogy"},
         {"h": "One package of changes", "q": "How does one database keep two changes together?", "next": "How does the package survive a crash?",
          "steps": [6, 8], "still": "8.96", "body": P1, "no_figure": "Three commands and what they do: a table. The film shows the two consoles.", "refs": refs["begin"], "try": tries["package"]},
         {"h": "The log, a crash and a lock", "q": "How does the package survive a crash?", "next": "How can two databases agree on one result?",

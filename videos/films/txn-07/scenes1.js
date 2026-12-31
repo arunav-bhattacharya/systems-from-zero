@@ -16,7 +16,7 @@
     var line = function (n, o, bad) { return [n, o, bad]; };
     s += W.term(X, 254, wd, 222, 'Laptop of Max', { on: 5, wait: '@searches' }) + W.typ('s2g', X + 12, 322, wd - 24, '$ grep txf-1 payments.log', { on: 5, now: ['5@number'], wait: '@searches' }, L(5, '@log', 0), 46);
     [['txf-1  wallets: committed', { on: 6, now: ['6@committed'], wait: 0 }], ['txf-1  payouts: commit failed, SQLSTATE 57P01', { on: 6, now: ['6@payouts'], wait: 0 }, 1], ['txf-1  FATAL: terminating connection due to administrator command', { on: 6, wait: 0 }, 1], ['txf-1  answer to the app: payment failed', { on: 6, wait: 0 }, 1]].forEach(function (l, i) { s += W.cmd(X + 12, 354 + i * 31, wd - 24, l[2] ? t.red(l[0]) : l[0], l[1], l[2]); });
-    s += part(label(0, 338, 'Committed = saved for good', null, { right: X + wd - 22 }), { on: 6, now: ['6@good'], wait: '@saved' });
+    s += part(label(0, 279, 'Committed = saved for good', null, { right: X + wd - 76 }), { on: 6, now: ['6@good'], wait: '@saved' });
     s += t.duo(X, 494, 280, 'Wallet: $70.00', 'It had $100.00', { on: 7, now: ['7@wallet'], wait: '@wallet' }, RED) + t.duo(X + 300, 494, 270, 'Café: $0.00', 'No $30.00 came in', { on: 7, now: ['7@zero'], wait: '@zero' }, RED);
     s += part(label(176, 537, 'Half done'), { on: 8, now: ['8@half'], wait: '@half' });
     s += t.duo(X + 590, 494, 310, 'A second try?', 'It can fail too', { on: 9, now: ['9@second'], wait: '@second' }, RED, { on: 9, wait: '@fail' }) + part(label(X + 728, 624, 'Or the program stops first'), { on: 9, now: ['9@stop'], wait: '@program' });

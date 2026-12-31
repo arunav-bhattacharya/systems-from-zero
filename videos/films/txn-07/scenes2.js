@@ -131,7 +131,7 @@
     q1 += w.clog({ on: 6, now: ['6@log'], wait: '@does' }) + w.cline('txf-1 COMMIT', { on: 6, now: ['6@decision'], wait: '@decision' });
     s += w.cam(p, q1);
     s += part(label(640, 398, 'Who says commit?'), { on: 1, off: '2@wallets', now: ['1@who'], wait: '@who' });
-    s += t.duo(474, 352, 332, 'Wallets commits alone', 'It knows only its own yes', { on: 2, off: '3@one', now: ['2@alone'], wait: '@wallets' }, NAVY, { on: 2, off: '3@one', wait: '@only' }) + t.duo(474, 462, 332, 'Payouts says no', 'Half a payment again', { on: 2, off: '3@one', now: ['2@no'], wait: '@payouts' }, RED, { on: 3, off: '3@one', wait: 0 });
+    s += t.duo(474, 352, 332, 'Wallets commits alone', 'It knows only its own yes', { on: 2, off: '3@one', now: ['2@alone'], wait: '@wallets' }, NAVY, { on: 2, off: '3@one', wait: '@only' }) + t.duo(474, 462, 332, 'Payouts says no', 'Half a payment again', { on: 2, off: '3@one', now: ['2@no'], wait: '@payouts' }, RED, { on: 2, off: '3@one', wait: '@no' });
     s += t.duo(474, 352, 332, 'One program decides', 'It asks both, it hears both', { on: 3, off: '6@writes', now: ['3@one'], wait: '@must' }, GREEN, { on: 3, off: '6@writes', wait: '@hear' }) + t.duo(474, 462, 332, 'It can crash too', 'So a decision needs a disk', { on: 5, off: '6@writes', now: ['5@crash'], wait: '@crash' }, RED, { on: 5, off: '6@writes', wait: '@memory' });
     s += part(label(640, 604, 'On a disk: it stays after a crash'), { on: 6, now: ['6@disk'], wait: '@disk' });
     return { s: s, go: t.go(6, function (n, mv) { if (n < 6) { k.cam(p, false, [[0, null]]); k.see(p + 'o', 1); return; } var a = L(6, '@writes', 0) - 100; k.cam(p, mv, [[0, null], [a, null], [a + 1200, 'co']]); k.fade(p + 'o', mv, a + 300, 0, 500); }) };
