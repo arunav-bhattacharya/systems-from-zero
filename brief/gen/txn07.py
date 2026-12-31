@@ -2,13 +2,14 @@
 
 The running example: a payment of 30.00 from wallet w-17 (database `wallets`) to the cafe m-cafe (database
 `payouts`), the data of the lab (labs/sql/src/test/kotlin/sfz/txn/l07/TwoPcDb.kt). Each number and each output
-in the text comes from a run on the test Mac or from a source that the text names. The runs, and the items
-that still wait for a run, are listed in brief/retrofit/txn-07.md.
+in the text comes from a run on the test Mac or from a source that the text names. The runs are in
+brief/runs/txn-07, and the notes in brief/stories/notes/txn-07.md.
 """
 import json, pathlib, sys
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "brief/gen"))
 from fig2 import Svg, sequence, flow, compare, figure
+from txn07_map import MAP
 from txn07_parts import ANALOGY, sections
 
 lab = "labs/sql/src"
@@ -51,7 +52,6 @@ CREATE TABLE wallets (id text PRIMARY KEY, balance_minor bigint NOT NULL CHECK (
 INSERT INTO wallets VALUES ('w-17', 10000), ('w-18', 5000);
 \c payouts
 CREATE TABLE merchant_balances (id text PRIMARY KEY, balance_minor bigint NOT NULL);
-CREATE TABLE payout_entries (transfer_id text PRIMARY KEY, merchant_id text NOT NULL, amount_minor bigint NOT NULL);
 INSERT INTO merchant_balances VALUES ('m-cafe', 0);
 
 -- the plain plan: commit one side, then the other
@@ -72,6 +72,34 @@ SELECT balance_minor FROM merchant_balances WHERE id = 'm-cafe';
 UPDATE wallets SET balance_minor = 10000 WHERE id = 'w-17';
 """)
 
+TRY1 = psql("two psql sessions", r"""
+-- terminal 1 (wallets): open the package, two changes, look
+BEGIN;
+UPDATE wallets SET balance_minor = balance_minor - 1000 WHERE id = 'w-17';
+UPDATE wallets SET balance_minor = balance_minor + 1000 WHERE id = 'w-18';
+SELECT * FROM wallets ORDER BY id;
+
+-- terminal 2 (wallets): the other side looks
+SELECT * FROM wallets ORDER BY id;
+
+-- terminal 1 (wallets): make it final
+COMMIT;
+
+-- terminal 2 (wallets): look again
+SELECT * FROM wallets ORDER BY id;
+
+-- terminal 1 (wallets): put the money back for the next box
+UPDATE wallets SET balance_minor = 10000 WHERE id = 'w-17';
+UPDATE wallets SET balance_minor = 5000 WHERE id = 'w-18';
+""")
+
+DC = "docker compose -f env/postgres.yml"
+KILL = {"lang": "bash", "title": "kill the server", "src": f"""{DC} kill db
+{DC} up -d --wait
+{DC} logs db | grep -E 'interrupted|recovery in progress|redo done'
+{DC} exec db psql -U sfz -d wallets -c 'SELECT * FROM wallets ORDER BY id'
+"""}
+
 # ------------------------------------------------------------------ part 2 (the video "two-phase-commit" sits here)
 
 def fig1(wide):
@@ -79,7 +107,7 @@ def fig1(wide):
         "Sequence with four parties: the coordinator sends PREPARE to wallets and to payouts, and each votes yes. Then the "
         "coordinator appends txf-1 COMMIT to its decision log and forces it to disk: the commit point. Then it sends "
         "COMMIT PREPARED to wallets and to payouts.",
-        [(("Coordinator", "Coord."), "sky"), ("wallets", "lilac"), ("payouts", "lilac"), (("Decision log", "Log"), "butter")],
+        [(("Coordinator", "Coord."), "sky"), ("wallets", "lilac"), ("payouts", "lilac"), (("Its own log", "Log"), "butter")],
         [("call", 0, 1, "PREPARE"), ("reply", 1, 0, "yes"), ("call", 0, 2, "PREPARE"), ("reply", 2, 0, "yes"),
          ("call", 0, 3, "append, fsync"), ("note", 3, ("txf-1 COMMIT", "COMMIT"), "acc", ("the commit point", "commit point")),
          ("call", 0, 1, "COMMIT PREPARED"), ("call", 0, 2, "COMMIT PREPARED")], wide=wide)
@@ -90,29 +118,14 @@ FIG1 = figure(
     fig1(True), fig1(False),
     "The order of `Coordinator.run` in the lab. A no vote stops the run before the log line, and the coordinator writes nothing.")
 
-# ------------------------------------------------------------------ part 3
-
-def fig2(wide):
-    return flow("Flow in three stages: BEGIN and UPDATE give an open transaction inside the session. PREPARE TRANSACTION "
-                "gives a prepared transaction that belongs to no session and keeps its locks. COMMIT PREPARED makes the "
-                "change visible and frees the locks.",
-                [("BEGIN, UPDATE", "open, in the session", "lilac"),
-                 ("PREPARE TRANSACTION", ("no session, locks kept", "belongs to no session, keeps its locks"), "acc"),
-                 ("COMMIT PREPARED", "visible, locks freed", "mint")], wide=wide)
-
-FIG2 = figure(
-    "After PREPARE TRANSACTION, the change belongs to no session and keeps its locks",
-    "The states of the transaction `txf-1@wallets`, from left to right.",
-    fig2(True), fig2(False),
-    "From the PostgreSQL 18 docs of PREPARE TRANSACTION. `pg_prepared_xacts` lists the transaction in the middle state.")
-
+# ------------------------------------------------------------------ the boxes of parts 2, 3 and 5
 TRY2 = psql("two psql sessions", r"""
--- in wallets: the feature is off
+-- terminal 1 (wallets): the feature is off
 BEGIN;
 UPDATE wallets SET balance_minor = balance_minor - 3000 WHERE id = 'w-17';
 PREPARE TRANSACTION 'txf-1@wallets';
 ALTER SYSTEM SET max_prepared_transactions = 10;
--- now restart: docker compose -f env/postgres.yml restart db
+-- now restart the server, and open the terminals again
 
 -- terminal 1 (wallets): phase 1
 SHOW max_prepared_transactions;
@@ -124,14 +137,13 @@ SELECT balance_minor FROM wallets WHERE id = 'w-17';
 -- terminal 2 (payouts): phase 1
 BEGIN;
 UPDATE merchant_balances SET balance_minor = balance_minor + 3000 WHERE id = 'm-cafe';
-INSERT INTO payout_entries VALUES ('txf-1', 'm-cafe', 3000);
 PREPARE TRANSACTION 'txf-1@payouts';
 SELECT gid, database FROM pg_prepared_xacts ORDER BY gid;
 
--- the coordinator writes "txf-1 COMMIT" to its log here. Phase 2:
--- terminal 2
+-- you are the coordinator: write "txf-1 COMMIT" on a piece of paper now. Then phase 2:
+-- terminal 2 (payouts): phase 2
 COMMIT PREPARED 'txf-1@payouts';
--- terminal 1
+-- terminal 1 (wallets): phase 2
 COMMIT PREPARED 'txf-1@wallets';
 SELECT balance_minor FROM wallets WHERE id = 'w-17';
 """)
@@ -143,7 +155,7 @@ def fig3(wide):
         "Sequence with four parties: the coordinator gets a yes from wallets, appends txf-1 COMMIT to its log and crashes. "
         "The next payment sends an UPDATE of w-17, and wallets keeps the row locked for txf-1. The coordinator restarts, "
         "reads its log, finds COMMIT, and sends COMMIT PREPARED to wallets.",
-        [(("Coordinator", "Coord."), "sky"), (("Decision log", "Log"), "butter"), ("wallets", "lilac"), (("Next payment", "Next pay"), "peach")],
+        [(("Coordinator", "Coord."), "sky"), (("Its own log", "Log"), "butter"), ("wallets", "lilac"), (("Next payment", "Next pay"), "peach")],
         [("call", 0, 2, "PREPARE"), ("reply", 2, 0, "yes"), ("call", 0, 1, ("txf-1 COMMIT", "append")),
          ("note", 0, "crash", "stone"), ("call", 3, 2, "UPDATE w-17"),
          ("note", 2, "row locked", "butter", ("waits for txf-1@wallets", "for txf-1@wallets")),
@@ -164,92 +176,25 @@ PREPARE TRANSACTION 'txf-2@wallets';
 -- terminal 2 (payouts): phase 1 only
 BEGIN;
 UPDATE merchant_balances SET balance_minor = balance_minor + 3000 WHERE id = 'm-cafe';
-INSERT INTO payout_entries VALUES ('txf-2', 'm-cafe', 3000);
 PREPARE TRANSACTION 'txf-2@payouts';
 
--- terminal 3 (wallets): the next payment from the same wallet
+-- terminal 3 (wallets): the next payment from the same wallet waits
 SET lock_timeout = '10s';
 UPDATE wallets SET balance_minor = balance_minor - 500 WHERE id = 'w-17';
 
--- terminal 1: who blocks terminal 3?
+-- terminal 1 (wallets): who blocks terminal 3?
 SELECT pid, pg_blocking_pids(pid) AS blocked_by, wait_event
 FROM pg_stat_activity WHERE wait_event_type = 'Lock';
 
--- after the restart, terminal 1 again
+-- now restart the server, and open the terminals again
+-- terminal 1 (wallets): the promise is still there
 SELECT gid, database FROM pg_prepared_xacts ORDER BY gid;
 COMMIT PREPARED 'txf-2@payouts';
-\c payouts
-COMMIT PREPARED 'txf-2@payouts';
-\c wallets
 COMMIT PREPARED 'txf-2@wallets';
 SELECT balance_minor FROM wallets WHERE id = 'w-17';
+-- terminal 2 (payouts): the other side
+COMMIT PREPARED 'txf-2@payouts';
 """)
-
-# ------------------------------------------------------------------ part 5
-
-def gid_wide():
-    s = Svg(700, 150, "The gid 1001_dHhmLTc=_d2FsbGV0cw== in three parts: the format id 1001, the global id dHhmLTc=, "
-                      "which is txf-7 in Base64, and the branch d2FsbGV0cw==, which is wallets in Base64.")
-    s.text(350, 18, "gid in pg_prepared_xacts", "cap mute")
-    x = 90
-    for i, (t, hue, w, a, b) in enumerate([("1001", "stone", 120, "format id", "1001, a number"),
-                                           ("dHhmLTc=", "acc", 160, "global id", "txf-7, in Base64"),
-                                           ("d2FsbGV0cw==", "lilac", 180, "branch", "wallets, in Base64")]):
-        s.card(x, 34, w, 44, t, hue, "code")
-        s.text(x + w / 2, 104, a, "lbl")
-        s.text(x + w / 2, 124, b, "cap sm mute")
-        if i < 2:
-            s.text(x + w + 15, 61, "_", "code")
-        x += w + 30
-    return s.svg()
-
-
-def gid_phone():
-    s = Svg(340, 196, "The gid 1001_dHhmLTc=_d2FsbGV0cw== in three parts: the format id 1001, the global id txf-7 in "
-                      "Base64, and the branch wallets in Base64.")
-    s.text(170, 16, "gid in pg_prepared_xacts", "cap mute")
-    for i, (t, hue, a, b) in enumerate([("1001", "stone", "format id", "1001, a number"),
-                                        ("dHhmLTc=", "acc", "global id", "txf-7, in Base64"),
-                                        ("d2FsbGV0cw==", "lilac", "branch", "wallets, in Base64")]):
-        y = 28 + i * 56
-        s.card(32, y, 150, 44, t, hue, "code")
-        s.text(198, y + 19, a, "lbl", "start")
-        s.text(198, y + 36, b, "cap sm mute", "start")
-    return s.svg()
-
-FIG4 = figure(
-    "pgJDBC writes the three parts of an Xid into the PostgreSQL gid",
-    "The gid of the `wallets` branch of `txf-7`, as `XaDemo` printed it. The `_` joins the parts.",
-    gid_wide(), gid_phone(),
-    "The format comes from `RecoveredXid.xidToString` in the pgJDBC source. The `payouts` branch has the same global id.")
-
-# ------------------------------------------------------------------ part 6
-
-def cells(percolator):
-    def draw(s, x, y):
-        if percolator:
-            s.card(x + 10, y + 10, 130, 46, "w-17", "acc", sub="primary lock")
-            s.card(x + 180, y + 10, 130, 46, "m-cafe", "lilac", sub="points to w-17")
-            s.line(x + 176, y + 33, x + 148, y + 33, "ln", True)
-            s.card(x + 80, y + 96, 160, 46, "next reader", "sky", sub="reads the primary")
-            s.line(x + 130, y + 92, x + 95, y + 64, "ln", True)
-        else:
-            s.card(x + 10, y + 10, 130, 46, "w-17", "lilac", sub="lock")
-            s.card(x + 180, y + 10, 130, 46, "m-cafe", "lilac", sub="lock")
-            s.card(x + 80, y + 96, 160, 46, "coordinator log", "stone", sub="decides alone")
-            s.line(x + 75, y + 60, x + 112, y + 92, "ln-b")
-            s.line(x + 245, y + 60, x + 208, y + 92, "ln-b")
-    return draw
-
-L5 = ("Two versions of one payment. In two-phase commit, the locks on w-17 and m-cafe belong to a decision in the "
-      "coordinator log, on another machine. In a Percolator-style commit, the lock on w-17 is the primary, the lock on "
-      "m-cafe points to it, and the next reader reads the primary to finish the commit.")
-V5 = [("Two-phase commit", cells(False)), ("Percolator-style commit", cells(True))]
-FIG5 = figure(
-    "Percolator keeps the decision in the data, so a reader can finish the commit",
-    "Where the decision of one payment lives. A card is one cell of data or one program.",
-    compare(L5, 150, *V5), compare(L5, 150, *V5, wide=False),
-    "From Peng and Dabek (OSDI 2010), section 2.2. The commit point is the write that replaces the primary lock.")
 
 # ------------------------------------------------------------------ the record
 TRIES = {
@@ -260,14 +205,28 @@ TRIES = {
               "Write the two balances that you expect. Then read them."],
     "code": TRY0,
     "expect": "`w-17` reads 7000 and `m-cafe` reads 0:\n\n```text\n balance_minor\n---------------\n          7000\n(1 row)\n\nYou are now connected to database \"payouts\" as user \"sfz\".\n balance_minor\n---------------\n             0\n(1 row)\n```\n\nThe debit committed. The credit was in an open transaction when `\\c` closed its connection, so PostgreSQL rolled it back. The setup output is not shown."},
+ "package": {"title": "Look at one package from two sides", "minutes": 4,
+    "steps": ["Open terminal 1 in the `labs` folder: `docker compose -f env/postgres.yml exec db psql -U sfz -d wallets`. Open terminal 2 with the same command.",
+              "Run the first part of the box in terminal 1. Look at the star in the prompt.",
+              "Before each look in terminal 2, write the two numbers that you expect."],
+    "code": TRY1,
+    "expect": "Before the commit, terminal 1 reads 9000 and 6000, and terminal 2 still reads the old numbers:\n\n```text\n  id  | balance_minor \n------+---------------\n w-17 |         10000\n w-18 |          5000\n(2 rows)\n```\n\nAfter `COMMIT`, terminal 2 reads 9000 and 6000 too. The sum is 15000 at each moment, on each side."},
+ "kill": {"title": "Kill the server, and read again", "minutes": 4,
+    "steps": ["In terminal 1, change the first wallet with no `BEGIN`: `UPDATE wallets SET balance_minor = 9000 WHERE id = 'w-17';`",
+              "Then type `BEGIN;` and `UPDATE wallets SET balance_minor = 6000 WHERE id = 'w-18';`. Do not commit.",
+              "Write the two numbers that you expect after a crash.",
+              "Run the box in terminal 2, in the `labs` folder. `kill` stops the server with no warning.",
+              "Put the money back: `UPDATE wallets SET balance_minor = 10000 WHERE id = 'w-17';`"],
+    "code": KILL,
+    "expect": "The first change was final, and the second one was in an open package:\n\n```text\n  id  | balance_minor \n------+---------------\n w-17 |          9000\n w-18 |          5000\n(2 rows)\n```\n\nThe log of the server says `database system was interrupted`, then `automatic recovery in progress`, then `redo done`. The kill also closes terminal 1, so open it again for the last step."},
  "trace": {"title": "Trace a no vote on paper", "minutes": 3,
-    "steps": ["Read the figure again. In the lab data, `payouts` already holds a payout entry for `txf-dup`.",
+    "steps": ["Read the figure again. In the lab, `payouts` keeps one entry for each payment, and it holds an entry for `txf-dup` already.",
               "Write each message of the payment `txf-dup`, from the first PREPARE to the end.",
               "Write what the decision log holds at the end, and the balance of `w-17`."],
     "expect": "`wallets` prepares and votes yes. The INSERT on `payouts` fails with SQLSTATE 23505, a unique violation, so `payouts` votes no. The coordinator sends `ROLLBACK` to `payouts` and `ROLLBACK PREPARED 'txf-dup@wallets'` to `wallets`. The log has no line for `txf-dup`, and `w-17` stays at 10000. The lab test `a participant that votes no aborts the transfer` checks these facts. It passed on the test Mac."},
  "byhand": {"title": "Run two-phase commit by hand", "minutes": 5,
-    "steps": ["In psql on `wallets`, run the first block. Read the error, then restart: `docker compose -f env/postgres.yml restart db`.",
-              "Open terminal 1 with `docker compose -f env/postgres.yml exec db psql -U sfz -d wallets`, and run phase 1.",
+    "steps": ["In terminal 1 on `wallets`, run the first block. Read the error, then restart: `docker compose -f env/postgres.yml restart db`.",
+              "The restart closes the terminals. Open terminal 1 again on `wallets`, and run phase 1.",
               "Open terminal 2 with `-d payouts` at the end, run phase 1, and read `pg_prepared_xacts`.",
               "Run phase 2 in the two terminals."],
     "code": TRY2,
@@ -293,17 +252,19 @@ TRIES = {
     "expect": "Job 1: the commit protocol of the database itself, because the two partitions are in one system. Job 2: a saga with an idempotency key, because the card API has no prepare step. Job 3: XA can work here, if the log of the transaction manager is on a durable disk. Many teams still choose a saga, because a dead coordinator locks the order rows."}
 }
 REFS = {
- "wal": [{"title": "PostgreSQL 18: Reliability and the write-ahead log", "url": PG + "wal-intro.html", "kind": "docs"}],
+ "begin": [{"title": "PostgreSQL 18: Transactions, in the tutorial", "url": PG + "tutorial-transactions.html", "kind": "docs"}],
+ "wal": [{"title": "PostgreSQL 18: Write-ahead logging", "url": PG + "wal-intro.html", "kind": "docs"},
+         {"title": "PostgreSQL 18: Reliability, with the check value of each record", "url": PG + "wal-reliability.html", "kind": "docs"},
+         {"title": "PostgreSQL 18: Asynchronous commit", "url": PG + "wal-async-commit.html", "kind": "docs"}],
  "prepare": [{"title": "PostgreSQL 18: PREPARE TRANSACTION", "url": PG + "sql-prepare-transaction.html", "kind": "docs"},
             {"title": "PostgreSQL 18: max_prepared_transactions", "url": PG + "runtime-config-resource.html", "kind": "docs"}],
  "doubt": [{"title": "PostgreSQL 18: pg_blocking_pids and other session functions", "url": PG + "functions-info.html", "kind": "docs"},
             {"title": "PostgreSQL 18: COMMIT PREPARED", "url": PG + "sql-commit-prepared.html", "kind": "docs"}],
  "xa": [{"title": "Quarkus: Using transactions in Quarkus", "url": "https://quarkus.io/guides/transaction", "kind": "docs"},
             {"title": "pgJDBC source: RecoveredXid.java", "url": "https://github.com/pgjdbc/pgjdbc/blob/master/pgjdbc/src/main/java/org/postgresql/xa/RecoveredXid.java", "kind": "read"}],
- "ways": [{"title": "Peng and Dabek: Large-scale Incremental Processing Using Distributed Transactions and Notifications (OSDI 2010)", "url": "https://www.usenix.org/legacy/event/osdi10/tech/full_papers/Peng.pdf", "kind": "read"},
-            {"title": "Garcia-Molina and Salem: Sagas (1987)", "url": "https://www.cs.princeton.edu/research/techreps/598", "kind": "read"}]
+ "ways": [{"title": "Garcia-Molina and Salem: Sagas (1987)", "url": "https://www.cs.princeton.edu/research/techreps/598", "kind": "read"}]
 }
-FIGS = {"sequence": FIG1, "states": FIG2, "crash": FIG3, "xid": FIG4, "percolator": FIG5}
+FIGS = {"sequence": FIG1, "crash": FIG3, "map": MAP}
 
 L = {
  "id": "txn-07",
@@ -326,7 +287,7 @@ L = {
   "answer": 1,
   "why": "On the test Mac, the lab test got SQLSTATE 55P03, lock not available. The prepared transaction keeps its row lock on `w-17`, and nothing in PostgreSQL ends it alone. Only `COMMIT PREPARED` or `ROLLBACK PREPARED` frees the row."
  },
- "sections": sections(FIGS, TRIES, REFS),
+ "sections": sections(FIGS, TRIES, REFS, None),
  "analogy": ANALOGY,
  "in_your_world": "Run `SHOW max_prepared_transactions;` on your PostgreSQL servers: a 0 means that nothing there uses 2PC. In a Java service, look for two XA data sources under JTA. A transfer that shows \"pending\" in a banking app is frequently a step of a saga.",
  "mistake": "The usual mistake is to roll back an old prepared transaction by hand, only to free a locked row. No tool reports that the payment is now half done. If the coordinator log is gone, look at the same payment on each participant. If one of them committed, commit. If one of them rolled back, roll back. If all of them are still prepared, nobody committed, so roll back all.",

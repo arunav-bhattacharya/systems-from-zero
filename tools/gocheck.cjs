@@ -1,0 +1,7 @@
+// node tools/gocheck.cjs [lesson ...] : starts each sentence of each step with its movement, as in the film, and names the ones that stop with an error (for example a movement that waits for a word that its sentence does not have). cuecheck.sh sees only the still pictures.
+const { chromium } = require('playwright-core'), fs = require('fs'), path = require('path'), { TOP, B, films, clock } = require('./lessons.cjs');
+(async () => { const ids = films(), b = await chromium.launch({ channel: 'chrome' }), all = ids.length, out = []; let n = 0, k = 0;
+  await Promise.all([0, 1, 2, 3].map(async () => { const p = await b.newPage({ viewport: { width: 1280, height: 720 } }); for (let i; (i = ids.shift());) { try {
+    const L = JSON.parse(fs.readFileSync(path.join(TOP, 'videos/films', i, 'story.json'))).steps.map((s) => s.lines.length);
+    await p.goto('file://' + `${B}/${i}/deck.html`); await p.waitForFunction('window.READY === true', null, { timeout: 60000 });
+    const [E, c] = await p.evaluate((L) => { const E = []; let c = 0; L.forEach((m, s) => { for (let q = 0; q <= m; q++) { c++; try { DECK.set(s, q, true); } catch (e) { E.push(`${s + 1}.${q} ${String(e.message || e).slice(0, 110)}`); } } }); return [E, c]; }, L); k += c; for (const e of E) { n++; out.push(`${i} ${e}`); } } catch (e) { n++; out.push(`${i} ERROR ${String(e).slice(0, 160)}`); } } })); await b.close(); console.log(out.sort().join('\n')); console.log(`${all} films, ${k} sentences started, ${n} errors`); process.exit(n ? 1 : 0); })();

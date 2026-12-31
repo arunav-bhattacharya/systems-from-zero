@@ -24,7 +24,9 @@ def cut(f):
     want = [min(PIECE, size - a) for a in range(0, size, PIECE)]
     if len(want) > 99: sys.exit(f"{f}: {size / 2 ** 20:.0f} MiB is too large for a lesson film")
     have = sorted(f.parent.glob(f.name + ".p[0-9][0-9]"))
-    if [p.stat().st_size for p in have] != want or any(p.stat().st_mtime < mtime for p in have):
+    def other():      # the start of an mp4 lists all its frames, so another film with the same size differs here (a film from the store has an old date)
+        with f.open("rb") as a, have[0].open("rb") as b: return a.read(2 ** 20) != b.read(2 ** 20)
+    if [p.stat().st_size for p in have] != want or any(p.stat().st_mtime < mtime for p in have) or other():
         for p in have: p.unlink()
         with f.open("rb") as src:
             for i in range(len(want)): (f.parent / f"{f.name}.p{i:02d}").write_bytes(src.read(PIECE))

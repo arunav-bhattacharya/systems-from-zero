@@ -1,177 +1,139 @@
-/* Steps 9 to 17: the commands, the code, the crash, the wait, the recovery, where, when, dos and don'ts, the whole picture. */
+/* Steps 9 to 14: what a crash takes away, one line on the disk, a lock, two databases with two logs, a change that is saved but not final, who decides. */
 (function () {
-  var k = KIT, S = k.S, t = k.tp, W = k.work, v = k.studio, part = k.part, label = k.label, text = k.text, L = k.when, KP = W.KP, B = t.B, NAVY = k.NAVY, GREEN = k.GREEN, RED = '#C07F6E', d = k.tokd;
-  var BL = { ok: ['#CFE8DF', '#7FB59B'], bad: ['#F4E2DD', '#CF8F7C'], mid: ['#DCE5F4', '#8DA3C4'], vio: ['#E4D8F5', '#BBA7DB'] };
-  var tagR = function (s, y, x, o) { return part(label(0, y, s, null, { right: x }), o); };
+  var k = KIT, S = k.S, t = k.tp, w = t.w, W = k.work, part = k.part, label = k.label, text = k.text, L = k.when, KP = W.KP, B = t.B, NAVY = k.NAVY, GREEN = k.GREEN, RED = '#C07F6E', VIO = '#6F57A6', OKC = '#2F7D55', G20 = { s: 'font-size:20px;font-weight:600;fill:#5A6785' };
+  // one server from near: x 84, w 560, its memory above and its disk below. rows: what stands in the memory
+  var SX = 84, SW = 560, SY = 104, SH = 536;
+  var server = function (o, state) { return part('<g transform="translate(' + SX + ' ' + SY + ')">' + k.rack(SW, SH, state, '\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0wallets') + '</g>' + k.known('database', SX + 42, SY + 24, 28, { state: state }) + k.known('memory', SX + 46, SY + 76, 34, { state: state === 'dead' ? 'off' : '' }) + text(SX + 74, SY + 85, 'Memory', B) + k.known('disk', SX + 46, SY + 262, 34) + text(SX + 74, SY + 271, 'Disk', B) + '<path class="own" d="M' + (SX + 28) + ',' + (SY + 232) + ' h' + (SW - 56) + '" stroke="#C3CEE0" stroke-width="2"/>', KP(o)); };
+  // a row in the memory: i = 0, 1
+  var mem = function (i, id, v, o, c) { var y = SY + 104 + i * 58; return part('<rect class="hl" x="' + (SX + 24) + '" y="' + (y - 4) + '" width="' + (SW - 48) + '" height="58" rx="12"/><rect class="own" x="' + (SX + 28) + '" y="' + y + '" width="' + (SW - 56) + '" height="50" rx="9" fill="#fff" stroke="#C3CEE0" stroke-width="1.5"/>' + k.known('row', SX + 54, y + 25, 30) + text(SX + 80, y + 33, id) + text(SX + SW - 48, y + 34, v, { a: 'end', s: 'font-size:26px;font-weight:650' + (c ? ';fill:' + c : '') }), KP(o)); };
+  var none = function (o) { return part([0, 1].map(function (i) { return '<rect class="own" x="' + (SX + 28) + '" y="' + (SY + 104 + i * 58) + '" width="' + (SW - 56) + '" height="50" rx="9" fill="none" stroke="#D3B7AF" stroke-width="1.6" stroke-dasharray="8 7"/>'; }).join('') + text(SX + SW / 2, SY + 166, 'Empty', { a: 'middle', s: 'font-size:28px;font-weight:650;fill:#A8452F' }), KP(o)); };
 
-  // step 9: two consoles with the real commands and the real output
+  // step 9: the memory is empty after a crash, the disk is not
   S[9] = function () {
-    var s = '', X = 80, w = 1120, R = X + w - 20;
-    s += t.shell(X, 98, w, 8, 'psql: wallets', [
-      ['wallets=# SHOW max_prepared_transactions;', { on: 1, off: '2@starts', wait: 0 }, 0, 0],
-      [t.red(' 0'), { on: 1, off: '2@starts', now: ['1@off'], wait: '@default' }, 1, 1],
-      ['wallets=# ALTER SYSTEM SET max_prepared_transactions = 10;', { on: 1, off: '2@starts', now: ['1@turns'], wait: '@turns' }, 0, 2],
-      ['wallets=# BEGIN;', { on: 2, now: ['2@transaction'], wait: '@starts+420' }, 0, 0],
-      ["wallets=*# UPDATE wallets SET balance_minor = balance_minor - 3000 WHERE id = 'w-17';", { on: 2, now: ['2@takes'], wait: '@takes' }, 0, 1],
-      ["wallets=*# PREPARE TRANSACTION 'txf-1@wallets';", { on: 3, now: ['3@prepare'], wait: '@prepare' }, 0, 2],
-      ["wallets=# SELECT balance_minor FROM wallets WHERE id = 'w-17';", { on: 4, wait: '@reads' }, 0, 3],
-      ['         10000', { on: 4, now: ['4@shows'], wait: '@shows' }, 0, 4],
-      ["wallets=# COMMIT PREPARED 'txf-1@wallets';", { on: 6, now: ['6@commit'], wait: '@commit' }, 0, 5],
-      ["wallets=# SELECT balance_minor FROM wallets WHERE id = 'w-17';", { on: 6, wait: '@wallet' }, 0, 6],
-      ['          7000', { on: 6, now: ['6@seventy'], wait: '@seventy' }, 0, 7]
-    ], { on: 0 }, 31);
-    s += tagR('Then a restart', 233, R, { on: 1, off: '2@starts', now: [], wait: '@turns' }) + tagR('Name: payment @ database', 233, R, { on: 3, now: ['3@name'], wait: '@name' }) + tagR('In cents: $100.00', 295, R, { on: 4, now: ['4@hundred'], wait: '@one' }) + tagR('$70.00', 385, R, { on: 6, now: ['6@seventy'], wait: '@seventy' });
-    s += t.shell(X, 420, w, 5, 'psql: payouts', [
-      ["payouts=*# PREPARE TRANSACTION 'txf-1@payouts';", { on: 5, now: ['5@payouts'], wait: '@payouts' }],
-      ['payouts=# SELECT gid, database FROM pg_prepared_xacts ORDER BY gid;', { on: 5, now: ['5@view'], wait: '@view' }],
-      [' txf-1@payouts | payouts', { on: 5, now: ['5@two'], wait: '@lists' }],
-      [' txf-1@wallets | wallets', { on: 5, now: ['5@two'], wait: '@lists+200' }],
-      ["payouts=# COMMIT PREPARED 'txf-1@payouts';", { on: 6, now: ['6@each'], wait: '@each' }]
-    ], { on: 5, wait: '@does+260' }, 31) + tagR('Two prepared changes', 552, R, { on: 5, now: ['5@prepared'], wait: '@two' });
-    s += t.duo(220, 456, 400, 'Phase one', 'PREPARE TRANSACTION', { on: 1, off: '5@does', now: ['1@command', '3@prepare'], wait: '@command' }, '#84749B') + t.duo(660, 456, 400, 'Phase two', 'COMMIT PREPARED', { on: 1, off: '5@does', now: ['1@command'], wait: '@command+250' }, GREEN);
-    return { s: s, dy: 2 };
+    k.dir = 'pay-lab';
+    var s = '', R = 672, rw = 528, OFF = '5@runs', P = '#7E4F78';
+    s += server({ on: 0, off: '2@stops' }) + server({ on: 2, off: '4@database', wait: '@stops' }, 'dead') + server({ on: 4, off: '5@kill', wait: '@database' }) + server({ on: 5, off: '6@starts', wait: '@kill' }, 'dead') + server({ on: 6, wait: '@starts' });
+    s += mem(0, 'w-17', '$100.00', { on: 1, off: '2@stops', now: ['1@works'], wait: 0 }) + mem(1, 'w-18', '$50.00', { on: 1, off: '2@stops', now: ['1@works'], wait: 0 }) + none({ on: 2, off: '4@database', wait: '@stops+240' });
+    s += mem(0, 'w-17', '$90.00', { on: 4, off: '5@kill', now: ['4@changed'], wait: '@changed' }) + mem(1, 'w-18', '$60.00', { on: 4, off: '5@kill', now: ['4@changed'], wait: '@changed+160' }) + none({ on: 5, off: '6@starts', wait: '@kill+240' }) + mem(0, 'w-17', '$90.00', { on: 6, now: ['6@ninety'], wait: '@ninety' }) + mem(1, 'w-18', '$60.00', { on: 6, now: ['6@sixty'], wait: '@sixty' });
+    // the content of the disk: files. At the end: something is written there
+    s += part('<rect class="hl" x="' + (SX + 24) + '" y="' + (SY + 292) + '" width="' + (SW - 48) + '" height="92" rx="14"/>' + [0, 1, 2, 3].map(function (i) { return k.known('file', SX + 84 + i * 130, SY + 338, 62); }).join(''), KP({ on: 0, now: ['2@disk'] }));
+    s += part('<rect class="hl" x="' + (SX + 24) + '" y="' + (SY + 398) + '" width="' + (SW - 48) + '" height="110" rx="14"/><rect class="own" x="' + (SX + 32) + '" y="' + (SY + 406) + '" width="' + (SW - 64) + '" height="94" rx="11" fill="#fff" stroke="#4F8AEA" stroke-width="2"/>' + k.known('wal', SX + 82, SY + 453, 58) + text(SX + 130, SY + 447, 'Something on the disk', B) + text(SX + 130, SY + 479, 'Written before the crash', { c: 'k' }), KP({ on: 7, now: ['7@something'], wait: '@wrote' }));
+    s += part(text(SX + SW - 40, SY + 85, 'The change is final', { a: 'end', s: 'font-weight:650;fill:#2F7D55' }), KP({ on: 4, off: '5@kill', wait: '@commit' })) + part(text(SX + SW - 40, SY + 85, 'The change is still there', { a: 'end', s: 'font-weight:650;fill:#2F7D55' }), KP({ on: 6, off: '7@trust', wait: '@change' })) + part(text(SX + SW - 40, SY + 85, 'No trust in the memory', { a: 'end', c: 'k' }), KP({ on: 7, wait: '@trust' }));
+    // the three words
+    s += k.duoI('memory', R, 112, rw, 'Memory', 'Fast, but it needs power', { on: 1, off: OFF, now: ['1@memory', '2@power'], wait: '@memory' }, {}, { on: 1, off: OFF, wait: '@fast' }) + k.duoI('disk', R, 226, rw, 'Disk', 'It keeps its content', { on: 2, off: OFF, now: ['2@disk'], wait: '@disk' }, {}, { on: 2, off: OFF, wait: '@keeps' }) + k.duoI('crash', R, 340, rw, 'A crash', 'At any moment, with no warning', { on: 3, off: OFF, now: ['3@crash'], wait: 0 }, {}, { on: 3, off: OFF, wait: '@any' });
+    s += part(label(0, 486, 'A stop right after the commit?', null, { left: R }), { on: 4, off: OFF, now: ['4@stops'], wait: '@what' });
+    // the test: a container, one command, and the start
+    s += [['', { on: 5, off: '5@kill', now: ['5@container', '5@box'], wait: '@runs' }], ['dead', { on: 5, off: '6@starts', wait: '@kill' }], ['', { on: 6, wait: '@starts' }]].map(function (q) { return part('<rect class="hl" x="' + (R - 7) + '" y="101" width="' + (rw + 14) + '" height="110" rx="16"/>' + k.crate(R, 108, rw, 96, q[0] ? 'Stopped' : 'Database', q[0] ? { state: 'dead' } : { sign: 'whale', sub: '' }), KP(q[1])); }).join('');
+    s += W.term(R, 226, rw, 126, 'Laptop of Max', { on: 5, wait: '@box' }) + W.typ('s9k', R + 12, 294, rw - 24, '$ docker compose kill db', { on: 5, now: ['5@command'], wait: '@program' }, L(5, '@one#2', 0), 46) + W.typ('s9s', R + 12, 326, rw - 24, '$ docker compose start db', { on: 6, now: ['6@starts'], wait: 0 }, 60, 34);
+    s += t.con(R, 372, rw, 6, 'A new console', ['wallets=# SELECT * FROM wallets', 'wallets-#   ORDER BY id;', '  id  | balance_minor', '------+---------------', ' w-17 |          9000', ' w-18 |          6000'].map(function (l, i) { return [l, { on: 6, now: i === 4 ? ['6@ninety'] : i === 5 ? ['6@sixty'] : [], wait: i < 2 ? '@looks' : '@looks+260' }]; }), { on: 6, wait: '@again' });
+    return k.typed({ s: s, dy: 0, go: {} }, 7);
   };
 
-  // step 10: the order in the code
+  // step 10: two places on the disk, a crash between them; then the log
   S[10] = function () {
-    var s = '', X = 80, w = 806, C = 906, cw = 294, now = function (n, q) { return { now: [n + q] }; };
-    s += t.file(X, 100, w, 'Coordinator.kt', [
-      [d.k('for') + ' (p ' + d.k('in') + ' participants) {', { on: 1, now: ['2@prepare'] }],
-      ['  work[p.name].orEmpty().forEach { p.' + d.f('exec') + '(it) }', { on: 1, now: ['2@prepare'] }],
-      ['  p.' + d.f('exec') + '(' + d.s('"PREPARE TRANSACTION \'${p.gid(txId)}\'"') + ')', { on: 1, now: ['2@prepare'] }],
-      ['}  ' + d.c('// an error: roll back all, and stop'), { on: 1, now: ['2@fails'] }],
-      ['log.' + d.f('recordCommit') + '(txId)  ' + d.c('// returns when it is on the disk'), { on: 1, now: ['3@line', '5@line'] }],
-      [d.k('for') + ' (p ' + d.k('in') + ' participants) {', { on: 1, now: ['4@commit'] }],
-      ['  p.' + d.f('exec') + '(' + d.s('"COMMIT PREPARED \'${p.gid(txId)}\'"') + ')', { on: 1, now: ['4@commit'] }],
-      ['}', { on: 1, now: ['4@commit'] }]
-    ], { on: 1, wait: 0 }, 'short form');
-    s += t.duo(C, 116, cw, '1. Prepare', 'Stop if\u00a0 one fails', { on: 2, now: ['2@prepare'], wait: '@prepare' }, '#84749B', { on: 2, wait: '@fails' });
-    s += t.duo(C, 228, cw, '2. The line', 'Wait for the disk', { on: 3, now: ['3@line'], wait: '@line' }, NAVY, { on: 3, wait: '@wait' });
-    s += t.duo(C, 340, cw, '3. Commit', 'On each database', { on: 4, now: ['4@commit'], wait: '@commit' }, GREEN, { on: 4, wait: '@each' });
-    // the two orders
-    var row = function (y, name, list, o0) { return part(text(X, y + 32, name, B), KP(o0)) + list.map(function (q, i) { var o = q[2] || o0; return W.block(X + 178 + i * 238, y, 200, 48, q[0], BL[q[1]][0], BL[q[1]][1], o) + (i ? W.ar('M' + (X + 178 + i * 238 - 34) + ',' + (y + 24) + ' h20', [X + 178 + i * 238 - 6, y + 24], o, NAVY, { a: 0, k: .8 }) : ''); }).join(''); };
-    s += row(490, 'Right order', [['Line', 'mid', { on: 3, wait: '@line' }], ['First commit', 'ok', { on: 4, wait: '@commit' }], ['Next commit', 'ok', { on: 4, wait: '@each' }]], { on: 3, wait: '@line' }) + part(text(X + 178 + 3 * 238, 522, 'All or none', W.G), KP({ on: 5, wait: '@protects' }));
-    s += row(566, 'Wrong order', [['First commit', 'ok'], ['Crash', 'bad'], ['No line', 'bad']], { on: 5, wait: '@must' }) + part(text(X + 178 + 3 * 238, 598, 'Half a payment', W.BAD), KP({ on: 5, wait: '@first' }));
-    return { s: s, dy: 2 };
+    var s = '', R = 672, rw = 528, OFF = '3@database', PX = [SX + 32, SX + 292], PW = 236, PY = SY + 300;
+    s += server({ on: 0 }) + mem(0, 'w-17', '$90.00', { on: 0, off: '7@crash', now: ['1@row'] }) + mem(1, 'w-18', '$60.00', { on: 0, off: '7@crash', now: ['1@row'] });
+    // after the crash: the memory is empty, then the log fills it again. With no line, the old numbers stay
+    s += none({ on: 7, off: '7@makes', wait: '@crash+200' }) + mem(0, 'w-17', '$90.00', { on: 7, off: '8@without', now: ['7@changes'], wait: '@makes' }) + mem(1, 'w-18', '$60.00', { on: 7, off: '8@without', now: ['7@changes'], wait: '@makes+160' }) + mem(0, 'w-17', '$100.00', { on: 8, now: ['8@never'], wait: '@without' }) + mem(1, 'w-18', '$50.00', { on: 8, now: ['8@never'], wait: '@without' });
+    // the first idea
+    var place = function (i, id, v, o, c, dash) { return part('<rect class="hl" x="' + (PX[i] - 6) + '" y="' + (PY - 6) + '" width="' + (PW + 12) + '" height="136" rx="15"/><rect class="own" x="' + PX[i] + '" y="' + PY + '" width="' + PW + '" height="124" rx="11" fill="#fff" stroke="' + (c || '#C3CEE0') + '" stroke-width="' + (c ? 2.4 : 1.5) + '"/>' + k.known('page', PX[i] + 34, PY + 34, 38) + text(PX[i] + 64, PY + 43, 'Place of ' + id, G20) + text(PX[i] + PW / 2, PY + 98, v, { a: 'middle', s: 'font-size:30px;font-weight:650' + (c ? ';fill:' + c : '') }), KP(o)); };
+    s += place(0, 'w-17', '$100.00', { on: 1, off: '1@write', wait: 0 }) + place(1, 'w-18', '$50.00', { on: 1, off: '2@writes', wait: 0 }) + place(0, 'w-17', '$90.00', { on: 1, off: OFF, now: ['1@write', '2@half'], wait: '@write' }, OKC) + place(1, 'w-18', '$50.00', { on: 2, off: OFF, now: ['2@half'], wait: '@writes' }, '#A8452F');
+    s += part(text(PX[0] + PW / 2, PY + 162, 'Write 1', { a: 'middle', c: 'k' }), KP({ on: 1, off: OFF, wait: '@write' })) + part(text(PX[1] + PW / 2, PY + 162, 'Write 2: it never came', { a: 'middle', s: 'fill:#8E4636' }), KP({ on: 2, off: OFF, wait: '@crash' }));
+    s += part(k.known('crash', SX + SW / 2, PY + 62, 58), KP({ on: 2, off: OFF, wait: '@crash' }));
+    s += t.duo(R, 112, rw, 'First idea: two places', 'Each row goes to its own place', { on: 1, off: OFF, now: ['1@idea'], wait: '@first' }, NAVY, { on: 1, off: OFF, wait: '@own' }) + t.duo(R, 226, rw, 'Half of the package is on the disk', '$90.00 and $50.00: ten dollars are gone', { on: 2, off: OFF, now: ['2@half'], wait: '@leaves' }, RED, { on: 2, off: OFF, wait: '@half' });
+    // the log: one file, and new lines only at its end
+    var LX = SX + 30, LW = SW - 60, LY = SY + 292, ly = function (i) { return LY + 78 + i * 46; };
+    s += part('<rect class="hl" x="' + (LX - 6) + '" y="' + (LY - 6) + '" width="' + (LW + 12) + '" height="234" rx="16"/><rect class="own" x="' + LX + '" y="' + LY + '" width="' + LW + '" height="222" rx="11" fill="#fff" stroke="#8FA3CB" stroke-width="1.8"/><path class="own" d="M' + (LX + 1) + ',' + (LY + 50) + ' v-39 a10,10 0 0 1 10,-10 h' + (LW - 22) + ' a10,10 0 0 1 10,10 v39 Z" fill="#E9EDF9"/>' + k.known('wal', LX + 30, LY + 26, 36) + text(LX + 58, LY + 34, 'Log of the database', B), KP({ on: 3, now: ['3@file', '7@log'], wait: '@database' }));
+    var ln = function (i, a, o, c) { return part('<rect class="hl" x="' + (LX + 8) + '" y="' + (ly(i) - 21) + '" width="' + (LW - 16) + '" height="42" rx="8"/>' + '<text class="mono" x="' + (LX + 26) + '" y="' + (ly(i) + 8) + '" style="font-size:23px' + (c ? ';font-weight:700;fill:' + c : '') + '" xml:space="preserve">' + a + '</text>', KP(o)); };
+    s += ln(0, 'w-17:  90.00', { on: 3, now: ['3@full'], wait: '@writes' }) + ln(1, 'w-18:  60.00', { on: 3, now: ['3@full'], wait: '@writes+240' }) + ln(2, 'COMMIT', { on: 5, off: '8@without', now: ['5@commit', '6@safe', '7@line'], wait: '@last' }, OKC) + ln(2, '(no line)', { on: 8, now: ['8@line'], wait: '@without' }, '#8A94A9');
+    s += part(label(0, ly(2), '34 bytes', null, { right: LX + LW - 18 }), { on: 5, off: '8@without', now: ['5@bytes'], wait: '@thirty' });
+    s += t.duo(R, 112, rw, 'One file, and always at its end', 'The full package, in one go', { on: 3, now: ['3@end'], wait: '@end' }, NAVY, { on: 3, wait: '@file' });
+    s += t.duo(R, 220, rw, 'Not a log for people', 'The database reads it for its own work', { on: 4, off: '7@after', now: ['4@people'], wait: '@log' }, NAVY, { on: 4, off: '7@after', wait: '@needs' });
+    s += part('<rect class="hl" x="' + (R - 6) + '" y="322" width="' + (rw + 12) + '" height="106" rx="13"/><rect class="sheet" x="' + R + '" y="328" width="' + rw + '" height="94" rx="10"/><path d="M' + R + ',338 v74" stroke="' + RED + '" stroke-width="4" stroke-linecap="round"/>' + '<text class="mono" x="' + (R + 24) + '" y="366" style="font-size:23px;font-weight:700;fill:#8E4636">COMM</text>', KP({ on: 5, off: '7@after', now: ['5@half'], wait: '@half' })) + part(text(R + 24, 402, 'A half line does not count', { c: 'k' }), KP({ on: 5, off: '7@after', wait: '@count' }));
+    s += t.con(R, 440, rw, 2, 'Console: wallets', [['wallets=*# COMMIT;', { on: 6, wait: 0 }], ['COMMIT', { on: 6, now: ['6@answers'], wait: '@answers' }]], { on: 6, off: '7@after', wait: 0 }).replace(/data-off="99"/g, 'data-off="7"');
+    s += k.duoI('crash', R, 220, rw, 'After a crash', 'The database reads its log first', { on: 7, now: ['7@reads'], wait: '@after' }, {}, { on: 7, wait: '@reads' });
+    s += t.duo(R, 328, rw, 'The line is there', 'Make the changes again', { on: 7, now: ['7@line'], wait: '@with' }, GREEN, { on: 7, wait: '@makes' }) + t.duo(R, 436, rw, 'No line', 'The package never happened', { on: 8, now: ['8@line'], wait: '@without' }, '#8DA3C4', { on: 8, wait: '@never' });
+    s += part(label(R + rw / 2, 576, 'One line decides about all changes'), { on: 8, now: ['8@decides'], wait: '@one' });
+    return { s: s, dy: 0 };
   };
 
-  // step 11: the coordinator stops
+  // step 11: two payments at the same moment, then the lock
   S[11] = function () {
-    var A = t.pair('p11', { nw: ['3@wallets'] }), s = '', V = function () { A.set({ w: 'violet', c: 'violet' }); }, i, go = {};
-    s += t.coord({ on: 0, off: '1@stops', now: ['1@coordinator'] }) + part('<rect x="480" y="108" width="320" height="78" rx="14" fill="#EEF1F6" stroke="#C3CAD8" stroke-width="1.6" stroke-dasharray="8 6"/>' + text(550, 142, 'Coordinator', { s: 'font-weight:650;fill:#8792A8' }) + text(550, 170, 'Stopped', W.BAD) + k.xmark(518, 147), KP({ on: 1, wait: '@stops' })) + A.s;
-    s += t.log({ on: 0, now: ['1@line', '4@log'] }, { on: 1, now: ['1@line', '4@commit'], wait: '@writes' });
-    s += t.yes('w', { on: 0, now: ['2@yes'] }) + t.yes('c', { on: 0, now: ['2@yes', '3@payouts'] }) + t.back('w', { on: 0 }) + t.back('c', { on: 0 });
-    s += t.out('w', { on: 2, wait: '@commit' }, '#A06353', { dash: 1 }) + t.out('c', { on: 2, wait: '@commit' }, '#A06353', { dash: 1 }) + t.tagL('No commit', { on: 2, now: ['2@arrive'], wait: '@commit' }) + t.tagR('No commit', { on: 2, now: ['2@arrive'], wait: '@commit' });
-    s += t.sees('w', 'Others read $100.00', { on: 0 }) + t.sees('c', 'Others read $0.00', { on: 0 }) + t.locked('w', { on: 0, now: ['5@lock'] }) + t.locked('c', { on: 0 });
-    s += W.no(316, 163, { on: 2, wait: '@arrive' }) + W.no(964, 163, { on: 2, wait: '@arrive' }) + t.duo(456, 358, 368, 'It cannot commit', 'Did payouts say yes?', { on: 3, now: ['3@commit'], wait: '@commit' }, RED, { on: 3, wait: '@know' });
-    s += t.duo(456, 464, 368, 'It cannot roll back', 'The log can say commit', { on: 4, now: ['4@roll'], wait: '@roll' }, RED, { on: 4, wait: '@log' });
-    s += part(label(640, 602, 'In doubt: it waits with its lock'), { on: 5, now: ['5@doubt'], wait: '@waits' });
-    for (i = 0; i < 6; i++) go[i] = V;
-    return { s: s, go: go };
+    var s = '', A = 84, C = 660, cw = 536, OFF = '5@first', Q = [440, 400], H = 29, CY = 362, y = function (i) { return CY + 66 + i * H; };
+    var purse = function (v, o, c) { return part('<rect class="hl" x="' + (Q[0] + 190) + '" y="126" width="190" height="60" rx="10"/>' + text(Q[0] + Q[1] - 32, 168, v, { a: 'end', s: 'font-size:34px;font-weight:650' + (c ? ';fill:' + c : '') }), KP(o)); };
+    s += part('<rect class="hl" x="' + (Q[0] - 7) + '" y="101" width="' + (Q[1] + 14) + '" height="110" rx="20"/><rect class="sheet" x="' + Q[0] + '" y="108" width="' + Q[1] + '" height="96" rx="14"/>' + k.known('row', Q[0] + 48, 156, 50) + text(Q[0] + 88, 165, 'w-17', B), KP({ on: 0, now: ['1@wallet', '5@row'] }));
+    s += purse('$100.00', { on: 1, off: '3@seventy', now: ['1@hundred', '3@hundred'], wait: '@back' }) + purse('$70.00', { on: 3, off: '3@ninety', wait: '@seventy' }) + purse('$95.00', { on: 3, off: '5@first', now: ['4@number'], wait: '@ninety' }, '#A8452F') + purse('$100.00', { on: 5, off: '6@commits', wait: '@first' }) + purse('$70.00', { on: 6, off: '6@sixty', now: ['6@seventy'], wait: '@commits' }) + purse('$65.00', { on: 6, now: ['6@sixty'], wait: '@sixty' }, OKC);
+    // the two payments
+    s += k.duoI('phone', A, 240, cw, 'Lunch', '$30.00', { on: 2, now: ['2@lunch', '5@first'], wait: '@lunch' }, {}, { on: 2, wait: '@thirty' }) + k.duoI('phone', C, 240, cw, 'Coffee', '$5.00', { on: 2, now: ['2@coffee', '5@second'], wait: '@coffee' }, {}, { on: 2, wait: '@five' });
+    s += W.ar('M352,232 C352,190 380,160 420,156', [432, 156], { on: 2, off: '5@first', wait: '@lunch' }, NAVY, { a: 0 }) + W.ar('M928,232 C928,190 900,160 860,156', [848, 156], { on: 2, off: '5@first', wait: '@coffee' }, NAVY, { a: 180 });
+    // no lock: both read the same number
+    var calc = function (x, i, a, b, o, bad) { return part('<rect class="hl' + (bad ? ' hbad' : '') + '" x="' + (x + 10) + '" y="' + (372 + i * 62) + '" width="' + (cw - 20) + '" height="54" rx="9"/>' + text(x + 30, 408 + i * 62, a, { c: 'k' }) + text(x + cw - 30, 408 + i * 62, b, { a: 'end', s: 'font-size:26px;font-weight:650' }), KP(o)); };
+    s += part([A, C].map(function (x) { return '<rect class="sheet" x="' + x + '" y="362" width="' + cw + '" height="140" rx="12"/>'; }).join(''), KP({ on: 3, off: OFF, wait: 0 }));
+    s += calc(A, 0, 'It reads', '$100.00', { on: 3, off: OFF, now: ['3@hundred'], wait: '@read' }) + calc(C, 0, 'It reads', '$100.00', { on: 3, off: OFF, now: ['3@hundred'], wait: '@read' }) + calc(A, 1, 'It writes', '100 − 30 = 70', { on: 3, off: OFF, now: ['3@seventy'], wait: '@writes' }) + calc(C, 1, 'It writes', '100 − 5 = 95', { on: 3, off: OFF, now: ['3@ninety'], wait: '@writes#2' });
+    s += part(label(640, 542, 'Right: 100 − 30 − 5 = 65'), { on: 4, off: OFF, now: ['4@right'], wait: '@right' }) + part(label(640, 598, 'The $30.00 for the lunch are lost'), { on: 4, off: OFF, now: ['4@lost'], wait: '@thirty' });
+    // with a lock: the real consoles
+    s += part('<circle class="own" cx="' + (Q[0] + 190) + '" cy="156" r="26" fill="#EDE7F6"/>' + t.lock(Q[0] + 190, 153, 0, VIO, 1.5), KP({ on: 5, off: '6@opens', wait: '@lock' })) + part(t.lock(Q[0] + 190, 153, 1, OKC, 1.5), KP({ on: 6, wait: '@opens' }));
+    var up = function (n, star) { var p = 'wallets-' + star + '# '; return ['wallets=' + star + '# UPDATE wallets', p + ' SET balance_minor =', p + '     balance_minor - ' + n, p + " WHERE id = 'w-17';"]; };
+    s += t.sql(A, CY, cw, 60 + 7 * H, 'Lunch', { on: 5, wait: '@first' }) + up(3000, '*').map(function (l, i) { return t.q(A, y(i), cw, l, { on: 5, now: i ? [] : ['5@lock'], wait: '@first+200' }); }).join('') + t.q(A, y(4), cw, 'UPDATE 1', { on: 5, wait: '@takes' }) + t.q(A, y(5), cw, 'wallets=*# COMMIT;', { on: 6, now: ['6@commits'], wait: '@first' }) + t.q(A, y(6), cw, 'COMMIT', { on: 6, wait: '@commits' });
+    s += t.sql(C, CY, cw, 60 + 7 * H, 'Coffee', { on: 5, wait: '@nobody' }) + up(500, '').map(function (l, i) { return t.q(C, y(i), cw, l, { on: 5, now: i ? [] : ['5@second'], wait: '@nobody+200' }); }).join('') + t.q(C, y(4), cw, 'UPDATE 1', { on: 6, now: ['6@writes'], wait: '@writes' });
+    s += part(label(C + cw / 2, y(5), 'It waits'), { on: 5, off: '6@second', now: ['5@waits'], wait: '@waits' }) + part(label(C + cw / 2, y(5) + 4, '70 − 5 = 65'), { on: 6, now: ['6@sixty'], wait: '@sixty' });
+    s += part(label(0, 156, 'Until the end: only one', null, { left: 868 }), { on: 7, now: ['7@nobody'], wait: '@until' }) + part(label(0, 156, 'The price of a lock', null, { right: 412 }), { on: 7, now: ['7@price'], wait: '@price' });
+    return { s: s, dy: 2 };
   };
 
-  // step 12: the next payment waits
+  // step 12: out of the one database: two databases, two logs, and a gap between two lines
   S[12] = function () {
-    var s = '', X = 80, w = 1120, BX = 846, BW = 330;
-    s += t.duo(X, 104, 350, 'The same customer', 'A coffee: $5.00', { on: 1, now: ['1@customer'], wait: '@same' }, NAVY, { on: 1, wait: '@coffee' });
-    s += part('<rect class="hl" x="446" y="98" width="362" height="106" rx="13"/><rect class="sheet" x="452" y="104" width="350" height="94" rx="10"/><path d="M452,114 v74" stroke="#84749B" stroke-width="4" stroke-linecap="round"/>' + text(476, 143, 'Her row in wallets', B) + t.lock(486, 170) + text(508, 177, 'Locked by the lunch', { c: 'k' }), KP({ on: 1, now: ['1@lock', '2@row'], wait: 0 }));
-    // the wait: a bar that fills until the limit
-    s += part('<rect class="hl" x="818" y="98" width="388" height="106" rx="13"/><rect class="sheet" x="824" y="104" width="376" height="94" rx="10"/>' + text(BX + BW, 143, 'Limit: 10 s', { a: 'end', c: 'k' }) + '<rect x="' + BX + '" y="160" width="' + BW + '" height="18" rx="9" fill="#E3E9F4"/><rect id="s12b" x="' + BX + '" y="160" width="' + BW + '" height="18" rx="9" fill="#4680DB" style="transform-box:fill-box;transform-origin:0 50%"/>', KP({ on: 2, now: ['2@waits', '3@ten'], wait: '@needs' })) + part(text(BX, 143, 'It waits', B), KP({ on: 2, off: '3@stops', wait: '@needs' })) + part(text(BX, 143, 'It failed', W.BAD), KP({ on: 3, wait: '@stops' }));
-    s += t.shell(X, 222, w, 4, 'psql: wallets', [
-      ["wallets=# SET lock_timeout = '10s';", { on: 1, wait: 0 }],
-      ["wallets=# UPDATE wallets SET balance_minor = balance_minor - 500 WHERE id = 'w-17';", { on: 2, now: ['2@payment'], wait: '@payment' }],
-      [t.red('ERROR:  canceling statement due to lock timeout'), { on: 3, now: ['3@error'], wait: '@error' }, 1],
-      ['Time: 10005.320 ms (00:10.005)', { on: 3, wait: '@error+400' }]
-    ], { on: 1, wait: 0 }, 33);
-    s += t.shell(X, 432, 740, 3, 'psql, after a restart', [
-      ['wallets=# SELECT gid, database FROM pg_prepared_xacts;', { on: 4, wait: '@restart' }],
-      [' txf-1@payouts | payouts', { on: 4, now: ['4@prepared'], wait: '@prepared' }],
-      [' txf-1@wallets | wallets', { on: 4, now: ['4@prepared'], wait: '@prepared+200' }]
-    ], { on: 4, wait: '@restart' }, 33);
-    s += t.duo(844, 432, 356, 'Still there', 'With their locks', { on: 4, now: ['4@stay'], wait: '@not' }, RED, { on: 4, wait: '@locks' });
-    s += t.duo(844, 542, 356, 'One stopped program', 'It blocks other payments', { on: 5, now: ['5@stopped'], wait: '@stopped' }, RED, { on: 5, wait: '@blocks' }) + part(label(0, 624, 'Only its log shows the right end', null, { left: X }), { on: 5, now: ['5@log'], wait: '@log' });
-    var bar = function (mv, a, z, at, ms) { var e = k.el('s12b'), D = (at + ms) * k.RATE; e.animate([{ transform: 'scaleX(' + (mv ? a : z) + ')', offset: 0 }, { transform: 'scaleX(' + (mv ? a : z) + ')', offset: at / (at + ms) }, { transform: 'scaleX(' + z + ')', offset: 1 }], { duration: mv ? D : 1, fill: 'forwards' }); };
-    return { s: s, dy: 2, go: { 0: function () { bar(false, 0, .001, 1, 1); }, 1: function () { bar(false, 0, .001, 1, 1); }, 2: function (mv) { bar(mv, .001, .5, L(2, '@needs', 0) + 1, 2300); }, 3: function (mv) { bar(mv, .5, 1, 1, Math.max(600, L(3, '@error', 100))); }, 4: function () { bar(false, 1, 1, 1, 1); }, 5: function () { bar(false, 1, 1, 1, 1); } } };
+    var p = 'v12', s = '', in1 = '', o = '';
+    o += w.server('c', { on: 0 }) + w.co({ on: 0 }, 'Payment service', 'It does the payments');
+    in1 += w.box(p, 'o', o) + w.server('w', { on: 0 });
+    in1 += w.amount('w', '$100.00', { on: 0, off: '3@crash', now: ['1@lunch'] }) + w.amount('w', '$70.00', { on: 3, off: '4@first', wait: '@crash' }, '#A8452F') + w.amount('w', '$100.00', { on: 4, off: '5@both', wait: '@first' }) + w.amount('w', '$70.00', { on: 5, wait: '@both' });
+    in1 += w.amount('c', '$0.00', { on: 0, off: '4@then' }) + w.amount('c', '$30.00', { on: 4, off: '5@both', now: ['4@thirty'], wait: '@then' }, '#A8452F') + w.amount('c', '$0.00', { on: 5, wait: '@both' });
+    in1 += w.line('w', 0, 'w-17   -30.00', { on: 1, now: ['1@log'], wait: '@databases' }) + w.line('c', 0, 'm-cafe +30.00', { on: 1, now: ['1@log'], wait: '@databases+200' });
+    in1 += w.line('w', 1, 'COMMIT', { on: 2, off: '4@first', now: ['2@commit', '3@wallets'], wait: '@commit' }, 'c') + w.line('c', 1, 'COMMIT', { on: 2, off: '3@first', now: ['2@commit'], wait: '@commit+200' }, 'c') + w.line('c', 1, 'no COMMIT', { on: 3, off: '4@first', now: ['3@crash'], wait: '@crash' }, 'x') + w.line('w', 1, 'no COMMIT', { on: 4, off: '5@both', wait: '@then' }, 'x') + w.line('c', 1, 'COMMIT', { on: 4, off: '5@both', now: ['4@payouts'], wait: '@payouts' }, 'c') + w.line('w', 1, 'COMMIT', { on: 5, now: ['5@final', '6@lines'], wait: '@both' }, 'c') + w.line('c', 1, 'no COMMIT', { on: 5, now: ['5@no', '6@lines'], wait: '@no' }, 'x');
+    s += w.cam(p, in1);
+    // the three tries
+    s += part('<rect class="sheet" x="474" y="212" width="332" height="196" rx="14"/>' + text(498, 250, 'Two commit lines: which first?', { s: 'font-size:21px;font-weight:650' }), KP({ on: 2, wait: '@two' }));
+    [['Wallets first', 3, '@wallets'], ['Payouts first', 4, '@payouts'], ['Both together', 5, '@both']].forEach(function (q, i) { var y = 292 + i * 44; s += part('<rect class="hl" x="484" y="' + (y - 21) + '" width="312" height="42" rx="8"/>' + text(530, y + 8, q[0]) + '<circle class="own" cx="507" cy="' + y + '" r="14" fill="#E6ECF8"/>' + text(507, y + 7, i + 1, { a: 'middle', s: 'font-size:20px;font-weight:650;fill:#2C4273' }), KP({ on: 2, now: [q[1] + q[2]], wait: '@two' })) + W.no(774, y, { on: q[1], wait: ['@gone', '@nobody', '@no'][i] }); });
+    s += t.duo(474, 428, 332, 'The $30.00 are gone', 'The café got nothing', { on: 3, off: '4@first', now: ['3@gone'], wait: '@thirty' }, RED) + t.duo(474, 428, 332, 'Nobody paid $30.00', 'The café got it for free', { on: 4, off: '5@both', now: ['4@nobody'], wait: '@thirty' }, RED) + t.duo(474, 428, 332, 'One says no', 'The other one is final', { on: 5, off: '6@two', now: ['5@no'], wait: '@no' }, RED, { on: 5, off: '6@two', wait: '@final' });
+    s += part('<path class="own" d="M444,560 H836" stroke="#A8452F" stroke-width="3" stroke-dasharray="3 9" stroke-linecap="round"/>' + k.known('crash', 640, 560, 54), KP({ on: 6, wait: '@gap' })) + part(label(640, 474, 'Always a gap'), { on: 6, now: ['6@gap'], wait: '@gap' }) + part(label(640, 622, 'A crash fits into it'), { on: 6, now: ['6@fits'], wait: '@crash' });
+    return { s: s, go: t.go(6, function (n, mv) { if (n === 0) { k.cam(p, false, [[0, 'near5']]); k.see(p + 'o', 0); return; } if (n === 1) { var a = L(1, '@goes', 0); k.cam(p, mv, [[0, 'near5'], [a, 'near5'], [a + 1500, null]]); k.fade(p + 'o', mv, a + 500, 1, 700); return; } k.cam(p, false, [[0, null]]); k.see(p + 'o', 1); }) };
   };
 
-  // step 13: the recovery, four questions
+  // step 13: open, prepared, committed
   S[13] = function () {
-    var s = '', X = 80, w = 500, R = 610, rw = 590, Q = [['What does the log say?', 'Commit', 1, '@log', 2, '@commit'], ['What do the databases do?', 'Both finish their change', 3, '@sends', 3, '@finishes'], ['Where is the money now?', 'Café: $30.00. Wallet: $70.00', 4, '@café', 4, '@seventy'], ['And with no line in the log?', 'Roll back. Wallet: $100.00', 5, '@without', 5, '@keeps']];
-    Q[2][3] = '@has';
-    s += part('<rect class="sheet" x="' + X + '" y="104" width="' + w + '" height="520" rx="14"/>' + Q.map(function (q, i) { return i ? '<path class="rule" d="M' + (X + 24) + ',' + (104 + i * 130) + ' H' + (X + w - 24) + '"/>' : ''; }).join(''), { on: 0, cls: 'keep' });
-    Q.forEach(function (q, i) {
-      var y = 104 + i * 130;
-      s += part('<rect class="hl" x="' + (X + 10) + '" y="' + (y + 10) + '" width="' + (w - 20) + '" height="110" rx="12"/>' + text(X + 78, y + 56, q[0], B), KP({ on: 0, now: [q[2] + q[3]] })) + t.num(X + 42, y + 48, i + 1, { on: 0 });
-      s += part(text(X + 78, y + 94, q[1], i === 3 ? {} : W.G), KP({ on: q[4], wait: q[5] })) + W.ok(X + w - 40, y + 86, { on: q[4], wait: q[5] });
-    });
-    s += W.paper(R, 104, rw, 104, 'Log of the coordinator', NAVY, { on: 1, now: ['1@log'], wait: '@coordinator' }) + part(k.hi(R + 14, 182, rw - 28) + k.mono(R + 30, 190, 'txf-1 COMMIT'), { on: 2, now: ['2@line'], wait: '@line', cls: 'code' });
-    s += part('<rect class="hl" x="' + (R - 6) + '" y="232" width="' + (rw + 12) + '" height="98" rx="20"/><rect class="sheet" x="' + R + '" y="238" width="' + rw + '" height="86" rx="14"/>' + k.icon('serve', R + 42, 281, 1.5) + text(R + 78, 274, 'Coordinator', B) + text(R + 78, 305, 'It runs again', W.G), KP({ on: 1, off: 3, now: ['1@again'], wait: 0 }));
-    s += t.shell(R, 226, rw, 4, 'psql', [["payouts=# COMMIT PREPARED 'txf-1@payouts';", { on: 3, now: ['3@commit'], wait: '@commit' }], ["wallets=# COMMIT PREPARED 'txf-1@wallets';", { on: 3, now: ['3@commit'], wait: '@commit+250' }], [' m-cafe | 3000', { on: 4, now: ['4@thirty'], wait: '@thirty' }], [' w-17   | 7000', { on: 4, now: ['4@seventy'], wait: '@seventy' }]], { on: 3, wait: 0 }, 32);
-    s += tagR('Rows free', 392, R + rw - 18, { on: 4, now: ['4@locks'], wait: '@locks' });
-    s += W.issue(R, 432, rw, 134, 'Payment failed, but $30 is gone', 212, { on: 6, off: '6@closes', wait: 0 }, { repo: 'wallet-app / payments', by: 'by the support team' }) + W.issue(R, 432, rw, 134, 'Payment failed, but $30 is gone', 212, { on: 6, now: ['6@closes'], wait: '@closes' }, { repo: 'wallet-app / payments', by: 'closed by Max', state: 'closed' });
-    s += W.approved(R + 6, 592, 'New code merged', { on: 6, wait: '@merges' }) + W.approved(R + 270, 592, 'First customer: $30.00 back', { on: 6, wait: '@money' });
-    return { s: s, dy: 2 };
+    var s = '', X = 84, cx = [474, 836, 1198], cw = 0, C0 = [X + 262, X + 548, X + 836], w1 = 270, Y = 104, HH = 118, RY = [Y + HH, Y + HH + 104, Y + HH + 208], RH = 104, Q = ['Still there', 'Can it go', 'Do others'], Q2 = ['after a crash?', 'back?', 'see it?'];
+    s += part('<rect class="sheet" x="' + X + '" y="' + Y + '" width="1112" height="' + (HH + 3 * RH + 98) + '" rx="14"/>' + [0, 1, 2, 3].map(function (i) { return '<path class="rule" d="M' + (X + 20) + ',' + (Y + HH + i * RH) + ' h1072"/>'; }).join('') + Q.map(function (q, i) { return text(X + 30, RY[i] + 45, q, B) + text(X + 30, RY[i] + 77, Q2[i], B); }).join(''), { on: 0, cls: 'keep' });
+    var head = function (i, sign, a, b, o, c) { return part('<rect class="hl" x="' + (C0[i] - 4) + '" y="' + (Y + 8) + '" width="' + (w1 + 0) + '" height="' + (HH - 16) + '" rx="12"/>' + k.known(sign, C0[i] + 42, Y + 58, 56) + text(C0[i] + 82, Y + 54, a, { s: 'font-weight:650' + (c ? ';fill:' + c : '') }) + text(C0[i] + 82, Y + 84, b, { c: 'k' }), KP(o)); };
+    var cell = function (i, r, a, o, good, b) { return part('<rect class="hl" x="' + (C0[i] - 4) + '" y="' + (RY[r] + 8) + '" width="' + w1 + '" height="' + (RH - 16) + '" rx="12"/>' + text(C0[i] + 56, RY[r] + (b ? 46 : 61), a, B) + (b ? text(C0[i] + 56, RY[r] + 77, b, { c: 'k' }) : '') + (good === 1 ? k.tick(C0[i] + 28, RY[r] + 52) : good === 0 ? k.xmark(C0[i] + 28, RY[r] + 52) : ''), KP(o)); };
+    s += head(0, 'transaction', 'Open', 'After BEGIN', { on: 1, now: ['1@open'], wait: '@states' }) + head(2, 'committed', 'Committed', 'After COMMIT', { on: 2, now: ['2@committed'], wait: 0 });
+    s += cell(0, 0, 'No', { on: 1, now: ['1@lost'], wait: '@lost' }, 0, 'Memory is empty') + cell(2, 0, 'Yes', { on: 2, now: ['2@stays'], wait: '@stays' }, 1, 'It is on the disk') + cell(0, 1, 'Yes', { on: 3, wait: '@open' }, 1) + cell(2, 1, 'No', { on: 2, now: ['2@nobody'], wait: '@nobody' }, 0, 'It is final') + cell(0, 2, 'No', { on: 3, wait: '@open' }) + cell(2, 2, 'Yes', { on: 3, wait: '@committed' });
+    s += part(label(C0[0] + 126, Y + HH + 3 * RH + 48, 'Too weak to promise'), { on: 3, now: ['3@weak'], wait: '@weak' }) + part(label(C0[2] + 126, Y + HH + 3 * RH + 48, 'Too late for a no'), { on: 3, now: ['3@late'], wait: '@late' });
+    // the state between them
+    s += part('<rect class="own" x="' + (C0[1] - 14) + '" y="' + (Y - 8) + '" width="282" height="' + (HH + 3 * RH + 114) + '" rx="18" fill="#F3EEFA" stroke="' + VIO + '" stroke-width="3"/>' + [1, 2, 3].map(function (i) { return '<path d="M' + (C0[1] + 4) + ',' + (Y + HH + (i - 1) * RH) + ' h246" stroke="#D9CDEC" stroke-width="1.6"/>'; }).join(''), KP({ on: 4, wait: '@between' }));
+    s += part(text(C0[1] + 126, Y + 54, 'The state', { a: 'middle', s: 'font-weight:650;fill:' + VIO }) + text(C0[1] + 126, Y + 86, 'between them', { a: 'middle', s: 'font-weight:650;fill:' + VIO }), KP({ on: 4, off: '7@name', wait: '@between' })) + head(1, 'prepared', 'Prepared', 'Saved, not final', { on: 7, now: ['7@prepared'], wait: '@name' }, VIO);
+    s += part(text(C0[1] + 126, RY[1] + 61, 'As the check on the desk', { a: 'middle', s: 'font-size:21px;fill:#5A6785' }), KP({ on: 4, off: '5@change', wait: '@check' }));
+    s += cell(1, 0, 'In the log', { on: 5, off: '6@still', now: ['5@log'], wait: '@log' }, 2, 'And with its lock') + part(t.lock(C0[1] + 30, RY[0] + 48, 0, VIO, 1.4), KP({ on: 5, off: '6@still', wait: '@lock' })) + cell(1, 2, 'No', { on: 5, now: ['5@nobody'], wait: '@shows' }) + cell(1, 0, 'Yes', { on: 6, now: ['6@still'], wait: '@still' }, 1, 'Log and lock stay') + cell(1, 1, 'Yes', { on: 6, now: ['6@both'], wait: '@both' }, 1, 'Commit or roll back');
+    s += part(label(C0[1] + 126, Y + HH + 3 * RH + 48, 'I can commit any time'), { on: 7, now: ['7@promise'], wait: '@promise' });
+    return { s: s, dy: 6 };
   };
 
-  // step 14: where a developer meets it
+  // step 14: who decides
   S[14] = function () {
-    var s = '', X = 80, w = 560, R = 664, rw = 536, M = 360;
-    s += t.file(X, 104, w, 'Coordinator.kt', [[d.c('// prepare on each database'), {}], ['log.' + d.f('recordCommit') + '(txId)', {}], [d.c('// commit on each database'), {}]], { on: 0, off: '2@java' });
-    s += part(label(M, 330, 'By hand: not often'), { on: 1, off: '2@java', now: ['1@hand'], wait: '@often' });
-    s += W.win(X, 104, w, 520, 'Java service', 'code', { on: 2, now: ['2@java'], wait: '@java' });
-    s += W.block(M - 150, 200, 300, 84, 'Transaction manager', BL.mid[0], BL.mid[1], { on: 2, now: ['2@transaction'], wait: '@library' }) + part(k.note(M, 318, 'A library: it does the job of the coordinator', 'middle'), KP({ on: 2, wait: '@job' }));
-    [['bill', 210, 'Database', '@database', 'M300,340 C296,404 214,390 211,444'], ['mail', 510, 'Message queue', '@message', 'M420,340 C424,404 506,390 509,444']].forEach(function (q, i) { s += part((i ? queue(q[1], 512) : k.dev('bill', q[1], 512, 1.1)) + label(q[1], 588, q[2]), { on: 3, now: ['3' + q[3]], wait: q[3] }) + W.ar(q[4], [q[1], 456], { on: 3, wait: q[3] }, NAVY, { a: 90 }); });
-    s += part(label(M, 420, 'XA'), { on: 3, now: ['3@standard'], wait: '@standard' }) + part(label(M - 14, 512, 'One order'), { on: 3, now: ['3@order'], wait: '@agree' });
-    s += t.shell(R, 104, rw, 2, 'psql', [['=# SHOW max_prepared_transactions;', { on: 4, wait: 0 }], [' 0', { on: 4, now: ['4@zero'], wait: '@zero' }]], { on: 4, wait: 0 }, 40) + tagR('Zero: it cannot prepare', 214, R + rw - 46, { on: 4, now: ['4@no'], wait: '@zero' });
-    s += W.win(R, 270, rw, 354, 'One database on many machines', 'data', { on: 5, now: ['5@databases'], wait: 0 });
-    [R + 106, R + 268, R + 430].forEach(function (x, i) { s += part(k.dev('serve', x, 408, 1.1) + label(x, 486, 'Machine ' + (i + 1)), { on: 5, now: ['5@machines'], wait: L(5, '@many', -200) + i * 160 }); if (i) s += W.ar('M' + (x - 98) + ',408 h32', [x - 64, 408], { on: 5, wait: '@run' }, NAVY, { a: 0, k: .9 }); });
-    s += part(label(R + 268, 572, 'Two-phase commit inside'), { on: 5, now: ['5@inside'], wait: '@run' });
-    return { s: s, dy: 2 };
-  };
-  // a message queue: a pipe with three messages
-  function queue(x, y) { return '<g transform="translate(' + x + ' ' + y + ')" filter="url(#lift)"><rect x="-62" y="-30" width="124" height="60" rx="12" fill="#fff" stroke="#AEB8CB" stroke-width="1.5"/>' + [-38, 0, 38].map(function (a) { return '<rect x="' + (a - 14) + '" y="-15" width="28" height="30" rx="5" fill="#E4D8F5" stroke="#84749B" stroke-width="1.6"/><path d="M' + (a - 8) + ',-6 h16 M' + (a - 8) + ',2 h16" stroke="#84749B" stroke-width="2" stroke-linecap="round"/>'; }).join('') + '</g>'; }
-
-  // step 15: three questions
-  S[15] = function () {
-    var s = '', Y = [104, 262, 420], H = [140, 140, 214], Q = [['Is all the data in one database?', '', '2@one'], ['Can each side prepare?', 'All must commit, or none', '3@prepare'], ['Is one side a web service?', 'Most have no prepare command', '4@web']], A = 660, aw = 540;
-    Q.forEach(function (q, i) {
-      s += part('<rect class="sheet" x="80" y="' + Y[i] + '" width="1120" height="' + H[i] + '" rx="14"/>', { on: 1, cls: 'keep', wait: '@three' }) + t.num(116, Y[i] + 62, i + 1, { on: 1, wait: '@three' });
-      s += part('<rect class="hl" x="144" y="' + (Y[i] + 14) + '" width="440" height="106" rx="12"/>' + text(158, Y[i] + (q[1] ? 58 : 70), q[0], B), KP({ on: 1, now: [q[2]], wait: '@questions' })) + (q[1] ? part(text(158, Y[i] + 92, q[1], { c: 'k' }), KP({ on: i + 2, wait: i === 1 ? '@must' : '@most' })) : '');
-    });
-    var ans = function (i, a, b, n, w1, w2, c) { return W.ar('M592,' + (Y[i] + 70) + ' H630', [642, Y[i] + 70], { on: n, wait: w1 }, NAVY, { a: 0 }) + t.duo(A, Y[i] + 23, aw - 22, a, b, { on: n, now: [n + w1], wait: w1 }, c, { on: n, wait: w2 }); };
-    s += ans(0, 'One normal transaction', 'BEGIN and COMMIT are enough', 2, '@normal', '@enough', GREEN) + ans(1, 'Two-phase commit', 'All or none. The rows stay locked', 3, '@use', '@commit#2', GREEN) + ans(2, 'A saga', 'Each step commits alone', 5, '@saga', '@each', GREEN);
-    // the small example of a saga
-    [['Wallet −$30', 'ok', 190, '@commits'], ['Café: fails', 'bad', 190, '@refund'], ['Refund +$30', 'ok', 190, '@repairs']].forEach(function (q, i) { var x = 158 + i * 232; s += W.block(x, 566, q[2], 48, q[0], BL[q[1]][0], BL[q[1]][1], { on: 5, now: [], wait: q[3] }) + (i ? W.ar('M' + (x - 38) + ',590 h20', [x - 8, 590], { on: 5, wait: q[3] }, NAVY, { a: 0, k: .8 }) : ''); });
-    s += part(label(0, 590, 'Short locks', null, { left: 846 }), { on: 6, now: ['6@locks'], wait: '@locks' }) + part(label(0, 590, 'Half done', null, { left: 1040 }), { on: 6, now: ['6@half'], wait: '@half' });
-    return { s: s, dy: 2 };
-  };
-
-  // step 16: dos and don'ts
-  S[16] = function () {
-    var s = '', col = function (x, name, good, on, rows) {
-      var o = { on: on, cls: 'keep', wait: on === 1 ? '@rules' : 0 }, c = good ? ['#DCEFE4', '#2F6B49', GREEN] : ['#F4E2DD', '#8E4636', RED];
-      s += part('<rect class="sheet" x="' + x + '" y="104" width="548" height="520" rx="14"/><path d="M' + x + ',160 V118 a14,14 0 0 1 14,-14 h520 a14,14 0 0 1 14,14 V160 Z" fill="' + c[0] + '"/>' + (good ? k.tick(x + 36, 132) : k.xmark(x + 36, 132)) + text(x + 62, 140, name, { s: 'font-weight:650;fill:' + c[1] }), o);
-      rows.forEach(function (r, i) { var y = 160 + i * 154; s += part('<rect class="hl" x="' + (x + 10) + '" y="' + (y + 12) + '" width="528" height="130" rx="12"/>' + text(x + 30, y + 58, r[0], B), KP({ on: r[2], now: [r[2] + r[3]], wait: r[3] })) + part(text(x + 30, y + 98, r[1], { c: 'k' }), KP({ on: r[2], wait: r[4] })) + (i ? part('<path class="rule" d="M' + (x + 24) + ',' + y + ' h500"/>', { on: r[2], cls: 'keep', wait: r[3] }) : ''); });
-    };
-    col(80, 'Do', 1, 1, [['Keep the log on a disk that stays', 'Without it, nobody knows the decision', 2, '@keep', '@without'], ['Alarm: prepared for over 1 minute', 'It holds a lock', 3, '@alarm', '@holds'], ['Let the coordinator read its log', 'Before it takes new work', 4, '@read', '@before']]);
-    col(652, 'Do not', 0, 5, [['Roll back by hand at once', 'Read the log first', 5, '@roll', '@before'], ['Call a slow service in between', 'The rows stay locked', 6, '@call', '@rows'], ['Use it inside one database', 'One normal transaction is enough', 7, '@use', '@normal']]);
-    return { s: s, dy: 2 };
-  };
-
-  // step 17: the whole way, and the query
-  S[17] = function () {
-    var A = t.pair('p17'), s = '';
-    s += t.coord({ on: 0 }) + A.s + t.log({ on: 0, now: ['3@log'] }, { on: 3, now: ['3@line'], wait: '@line' }) + part(text(512, 310, 'Empty', { c: 'k' }), KP({ on: 0, off: '3@line' }));
-    s += t.out('w', { on: 2, off: '4@commits', wait: '@prepares' }, NAVY) + t.out('c', { on: 2, off: '4@commits', wait: '@prepares' }, NAVY) + t.tagL('1. Prepare', { on: 2, off: '4@commits', now: ['2@prepares'], wait: '@prepares' }) + t.tagR('1. Prepare', { on: 2, off: '4@commits', now: ['2@prepares'], wait: '@prepares' });
-    s += t.back('w', { on: 2, off: '4@commits', wait: '@answers' }) + t.back('c', { on: 2, off: '4@commits', wait: '@answers' }) + t.yes('w', { on: 2, off: '4@commits', now: ['2@yes'], wait: '@yes' }) + t.yes('c', { on: 2, off: '4@commits', now: ['2@yes'], wait: '@yes' });
-    s += part(label(640, 372, '2. One line decides'), { on: 3, now: ['3@decides'], wait: '@line' });
-    s += t.out('w', { on: 4, wait: '@commits' }, GREEN) + t.out('c', { on: 4, wait: '@commits' }, GREEN) + t.tagL('3. Commit', { on: 4, now: ['4@commits'], wait: '@commits' }) + t.tagR('3. Commit', { on: 4, now: ['4@commits'], wait: '@commits' });
-    s += t.sees('w', '$100.00', { on: 0, off: '4@complete' }, B) + t.sees('c', '$0.00', { on: 0, off: '4@complete' }, B) + t.sees('w', '$70.00', { on: 4, wait: '@complete' }, W.G) + t.sees('c', '$30.00', { on: 4, wait: '@complete' }, W.G);
-    s += part(label(640, 432, 'Your turn: ask your own database'), { on: 5, now: ['5@open'], wait: '@open' }) + W.chip(420, 478, 440, 'SELECT * FROM pg_prepared_xacts;', { on: 5, now: ['5@query'], wait: '@prepared' });
-    s += t.duo(430, 512, 196, 'Empty?', 'All good', { on: 6, now: ['6@empty'], wait: '@empty' }, GREEN, { on: 6, wait: '@good' }) + t.duo(642, 512, 208, 'An old one?', 'Read its log', { on: 6, now: ['6@old'], wait: '@old' }, RED, { on: 6, wait: '@read' });
-    var go = {}, VV = { w: 'violet', c: 'violet' }, MM = { w: 'mint', c: 'mint' };
-    go[0] = go[1] = function () { A.set({}); }; go[2] = function (mv) { A.set(VV); A.drop(mv, 'w', L(2, '@prepares', 100), 'violet'); A.drop(mv, 'c', L(2, '@prepares', -80), 'violet'); }; go[3] = function () { A.set(VV); };
-    go[4] = function (mv) { A.set(MM); A.to(mv, 'w', 'violet', 'mint', L(4, '@commits', -200)); A.to(mv, 'c', 'violet', 'mint', L(4, '@commits', -380)); }; go[5] = go[6] = function () { A.set(MM); };
-    return { s: s, go: go };
+    var p = 'v14', s = '', q1 = '', o = '';
+    // wallets gave its promise, payouts did not answer yet
+    o += w.server('w', { on: 0 }) + w.locked('w', { on: 0, off: '2@commits' }) + w.free('w', { on: 2, off: '3@one', wait: '@commits' }) + w.locked('w', { on: 3, wait: '@one' }) + w.line('w', 0, 'w-17   -30.00', { on: 0 }) + w.line('w', 1, 'prepared txf-1', { on: 0, now: ['1@promise'] }, 'p') + w.line('w', 2, 'commit   txf-1', { on: 2, off: '3@one', wait: '@commits' }, 'c');
+    o += w.server('c', { on: 0 }) + w.locked('c', { on: 3, wait: '@hear' }) + w.line('c', 0, 'm-cafe +30.00', { on: 3, wait: '@hear' }) + w.line('c', 1, 'prepared txf-1', { on: 3, wait: '@hear+200' }, 'p');
+    o += w.amount('w', '$100.00', { on: 0, off: '2@commits' }) + w.amount('w', '$70.00', { on: 2, off: '3@one', wait: '@commits' }, '#A8452F') + w.amount('w', '$100.00', { on: 3, wait: '@one' }) + w.amount('c', '$0.00', { on: 0 });
+    o += w.pill('w', 'prepared', { on: 0, off: '2@commits' }) + w.pill('w', 'final', { on: 2, off: '3@one', wait: '@commits' }) + w.pill('w', 'prepared', { on: 3, wait: '@one' }) + w.pill('c', 'open', { on: 0, off: '2@no' }, 'No answer yet') + w.pill('c', 'no', { on: 2, off: '3@one', wait: '@no' }) + w.pill('c', 'open', { on: 3, off: '3@hear', wait: '@one' }, 'No answer yet') + w.pill('c', 'prepared', { on: 3, wait: '@hear' });
+    q1 += w.box(p, 'o', o);
+    q1 += w.co({ on: 3, off: '4@coordinator', now: ['3@program'], wait: '@program' }, 'One program', 'It asks both') + w.co({ on: 4, off: '5@crash', now: ['4@coordinator', '4@service'], wait: '@coordinator' }, 'Coordinator', 'Payment service') + w.co({ on: 5, off: '6@so', wait: '@crash' }, 'Coordinator', 'Memory empty', 'dead') + w.co({ on: 6, wait: '@so' }, 'Coordinator', 'Payment service');
+    ['w', 'c'].forEach(function (q) { q1 += w.out(q, { on: 3, off: '5@crash', wait: '@ask' }, NAVY) + w.back(q, { on: 3, off: '5@crash', wait: '@hear' }) + w.answer(q, 'Yes', { on: 3, off: '5@crash', now: ['3@answers'], wait: '@answers' }); });
+    q1 += w.clog({ on: 6, now: ['6@log'], wait: '@does' }) + w.cline('txf-1 COMMIT', { on: 6, now: ['6@decision'], wait: '@decision' });
+    s += w.cam(p, q1);
+    s += part(label(640, 398, 'Who says commit?'), { on: 1, off: '2@wallets', now: ['1@who'], wait: '@who' });
+    s += t.duo(474, 352, 332, 'Wallets commits alone', 'It knows only its own yes', { on: 2, off: '3@one', now: ['2@alone'], wait: '@wallets' }, NAVY, { on: 2, off: '3@one', wait: '@only' }) + t.duo(474, 462, 332, 'Payouts says no', 'Half a payment again', { on: 2, off: '3@one', now: ['2@no'], wait: '@payouts' }, RED, { on: 3, off: '3@one', wait: 0 });
+    s += t.duo(474, 352, 332, 'One program decides', 'It asks both, it hears both', { on: 3, off: '6@writes', now: ['3@one'], wait: '@must' }, GREEN, { on: 3, off: '6@writes', wait: '@hear' }) + t.duo(474, 462, 332, 'It can crash too', 'So a decision needs a disk', { on: 5, off: '6@writes', now: ['5@crash'], wait: '@crash' }, RED, { on: 5, off: '6@writes', wait: '@memory' });
+    s += part(label(640, 604, 'On a disk: it stays after a crash'), { on: 6, now: ['6@disk'], wait: '@disk' });
+    return { s: s, go: t.go(6, function (n, mv) { if (n < 6) { k.cam(p, false, [[0, null]]); k.see(p + 'o', 1); return; } var a = L(6, '@writes', 0) - 100; k.cam(p, mv, [[0, null], [a, null], [a + 1200, 'co']]); k.fade(p + 'o', mv, a + 300, 0, 500); }) };
   };
 })();
