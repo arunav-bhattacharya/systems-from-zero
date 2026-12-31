@@ -3,6 +3,14 @@
 State of 31 December 2026, for a Claude in the cloud that sees only GitHub. Branch: `handoff/systems-from-zero`. It is `redo/film-sample` plus this folder.
 Read in this order: this file, `rules/OWNER-PROMPT.md`, `SKILLS.md`, `../brief/FILM.md`, `../brief/stories/BRIEF.md`.
 
+## Progress in the cloud (newest state, read this first)
+
+- Set up on 31 December 2026 in a Linux container (x86_64, Ubuntu 24.04, Python 3.13): the clone, `make-engine.sh`, `times.sh`, `plancheck.py` ("0 hints") and `storycheck.py` run.
+- **The film check does not run there:** the network of the container blocks `dl.google.com`, so Google Chrome cannot be installed. Each step with Chrome (`check look slides empty scan signs`, `figshot.cjs`, `onepage.cjs`) is open until the owner allows that host. The stories do not need it.
+- The private repository `iso-objects` cannot be opened from there.
+- Stories written, checked and pushed: none yet.
+- Next: g01.
+
 ## 0. Who does what
 
 The owner, 31 December 2026: "The voice and video rendering can happen on the 2 Macs, but the rest can happen on Duet".
