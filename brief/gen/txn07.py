@@ -150,7 +150,7 @@ UPDATE merchant_balances SET balance_minor = balance_minor + 3000
 PREPARE TRANSACTION 'txf-1@payouts';
 SELECT gid, database FROM pg_prepared_xacts ORDER BY gid;
 
--- you are the coordinator: write "txf-1 COMMIT" on a piece of paper now. Then phase 2:
+-- you are the coordinator: write "txf-1 COMMIT" on paper now
 -- terminal 2 (payouts): phase 2
 COMMIT PREPARED 'txf-1@payouts';
 -- terminal 1 (wallets): phase 2
@@ -235,7 +235,7 @@ TRIES = {
  "trace": {"title": "Trace a no vote on paper", "minutes": 3,
     "steps": ["Read the figure again. In the lab, `payouts` keeps one entry for each payment, and it holds an entry for `txf-dup` already.",
               "Write each message of the payment `txf-dup`, from the first PREPARE to the end.",
-              "Write what the decision log holds at the end, and the balance of `w-17`."],
+              "Write what the log of the coordinator holds at the end, and the balance of `w-17`."],
     "expect": "`wallets` prepares and votes yes. The INSERT on `payouts` fails with SQLSTATE 23505, a unique violation, so `payouts` votes no. The coordinator sends `ROLLBACK` to `payouts` and `ROLLBACK PREPARED 'txf-dup@wallets'` to `wallets`. The log has no line for `txf-dup`, and `w-17` stays at 10000. The lab test `a participant that votes no aborts the transfer` checks these facts. It passed on the test Mac."},
  "byhand": {"title": "Run two-phase commit by hand", "minutes": 5,
     "steps": ["In terminal 1 on `wallets`, run the first block. Read the error. Then restart in a shell: `docker compose -f env/postgres.yml restart db`, and wait with `docker compose -f env/postgres.yml up -d --wait`.",
@@ -309,20 +309,20 @@ L = {
  "compare": {
   "title": "One payment two ways: two-phase commit and a saga",
   "a": {"label": "Two-phase commit", "lang": "text", "title": "one distributed transaction",
-        "src": "wallets: BEGIN, debit w-17           lock w-17\npayouts: BEGIN, credit m-cafe        lock m-cafe\nwallets: PREPARE  -> yes             w-17 still locked\npayouts: PREPARE  -> yes             m-cafe still locked\ncoordinator log: txf-1 COMMIT        <- commit point\nwallets: COMMIT PREPARED             w-17 free\npayouts: COMMIT PREPARED             m-cafe free\n\ncoordinator dies after PREPARE:  the two rows stay locked\nneeds:  PREPARE or XA on each participant"},
+        "src": "wallets: BEGIN, debit w-17\npayouts: BEGIN, credit m-cafe\nwallets: PREPARE, yes\npayouts: PREPARE, yes\nlog:     txf-1 COMMIT  <- decided\nwallets: COMMIT PREPARED\npayouts: COMMIT PREPARED\n\nlocks:   from the first UPDATE\n         to the last line\nneeds:   prepare on each side"},
   "b": {"label": "Saga", "lang": "text", "title": "three local transactions",
-        "src": "wallets: debit w-17, txf-1 = pending    commit\npayouts: credit m-cafe, entry txf-1     commit\nwallets: txf-1 = done                   commit\nif the credit can never succeed:\nwallets: refund w-17, txf-1 = refunded  commit\n\nworkflow dies between steps:  it continues; nothing is locked\nneeds:  idempotent steps and a durable workflow"},
+        "src": "wallets: debit w-17, pending\n         COMMIT\npayouts: credit m-cafe, txf-1\n         COMMIT\nwallets: txf-1 is done\n         COMMIT\n\nif the credit can never succeed:\nwallets: refund w-17\n         COMMIT\n\nlocks:   only inside each step\nneeds:   steps that can run twice"},
   "note": "Two-phase commit keeps the payment all or nothing, and it holds locks on the two databases until phase 2. A saga commits each step at once, so nothing is in doubt and nothing stays locked. In return, any reader can see `txf-1` pending, and an undo is a refund, not a rollback."
  },
  "worked": {
   "title": "Recover after a crash: decide each in-doubt id",
   "steps": [
    {"say": "Collect what the restarted coordinator can see: its own log, and the prepared ids of each participant.", "lang": "text",
-    "code": "coordinator.log      wallets: pg_prepared_xacts   payouts: pg_prepared_xacts\ntxf-4 COMMIT         txf-5@wallets                txf-5@payouts\ntxf-5 COMMIT         txf-6@wallets                txf-6@payouts\n                     batch-9@ledger"},
+    "code": "coordinator.log    txf-4 COMMIT\n                   txf-5 COMMIT\nwallets, prepared  txf-5@wallets\n                   txf-6@wallets\n                   batch-9@ledger\npayouts, prepared  txf-5@payouts\n                   txf-6@payouts"},
    {"say": "Apply the rule to each id. Our ids end with `@` and the participant name. A COMMIT line means commit. No line means that no participant committed, so a rollback is safe.", "lang": "text",
-    "code": "txf-5@wallets    log: COMMIT     -> COMMIT PREPARED\ntxf-6@wallets    no line         -> ROLLBACK PREPARED   (presumed abort)\nbatch-9@ledger   not ours        -> leave it\ntxf-5@payouts    log: COMMIT     -> COMMIT PREPARED\ntxf-6@payouts    no line         -> ROLLBACK PREPARED\ntxf-4            nothing left    -> it ended before the crash"},
+    "code": "txf-5@wallets   line     commit\ntxf-6@wallets   no line  roll back\nbatch-9@ledger  not ours leave it\ntxf-5@payouts   line     commit\ntxf-6@payouts   no line  roll back\ntxf-4           line     nothing left"},
    {"say": "Check the order in `run` that makes the rule safe. The COMMIT line reaches the disk after each yes and before the first COMMIT PREPARED: `fsync` waits until the disk has the data. In the other order, a crash can lose the line after one side committed.", "lang": "text",
-    "code": "safe     1. PREPARE on both\n         2. fsync \"txf-5 COMMIT\"\n         3. COMMIT PREPARED on both\n\nunsafe   1. PREPARE on both\n         2. COMMIT PREPARED on wallets\n         3. crash: no line on the disk\n         4. recovery finds no line for txf-5\n         5. ROLLBACK PREPARED on payouts = half a payment"}
+    "code": "safe     1. PREPARE on both\n         2. fsync \"txf-5 COMMIT\"\n         3. COMMIT PREPARED on both\n\nunsafe   1. PREPARE on both\n         2. COMMIT PREPARED on wallets\n         3. crash: no line on the disk\n         4. recovery finds no line for txf-5\n         5. ROLLBACK PREPARED on payouts\n            half a payment"}
   ]
  },
  "lab": {

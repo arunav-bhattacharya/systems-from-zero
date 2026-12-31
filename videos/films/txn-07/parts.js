@@ -28,7 +28,7 @@
   t.q = function (x, y, w, s, o, bad) { var m = RE.exec(s); return W.cmd(x + 12, y, w - 24, m ? PR(m) + (m[4] || '') : bad ? t.red(s) : s, o, bad); };
   t.qt = function (id, x, y, w, s, o, at, ms) { var m = RE.exec(s), sp = m[0].slice(0, m[0].length - m[4].length + 1).replace(/./g, ' ') + m[4].slice(1); k.LINES[sp] = m[4].slice(1); return W.typ(id, x + 12, y, w - 24, sp, o, at, ms) + W.cmd(x + 12, y, w - 24, PR(m), Object.assign({}, o, { now: [] })); };      // the prompt lies over the bar of the typed line
   // a console with its lines: [text, options, bad, line]. H: the height of a line
-  t.con = function (x, y, w, rows, title, lines, o, H) { H = H || 30; return t.sql(x, y, w, 60 + rows * H, title, o) + lines.map(function (l, i) { return t.q(x, y + 68 + (l[3] === undefined ? i : l[3]) * H, w, l[0], l[1], l[2]); }).join(''); };
+  t.con = function (x, y, w, rows, title, lines, o, H) { H = H || 30; return t.sql(x, y, w, 66 + rows * H, title, o) + lines.map(function (l, i) { return t.q(x, y + 68 + (l[3] === undefined ? i : l[3]) * H, w, l[0], l[1], l[2]); }).join(''); };
   // the same for the terminal of the laptop (zsh)
   t.shell = function (x, y, w, rows, title, lines, o, H) { H = H || 30; return W.term(x, y, w, 60 + rows * H, title, o) + lines.map(function (l, i) { return W.cmd(x + 12, y + 68 + (l[3] === undefined ? i : l[3]) * H, w - 24, l[2] ? t.red(l[0]) : l[0], l[1], l[2]); }).join(''); };
 
@@ -46,7 +46,7 @@
       + '<rect class="own" x="' + (x + 28) + '" y="' + (Y + 202) + '" width="' + (DW - 56) + '" height="146" rx="9" fill="#fff" stroke="#C3CEE0" stroke-width="1.5"/><path class="own" d="M' + (x + 28.8) + ',' + (Y + 238) + ' v-27 a8,8 0 0 1 8,-8 h' + (DW - 73.6) + ' a8,8 0 0 1 8,8 v27 Z" fill="#EEF1FA"/>' + k.known('wal', x + 49, Y + 221, 26) + text(x + 70, Y + 228, 'Log', { s: T20 }), KP(Object.assign({ on: 0 }, o)));
   };
   // the amount that everybody reads in this row
-  w.amount = function (q, s, o, c) { return part('<rect class="hl" x="' + (X[q] + 24) + '" y="' + (Y + 90) + '" width="' + (DW - 48) + '" height="58" rx="12" style="fill-opacity:.55"/>' + text(X[q] + DW - 76, Y + 128, s, { a: 'end', s: 'font-size:25px;font-weight:650' + (c ? ';fill:' + c : '') }), KP(o)); };
+  w.amount = function (q, s, o, c) { return part('<rect class="hl" x="' + (X[q] + 194) + '" y="' + (Y + 99) + '" width="' + (DW - 264) + '" height="40" rx="8"/>' + text(X[q] + DW - 76, Y + 128, s, { a: 'end', s: 'font-size:25px;font-weight:650' + (c ? ';fill:' + c : '') }), KP(o)); };
   w.locked = function (q, o) { return part('<circle class="own" cx="' + (X[q] + DW - 50) + '" cy="' + (Y + 119) + '" r="18" fill="#EDE7F6"/>' + t.lock(X[q] + DW - 50, Y + 117, 0, VIO, 1.05), KP(o)); };
   w.free = function (q, o) { return part(t.lock(X[q] + DW - 50, Y + 117, 1, OKC, 1.05), KP(o)); };
   // one line of the log on the disk. kind: 'p' prepared, 'c' commit, 'x' wrong

@@ -16,7 +16,7 @@
     s += w.cam(p, q1);
     // the lunch comes from the phone of the customer
     s += part(k.known('phone', 130, 150, 66) + text(176, 144, 'Lunch', B) + text(176, 174, '$30.00', { c: 'k' }), KP({ on: 1, off: '2@phase', wait: '@lunch' })) + W.ar('M262,150 C330,146 390,146 454,146', [466, 146], { on: 1, off: '2@phase', wait: '@thirty' }, NAVY, { a: 0 });
-    s += part(label(640, 372, 'Lunch: from w-17 to m-cafe'), { on: 1, off: '3@row', now: ['1@wallet'], wait: '@wallet' });
+    s += part(label(640, 372, 'Lunch: from w-17 to m-cafe'), { on: 1, off: 3, now: ['1@wallet'], wait: '@wallet' });
     s += part(label(640, 372, 'A yes is a promise'), { on: 4, now: ['4@promise'], wait: '@promise' }) + t.duo(474, 424, 332, 'Nothing is final', 'All read the old numbers', { on: 6, now: ['6@final'], wait: 0 }, VIO, { on: 6, wait: '@everybody' });
     s += k.dot('v15a', 0) + k.dot('v15b', 0);
     return { s: s, go: t.go(6, function (n, mv) {
@@ -62,13 +62,13 @@
   var X = 80, wd = 1120, H = 27;
   S[18] = function () {
     var s = '', Y = 104, Y2 = 446, y = function (i) { return Y + 66 + i * H; }, y2 = function (i) { return Y2 + 66 + i * H; }, OFF = '4@begins';
-    s += t.sql(X, Y, wd, 60 + 10 * H, 'Console: wallets', { on: 0, now: ['1@one'] }) + t.sql(X, Y2, wd, 60 + 5 * H, 'Console: payouts', { on: 0, now: ['1@one'] }) + t.q(X, y(0), wd, 'wallets=#', { on: 0, off: 2, now: [] }) + t.q(X, y2(0), wd, 'payouts=#', { on: 0, off: '7@same', now: [] });
+    s += t.sql(X, Y, wd, 65 + 10 * H, 'Console: wallets', { on: 0, now: ['1@one'] }) + t.sql(X, Y2, wd, 60 + 5 * H, 'Console: payouts', { on: 0, now: ['1@one'] }) + t.q(X, y(0), wd, 'wallets=#', { on: 0, off: 2, now: [] }) + t.q(X, y2(0), wd, 'payouts=#', { on: 0, off: '7@same', now: [] });
     s += [['wallets=# SHOW max_prepared_transactions;', 2, '@limit', '2@limit'], [' max_prepared_transactions', 2, '@limit+500'], ['---------------------------', 2, '@limit+500'], [' 0', 2, '@limit+500', '2@zero'], ['wallets=# ALTER SYSTEM SET max_prepared_transactions = 10;', 3, '@sets', '3@limit'], ['ALTER SYSTEM', 3, '@ten']].map(function (l, i) { return t.q(X, y(i), wd, l[0], { on: l[1], off: OFF, now: l[3] ? [l[3]] : [], wait: l[2] }, i === 3); }).join('');
     s += part(label(0, y(7), 'docker compose restart db', null, { left: X + 24, icon: 'restart' }), { on: 3, off: OFF, now: ['3@starts'], wait: '@starts' }) + part(label(640, 552, 'Max plays the coordinator'), { on: 1, off: '2@his', now: ['1@coordinator'], wait: '@plays' });
     s += [['wallets=# BEGIN;', 4, '@begins', '4@begins'], ['BEGIN', 4, '@transaction'], ["wallets=*# UPDATE wallets SET balance_minor = balance_minor - 3000 WHERE id = 'w-17';", 4, '@takes', '4@takes'], ['UPDATE 1', 4, '@out']].map(function (l, i) { return t.q(X, y(i), wd, l[0], { on: l[1], now: l[3] ? [l[3]] : [], wait: l[2] }); }).join('');
     s += t.qt('s18p', X, y(4), wd, "wallets=*# PREPARE TRANSACTION 'txf-1@wallets';", { on: 5, now: ['5@name'], wait: 0 }, L(5, '@prepare', 0), 44) + t.q(X, y(5), wd, 'PREPARE TRANSACTION', { on: 5, wait: '@database' });
     s += part(label(0, y(4) + 4, 'payment @ database', null, { right: X + wd - 24 }), { on: 5, now: ['5@number'], wait: '@number' });
-    s += [["wallets=# SELECT * FROM wallets WHERE id = 'w-17';", 0], ['  id  | balance_minor', '@reads'], ['------+---------------', '@reads'], [' w-17 |         10000', '@reads', '6@hundred']].map(function (l, i) { return t.q(X, y(6 + i), wd, l[0], { on: 6, now: l[2] ? [l[2]] : [], wait: l[1] }); }).join('') + part(label(0, y(7) + 6, 'Still $100.00', null, { right: X + wd - 24 }), { on: 6, now: ['6@hundred'], wait: '@hundred' });
+    s += [["wallets=# SELECT * FROM wallets WHERE id = 'w-17';", 0], ['  id  | balance_minor', '@reads'], ['------+---------------', '@reads'], [' w-17 |         10000', '@reads', '6@hundred']].map(function (l, i) { return t.q(X, y(6 + i), wd, l[0], { on: 6, now: l[2] ? [l[2]] : [], wait: l[1] }); }).join('') + part(label(0, y(9), 'Still $100.00', null, { right: X + wd - 24 }), { on: 6, now: ['6@hundred'], wait: '@hundred' });
     s += [['payouts=# BEGIN;', 0], ['payouts=*# UPDATE merchant_balances SET balance_minor = balance_minor + 3000', '@thirty', '7@thirty'], ["payouts-*#   WHERE id = 'm-cafe';", '@thirty', '7@thirty'], ["payouts=*# PREPARE TRANSACTION 'txf-1@payouts';", '@prepare', '7@prepare'], ['PREPARE TRANSACTION', '@prepare+500']].map(function (l, i) { return t.q(X, y2(i), wd, l[0], { on: 7, now: l[2] ? [l[2]] : [], wait: i ? l[1] : '@same' }); }).join('');
     return k.typed({ s: s, dy: 0, go: {} }, 7);
   };
@@ -87,7 +87,7 @@
       s += t.sql(q[1], Y3, cw, 60 + 6 * H, 'Console: ' + q[0], { on: 0 }) + t.q(q[1], y3(0), cw, q[0] + '=#', { on: 0, off: '3@writes', now: [] });
       q[2].forEach(function (l, i) { s += t.q(q[1], y3(i), cw, l, { on: 3, off: 4, now: i ? [] : ['3@prepared'], wait: i ? L(3, '@each', 0) + n * 200 : L(3, '@writes', 0) + n * 260 }); });
       q[3].forEach(function (l, i) { s += t.q(q[1], y3(i), cw, l, { on: 4, now: i === q[3].length - 1 ? [q[4]] : [], wait: 60 + i * 60 }); });
-      s += part(label(0, y3(5), n ? 'Café: $30.00' : 'Wallet: $70.00', null, { right: q[1] + cw - 20 }), { on: 4, now: [q[4]], wait: q[6] }); });
+      s += part(label(0, y3(n ? 3 : 4), n ? 'Café: $30.00' : 'Wallet: $70.00', null, { right: q[1] + cw - 40 }), { on: 4, now: [q[4]], wait: q[6] }); });
     return k.typed({ s: s, dy: 0, go: {} }, 5);
   };
 
@@ -104,7 +104,7 @@
       ['  p.' + d.f('exec') + '(' + d.s('"COMMIT PREPARED \'${p.gid(txId)}\'"') + ')', { on: 1, now: ['4@commit'] }],
       ['}', { on: 1, now: ['4@commit'] }]
     ], { on: 1, wait: 0 }, 'short form');
-    s += t.duo(C, 116, cw, '1. Prepare', 'Stop if\u00a0 one fails', { on: 2, now: ['2@prepare'], wait: '@prepare' }, '#84749B', { on: 2, wait: '@fails' });
+    s += t.duo(C, 116, cw, '1. Prepare', 'Stop if one fails', { on: 2, now: ['2@prepare'], wait: '@prepare' }, '#84749B', { on: 2, wait: '@fails' });
     s += t.duo(C, 228, cw, '2. The line', 'Wait for the disk', { on: 3, now: ['3@line'], wait: '@line' }, NAVY, { on: 3, wait: '@wait' });
     s += t.duo(C, 340, cw, '3. Commit', 'On each database', { on: 4, now: ['4@commit'], wait: '@commit' }, GREEN, { on: 4, wait: '@each' });
     // the two orders
@@ -131,8 +131,8 @@
     s += row(0, 0, '', 'Prepared', { on: 2, off: '3@sends', wait: '@database' }, VIO) + row(0, 1, '', 'Prepared', { on: 2, off: '3@sends', wait: '@database' }, VIO) + row(0, 0, '', '$100.00', { on: 3, now: ['3@hundred'], wait: '@sends' }) + row(0, 1, '', '$0.00', { on: 3, wait: '@sends' });
     s += row(1, 0, '', 'Prepared', { on: 4, off: '4@must', wait: '@after' }, VIO) + row(1, 1, '', 'Prepared', { on: 4, off: '4@must', wait: '@after' }, VIO) + row(1, 0, '', '$70.00', { on: 4, now: ['4@commit#2'], wait: '@must' }, OKC) + row(1, 1, '', '$30.00', { on: 4, now: ['4@commit#2'], wait: '@must' }, OKC);
     s += row(2, 0, '', '$70.00', { on: 5, now: ['5@final'], wait: '@wallets' }, OKC) + row(2, 1, '', 'Prepared', { on: 5, off: '6@sends', now: ['5@promise'], wait: '@payouts' }, VIO) + row(2, 1, '', '$30.00', { on: 6, now: ['6@second'], wait: '@sends' }, OKC);
-    s += [['Both roll back', { on: 3, now: ['3@roll'], wait: '@roll' }], ['Both commit', { on: 4, now: ['4@both'], wait: '@both' }], ['The second commit comes', { on: 6, now: ['6@second'], wait: '@second' }]].map(function (q, i) { return part(label(cx(i) + CW / 2, 524, q[0]), q[1]); }).join('');
-    s += part(label(640, 612, 'At each place: the same end on both sides'), { on: 7, now: ['7@same'], wait: '@same' });
+    s += [['Both roll back', { on: 3, now: ['3@roll'], wait: '@roll' }], ['Both commit', { on: 4, now: ['4@both'], wait: '@both' }], ['The second commit', { on: 6, now: ['6@second'], wait: '@second' }]].map(function (q, i) { return part(label(cx(i) + CW / 2, 524, q[0]), q[1]); }).join('');
+    s += part(label(640, 330, 'Is this really safe?'), { on: 1, off: '2@before', now: ['1@safe'], wait: '@really' }) + part(label(640, 612, 'At each place: the same end on both sides'), { on: 7, now: ['7@same'], wait: '@same' });
     return { s: s, dy: 2 };
   };
 })();
