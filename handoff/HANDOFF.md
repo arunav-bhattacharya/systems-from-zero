@@ -161,7 +161,7 @@ Ask the owner about: money, Higgsfield credits, a new host or Worker, downloads 
 | The list of all stories (STOP 2) | Not ready to ask: 157 stories are not written | – |
 | 67 finished pictures for 158 lessons, so each one comes two or three times, at least 20 lessons apart | Not asked yet. Ask at STOP 2 | Yes, with no new pictures and no credits |
 | Which lessons are the 20 to 25 core lessons? | Comes out of the stories (key `core`). Ask at STOP 2 | The proposal of item 4 |
-| May the copies of the skills stay in this public repository? | Asked on 31 December 2026 | Delete this branch after the move, or make the repository private |
+| May the copies of the skills stay in this public repository? | Asked on 31 December 2026 | Yes while the move runs, then take `handoff/skills/` out. Do not make the repository private: the live site gets the older videos from its public release `videos` |
 | Merge to `main`, deletion of the older videos | Later | Not before all lessons are live |
 
 ## 6. Rules
