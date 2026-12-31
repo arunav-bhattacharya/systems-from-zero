@@ -209,9 +209,9 @@ Total: about 16:17.
 
 ### 14. Who decides?
 
-**Picture:** The big picture: two databases, each with a prepared change and a yes. First each one decides alone, and one side goes wrong: red. Then the payment service stands in the middle as the coordinator, and gets a log of its own.
+**Picture:** The big picture: wallets has a prepared change, and payouts did not answer yet. First wallets decides alone, and payouts says no: red. Then the payment service stands in the middle as the coordinator, asks both, and gets a log of its own.
 
-1. Both databases have their change prepared. But who says the word commit?
+1. Each database can give such a promise. But who says the word commit?
 2. Wallets knows only its own answer. If it commits alone, payouts can still say no.
 3. Then half a payment is back. So one program must ask both, and hear both answers.
 4. This program is the coordinator. In the app of Max, the payment service does this job.

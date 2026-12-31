@@ -113,7 +113,7 @@
 
   // step 7: BEGIN in a real console, a hard stop, a new console
   S[7] = function () {
-    var s = '', X = 84, wd = 700, C = 820, cw = 376, H = 35, Y = 108, HT = 366, y = function (i) { return Y + 74 + i * H; }, OFF = '5@opens';
+    var s = '', X = 84, wd = 700, C = 820, cw = 376, H = 35, Y = 108, HT = 366, y = function (i) { return Y + 74 + i * H; }, OFF = '5@opens+480';
     s += t.sql(X, Y, wd, HT, 'Console: wallets', { on: 0, off: OFF, now: ['1@console'] }) + t.q(X, y(0), wd, 'wallets=#', { on: 0, off: 2, now: [] });
     s += t.qt('s7b', X, y(0), wd, 'wallets=# BEGIN;', { on: 2, off: OFF, now: ['2@begin'], wait: 0 }, L(2, '@begin', 0), 60) + t.q(X, y(1), wd, 'BEGIN', { on: 2, off: OFF, wait: '@package' });
     ['wallets=*# UPDATE wallets', 'wallets-*#   SET balance_minor = balance_minor - 1000', "wallets-*#   WHERE id = 'w-17';"].forEach(function (l, i) { s += t.q(X, y(2 + i), wd, l, { on: 3, off: OFF, now: [i === 1 ? '3@thousand' : '3@takes'], wait: L(3, '@takes', 0) + i * 160 }); });
