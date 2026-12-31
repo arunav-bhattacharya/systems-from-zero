@@ -278,6 +278,7 @@ SFZ_RELEASE=yes tools/ship.sh "message" txn-07           # live
 ```
 
 What was tested in a plain Linux container (python:3.14-slim, arm64) on 31 December 2026: `validate.py --all`, `site/build.py` (158 of 158), `make-engine.sh`, `cv.py text`. `cv.py build` stopped there only because Node was not installed.
+Tested with a new clone from GitHub and the commands of this section: the clone needs 15 seconds and 470 MB, and on the Mac `cv.py ... build check` of `txn-07` gives the same film page as in the folder of the work.
 Not tested on Linux: each step with Chrome (`look slides check empty scan signs`), the labs, `ready.py`. Test them first with `txn-07`: `cv.py ... check` must print "0 too late". On the Mac it needs 18 seconds.
 
 ## 9. Tools and versions
