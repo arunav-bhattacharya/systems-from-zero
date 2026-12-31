@@ -8,8 +8,8 @@ Read in this order: this file, `rules/OWNER-PROMPT.md`, `SKILLS.md`, `../brief/F
 - Set up on 31 December 2026 in a Linux container (x86_64, Ubuntu 24.04, Python 3.13): the clone, `make-engine.sh`, `times.sh`, `plancheck.py` ("0 hints") and `storycheck.py` run.
 - **The film check does not run there:** the network of the container blocks `dl.google.com`, so Google Chrome cannot be installed. Each step with Chrome (`check look slides empty scan signs`, `figshot.cjs`, `onepage.cjs`) is open until the owner allows that host. The stories do not need it.
 - The private repository `iso-objects` cannot be opened from there.
-- Stories written, checked and pushed: 86 of 157 (g01 to g15).
-- Next: g16
+- Stories written, checked and pushed: 102 of 157 (g01 to g18).
+- Next: g19
 
 ## 0. Who does what
 
