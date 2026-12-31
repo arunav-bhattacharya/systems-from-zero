@@ -27,3 +27,5 @@ For a session that knows nothing about the work before it. State of 31 December 
 - Change nothing in the repositories ai-engineer-from-zero and devops-from-zero.
 - Only one session works in this folder at a time.
 - The repository is public: no key, no password, no private address, no private text.
+
+If you work in the cloud and see only GitHub: read `handoff/HANDOFF.md` first. It is newer than this file.

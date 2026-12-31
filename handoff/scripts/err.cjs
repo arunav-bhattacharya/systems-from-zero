@@ -1,0 +1,2 @@
+// node err.cjs DECK.html : the first errors of a film page, in some seconds
+const { chromium } = require('playwright-core'); (async () => { const b = await chromium.launch({ channel: 'chrome' }), p = await b.newPage(); const E = []; p.on('pageerror', (e) => E.push(String(e.message))); await p.goto('file://' + process.argv[2]); for (let i = 0; i < 40 && !E.length; i++) { if (await p.evaluate(() => window.READY)) break; await p.waitForTimeout(250); } await p.waitForTimeout(500); console.log(E.length ? E.join('\n') : 'no error'); await b.close(); })();

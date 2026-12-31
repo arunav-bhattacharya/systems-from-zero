@@ -1,0 +1,349 @@
+# Handoff: the redo of "Systems from zero"
+
+State of 31 December 2026, for a Claude in the cloud that sees only GitHub. Branch: `handoff/systems-from-zero`. It is `redo/film-sample` plus this folder.
+Read in this order: this file, `rules/OWNER-PROMPT.md`, `SKILLS.md`, `../brief/FILM.md`, `../brief/stories/BRIEF.md`.
+
+## 0. Who does what
+
+The owner, 31 December 2026: "The voice and video rendering can happen on the 2 Macs, but the rest can happen on Duet".
+
+| Cloud (Duet) | The two Macs (`MAC.md`) |
+|---|---|
+| Stories, scripts, pages, words of the diagrams, labs, figures, drawings, signs, all checks of the pictures, the fresh reader and the fresh checker, the record | Voice of film, diagram and page, time of each word, render, listen, second copy of each film, preview and release |
+
+They meet in git, on this branch:
+
+1. The cloud makes the words of a lesson, and marks "words ready" in `QUEUE.md`.
+2. A Mac makes the voice, and commits two small files (85 KB) with the time of each word: `handoff/times/<id>/`.
+3. The cloud runs `bash handoff/scripts/times.sh in <id>`, draws, checks, closes the record, and marks "drawn and checked".
+4. A Mac renders. After the yes to the list it also releases.
+
+Tested on 31 December 2026 with `txn-07`: with only these two files, the engine makes a `deck.html` that is byte for byte the same as with the full voice. So a check that the cloud closes is good for the render on the Mac.
+Do not wait for the Mac: while it makes the voice of some lessons, write the words of the next ones.
+
+**This repository is public.** No key, no password, no private address, no private text in a file or in a commit message.
+
+## 1. Goal
+
+A course of 158 lessons in 17 tracks: https://systems-from-zero.ai-arunav.workers.dev. Each lesson gets three things that belong together:
+
+- **One film with chapters.** It opens with a person who has a true problem. It builds each concept from the ground. It ends with one thing to do today.
+- **The page.** The same parts, order, person, example, names and amounts as the film, with commands that ran and a lab with tests.
+- **The lesson diagram.** One 3D story with a voice, one step for each part.
+
+The reader can write a small program, and is new to databases, networks, operating systems and distributed systems. English is a second language.
+The course is finished when all 158 lessons have this form live, the core lessons have a playlist page of their own, and a check of the live site is good for all 158.
+
+## 2. Done
+
+| What | State |
+|---|---|
+| Lessons in the new form (film, page, diagram) | 1 of 158: `txn-07` "Two-phase commit". Approved by the owner on 31 December 2026. It is on the preview, not on the live site |
+| Films in the new form | 1 of 158: `txn-07`, 29 steps, 16:09 |
+| Lessons in the form before it (page, diagram with voice, older videos) | 158 of 158, live since 21 December 2026 |
+| Older videos | 140 lesson videos and 144 story videos, live. They stay |
+| Plan of all stories | 158 of 158 lines: `brief/stories/plan.tsv`. `plancheck.py` prints 0 hints |
+| Full stories | 0 of 157 |
+| Tools | 49 files in `tools/`, most of them copied from DevOps from zero and changed for this course. Tested on `txn-07`. The release was tested only with `--dry` |
+
+Preview of the sample: https://sample-systems-from-zero.ai-arunav.workers.dev/#txn-07
+
+## 3. Left, in order
+
+Group A: the cloud does it. Group B: a Mac does it. Group C: the owner must decide.
+
+### 3a. The list of all stories (now)
+
+| No. | Item | Group |
+|---|---|---|
+| 1 | The stories of the 157 lessons, one file for each group: `brief/stories/g01.json` to `g26.json` | A |
+| 2 | Check all files with `storycheck.py`. Two fresh readers: is it true, and is it clear for a beginner? Repair | A |
+| 3 | Each concept is new in one lesson only. Repair the doubles | A |
+| 4 | `brief/stories/CONCEPTS.md`: which lesson builds up what. A proposal of 20 to 25 core lessons. What is missing or two times. Which lessons gain by an interactive diagram | A |
+| 5 | One private page for the owner with all of this and the pictures of the people. Send the link, and **stop: STOP 2** | A |
+| 6 | The yes of the owner to the list | C |
+
+The groups:
+
+| Group | Lessons |
+|---|---|
+| g01 | found-01 found-02 found-03 found-04 found-05 found-06 |
+| g02 | net-01 net-02 net-03 net-04 net-05 net-06 |
+| g03 | net-07 net-08 net-09 net-10 net-11 net-12 |
+| g04 | os-01 os-02 os-03 os-04 os-05 os-06 |
+| g05 | os-07 os-08 os-09 os-10 os-11 os-12 |
+| g06 | sql-01 sql-02 sql-03 sql-04 sql-05 |
+| g07 | sql-06 sql-07 sql-08 sql-09 sql-10 |
+| g08 | model-01 model-02 model-03 model-04 |
+| g09 | model-05 model-06 model-07 model-08 model-09 |
+| g10 | store-01 store-02 store-03 store-04 store-05 store-06 store-07 |
+| g11 | store-08 store-09 store-10 store-11 store-12 store-13 store-14 |
+| g12 | cache-01 cache-02 cache-03 cache-04 cache-05 |
+| g13 | cache-06 cache-07 cache-08 cache-09 cache-10 |
+| g14 | enc-01 enc-02 enc-03 enc-04 enc-05 |
+| g15 | repl-01 repl-02 repl-03 repl-04 repl-05 repl-06 repl-07 repl-08 |
+| g16 | shard-01 shard-02 shard-03 shard-04 |
+| g17 | shard-05 shard-06 shard-07 shard-08 shard-09 |
+| g18 | txn-01 txn-02 txn-03 txn-04 txn-05 txn-06 txn-08 |
+| g19 | dist-01 dist-02 dist-03 dist-04 dist-05 dist-06 dist-07 dist-08 |
+| g20 | cons-01 cons-02 cons-03 cons-04 cons-05 cons-06 |
+| g21 | msg-01 msg-02 msg-03 msg-04 msg-05 msg-06 |
+| g22 | msg-07 msg-08 msg-09 msg-10 msg-11 msg-12 |
+| g23 | stream-01 stream-02 stream-03 stream-04 stream-05 stream-06 stream-07 stream-08 |
+| g24 | batch-01 batch-02 batch-03 batch-04 batch-05 batch-06 batch-07 batch-08 |
+| g25 | batch-09 batch-10 batch-11 batch-12 batch-13 batch-14 batch-15 |
+| g26 | derive-01 derive-02 derive-03 derive-04 derive-05 derive-06 |
+
+### 3b. After the yes: before the first lesson
+
+| No. | Item | Group |
+|---|---|---|
+| 7 | Write `brief/stories/MAKE.md`, the recipe for writers, drawers and checkers. `tools/ready.py` and `tools/share.py` name it. Model: `docs/stories/MAKE.md` in the public repository `arunav-bhattacharya/devops-from-zero` | A |
+| 8 | The tracker page for the owner: `tools/board.py`, then `tools/tracker.py`. Private, one link, updated after each group | A |
+
+### 3c. The 157 lessons
+
+All ids of the table in 3a, the core lessons first, then the order of the course. For each lesson:
+
+| Step | What | Group |
+|---|---|---|
+| a | Run the lab and each command of the page. Save the output in `brief/runs/<id>/`, with the versions and the machine | A |
+| b | Script (`videos/films/<id>/story.json`), page (`content/lessons/<id>.json` from `brief/gen/`), words of the diagram, notes (`brief/stories/notes/<id>.md` with the table `## Concepts`) | A |
+| c | A fresh reader who knows only the earlier lessons. Repair. `tools/ready.py <id> words` | A |
+| d | Voice of the film and the time of each word | B: voice model, graphics chip, reference clip |
+| e | Voice of the diagram, sound for "Listen to this lesson" | B: the same |
+| f | Draw: `scenes*.js`, `parts.js`, `signs.txt`, with the real times of `handoff/times/<id>/` | A |
+| g | `slides check empty scan signs`, then the fresh checker and the record | A |
+| h | Render, listen, look at the finished film, publish | B: voice files, large files |
+| i | Second copy of the film on the second Mac, release, compare with the live site | B: sign-in at Cloudflare, films that are not in git |
+
+### 3d. At the end
+
+| No. | Item | Group |
+|---|---|---|
+| 9 | The first release of `txn-07`. Rule of the owner: a release only after the yes to the sample **and** to the list | B, after item 6 |
+| 10 | The playlist page of the core lessons (`tools/chapters.py` and `site/film/` have parts of it) | A, release B |
+| 11 | The interactive diagrams for the lessons that the owner chose. The old ones are on `main` in the key `stepper` and `sim` of `content/lessons/*.json` | A |
+| 12 | Before a merge to `main`: `.github/workflows/ci.yml` compares `web/` with a build and has a deploy step. Both do not fit films that are not in git | A, the merge C |
+| 13 | Delete the older videos and their page | C |
+
+## 4. Decisions of the owner, in the owner's words
+
+Approved:
+- 31 December 2026, to the question about the sample "Two-phase commit" and about a rewrite of five commits: "Yes to both".
+- 20 December 2026: "Yes - go ahead with all pending work, don't ask me everytime".
+- 19 December 2026: "Keep the Manim videos as a backup video for the lessons".
+- "Use parallel helpers on Opus with medium effort: writers, drawers, checkers."
+
+Changed or refused:
+- About the first form of the sample: "the form is right, but it is from before my newest rules. Bring it to them".
+- "The page titles are too verbose and big. Simplify it and keep it short and simple but relevant to the lesson."
+- "Make playpen Sans as the default font for Text and Diagram, with weight as 350".
+- "Instead of text links you can use meaningful icons, and on mouse hover you can show the appropriate text for it."
+- "The AI engineer created a better version of these apple style objects, use them".
+- About openings: "I don't like to have the same template for all of the opening scene to look the same."
+
+The most important rules:
+- "Think from a first principles standpoint and don't assume the reader knows things. Explain every new concept that you introduce from ground up."
+- "Don't worry about the length of the video. The important thing is the concept should be crisp and clean to any novice who is learning the concept for the first time. They should be able to reason about the concept."
+- "I already chose the looks and the rules. Do not ask me about them again."
+- "A correction from me counts for all lessons, also for the finished ones."
+
+The full text: `rules/OWNER-PROMPT.md`.
+
+Ask the owner about: money, Higgsfield credits, a new host or Worker, downloads and installs, deletion, a merge to `main`, a rewrite of the git history, a change of a plugin. Put all questions in one message. All else: decide alone.
+
+## 5. Open questions
+
+| Question | State | Suggested answer |
+|---|---|---|
+| The sample "Two-phase commit" | Answered: yes on 31 December 2026. It is not live, because a release waits for the yes to the list too | Release it after STOP 2, as the first lesson |
+| The list of all stories (STOP 2) | Not ready to ask: 157 stories are not written | – |
+| 67 finished pictures for 158 lessons, so each one comes two or three times, at least 20 lessons apart | Not asked yet. Ask at STOP 2 | Yes, with no new pictures and no credits |
+| Which lessons are the 20 to 25 core lessons? | Comes out of the stories (key `core`). Ask at STOP 2 | The proposal of item 4 |
+| May the copies of the skills stay in this public repository? | Asked on 31 December 2026 | Delete this branch after the move, or make the repository private |
+| Merge to `main`, deletion of the older videos | Later | Not before all lessons are live |
+
+## 6. Rules
+
+**Text.** ASD-STE100: 20 words or fewer in a sentence, 25 in a description. Active voice, simple words, no idioms, no contractions, no dashes as a pause. Each "must", "always" and "better" has its "because". No week, day or lesson number. Name a lesson by its title.
+
+**Teaching.** List each technical word, sign, tool and unit first. Known from an earlier lesson: one sentence and a link. New: a step of its own before it is used. Order: need, smallest example with real input and output, one change, name, rule and its edge. The question comes before the operation. Calculate slowly, with numbers for the head.
+
+**Facts.** Run each command. Save the output. A line that nobody saw does not go on a screen. On Linux, name the machine: the numbers of the sample are from an Apple computer.
+
+**Figures.** Origin. One claim for each figure, the kind chosen from the text, a wide and a phone drawing, one accent, no text under 12 px.
+
+**Film.** Opening: a drawn person with a true problem, the screen of this person, "Behind the scene" only where the cause is hidden, each with its own shape. Then topic, promise, cure in green. One comparison with real life near the start. Then real work on real screens. One example goes through film, page and diagram. The picture shows what the voice says, at that word. Red cross wrong, green tick right, blue for the thing that is explained. A system with five parts or more gets one map. End: when to use it, when something simpler is enough, dos and don'ts, one thing to do today. No shape and no comparison comes two times in the course.
+
+**Fonts.** Site: Playpen Sans 350, code in Maple Mono Normal. Film: Google Sans Flex, code in Maple Mono Normal, the panel of the opening in Hanken Grotesk. No Apple system font.
+
+**Voice.** Algieba, about 200 words a minute (the engine: 199.2). PostgreSQL is spoken "post gress", SQL is "sequel" (`videos/films/cv.json`). Score: "Soft marimba AI 2".
+
+**Length.** Free. The sample has 16 minutes.
+
+**Order.** The check comes before the render. No render without a record that fits the files.
+
+**Helpers.** 4 to 8 lessons each, own files, no git, no release. Their report is not a proof: run the check again.
+
+**Commits.** `git -c user.email=arunav-bhattacharya@users.noreply.github.com commit`. Without this address GitHub refuses the push.
+
+## 7. Folder map
+
+| Folder | What |
+|---|---|
+| `content/course.json` | Parts, tracks, order of the lessons |
+| `content/lessons/<id>.json` | The lesson: text, figures, diagram, quiz. A generator in `brief/gen/` writes it: change the generator |
+| `content/stage/<id>/` | The voice of the lesson diagram (mp3) and its times |
+| `videos/films/<id>/` | The source of a film. Shared: `cv.json`, `cast.js`, `known-data.js` (118 signs), `brands.js` (36 logos), `signs/` |
+| `videos/films/checks/<id>.txt` | The record of the check of a film |
+| `brief/` | Guides. New: `FILM.md`, `stories/`. Older, still right for the lesson record: `LESSON2.md` |
+| `brief/stories/` | Plan, brief, checks, notes, tracker |
+| `brief/runs/<id>/` | Scripts and real output |
+| `labs/` | Gradle project in Kotlin, `labs/env/` has the Docker files |
+| `site/` | The builder of the site. `site/film/` is the page of a lesson with a film |
+| `web/` | The built site. Do not edit it by hand |
+| `tools/` | Checks, queues, release |
+| `videos/scenes`, `videos/scripts`, `videos/story`, `videos/concept` | Older videos and a first try. Do not use them for new films |
+| `build/` | Not in git: the engine, the work folders of the films, logs |
+| `handoff/` | This handoff: `rules/`, `skills/`, `engine/`, `scripts/` (quick helpers), `times/` (the word times of each film), `QUEUE.md`, `MAC.md` |
+
+Not in git, only on the Mac: see section 13.
+
+## 8. Commands
+
+**Get the branch without the old films** (the full history has 6 GB):
+
+```bash
+git clone --depth 1 --filter=blob:none --no-checkout --branch handoff/systems-from-zero https://github.com/arunav-bhattacharya/systems-from-zero
+cd systems-from-zero
+git sparse-checkout set --no-cone '/*' '!/web/video/' '!/web/stage/'
+git checkout
+```
+
+**Set up:**
+
+```bash
+pip install markdown pygments
+bash handoff/engine/make-engine.sh          # makes build/engine. Needs the program patch
+bash handoff/scripts/times.sh in txn-07       # the real word times of the sample
+mkdir -p ~/.cache/explainer-video && (cd ~/.cache/explainer-video && npm install playwright-core@1.66.0)   # and Google Chrome
+```
+
+**Stories:**
+
+```bash
+python3 brief/stories/plancheck.py          # must print 0 hints
+python3 brief/stories/read.py found-01      # the words of one lesson
+python3 brief/stories/storycheck.py g01     # one group. With no name: all, and what is missing
+```
+
+**Lesson and site:**
+
+```bash
+python3 site/validate.py content/lessons/txn-07.json
+python3 site/validate.py --all              # warnings about missing videos are normal here
+python3 tools/ready.py txn-07 words         # the gate before the voice
+NODE_PATH=~/.cache/explainer-video/node_modules node site/figshot.cjs txn-07 /tmp/figs
+NODE_PATH=~/.cache/explainer-video/node_modules node tools/onepage.cjs txn-07 /tmp/page
+```
+
+**Film:**
+
+```bash
+CV="python3 build/engine/engine/cv.py videos/films/txn-07"
+$CV text                                    # words, length, storyboard
+$CV build                                   # the page of the film. Needs Node
+$CV look 3                                  # pictures of step 3
+$CV slides 1,2 && $CV check empty scan signs
+$CV record                                  # closes the check
+$CV voice time                              # Mac
+$CV render frames listen publish            # Mac
+```
+
+**Labs:**
+
+```bash
+cd labs
+./gradlew :sql:solutionTest --tests 'sfz.txn.l07.*'
+docker compose -f env/postgres.yml up -d
+```
+
+**Release, only from the Mac, only after STOP 2:**
+
+```bash
+tools/preview.sh "message"                               # the preview address
+tools/ship.sh --dry "message" txn-07                     # all checks, no commit, no deploy
+SFZ_RELEASE=yes tools/ship.sh "message" txn-07           # live
+```
+
+What was tested in a plain Linux container (python:3.14-slim, arm64) on 31 December 2026: `validate.py --all`, `site/build.py` (158 of 158), `make-engine.sh`, `cv.py text`. `cv.py build` stopped there only because Node was not installed.
+Not tested on Linux: each step with Chrome (`look slides check empty scan signs`), the labs, `ready.py`. Test them first with `txn-07`: `cv.py ... check` must print "0 too late". On the Mac it needs 18 seconds.
+
+## 9. Tools and versions
+
+| Tool | On the Mac | For |
+|---|---|---|
+| Python | 3.15.3, and 3.14 with markdown and pygments | Site, tools |
+| Node | 24.18.0, playwright-core 1.66.0, Google Chrome 159 | All pictures and page checks |
+| JDK | 25, and 21 for Spark. Gradle 9.8.2 (wrapper), Kotlin 2.4.21 | Labs |
+| Docker | 29.5.3 | Labs: postgres:18, redis:8.10.3, apache/kafka:4.4.0, mongo:9.0, cassandra:5.0.9, neo4j:2026.10.1, opensearch:3.9.0, dynamodb-local:3.3.2, rabbitmq:4.4.0 and others in `labs/env/` |
+| ffmpeg | 9.1 | Films |
+| mlx 0.32.5, mlx-audio 0.6.9, Qwen3-TTS 1.7B | In `~/voice-samples/.venv` | Voice, Mac only |
+| faster-whisper 1.2.1 | In `~/.cache/afz-redo/asr-venv` | Time of each word |
+| wrangler | Through npx | Preview and release, needs a sign-in |
+
+## 10. The model to copy: txn-07
+
+| Part | Files |
+|---|---|
+| Film | `videos/films/txn-07/` (`STORYBOARD.md` is the text to read), the record `videos/films/checks/txn-07.txt` |
+| Page and diagram | `content/lessons/txn-07.json`, made by `brief/gen/txn07.py`, `txn07_parts.py`, `txn07_stage.py`, `txn07_map.py`, `txn07_zoom.py` |
+| Real output | `brief/runs/txn-07/` |
+| Notes with the concept table | `brief/stories/notes/txn-07.md` |
+| What it shows | How each concept is built from the ground: transaction, commit, crash, log, lock, prepared change, coordinator, recovery |
+
+Other models, only for reading: the lesson "Attention" of AI Engineer from zero (https://ai-engineer-from-zero.ai-arunav.workers.dev/lessons/w02d5/), and `docs/stories/` in the public repository devops-from-zero (`MAKE.md`, `CLOSE.md`, `g1.json` to `g8.json`, `make.py` and `page.html` for the page of item 5).
+
+## 11. Known bugs, and what failed before
+
+- **A build without the video files takes the videos out of about 145 pages.** So never commit `web/` from the cloud, and never deploy from there. Commit only `content/`, `brief/`, `videos/films/`, `tools/` and `site/`.
+- Each deploy replaces all files of the site. A film that is not on the deploying computer is gone from the live site. `ship.sh` stops when one is missing.
+- `cv.py build` and `signs` wait about 100 seconds when the page of the film has a script error. Look for the error first: `handoff/scripts/q.sh <id>` (some seconds).
+- After a run of `tools/far.sh`, `deck.html` has paths of the second Mac, and local checks hang. Run `cv.py build` first.
+- `cv.py keep` takes an old finished film in the work folder and breaks. Move it away first.
+- A psql that is stopped only on the client keeps its lock in the container. Stop the process inside the container.
+- `tools/ready.py` and `tools/share.py` name `brief/stories/MAKE.md`, which does not exist yet.
+- Faults that only a look at the slides found: a prepared database that says no later, and a refused change shown in the log of the database. Both are impossible in PostgreSQL.
+- On the first site, 160 films were made before the check of the slides, and all had to be made again three times. So the check comes before the render.
+- Helpers in parallel cannot see each other: they repeat shapes and comparisons. So one person plans them for the full course (`plan.tsv`), and a script checks them.
+- Lessons that explain the same thing: `terms.tsv` shows 126 terms in more than one lesson, for example "Idempotency key" in 8 lessons.
+- Safari and a real iPhone were never tested with the sample.
+
+## 12. Files that other sessions or courses also change
+
+| File | Who |
+|---|---|
+| `content/course.json`, `site/`, `web/`, `videos/films/cv.json`, `cast.js`, `known-data.js`, `brands.js` | Each session of this course. One session in the cloud and one on the Mac, each with its own files (section 0) |
+| The store iso-objects (private repository) | All courses |
+| The skills concept-video, learning-site, lesson-writer, origin-design-system | All courses. This course has fixed copies |
+| The GitHub release `videos` of this repository | `ship.sh` puts older videos there |
+| The Cloudflare Worker `systems-from-zero` and its alias `sample` | Preview and release |
+| On the Mac: `~/.cache/afz-redo` and `~/.cache/dfz-turn` (locks), `~/voice-samples/.venv`, `~/.cache/explainer-video` | All courses |
+| On the second Mac: `~/sfz-mirror` (this course), `~/dfz-mirror/bin` (DevOps, only read) | This course and DevOps |
+
+The branches `main` and `redo/format-2` are complete on GitHub. `claude/kind-edison-s63h5t` and `concepts-rewrite` are old branches on GitHub. There is no other worktree and no stash.
+
+## 13. Not on GitHub
+
+| What | Where on the Mac | Why |
+|---|---|---|
+| The film of txn-07 (`.mp4`, 75 MB, with its pieces) | `web/video/film/`, `build/filmstore/`, and a copy on the second Mac | Large. You can see it on the preview |
+| Voice takes and work files of txn-07 | `build/films/txn-07/` (834 MB). An older try: `build/films/old/` (379 MB) | Large, and made voice. The word times are in `handoff/times/txn-07/` |
+| Background scores | `web/scores/*.mp3` | Large. The site serves them |
+| Reference clips of the voice | `algieba.wav`, `despina.wav` in the skill my-clone-voices, and `~/voice-samples/` | Voice samples |
+| The skill iso-objects | In its own private repository | It must not be in a public place |
+| Sign-in data | `~/Library/Preferences/.wrangler`, `~/.config/gh`, `~/.ssh/config` | Secret |
+| The book playbooks `book-companion-recipe.md` and `web-design-system.md` | `~/.claude/playbooks/` | This course does not use them |
+| `labs/sim/.jqwik-database` (changed) | In the working folder | A cache of a test run |
+| Two lines of the memory notes, about the second Mac and about the work of the owner | `~/.claude/projects/.../memory/` | Private |

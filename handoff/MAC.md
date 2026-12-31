@@ -1,0 +1,22 @@
+# The work of the two Macs
+
+For a Claude Code session on the Mac, in `~/workspace/claude-code/systems-from-zero`. The owner, 31 December 2026: "The voice and video rendering can happen on the 2 Macs, but the rest can happen on Duet".
+
+Start each round with `git pull --rebase` on the branch `handoff/systems-from-zero`. Only one session works in this folder. Before a heavy job, look what runs, and use the locks (`~/.cache/afz-redo`).
+
+## Job 1: voice and times, when `QUEUE.md` says "words ready"
+
+1. `python3 tools/ready.py <id> words`. If it says NOT READY, write the reason into the row and stop.
+2. `python3 build/engine/engine/cv.py videos/films/<id> voice time` (many lessons: `tools/filmq.py voice`, `tools/filmq.py time`).
+3. The voice of the diagram and the sound for "Listen to this lesson": `site/stagevoice.py`, `tools/stageq.py`.
+4. `bash handoff/scripts/times.sh out <id>`. Commit `handoff/times/<id>/`, `content/stage/<id>/`, and the row. Push.
+
+## Job 2: render and release, when `QUEUE.md` says "drawn and checked"
+
+1. The record `videos/films/checks/<id>.txt` must fit the files: the engine refuses the render if not. Then the lesson goes back to the cloud.
+2. `python3 build/engine/engine/cv.py videos/films/<id> render frames listen publish` (many: `tools/filmq.py render`, on the second Mac: `tools/far.sh`).
+3. Look at the finished film. `tools/filmstore.py add <id>`, `copy`, `verify`.
+4. Release only after the yes of the owner to the list of stories (STOP 2): `tools/ship.sh --dry`, then `SFZ_RELEASE=yes tools/ship.sh "<message>" <id>`. Then `tools/sitecheck.py` on the live site.
+5. Fill in the row, commit, push.
+
+The release stays on the Mac: the films are not in git, each deploy replaces all files of the site, and the sign-in for Cloudflare is only there.

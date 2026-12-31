@@ -1,0 +1,6 @@
+- [Analogies close to topic](analogies-close-to-topic.md) — owner rule: reuse earlier-lesson pictures or daily scenes, nearest to the topic
+- [Redo format 2 project](redo-format-2-project.md) — branch, pilot txn-07, second-Mac access notes
+- [Continue without asking](continue-without-asking.md) — run batch after batch; still ask for merge, deletes, cost
+- [Concept-video object look](concept-video-object-look.md) — use the AI Engineer engine2 look, approved 2026-12-23
+- [Film form sample](film-form-sample.md) — sample txn-07 approved 2026-12-31; the list of all stories is next, then STOP 2
+- [Commit with noreply address](commit-with-noreply-address.md) — else GitHub refuses the push; set it in each commit command
