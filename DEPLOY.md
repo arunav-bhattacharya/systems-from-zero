@@ -38,37 +38,37 @@ A remade video keeps its link: name its file after `--` and the upload replaces 
 
 Cloudflare's dashboard changes now and then, so button names may differ a little from these steps.
 
-## Option A: GitHub Actions deploys on every push (set up once)
+## Deploy from the Mac (the only way)
 
-The repo has `.github/workflows/ci.yml`. On every push to `main` it validates the lessons, checks that the
-committed `web/` matches a fresh build, runs every lab's reference solutions, and then runs `wrangler deploy`.
-The deploy step needs two secrets from your Cloudflare account:
-
-1. Create an API token. In the Cloudflare dashboard, open **My Profile** → **API Tokens** → **Create Token**,
-   use the **Edit Cloudflare Workers** template, pick your account, then **Create Token**. Copy it (it is shown once).
-2. Find your Account ID under **Workers & Pages** (right-hand panel).
-3. In the GitHub repo, open **Settings** → **Secrets and variables** → **Actions** → **New repository secret**
-   and add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
-4. Push to `main`, or open **Actions** → **ci** → **Run workflow**.
-
-Without the secrets, the deploy step is skipped and the checks still run.
-
-## Option B: let Cloudflare watch the repo
-
-In **Workers & Pages** → **Create** → **Import a repository**, pick this repo, set the production branch to `main`,
-no build command, deploy command `npx wrangler deploy`, root directory `/`. Use this instead of Option A, not as well.
-
-## Option C: deploy from your Mac
+A push does not deploy: there is no Cloudflare key on GitHub, and the films are not in git. A deploy from GitHub would remove the films from the site,
+because each deploy replaces all files. So do not add a key there, and do not connect the repository in the Cloudflare dashboard.
 
 ```bash
 npx wrangler login
 ```
 
+The branch `main` holds the old site until the redo is merged. `tools/ship.sh` refuses to run there.
+
+A preview that does not touch the live site:
+
 ```bash
-npx wrangler deploy
+npx wrangler versions upload --preview-alias sample
 ```
 
-`wrangler login` opens a browser to approve access once. `wrangler deploy` prints the site's URL at the end.
+A release builds from the commit, cuts the films into pieces, compares the films of the live site with the ones on this Mac, deploys, and then asks the live site for all lessons:
+
+```bash
+SFZ_RELEASE=yes tools/ship.sh "<message>" <lesson id>
+```
+
+With `--dry` it does each check, and no commit, no push and no deploy.
+
+## The films with chapters
+
+| Files | Where |
+|---|---|
+| `web/video/film/<id>.mp4` in 1440p | on this Mac, not in git. A second copy with the same checksum is on the second Mac (`tools/filmstore.py`) |
+| the pieces of 8 MiB of a film over 24 MiB | made by `tools/filmcut.py` before the upload, joined by `site/filmjoin.js` in the worker. Cloudflare takes no file over 25 MiB |
 
 ## Changing the course later
 
@@ -84,11 +84,11 @@ npx wrangler deploy
    python3 site/build.py
    ```
 
-3. Commit `content/` and `web/` together and push. Or commit `content/` and let `tools/ship.sh` build from the commit,
-   check one page, commit `web/`, push, upload new MP4s to the release and deploy:
+3. Commit `content/`, and let `tools/ship.sh` build from the commit, check one page, commit `web/`, push, upload new older
+   MP4s to the release and deploy:
 
    ```bash
-   tools/ship.sh "<message>" <lesson id>
+   SFZ_RELEASE=yes tools/ship.sh "<message>" <lesson id>
    ```
 
 ## If something goes wrong

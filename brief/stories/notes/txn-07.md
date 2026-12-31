@@ -16,7 +16,7 @@ On a Mac (Apple silicon, Docker, PostgreSQL 18.7), December 2026. The scripts an
 | The next payment waits 10.2 s with `lock_timeout = '10s'`, and then it fails | `film-two.log` |
 | `PREPARE` is a record of 301 bytes with the id in it, `COMMIT_PREPARED` one of 42 bytes; the locks of a prepared change have no pid; blocker `{0}` | `extra.log` |
 | An error stops the full transaction: `COMMIT` answers `ROLLBACK`. A statement with no `BEGIN` is final at once | `extra.log` |
-| A prepare and a commit take less than 1 ms each (three small payments) | `film-two.log` |
+| A prepare took 0.6 to 2.2 ms and a commit 0.8 to 1.1 ms (three small payments) | `film-two.log` |
 | `XaDemo`, and 10 of 10 tests of the lab with the reference answer, with a crash after prepare, after the line, and after the first commit | `demo-xa.log`, `tests.log` |
 | Each box of the page, typed as a reader does | `page.log` |
 

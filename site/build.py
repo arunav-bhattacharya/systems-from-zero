@@ -16,9 +16,12 @@ Flashcards in a record are ignored: the site has no review cards.
 Needs: pip install markdown pygments. When this python3 has no markdown module, the script runs itself again with
 a Python that has it (SITE_PY, or one of the usual places on the Mac of the owner).
 
-Overrides (each one is optional; tools/cleanbuild.sh and the tests use them): SFZ_WEB (the output folder),
-SFZ_VIDEO (the posters and captions of the lesson videos, default web/video), SFZ_STORY (the story files, default
-content/story), SFZ_STORY_MEDIA (the finished story videos, default web/video/story).
+The code of a page (terminals, the code editor) comes from site/codeblock.py, and its look is site/code.css.
+
+Overrides (each one is optional; tools/cleanbuild.sh and the tests use them): SFZ_WEB (the output folder; with it,
+build/preview.html is not written), SFZ_CONTENT (another folder for content/, for example with a changed lesson), SFZ_FILMS
+(the stories of the films, default videos/films), SFZ_VIDEO (the posters and captions of the lesson videos, default web/video), SFZ_STORY (the story files, default
+story/ in the content folder), SFZ_STORY_MEDIA (the finished story videos, default web/video/story).
 """
 import base64, html, json, os, pathlib, re, sys, urllib.parse
 
@@ -46,48 +49,49 @@ def _python_with_markdown():
 _python_with_markdown()
 
 import markdown  # noqa: E402
-from pygments import highlight  # noqa: E402
-from pygments.formatters import HtmlFormatter  # noqa: E402
-from pygments.lexers import get_lexer_by_name  # noqa: E402
 
 sys.path.insert(0, str(ROOT / "site"))
 import validate  # noqa: E402  (only lessons that pass the brief are published)
+from codeblock import box, place_of, prompt  # noqa: E402  (the terminals and the code editor)
 SITE = ROOT / "site"
-WEB = pathlib.Path(os.environ.get("SFZ_WEB") or ROOT / "web")
-STORY = pathlib.Path(os.environ.get("SFZ_STORY") or ROOT / "content/story")
+CONTENT = validate.CONTENT
+WEB = pathlib.Path(os.environ.get("SFZ_WEB") or ROOT / "web").resolve()
+STORY = pathlib.Path(os.environ.get("SFZ_STORY") or CONTENT / "story")
 STORY_MEDIA = pathlib.Path(os.environ.get("SFZ_STORY_MEDIA") or ROOT / "web/video/story")
 VIDEO = pathlib.Path(os.environ.get("SFZ_VIDEO") or ROOT / "web/video")   # posters and captions of the lesson videos; their MP4s are on the GitHub release "videos"
 REPO = "https://github.com/arunav-bhattacharya/systems-from-zero"
 KEY = "sfz-v1"                      # the saved progress of a reader. Never change it
 CHECKED = "December 2026"           # "Facts checked: <Month> <Year>", the only date on the site (course.json "checked" wins)
-FMT = HtmlFormatter(nowrap=True)
-ALIAS = {"sh": "bash", "shell": "bash", "console": "bash", "zsh": "bash", "kt": "kotlin", "kts": "kotlin", "txt": "text", "": "text",
-         "psql": "postgresql", "pgsql": "postgresql", "cql": "sql", "hql": "sql", "sparksql": "sql", "spark-sql": "sql",
-         "mongo": "javascript", "mongosh": "javascript", "js": "javascript", "redis": "text", "redis-cli": "text",
-         "py": "python", "yml": "yaml", "dockerfile": "docker", "compose": "yaml", "tcpdump": "text", "out": "text", "output": "text"}
-
-
-def hl(lang, src):
-    lang = ALIAS.get((lang or "").lower(), (lang or "text").lower())
-    try:
-        lex = get_lexer_by_name(lang)
-    except Exception:
-        lex = get_lexer_by_name("text")
-    return highlight((src or "").rstrip("\n"), lex, FMT)
 
 
 LANG_NAME = {"java": "Java", "kotlin": "Kotlin"}
-FENCE = r"```([\w+-]*)([ \t]+solo)?[ \t]*\n(.*?)```"
+# ```sql transfer.sql:3 names the file of the tab and the line of the caret. "solo" marks a Java or Kotlin sample with no twin
+FILE = r"[ \t]+(?!solo\b)[\w./:,-]+"
+FENCE = r"```([\w+-]*)([ \t]+[\w./:,-]+)?[ \t]*\n(.*?)```"
+INSIDE = r"((?:(?!```).)*)"   # the code of one fence, never over its end
+TWINS = rf"```(java|kotlin)({FILE})?[ \t]*\n{INSIDE}```\s*```(?!\1)(java|kotlin)({FILE})?[ \t]*\n{INSIDE}```"
 
 
-def pair_item(lang, inner):
-    return f'<div class="pi" data-lang="{lang}"><span class="lg">{LANG_NAME[lang]}</span>{inner}</div>'
+def pair_item(lang, sample):
+    return f'<div class="pi" data-lang="{lang}">{sample}</div>'
 
 
 def pair(items, side=False):
     """Java and Kotlin versions of one sample; the reader's Java/Kotlin/Both switch picks what shows."""
     tabs = "".join(f'<button data-act="lang" data-lang="{k}">{v}</button>' for k, v in (("java", "Java"), ("kotlin", "Kotlin"), ("both", "Both")))
     return f'<div class="pair{" cols2" if side else ""}"><div class="pairbar" role="group" aria-label="Code language">{tabs}</div>{"".join(items)}</div>'
+
+
+def table_cell(m):
+    """The code of a cell: whole_words. A name such as amount_minor that is no code can break after its "_"."""
+    cell = re.sub(r"<code>([^<]*)</code>", whole_words, m[0])
+    parts = re.split(r"(<code>.*?</code>|<[^>]+>)", cell, flags=re.S)
+    return "".join(x if x.startswith("<") else re.sub(r"(?<=\w)_(?=\w)", "_<wbr>", x) for x in parts)
+
+
+def whole_words(m):
+    words = (f'<span class="whole">{w}</span>' if len(html.unescape(w)) <= 16 else w for w in m[1].split(" "))
+    return "<code>" + " ".join(words) + "</code>"
 
 
 def md(text):
@@ -97,25 +101,27 @@ def md(text):
         return ""
     blocks = []
 
-    def pre(lang, code):
-        return f'<pre class="code" data-lang="{html.escape(lang or "text")}"><code>{hl(lang, code)}</code></pre>'
+    def one(lang, code, info):
+        info = (info or "").strip()
+        return box(lang, code, info="" if info == "solo" else info)
 
     def stash_pair(m):
-        a, b = (m.group(1), m.group(3)), (m.group(4), m.group(6))
-        items = sorted([a, b], key=lambda x: x[0] != "java")  # Java first
-        blocks.append(pair([pair_item(l, pre(l, c)) for l, c in items]))
+        items = sorted([m.group(1, 3, 2), m.group(4, 6, 5)], key=lambda x: x[0] != "java")  # Java first
+        blocks.append(pair([pair_item(lang, one(lang, code, info)) for lang, code, info in items]))
         return f"\n\nCODEBLOCK{len(blocks) - 1}X\n\n"
 
     def stash(m):
-        blocks.append(pre(m.group(1), m.group(3)))
+        blocks.append(one(m.group(1), m.group(3), m.group(2)))
         return f"\n\nCODEBLOCK{len(blocks) - 1}X\n\n"
 
-    text = re.sub(r"```(java|kotlin)()[ \t]*\n(.*?)```\s*```(?!\1)(java|kotlin)()[ \t]*\n(.*?)```", stash_pair, text, flags=re.S)
+    text = re.sub(TWINS, stash_pair, text, flags=re.S)
     text = re.sub(FENCE, stash, text, flags=re.S)
     out = markdown.markdown(text, extensions=["tables", "sane_lists"], output_format="html")
     out = re.sub(r"<p>CODEBLOCK(\d+)X</p>", lambda m: blocks[int(m.group(1))], out)
     # external links open in a new tab
     out = re.sub(r'<a href="(https?://[^"]+)"', r'<a href="\1" target="_blank" rel="noopener"', out)
+    # in a table, a short word of code stays whole: a line breaks only between the words (app.js, fitTables, has the next steps)
+    out = re.sub(r"<t[dh][^>]*>.*?</t[dh]>", table_cell, out, flags=re.S)
     out = out.replace("<table>", '<div class="tablewrap"><table>').replace("</table>", "</table></div>")
     # format 2 lessons end each part with one next action; the page sets it apart
     out = re.sub(r"<p>Next action: (.)", lambda m: f'<p class="nextact"><span class="label">Next action</span>{m.group(1).upper()}', out)
@@ -147,11 +153,18 @@ def mcq(q):
             "why": inline(q.get("why", "")), "from": q.get("from")}
 
 
-def code(c):
+def code(c, title=""):
+    """A sample of a try box, of the drill or of a comparison: {"box": its HTML, and what the page needs beside it}."""
     if not c or not c.get("src"):
         return None
-    out = {"lang": c.get("lang", "text"), "title": c.get("title", ""), "html": hl(c.get("lang"), c["src"]),
-           "run": c.get("run", ""), "file": c.get("file", "")}
+    lang = c.get("lang", "text")
+    if lang == "md":   # an answer in words is normal text
+        return {"lang": "md", "box": f'<div class="prose">{md(c["src"])}</div>'}
+    f, at = c.get("file", ""), c.get("caret")   # "caret": 6 or "5,9-11" marks lines, as the number in a fence does
+    info = f.split("/")[-1] + (f":{at}" if at else "")
+    title = c.get("title") or title
+    with prompt(place_of(title), c.get("terminal")):
+        out = {"lang": lang, "file": f, "box": box(lang, c["src"], title, info, c.get("run", ""), c.get("on", ""), c.get("in", ""))}
     if c.get("alt"):
         out["alt"] = code(c["alt"])
     return out
@@ -159,17 +172,31 @@ def code(c):
 
 def compare(c):
     """Three shapes: Java and Kotlin, two samples a and b, or a table (format 2: head and rows)."""
+    out = {"title": inline(c.get("title", "")), "note": md(c.get("note", ""))}
     if c.get("java") and c.get("kotlin"):
-        return {"title": inline(c.get("title", "")),
-                "java": {"title": c["java"].get("title", "Java"), "html": hl("java", c["java"]["src"])},
-                "kotlin": {"title": c["kotlin"].get("title", "Kotlin"), "html": hl("kotlin", c["kotlin"]["src"])},
-                "note": md(c.get("note", ""))}
+        return {**out, **{k: code({**c[k], "lang": k}) for k in ("java", "kotlin")}}
     if c.get("rows"):
-        return {"title": inline(c.get("title", "")), "head": [inline(x) for x in c.get("head", [])],
-                "rows": [[inline(x) for x in r] for r in c["rows"]], "note": md(c.get("note", ""))}
-    side = lambda x: {"label": x.get("label", ""), "title": x.get("title", x.get("label", "")), "lang": x.get("lang", "text"),
-                      "html": hl(x.get("lang"), x.get("src", ""))}
-    return {"title": inline(c.get("title", "")), "a": side(c["a"]), "b": side(c["b"]), "note": md(c.get("note", ""))}
+        return {**out, "head": [inline(x) for x in c.get("head", [])], "rows": [[inline(x) for x in row] for row in c["rows"]]}
+    return {**out, **{k: {**(code(c[k], c[k].get("label", "")) or {}), "label": c[k].get("label", "")} for k in ("a", "b")}}
+
+
+def worked_step(s):
+    """A step of the worked example: the text, and a sample (with its twin in the other language)."""
+    def sample(src, lang):
+        return code({"src": src, "lang": lang or "text", "terminal": s.get("terminal"), "file": s.get("file", ""), "caret": s.get("caret")})
+    out = {"say": md(s.get("say", "")), "code": sample(s.get("code"), s.get("lang"))}
+    if out["code"] and s.get("alt_code"):
+        out["code"]["alt"] = sample(s["alt_code"], s.get("alt_lang"))
+    return out
+
+
+def zoom(z):
+    """A picture that the reader goes into. {title, lead, caption, wide and phone: {svg, views: {stop: [x, y, w, h]}}, stops: [...]}.
+    A stop: {id, name, sign (a small svg), text, cmd (optional), near (optional)}. The first stop is the full picture. In the svg,
+    a thing of a stop has data-act="zoom" data-z="<id>": a press on it goes there. near is a CSS selector for the parts that
+    stay strong at this stop, for example [data-in~=node-1]; without it, only the thing itself stays strong."""
+    return {**z, **{k: inline(z[k]) for k in ("title", "lead", "caption")},
+            "stops": [{**q, "text": inline(q["text"]), "cmd": box("text" if q["cmd"].startswith("$ ") else "bash", q["cmd"]) if q.get("cmd") else ""} for q in z["stops"]]}
 
 
 def stepper(st):
@@ -187,7 +214,7 @@ def figure(f):
 
 
 SHORT_HEADS = {}
-for _p in sorted((ROOT / "content" / "short-heads").glob("*.json")):
+for _p in sorted((CONTENT / "short-heads").glob("*.json")):
     SHORT_HEADS.update(json.loads(_p.read_text()))
 
 
@@ -216,16 +243,17 @@ def short_heads(L):
     return L
 
 
-def lesson(L, n, track):
-    secs = []
-    for s in L.get("sections", []):
-        t = s.get("try")
-        secs.append({
+def section(L, s):
+    """One part of a lesson."""
+    t = s.get("try")
+    with prompt(s.get("terminal")):   # a part can work in its own folder
+        return {
             "h": inline(s["h"]), "html": md(s.get("body", "")),
             "figure": figure(s["figure"]) if s.get("figure") else None,
             "uml": {"title": inline(s["uml"]["title"]), "lead": inline(s["uml"].get("lead", "")), "svg": s["uml"]["svg"],
                     "phone": s["uml"].get("phone", ""), "caption": inline(s["uml"].get("caption", ""))} if s.get("uml") else None,
             "sim": s.get("sim"),
+            **({"zoom": zoom(s["zoom"])} if s.get("zoom") else {}),
             "stepper": stepper(s["stepper"]) if s.get("stepper") else None,
             "try": {"title": inline(t.get("title", "")), "minutes": t.get("minutes", 3),
                     "steps": [inline(x) for x in t.get("steps", [])], "code": code(t.get("code")),
@@ -233,7 +261,19 @@ def lesson(L, n, track):
             "refs": [{"title": inline(r["title"]), "url": r["url"], "kind": r.get("kind", "read")} for r in s.get("refs", [])],
             "aside": {"title": inline(s["aside"].get("title", "")), "html": md(s["aside"].get("body", ""))} if s.get("aside") else None,
             **({"q": inline(s.get("q", "")), "next": inline(s.get("next", "")), "box": s.get("box", "")} if L.get("film") else {}),
-        })
+        }
+
+
+COURSE_PLACE = json.loads((CONTENT / "course.json").read_text()).get("terminal")   # the folder, branch and shell of each terminal
+
+
+def lesson(L, n, track):
+    with prompt(COURSE_PLACE, L.get("terminal")):
+        return lesson_record(L, n, track)
+
+
+def lesson_record(L, n, track):
+    secs = [section(L, s) for s in L.get("sections", [])]
     lab = L.get("lab") or {}
     return {
         "id": L["id"], "track": track["id"], "n": n, "title": L["title"], "ready": True,
@@ -246,17 +286,14 @@ def lesson(L, n, track):
         "analogy": md(L.get("analogy", "")), "world": md(L.get("in_your_world", "")), "mistake": md(L.get("mistake", "")),
         "compare": compare(L["compare"]) if L.get("compare") else None,
         "worked": {"title": inline(L["worked"].get("title", "")),
-                   "steps": [{"say": md(s.get("say", "")), "code": hl(s.get("lang"), s["code"]) if s.get("code") else "",
-                              "lang": s.get("lang", ""),
-                              "alt": {"lang": s.get("alt_lang", ""), "html": hl(s.get("alt_lang"), s["alt_code"])} if s.get("alt_code") else None}
-                             for s in L["worked"].get("steps", [])]} if L.get("worked") else None,
+                   "steps": [worked_step(s) for s in L["worked"].get("steps", [])]} if L.get("worked") else None,
         "lab": {"title": inline(lab.get("title", "")), "minutes": lab.get("minutes", 12), "files": lab.get("files", []),
                 "module": validate.lab_module(L, track), "needs": lab.get("needs", []),
-                "run": lab.get("run", ""), "steps": [inline(x) for x in lab.get("steps", [])],
+                "run": (code({"lang": "bash", "src": lab.get("run", ""), "terminal": {"dir": "labs"}}, "Run the tests") or {}).get("box", ""), "steps": [inline(x) for x in lab.get("steps", [])],
                 "hints": [inline(x) for x in lab.get("hints", [])], "done": inline(lab.get("done_when", ""))} if lab else None,
         "drill": {"title": inline(L["drill"].get("title", "")), "minutes": L["drill"].get("minutes", 5),
                   "prompt": md(L["drill"].get("prompt", "")),
-                  "answer": code(L["drill"].get("answer"))} if L.get("drill") else None,
+                  "answer": code(L["drill"].get("answer"), "Answer")} if L.get("drill") else None,
         "recap": [inline(x) for x in L.get("recap", [])],
         "quiz": [mcq(q) for q in L.get("quiz", [])],
         "terms": [{"term": inline(t["term"]), "plain": inline(t["plain"])} for t in L.get("terms", [])],
@@ -267,7 +304,7 @@ def lesson(L, n, track):
     }
 
 
-FILMS, FILM_MEDIA = ROOT / "videos/films", ROOT / "web/video/film"
+FILMS, FILM_MEDIA = pathlib.Path(os.environ.get("SFZ_FILMS") or ROOT / "videos/films"), ROOT / "web/video/film"
 
 
 def film_of(L):
@@ -288,7 +325,9 @@ def film_of(L):
     sec = lambda x: sum(float(a) * 60 ** i for i, a in enumerate(reversed(x.split(":"))))
     cues = [sec(a) for a in re.findall(r"(\S+) --> \S+", vtt)]
     if len(cues) != sum(len(s["lines"]) for s in S["steps"]):
-        sys.exit(f"film {slug}: {len(cues)} captions, but the story has {sum(len(s['lines']) for s in S['steps'])} lines")
+        # the story is newer than the film. One film must not stop the pages of the other lessons
+        print(f"film {slug}: {len(cues)} captions, but the story has {sum(len(s['lines']) for s in S['steps'])} lines, so the page of {L['id']} shows no film until it is made again", file=sys.stderr)
+        return dict(out, film={"slug": slug, "claim": inline(S["claim"]), "chapters": []})
     at, q = [], 0
     for s in S["steps"]:
         at.append(max(0, cues[q] - .6)); q += len(s["lines"])
@@ -306,9 +345,9 @@ def film_of(L):
         if i == 0:   # the sentence of the title is named in scenes0.js: off: [6, '@two']
             m = re.search(r"\boff:\s*\[(\d+)\s*,", (FILMS / slug / "scenes0.js").read_text())
             t = cues[int(m[1]) - 1] - .15 if m else t
-        pic = FILM_MEDIA / slug / f"part-{i + 1}.jpg"
-        pic.parent.mkdir(exist_ok=True)
-        if not pic.exists() or pic.stat().st_mtime < max(f["mp4"].stat().st_mtime, (ROOT / f"content/lessons/{L['id']}.json").stat().st_mtime):
+        pic = WEB / "video/film" / slug / f"part-{i + 1}.jpg"   # a picture is made here, so it goes to the output folder
+        pic.parent.mkdir(parents=True, exist_ok=True)
+        if not pic.exists() or pic.stat().st_mtime < max(f["mp4"].stat().st_mtime, (CONTENT / f"lessons/{L['id']}.json").stat().st_mtime):
             subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{t:.2f}", "-i", f["mp4"], "-frames:v", "1", "-vf", "scale=1280:-2", "-q:v", "4", pic], check=True)
         ch.append({"title": inline(s["h"]), "part": i, "from": 0 if i == 0 else round(at[a - 1], 2), "to": J["secs"] if b == len(at) else round(at[b] - .15, 2),
                    "still": f"video/film/{slug}/part-{i + 1}.jpg?v={hashlib.sha1(pic.read_bytes()).hexdigest()[:8]}"})
@@ -330,7 +369,7 @@ def film_assets():
     for a in ("IsoDiagram", "JWStage", "PRO"):
         js = re.sub(rf"\bwindow\.{a}\b", f"window.{a}Film", js)
     js += "\n;" + (F / "player.js").read_text() + "\n;" + (F / "film.js").read_text()
-    css = (F / "stage/iso.css").read_text() + (F / "player.css").read_text().replace(":root { --accent: #F5B400; --on-accent: #17233F; }", "") + (F / "film.css").read_text()
+    css = (F / "stage/iso.css").read_text() + (F / "player.css").read_text() + (F / "film.css").read_text()
     d = WEB / "film"
     d.mkdir(parents=True, exist_ok=True)
     (d / "film.js").write_text(js)
@@ -345,7 +384,7 @@ def stage_of(L):
     S = L.get("stage")
     if not S or not isinstance(S, dict) or not S.get("steps"):
         return {}
-    vf = ROOT / "content/stage" / L["id"] / "voice.json"
+    vf = CONTENT / "stage" / L["id"] / "voice.json"
     if vf.exists():
         import hashlib
         A = json.loads(vf.read_text())["steps"]
@@ -364,7 +403,7 @@ def copy_stage_audio():
     """The voice of each stage: content/stage/<id>/<step>.mp3 -> web/stage/<id>/<step>.mp3."""
     import shutil
     shutil.rmtree(WEB / "stage", ignore_errors=True)
-    for vf in sorted((ROOT / "content/stage").glob("*/voice.json")):
+    for vf in sorted((CONTENT / "stage").glob("*/voice.json")):
         d = WEB / "stage" / vf.parent.name
         d.mkdir(parents=True, exist_ok=True)
         for a in json.loads(vf.read_text())["steps"]:
@@ -386,7 +425,7 @@ def vtt_seconds(p):
 def lesson_videos():
     """The narrated Manim videos of content/videos.json: {lesson: {section: video}}. A video shows when its poster and its
     captions are in web/video/ (the MP4 itself is on the GitHub release "videos", served by site/worker.js)."""
-    vp = ROOT / "content/videos.json"
+    vp = CONTENT / "videos.json"
     out = {}
     for v in (json.loads(vp.read_text()).get("videos", []) if vp.exists() else []):
         s = v["slug"]
@@ -409,7 +448,7 @@ def story_done(slug):
 def concept_videos():
     """The concept videos (brief/STORY.md): one story video for each lesson of content/concept.json "concept" that has
     content/story/<id>.json and finished files web/video/story/<id>.{mp4,jpg,vtt,json}. {lesson: video}."""
-    cp = ROOT / "content/concept.json"
+    cp = CONTENT / "concept.json"
     ids = set(json.loads(cp.read_text()).get("concept", [])) if cp.exists() else set()
     out = {}
     for sp in sorted(STORY.glob("*.json")) if STORY.exists() else []:
@@ -432,21 +471,42 @@ def concept_videos():
     return out
 
 
+def setup_boxes(C):
+    """The terminals of the page "Set up the labs" (app.js, setupPage, has the text around them)."""
+    first = C["tracks"][0]
+    tests = f"'sfz.{first['id']}.l03.*'"
+    boxes = {
+        "jdk": ("Terminal", 'curl -s "https://get.sdkman.io" | bash\nsdk install java 25-tem\nsdk install java 21-tem   # the big data labs run Spark on 21\njava -version'),
+        "docker": ("Terminal", "docker run --rm hello-world\ndocker compose version"),
+        "repo": ("Terminal", f"git clone {REPO}.git\ncd systems-from-zero/labs\n./gradlew :os:solutionTest"),
+        "labbox": ("From the labs folder", "docker compose -f env/labbox.yml run --rm box"),
+        "down": ("Stop a service and delete its data", "docker compose -f env/postgres.yml down -v"),
+        "test": ("Run one lesson's lab tests", f"./gradlew :{first.get('lab')}:test --tests {tests}"),
+        "demo": ("Run a demo from a Try it step", "./gradlew :net:demo -Pmain=sfz.net.l06.demo.Boundaries"),
+        "solution": ("Check the reference answers (should always pass)", f"./gradlew :{first.get('lab')}:solutionTest --tests {tests}")}
+    home = {"jdk", "docker", "repo"}   # these run before the reader has the repository
+    out = {}
+    for k, (title, src) in boxes.items():
+        with prompt(COURSE_PLACE, {"dir": "~", "branch": ""} if k in home else {"dir": "labs"}):
+            out[k] = box("bash", src, title)
+    return out
+
+
 def compile_course():
-    C = json.loads((ROOT / "content/course.json").read_text())
+    C = json.loads((CONTENT / "course.json").read_text())
     out = {"title": C["title"], "tagline": C["tagline"], "repo": REPO, "checked": C.get("checked", CHECKED),
-           "tracks": [], "lessons": {}, "order": [], "redirects": C.get("redirects", {}),
+           "setup": setup_boxes(C), "tracks": [], "lessons": {}, "order": [], "redirects": C.get("redirects", {}),
            "envs": [{"file": e["file"], "start": e.get("start") or f"docker compose -f env/{e['file']} up -d", "what": inline(e["what"]),
                      "tracks": e["tracks"]} for e in C.get("envs", [])]}
     vids, concepts = lesson_videos(), concept_videos()
     for t in C["tracks"]:
-        tp = ROOT / "content/tracks" / f"{t['id']}.json"
+        tp = CONTENT / "tracks" / f"{t['id']}.json"
         T = json.loads(tp.read_text()) if tp.exists() and not validate.check_track(t["id"]).errors else {}
         ids, mods = [], []
         for i, ref in enumerate(t["lessons"], 1):
             ids.append(ref["id"])
             out["order"].append(ref["id"])
-            lp = ROOT / "content/lessons" / f"{ref['id']}.json"
+            lp = CONTENT / "lessons" / f"{ref['id']}.json"
             if lp.exists() and validate.check_lesson(lp).errors:
                 print(f"skipping {ref['id']}: it does not pass site/validate.py yet", file=sys.stderr)
             elif lp.exists():
@@ -468,10 +528,12 @@ def compile_course():
                 except Exception as e:
                     print(f"warning: {ref['id']} failed to compile: {e}", file=sys.stderr)
             out["lessons"][ref["id"]] = {"id": ref["id"], "track": t["id"], "n": i, "title": ref["title"], "ready": False}
+        with prompt(COURSE_PLACE):
+            intro, sheet = md(T.get("intro", "")), sheet_ids(md(T.get("cheatsheet", "")))
         out["tracks"].append({
             "id": t["id"], "lab": t.get("lab") or (mods[0] if mods else ""), "labs": mods or [t.get("lab", "")],
             "part": t.get("part", ""), "title": t["title"], "short": t["short"], "lessons": ids,
-            "intro": md(T.get("intro", "")), "cheatsheet": sheet_ids(md(T.get("cheatsheet", ""))),
+            "intro": intro, "cheatsheet": sheet,
             "recap": [inline(x) for x in T.get("recap", [])], "quiz": [mcq(q) for q in T.get("quiz", [])],
         })
     # the Video playlists page: the concept videos and every lesson video, each in course order. They are in the page,
@@ -486,7 +548,7 @@ def compile_course():
     if out["sections"] and flat != [t["id"] for t in C["tracks"]]:
         sys.exit("course.json: every track needs a part, and the parts must keep the order of the tracks")
     # short page titles (content/short-titles.json): the full title stays for search and the browser tab
-    short = json.loads((ROOT / "content" / "short-titles.json").read_text()) if (ROOT / "content" / "short-titles.json").exists() else {}
+    short = json.loads((CONTENT / "short-titles.json").read_text()) if (CONTENT / "short-titles.json").exists() else {}
     for lid, l in out["lessons"].items():
         l["full"] = l["title"]
         l["title"] = short.get(lid, l["title"])
@@ -494,13 +556,15 @@ def compile_course():
 
 
 # The faces served with the site, all under the SIL Open Font License: Inter for text, titles and every label in a
-# figure (the Origin design system), JetBrains Mono for code. Literata and IBM Plex Sans were the faces of the first
+# figure (the Origin design system), Maple Mono Normal for code (the default) and JetBrains Mono. Literata and IBM Plex Sans were the faces of the first
 # look of this site, and CMU Serif was the face of its figures: the reader can pick each one in the Style menu.
 # A browser loads a face only when a text uses it. Each other face of the menu comes from Google Fonts.
 FONTS = [
     ("Inter", "normal", 400, "inter-400.woff2"), ("Inter", "italic", 400, "inter-400i.woff2"),
     ("Inter", "normal", 500, "inter-500.woff2"), ("Inter", "normal", 600, "inter-600.woff2"), ("Inter", "normal", 700, "inter-700.woff2"),
     ("JetBrains Mono", "normal", 400, "jetbrains-mono-400.woff2"), ("JetBrains Mono", "normal", 600, "jetbrains-mono-600.woff2"),
+    # the code font (the owner, 2026-12-27: "Use Maple Mono Normal, signs joined"). No font service has the Normal form, so the files are ours, with the licence beside them
+    *(("Maple Mono Normal", "normal", w, f"maple-mono-normal-{w}.woff2") for w in (400, 500, 600, 700)),
     ("Literata", "normal", 400, "literata-400.woff2"), ("Literata", "italic", 400, "literata-400i.woff2"),
     ("Literata", "normal", 600, "literata-600.woff2"), ("Literata", "italic", 600, "literata-600i.woff2"),
     ("IBM Plex Sans", "normal", 400, "ibm-plex-sans-400.woff2"), ("IBM Plex Sans", "normal", 500, "ibm-plex-sans-500.woff2"),
@@ -529,18 +593,20 @@ STAGE_JS = ["bundle.js", "library.js", *sorted(f.name for f in (SITE / "stage").
 
 def page(course, mode, data=None):
     """data: the course JSON already serialised for the page (the --look build reuses the published one)."""
-    css = (SITE / "style.css").read_text() + (SITE / "stage/stage.css").read_text()
+    css = (SITE / "style.css").read_text() + (SITE / "stage/stage.css").read_text() + (SITE / "code.css").read_text()
     stage_js = "\n".join((SITE / "stage" / f).read_text() for f in STAGE_JS).replace("</script", "<\\/script")
     style_js = (SITE / "origin-style.js").read_text().replace("</", "<\\/")   # the Style menu; it puts the saved choices on <html> before the first paint
     js = (SITE / "kit/characters.js").read_text() + (SITE / "kit/origin.js").read_text() + (SITE / "figtint.js").read_text() + (SITE / "app.js").read_text()   # the Origin kit draws the key diagram of the home page
     data = data or json.dumps(course, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
     fonts = f"<style>{font_css(mode == 'preview')}</style>"
+    if mode != "preview":
+        fonts += '\n<link rel="preload" href="/fonts/maple-mono-normal-400.woff2" as="font" type="font/woff2" crossorigin>'
     body = (f'<title>{html.escape(course["title"])}</title>\n<meta name="claude:viewport-fit-sides" content="cover">\n'
             f'<meta name="description" content="{html.escape(course["tagline"])}">\n{fonts}\n<style>{css}</style>\n'
-            # the defaults of this course for the Style menu: Inter, and the light theme (a theme saved by the first look still counts)
+            # the defaults of this course for the Style menu: Playpen Sans at 350, Maple Mono Normal for code, the colours "Fast" for a command, and the light theme (a theme saved by the first look still counts)
             f'<script>(function(){{var t;try{{t=JSON.parse(localStorage.getItem("{KEY}")||"{{}}").theme}}catch(e){{}}'
             f'window.OriginLocalFonts={json.dumps(LOCAL_FONTS)};'
-            f'window.OriginDefaults={{text:"Playpen Sans",title:"Playpen Sans",diagram:"Playpen Sans",weight:350,dweight:350,theme:t==="dark"?"dark":"light"}}}})();</script>\n'
+            f'window.OriginDefaults={{text:"Playpen Sans",title:"Playpen Sans",diagram:"Playpen Sans",code:"Maple Mono Normal",weight:350,dweight:350,cmdtheme:"fast",theme:t==="dark"?"dark":"light"}}}})();</script>\n'
             f'<script>{style_js}</script>\n'
             f'<div id="app"></div>\n'
             f'<script type="application/json" id="course">{data}</script>\n'
@@ -579,7 +645,9 @@ def plain(x):
     walk(x)
     t = " ".join(out)
     t = re.sub(r"<svg.*?</svg>", " ", t, flags=re.S)
-    t = re.sub(r"<button.*?</button>", " ", t, flags=re.S)     # the Java / Kotlin / Both switch
+    t = re.sub(r"<button.*?</button>", " ", t, flags=re.S)     # the Java / Kotlin / Both switch, the copy button
+    t = re.sub(r'<span class="ln".*?</span>', " ", t, flags=re.S)     # the numbers of the lines
+    t = t.replace('<span class="tl', ' <span class="tl')     # each line of a terminal
     t = re.sub(r"</?(span|b|i|em|strong|code|a|mark|sub|sup)\b[^>]*>", "", t)   # inline tags: no space, so code reads as written
     t = re.sub(r"<[^>]+>", " ", t)
     return " ".join(html.unescape(t).split())
@@ -655,6 +723,8 @@ def copy_fonts():
             old.unlink()
     for _, _, _, f in FONTS:
         (WEB / "fonts" / f).write_bytes((SITE / "fonts" / f).read_bytes())
+    for licence in (SITE / "fonts").glob("*-OFL.txt"):   # the licence goes with the font files
+        (WEB / "fonts" / licence.name).write_bytes(licence.read_bytes())
 
 
 def look_only():
@@ -687,8 +757,9 @@ def main():
         (les / f"{lid}.json").write_text(json.dumps(b, ensure_ascii=False, separators=(",", ":")))
     (WEB / "index.html").write_text(page(core, "web"))
     (WEB / "search.json").write_text(json.dumps(search_index(course), ensure_ascii=False, separators=(",", ":")))
-    (ROOT / "build").mkdir(exist_ok=True)
-    (ROOT / "build/preview.html").write_text(page(course, "preview"))
+    if WEB == (ROOT / "web").resolve():
+        (ROOT / "build").mkdir(exist_ok=True)
+        (ROOT / "build/preview.html").write_text(page(course, "preview"))
     print(f"{len(course['videos'])} lesson videos, {len(course['concepts'])} concept videos")
     print(f"{ready}/{len(course['lessons'])} lessons ready; web/index.html {round((WEB / 'index.html').stat().st_size / 1024)} KB")
 

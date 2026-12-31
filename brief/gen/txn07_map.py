@@ -13,7 +13,7 @@ SIGNS = "database coordinator wal log lock"
 def wide():
     m = Map(700, 354, SAY, SIGNS); X = (200, 395, 590)
     for y, n, w in ((76, 1, "Promise"), (178, 2, "Decide"), (270, 3, "Finish")):
-        m.rect(4, y, 692, {1: 92, 2: 82, 3: 76}[n], "card " + ("lilac" if n == 1 else "sky" if n == 2 else "mint")); m.text(18, y + 27, f"{n}  {w}", "lbl", "start")
+        m.rect(4, y, 692, {1: 92, 2: 82, 3: 76}[n], f"card fld f{ {1: 2, 2: 1, 3: 3}[n]}"); m.text(18, y + 27, f"{n}  {w}", "lbl", "start")
     for x, s, t, u in ((X[0], "database", "wallets", None), (X[1], "coordinator", "Coordinator", None), (X[2], "database", "payouts", None)):
         m.tile(s, x, 24, 38, t)
     for i, (x, d) in enumerate(((X[0], "−30.00"), (X[2], "+30.00"))):
@@ -30,7 +30,7 @@ def wide():
 def phone():
     m = Map(340, 420, SAY, SIGNS); X = (62, 170, 278)
     for y, h, n, w in ((70, 132, 1, "Promise"), (210, 90, 2, "Decide"), (308, 106, 3, "Finish")):
-        m.rect(3, y, 334, h, "card " + ("lilac" if n == 1 else "sky" if n == 2 else "mint")); m.text(170, y + 20, f"{n}  {w}", "lbl")
+        m.rect(3, y, 334, h, f"card fld f{ {1: 2, 2: 1, 3: 3}[n]}"); m.text(170, y + 20, f"{n}  {w}", "lbl")
     for x, s, t in ((X[0], "database", "wallets"), (X[1], "coordinator", "Coordinator"), (X[2], "database", "payouts")): m.tile(s, x, 20, 32, t, sm=True)
     for x, d in ((X[0], "−30.00"), (X[2], "+30.00")):
         m.tile("wal", x - 22, 124, 28); m.tile("lock", x + 22, 124, 28); m.text(x - 26, 156, d, "cap sm"); m.text(x + 28, 156, "locked", "cap sm"); m.text(x, 184, "answers yes", "cap sm")

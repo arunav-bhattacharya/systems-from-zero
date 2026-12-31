@@ -69,11 +69,11 @@ Heap         len  72, tx: 767, desc: HOT_UPDATE ... blk 0
 Transaction  len  34, tx: 767, desc: COMMIT
 ```
 
-Two lines are the two changes, and the last line decides. It has 34 bytes. Each line has a check value (CRC), so a line that is only half there does not count.
+`HOT_UPDATE` is a kind of row change, and `blk 0` is the number of its page. Two lines are the two changes, and the last line decides. It has 34 bytes. Each line has a check value (CRC), so a line that is only half there does not count.
 
 Why not write the rows to their places at once? PostgreSQL keeps a table in pages of 8 kB, and one transaction can change pages at many places of the disk. The log gets all lines at its end, in one go. The pages follow later.
 
-After a crash, the server reads the log and makes the changes again. Its messages say so:
+After a crash, the server reads the log and makes the changes again. Its messages say so. `0/1BC6F30` is a position in the log:
 
 ```text
 LOG:  database system was not properly shut down; automatic recovery in progress
@@ -100,7 +100,9 @@ So the protocol has two points of no return:
 | A yes vote | This participant. It cannot abort alone, also not after a restart |
 | The log line | Everybody |
 
-One no vote stops the payment, and a vote that does not arrive counts as a no. In the film, `payouts` has a rule for closed accounts. The coordinator writes nothing to its log, and it rolls back each participant that prepared. A payment with no COMMIT line counts as aborted. This rule has the name presumed abort. It is safe, because no participant commits before the line exists.
+One no vote stops the payment, and a vote that does not arrive counts as a no. In the film, `payouts` has a rule for closed accounts. The coordinator writes nothing to its log. It sends a rollback to each participant, also to one that did not answer.
+
+A payment with no COMMIT line counts as aborted. This rule has the name presumed abort. It is safe, because no participant commits before the line exists.
 
 Two-phase commit does not hide the payment from a reader. The two commits of phase 2 land at two moments. Between them, a reader can see 7000 in `wallets` and still 0 in `payouts`.
 
@@ -135,20 +137,20 @@ PREPARE TRANSACTION
 
 PostgreSQL voted yes, and the money goes nowhere. So your code must read the row count, and send `ROLLBACK` if it is not 1.
 
-In code, the order is the full protection. `recordCommit` of the lab calls `force(true)`, so it returns only when the line is on the disk.
+In code, the order and the recovery together protect the payment. `recordCommit` of the lab calls `force(true)`, so it returns only when the line is on the disk.
 
-Next action: run the first block of the box, and read the error before you change the setting."""
+Next action: run the first block of the box line by line, and read the error before `ALTER SYSTEM`."""
 
 P5 = """A participant that voted yes and does not know the decision is in doubt. It keeps its locks until the coordinator reads its log again. So one stopped coordinator blocks each write to the locked rows. For this reason, 2PC has the name blocking protocol.
 
 We stopped the work after the two votes, with the wallet still at 10000. On the test Mac, the databases showed this:
 
-- `pg_prepared_xacts` listed `txf-1@payouts` and `txf-1@wallets`, also after a restart of the server.
-- Reads did not wait, and they showed the old values: `w-17` 10000, `m-cafe` 0.
+- `pg_prepared_xacts`, the view of all prepared transactions of the server, listed `txf-1@payouts` and `txf-1@wallets`, also after a restart of the server.
+- Reads did not wait, and they showed the old value: `w-17` 10000.
 - A second payment on the locked wallet waited until its `lock_timeout` of 10 seconds, and then failed with SQLSTATE 55P03.
 - `pg_blocking_pids` gave the blocker as process 0, because no session owns the transaction.
 
-The docs also warn about VACUUM, the job that removes old row versions: an old prepared transaction stops this cleanup.
+The docs also warn about VACUUM, the job that removes old row versions. It cannot remove a version that died after the prepared transaction started.
 
 Recovery is the first job of the coordinator after a restart. It does this for each id:
 
@@ -156,19 +158,21 @@ Recovery is the first job of the coordinator after a restart. It does this for e
 2. If the log has the line `<txId> COMMIT`, send `COMMIT PREPARED`.
 3. If not, send `ROLLBACK PREPARED`. That is presumed abort again.
 
-A person who decides by hand can break a payment. Take another payment, `txf-5`. An administrator rolls back `txf-5@payouts`, only to free the row of the café. If the log says `txf-5 COMMIT` and `wallets` committed, the café never gets its 30.00.
+So a person must never decide from the age of a row. Only the log says how the payment ends.
 
 Next action: leave `txf-2` in doubt with the box, and watch terminal 3 wait."""
 
 P6 = """You meet 2PC in two places: in a library of your service, and inside a distributed database.
 
-In Java, the library is a transaction manager, for example Narayana in Quarkus. It uses XA, the X/Open standard between a transaction manager and each resource. So one transaction can change different products, for example PostgreSQL and a message broker. JTA, the Java Transaction API, is the Java form of XA:
+In Java, the library is a transaction manager, for example Narayana in Quarkus. It uses XA, a standard list of calls. The transaction manager sends `prepare` and `commit` to each database, as you did by hand.
+
+So one transaction can change different products, for example PostgreSQL and a message broker, a program that keeps messages until another program reads them. Each of them is a resource. JTA, the Java Transaction API, is the Java form of XA:
 
 - Each resource gives the manager an `XAResource` with the calls `start`, `end`, `prepare`, `commit`, `rollback` and `recover`.
 - An `Xid` names the share of one participant, its branch. That is the same idea as `txf-1@wallets`.
 - pgJDBC, the PostgreSQL driver, sends `PREPARE TRANSACTION` for `prepare` and `COMMIT PREPARED` for `commit`.
 
-pgJDBC joins the three parts of an `Xid` with `_`, and writes two of them in Base64. So an operator sees this id in `pg_prepared_xacts`:
+pgJDBC joins the three parts of an `Xid` with `_`. It writes two of them in Base64, bytes as plain letters and digits. So an operator sees this id in `pg_prepared_xacts`:
 
 | Part of `1001_dHhmLTc=_d2FsbGV0cw==` | Meaning |
 |---|---|
@@ -176,7 +180,7 @@ pgJDBC joins the three parts of an `Xid` with `_`, and writes two of them in Bas
 | `dHhmLTc=` | The global id: `txf-7` |
 | `d2FsbGV0cw==` | The branch: `wallets` |
 
-`recover` returns only a list of ids. The decision must come from the log of the transaction manager. Narayana keeps this log in the folder `ObjectStore` on the local disk by default. A container that starts with a new, empty disk loses it, and then a person must decide each branch. The Quarkus guide gives a fix: keep the log in a database, through JDBC.
+`recover` returns only a list of ids. The decision must come from the log of the transaction manager. Narayana keeps this log in the folder `ObjectStore` on the local disk by default. A container that starts with a new, empty disk loses it, and then nobody knows the decision. The Quarkus guide gives a fix: keep the log in a database, through JDBC.
 
 XA has two more costs. No detector sees a deadlock across two products, so only a timeout ends it. And many systems have no XA, for example Redis, DynamoDB and the HTTP API of a card company.
 
@@ -207,14 +211,14 @@ If you use 2PC, set up these four things:
 | The log of the coordinator stays | A disk that lives longer than the container, or the log in a database |
 | An alarm for old rows | The query below on each server, with a limit of one minute |
 | Recovery comes first | The service calls `recover` before it takes new work |
-| No slow call in between | Each call to another service comes before the first prepare |
+| No slow call in between | Each call to another service comes before the first `BEGIN` |
 
 ```sql old_prepared.sql
 SELECT gid, database, now() - prepared AS age
 FROM pg_prepared_xacts ORDER BY prepared;
 ```
 
-An empty list is good. Why one minute? A prepare and a commit took less than 1 ms each on the test Mac, so one minute is far above the normal time.
+An empty list is good. Why one minute? A prepare and a commit took between 0.6 and 2.2 ms each on the test Mac, so one minute is far above the normal time.
 
 If the list has an old row, do these steps in this order:
 
@@ -239,13 +243,13 @@ def sections(figs, tries, refs, zoom):
         {"h": "The log, a crash and a lock", "q": "How does the package survive a crash?", "next": "How can two databases agree on one result?",
          "steps": [9, 11], "still": "10.96", "body": P2, "no_figure": "The real lines of the log show it. The film draws the memory and the disk.", "refs": refs["wal"], "try": tries["kill"]},
         {"h": "Promise, line, commit", "q": "How can two databases agree on one result?", "next": "Which commands do this in PostgreSQL?",
-         "steps": [12, 17], "still": "16.95", "body": P3, "figure": figs["sequence"], "try": tries["trace"]},
+         "steps": [12, 17], "still": "16.95", "body": P3, **({"zoom": zoom} if zoom else {}), "figure": figs["sequence"], "try": tries["trace"]},
         {"h": "The commands in PostgreSQL", "q": "Which commands do this in PostgreSQL?", "next": "What if the coordinator stops in the middle?",
          "steps": [18, 20], "still": "19.96", "body": P4, "no_figure": "Commands, their rules and one trap. The film shows the two consoles.", "refs": refs["prepare"], "try": tries["byhand"]},
         {"h": "In doubt after a crash", "q": "What if the coordinator stops in the middle?", "next": "Who writes the coordinator in real work?",
          "steps": [21, 24], "still": "21.96", "body": P5, "figure": figs["crash"], "refs": refs["doubt"], "try": tries["doubt"]},
         {"h": "The map, and where you meet it", "q": "Who writes the coordinator in real work?", "next": "When is something simpler enough?",
-         "steps": [25, 26], "still": "25.96", "body": P6, **({"zoom": zoom} if zoom else {}), "figure": figs["map"], "refs": refs["xa"], "try": tries["xa"], "box": "world"},
+         "steps": [25, 26], "still": "25.96", "body": P6, "figure": figs["map"], "refs": refs["xa"], "try": tries["xa"], "box": "world"},
         {"h": "When to use it, and how", "q": "When is something simpler enough?", "next": "Build a coordinator that survives its own crash",
          "steps": [27, 29], "still": "28.96", "body": P7, "no_figure": "Questions with an answer and rules with a reason are tables.", "refs": refs["ways"], "try": tries["choose"], "box": "mistake"},
     ]

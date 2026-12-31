@@ -5,12 +5,15 @@ Usage:
   python3 site/validate.py content/lessons/txn-07.json [more files...]
   python3 site/validate.py --track txn           # every lesson in a track, plus its track file
   python3 site/validate.py --all                 # everything that exists so far
+
+SFZ_CONTENT names another folder for content/ (for a test).
 """
-import json, pathlib, re, subprocess, sys, tempfile
+import json, os, pathlib, re, subprocess, sys, tempfile
 import xml.etree.ElementTree as ET
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-COURSE = json.loads((ROOT / "content/course.json").read_text())
+CONTENT = pathlib.Path(os.environ.get("SFZ_CONTENT") or ROOT / "content").resolve()
+COURSE = json.loads((CONTENT / "course.json").read_text())
 ORDER = [l["id"] for t in COURSE["tracks"] for l in t["lessons"]]
 TITLES = {l["id"]: l["title"] for t in COURSE["tracks"] for l in t["lessons"]}
 TRACK_OF = {l["id"]: t for t in COURSE["tracks"] for l in t["lessons"]}
@@ -26,7 +29,9 @@ SVG_CLASSES = {"box", "box-a", "box-b", "box-ok", "box-bad", "box-dim", "t", "t-
 # page theme, and use one accent. Hue roles: sky = your code, mint = a worker or the good path, peach = input,
 # lilac = stored data, butter = cache and memory, stone = ground. "acc" marks the one thing the text talks about.
 SVG2_CLASSES = {"card", "sky", "mint", "peach", "lilac", "butter", "stone", "acc", "bad", "ghost",
-                "lbl", "cap", "num", "code", "sm", "mute", "on-acc", "ln", "ln-r", "ln-b", "axis", "bar", "ah"}
+                "lbl", "cap", "num", "code", "sm", "mute", "on-acc", "ln", "ln-r", "ln-b", "axis", "bar", "ah",
+                "known", "fld", "f1", "f2", "f3", "nd", "bay", "lamp", "go"}   # a map of a system: fields, nodes with a light, tiles of known things, one good way
+ZOOM_CLASSES = SVG2_CLASSES | {"zt", "zb", "cl", "cpl", "pd"}                  # a picture that the reader goes into
 OPS = {"read", "add", "write", "set", "lock", "unlock", "check", "note"}
 CODE_KEYS = {"src", "code", "svg", "phone", "run", "file", "files", "url", "lang", "id", "op", "alt_code", "alt_lang", "needs", "label"}
 # Java and Kotlin side by side: every lesson of a track marked "pairs", or a single lesson marked "pairs"
@@ -95,9 +100,15 @@ def check_prose(data, r):
             r.err(f"{path}: unbalanced ``` fence")
 
 
+def shown(path):
+    """The path of a file in a message: from the folder of the repository, if it is in it."""
+    return str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else str(path)
+
+
 CHECKING_PAIRS = [True]
-PAIR = re.compile(r"```(java|kotlin)[ \t]*\n.*?```\s*```(?!\1)(java|kotlin)[ \t]*\n.*?```", re.S)
-FENCE = re.compile(r"```([\w+-]*)([ \t]+solo)?[ \t]*\n.*?```", re.S)
+FILE = r"(?:[ \t]+(?!solo\b)[\w./:,-]+)?"   # the file name and the line of a fence: ```sql transfer.sql:3
+PAIR = re.compile(rf"```(java|kotlin){FILE}[ \t]*\n(?:(?!```).)*```\s*```(?!\1)(java|kotlin){FILE}[ \t]*\n(?:(?!```).)*```", re.S)
+FENCE = re.compile(r"```([\w+-]*)([ \t]+[\w./:,-]+)?[ \t]*\n.*?```", re.S)
 
 
 def check_pairs(text, where, r, solos):
@@ -109,7 +120,7 @@ def check_pairs(text, where, r, solos):
     for m in FENCE.finditer(rest):
         lang, solo = m.group(1), m.group(2)
         if lang in ("java", "kotlin"):
-            if solo:
+            if solo and solo.strip() == "solo":
                 solos.append(where)
             else:
                 r.err(f"{where}: a ```{lang} block needs its {'Kotlin' if lang == 'java' else 'Java'} twin right after it (or mark it ```{lang} solo)")
@@ -166,8 +177,16 @@ def check_svg(svg, where, r, classes=SVG_CLASSES):
         r.warn(f"{where}: add aria-label to <svg>")
     if "o-svg" in root.attrib.get("class", "").split():
         return check_kit_svg(root, where, r)
+    # class "known": the tile of a known thing (a logo) has its own colours in each theme, so only its safety is checked
+    tiles = {id(x) for k in root.iter() if "known" in k.attrib.get("class", "").split() for x in k.iter()}
     for el in root.iter():
         tag = el.tag.split("}")[-1]
+        if id(el) in tiles:
+            if tag not in ("g", "path", "rect", "circle", "ellipse", "polygon", "polyline", "line", "use", "defs", "linearGradient", "stop"):
+                r.err(f"{where}: <{tag}> is not allowed in a tile")
+            if any(k.lower().startswith("on") or k.endswith("href") and not v.startswith("#") for k, v in el.attrib.items()):
+                r.err(f"{where}: a tile has a script or a link")
+            continue
         if tag in ("script", "foreignObject", "filter", "linearGradient", "radialGradient", "image", "style"):
             r.err(f"{where}: <{tag}> is not allowed in diagrams")
         for attr in ("fill", "stroke", "style", "color"):
@@ -179,6 +198,21 @@ def check_svg(svg, where, r, classes=SVG_CLASSES):
         for c in el.attrib.get("class", "").split():
             if c not in classes:
                 r.err(f"{where}: unknown SVG class '{c}'")
+
+
+def check_zoom(z, where, r):
+    """A picture that the reader goes into (site/build.py, zoom, has the form)."""
+    need(z, ["title", "lead", "caption", "wide", "phone", "stops"], where, r)
+    ids = [q.get("id") for q in z.get("stops", [])]
+    for i, q in enumerate(z.get("stops", [])):
+        need(q, ["id", "name", "sign", "text"], f"{where}.stops[{i}]", r)
+    for k in ("wide", "phone"):
+        pic = z.get(k, {})
+        check_svg(pic.get("svg", "<x/>"), f"{where}.{k}", r, ZOOM_CLASSES)
+        if sorted(pic.get("views", {})) != sorted(ids):
+            r.err(f"{where}.{k}: each stop needs a view")
+        if set(re.findall(r'data-z="([\w-]+)"', pic.get("svg", ""))) != set(ids):
+            r.err(f"{where}.{k}: each stop needs its thing in the picture (data-z)")
 
 
 def check_kit_svg(root, where, r):
@@ -307,7 +341,7 @@ def lessoncheck(L):
 
 
 def check_lesson(path):
-    r = Report(str(path.relative_to(ROOT)) if path.is_absolute() else str(path))
+    r = Report(shown(path))
     try:
         L = json.loads(path.read_text())
     except Exception as e:
@@ -411,6 +445,9 @@ def check_lesson(path):
             else:
                 need(s["figure"], ["svg", "caption"], f"{w}.figure", r)
                 check_svg(s["figure"].get("svg", "<x/>"), f"{w}.figure.svg", r)
+        if s.get("zoom"):
+            visuals += 1
+            check_zoom(s["zoom"], f"{w}.zoom", r)
         if "sim" in s:
             visuals += 1
             check_sim(s["sim"], f"{w}.sim", r)
@@ -594,7 +631,7 @@ def check_stage_voice(L, r):
     S = L["stage"]
     steps = [st for st in S.get("steps") or [] if isinstance(st, dict)]
     beats = [(i, k, b) for i, st in enumerate(steps) for k, b in enumerate(st.get("beats") or []) if isinstance(b, dict) and b.get("say")]
-    vdir = ROOT / "content/stage" / str(L.get("id"))
+    vdir = CONTENT / "stage" / str(L.get("id"))
     vfile = vdir / "voice.json"
     if not vfile.exists() and not any("voice" in b for _, _, b in beats):
         return   # a stage with no narration
@@ -620,14 +657,14 @@ def check_stage_voice(L, r):
     try:
         V = json.loads(vfile.read_text())
     except ValueError:
-        return r.err(f"stage: {vfile.relative_to(ROOT)} is not JSON")
+        return r.err(f"stage: {shown(vfile)} is not JSON")
     vs = V.get("steps") or []
     if len(vs) != len(steps):
         return r.err(f"stage: audio for {len(vs)} steps, and the stage has {len(steps)} steps (run site/stagevoice.py again)")
     for i, a in enumerate(vs):
         w = f"stage voice step {i + 1}"
         if not isinstance(a, dict) or not (vdir / str(a.get("file"))).exists():
-            r.err(f"{w}: the audio file is not in {vdir.relative_to(ROOT)}")
+            r.err(f"{w}: the audio file is not in {shown(vdir)}")
             continue
         if a.get("text") != (script[i] if i < len(script) else None):
             r.err(f"{w}: the audio does not say the script of the record (run site/stagevoice.py again)")
@@ -773,8 +810,8 @@ def check_stage(L, r):
 
 
 def check_track(tid):
-    p = ROOT / "content/tracks" / f"{tid}.json"
-    r = Report(str(p.relative_to(ROOT)))
+    p = CONTENT / "tracks" / f"{tid}.json"
+    r = Report(shown(p))
     if not p.exists():
         r.err("track file missing")
         return r
@@ -797,7 +834,7 @@ def check_track(tid):
 
 
 def check_videos():
-    p = ROOT / "content/videos.json"
+    p = CONTENT / "videos.json"
     r = Report("content/videos.json")
     if not p.exists():
         return r
@@ -819,7 +856,7 @@ def check_videos():
         for ext in ("mp4", "jpg", "vtt"):
             if not (ROOT / "web/video" / f"{slug}.{ext}").exists():
                 r.warn(f"{w}: web/video/{slug}.{ext} is missing (render it with videos/render.sh)")
-        lp = ROOT / "content/lessons" / f"{v.get('lesson')}.json"
+        lp = CONTENT / "lessons" / f"{v.get('lesson')}.json"
         if lp.exists() and isinstance(v.get("section"), int):
             n = len(json.loads(lp.read_text()).get("sections", []))
             if not (0 <= v["section"] < n):
@@ -840,7 +877,7 @@ def main(argv):
             print("unknown track", tid)
             return 2
         for l in t["lessons"]:
-            p = ROOT / "content/lessons" / f"{l['id']}.json"
+            p = CONTENT / "lessons" / f"{l['id']}.json"
             if p.exists():
                 reports.append(check_lesson(p))
             else:
@@ -849,10 +886,10 @@ def main(argv):
                 reports.append(rr)
         reports.append(check_track(tid))
     elif argv[0] == "--all":
-        for p in sorted((ROOT / "content/lessons").glob("*.json")):
+        for p in sorted((CONTENT / "lessons").glob("*.json")):
             reports.append(check_lesson(p))
         for t in COURSE["tracks"]:
-            if (ROOT / "content/tracks" / f"{t['id']}.json").exists():
+            if (CONTENT / "tracks" / f"{t['id']}.json").exists():
                 reports.append(check_track(t["id"]))
         reports.append(check_videos())
     else:

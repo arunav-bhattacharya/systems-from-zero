@@ -10,6 +10,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "brief/gen"))
 from fig2 import Svg, sequence, flow, compare, figure
 from txn07_map import MAP
+from txn07_zoom import ZOOM
 from txn07_parts import ANALOGY, sections
 
 lab = "labs/sql/src"
@@ -201,8 +202,8 @@ TRIES = {
  "lose": {"title": "Lose 30.00 between two commits", "minutes": 3,
     "steps": ["From the `labs` folder, start PostgreSQL: `docker compose -f env/postgres.yml up -d --wait`.",
               "Open psql: `docker compose -f env/postgres.yml exec db psql -U sfz`.",
-              "Run the box. `\\c` connects to another database and closes the open transaction, as a crash does.",
-              "Write the two balances that you expect. Then read them."],
+              "Read the box. `\\c` connects to another database and closes the open transaction, as a crash does. Write the two balances that you expect.",
+              "Run the box, and compare."],
     "code": TRY0,
     "expect": "`w-17` reads 7000 and `m-cafe` reads 0:\n\n```text\n balance_minor\n---------------\n          7000\n(1 row)\n\nYou are now connected to database \"payouts\" as user \"sfz\".\n balance_minor\n---------------\n             0\n(1 row)\n```\n\nThe debit committed. The credit was in an open transaction when `\\c` closed its connection, so PostgreSQL rolled it back. The setup output is not shown."},
  "package": {"title": "Look at one package from two sides", "minutes": 4,
@@ -210,46 +211,47 @@ TRIES = {
               "Run the first part of the box in terminal 1. Look at the star in the prompt.",
               "Before each look in terminal 2, write the two numbers that you expect."],
     "code": TRY1,
-    "expect": "Before the commit, terminal 1 reads 9000 and 6000, and terminal 2 still reads the old numbers:\n\n```text\n  id  | balance_minor \n------+---------------\n w-17 |         10000\n w-18 |          5000\n(2 rows)\n```\n\nAfter `COMMIT`, terminal 2 reads 9000 and 6000 too. The sum is 15000 at each moment, on each side."},
+    "expect": "Before the commit, terminal 1 reads 9000 and 6000, and terminal 2 still reads the old numbers:\n\n```text\n  id  | balance_minor \n------+---------------\n w-17 |         10000\n w-18 |          5000\n(2 rows)\n```\n\nAfter `COMMIT`, terminal 2 reads 9000 and 6000 too. In each SELECT of this box, the sum is 15000."},
  "kill": {"title": "Kill the server, and read again", "minutes": 4,
     "steps": ["In terminal 1, change the first wallet with no `BEGIN`: `UPDATE wallets SET balance_minor = 9000 WHERE id = 'w-17';`",
               "Then type `BEGIN;` and `UPDATE wallets SET balance_minor = 6000 WHERE id = 'w-18';`. Do not commit.",
               "Write the two numbers that you expect after a crash.",
-              "Run the box in terminal 2, in the `labs` folder. `kill` stops the server with no warning.",
-              "Put the money back: `UPDATE wallets SET balance_minor = 10000 WHERE id = 'w-17';`"],
+              "In terminal 2, type `\\q` to leave psql. Then run the box there. `kill` stops the server with no warning.",
+              "Open terminal 1 again on `wallets`, and put the money back: `UPDATE wallets SET balance_minor = 10000 WHERE id = 'w-17';`"],
     "code": KILL,
-    "expect": "The first change was final, and the second one was in an open package:\n\n```text\n  id  | balance_minor \n------+---------------\n w-17 |          9000\n w-18 |          5000\n(2 rows)\n```\n\nThe log of the server says `database system was interrupted`, then `automatic recovery in progress`, then `redo done`. The kill also closes terminal 1, so open it again for the last step."},
+    "expect": "The first change was final, and the second one was in an open package:\n\n```text\n  id  | balance_minor \n------+---------------\n w-17 |          9000\n w-18 |          5000\n(2 rows)\n```\n\nThe log of the server says `database system was interrupted`, then `automatic recovery in progress`, then `redo done`."},
  "trace": {"title": "Trace a no vote on paper", "minutes": 3,
     "steps": ["Read the figure again. In the lab, `payouts` keeps one entry for each payment, and it holds an entry for `txf-dup` already.",
               "Write each message of the payment `txf-dup`, from the first PREPARE to the end.",
               "Write what the decision log holds at the end, and the balance of `w-17`."],
     "expect": "`wallets` prepares and votes yes. The INSERT on `payouts` fails with SQLSTATE 23505, a unique violation, so `payouts` votes no. The coordinator sends `ROLLBACK` to `payouts` and `ROLLBACK PREPARED 'txf-dup@wallets'` to `wallets`. The log has no line for `txf-dup`, and `w-17` stays at 10000. The lab test `a participant that votes no aborts the transfer` checks these facts. It passed on the test Mac."},
  "byhand": {"title": "Run two-phase commit by hand", "minutes": 5,
-    "steps": ["In terminal 1 on `wallets`, run the first block. Read the error, then restart: `docker compose -f env/postgres.yml restart db`.",
+    "steps": ["In terminal 1 on `wallets`, run the first block. Read the error. Then restart in a shell: `docker compose -f env/postgres.yml restart db`, and wait with `docker compose -f env/postgres.yml up -d --wait`.",
               "The restart closes the terminals. Open terminal 1 again on `wallets`, and run phase 1.",
               "Open terminal 2 with `-d payouts` at the end, run phase 1, and read `pg_prepared_xacts`.",
               "Run phase 2 in the two terminals."],
     "code": TRY2,
     "expect": "The first PREPARE fails:\n\n```text\nERROR:  prepared transactions are disabled\nHINT:  Set \"max_prepared_transactions\" to a nonzero value.\n```\n\nAfter the restart, `SHOW` prints 10. In terminal 1, the SELECT after the PREPARE prints 10000. Terminal 2 lists the two prepared transactions:\n\n```text\n      gid      | database\n---------------+----------\n txf-1@payouts | payouts\n txf-1@wallets | wallets\n(2 rows)\n```\n\nEach `COMMIT PREPARED` prints `COMMIT PREPARED`. Then terminal 1 reads 7000."},
  "doubt": {"title": "Leave a payment in doubt, then recover it", "minutes": 6,
-    "steps": ["In terminals 1 and 2, run phase 1 of `txf-2` and stop. The coordinator is dead now.",
+    "steps": ["In terminal 1 on `wallets` and terminal 2 on `payouts`, run phase 1 of `txf-2`.",
+              "Write `txf-2 COMMIT` on paper: this is the log. Now the coordinator stops.",
               "Open terminal 3 on `wallets`, and run its UPDATE. It waits.",
               "In terminal 1, find the blocker of terminal 3. Then wait 10 seconds.",
-              "Restart the server, open terminal 1 again, and finish `txf-2` as the log decides: commit."],
+              "Restart the server and wait for it, as before. Open terminals 1 and 2 again. The line is on your paper, so commit both sides."],
     "code": TRY3,
-    "expect": "Terminal 3 waits, and process 0 blocks it:\n\n```text\n pid | blocked_by |  wait_event\n-----+------------+---------------\n  84 | {0}        | transactionid\n```\n\nAfter 10 seconds, terminal 3 fails with `ERROR:  canceling statement due to lock timeout`. After the restart, the two ids are still in `pg_prepared_xacts`. The first `COMMIT PREPARED` fails with `ERROR:  prepared transaction belongs to another database`: you finish a prepared transaction from its own database. Then the two commits work, and `w-17` reads 4000. Your pid can be different."},
+    "expect": "Terminal 3 waits, and process 0 blocks it:\n\n```text\n pid | blocked_by |  wait_event\n-----+------------+---------------\n  86 | {0}        | transactionid\n```\n\nAfter 10 seconds, terminal 3 fails with `ERROR:  canceling statement due to lock timeout`. After the restart, the two ids are still in `pg_prepared_xacts`. The first `COMMIT PREPARED` fails with `ERROR:  prepared transaction belongs to another database`: you finish a prepared transaction from its own database. Then the two commits work, and `w-17` reads 4000. Your pid can be different."},
  "xa": {"title": "Run XA by hand, then recover", "minutes": 4,
     "steps": ["Keep the server of the boxes above, with prepared transactions on. Read `XaDemo.kt`.",
-              "Write the gid that you expect for the `wallets` branch of `txf-7`.",
-              "Run the demo from the `labs` folder with the command of the box.",
+              "The gid is the id of a prepared transaction. Write the gid that you expect for the `wallets` branch of `txf-7`.",
+              "Run `./gradlew :sql:demo -Pmain=sfz.txn.l07.demo.XaDemoKt` in the `labs` folder.",
               "Decode one part of a gid: `echo dHhmLTc= | base64 -d`."],
     "code": kt(XA_DEMO, "sfz.txn.l07.demo.XaDemoKt"),
-    "expect": "```text\n== phase 1: start, work, end and prepare each branch of txf-7\nwallets  prepare -> XA_OK, a yes vote\npayouts  prepare -> XA_OK, a yes vote\n== what PostgreSQL holds now\npayouts  1001_dHhmLTc=_cGF5b3V0cw==\nwallets  1001_dHhmLTc=_d2FsbGV0cw==\n== recovery: a restarted transaction manager asks each resource what is in doubt\nwallets  in doubt: formatId 1001, global id txf-7, branch wallets\nwallets  commit -> done\npayouts  in doubt: formatId 1001, global id txf-7, branch payouts\npayouts  commit -> done\nw-17 is now 2500\n```\n\n`base64 -d` prints `txf-7`. Each run moves 15.00, so a second run prints `w-17 is now 1000`."},
+    "expect": "```text\n== phase 1: start, work, end and prepare each branch of txf-7\nwallets  prepare -> XA_OK, a yes vote\npayouts  prepare -> XA_OK, a yes vote\n== what PostgreSQL holds now\npayouts  1001_dHhmLTc=_cGF5b3V0cw==\nwallets  1001_dHhmLTc=_d2FsbGV0cw==\n== recovery: a restarted transaction manager asks each resource what is in doubt\nwallets  in doubt: formatId 1001, global id txf-7, branch wallets\nwallets  commit -> done\npayouts  in doubt: formatId 1001, global id txf-7, branch payouts\npayouts  commit -> done\nw-17 is now 2500\n```\n\n`base64 -d` prints `txf-7`. The last line is 2500 if you did all boxes before. Each run moves 15.00."},
  "choose": {"title": "Choose a method for three jobs", "minutes": 3,
     "steps": ["Read the three jobs. Job 1 moves money between two partitions of one CockroachDB cluster.",
               "Job 2 debits a wallet in PostgreSQL and charges a card through the HTTP API of a card company.",
               "Job 3 writes an order in Oracle and a message in IBM MQ, and the two support XA. For each job, write a method."],
-    "expect": "Job 1: the commit protocol of the database itself, because the two partitions are in one system. Job 2: a saga with an idempotency key, because the card API has no prepare step. Job 3: XA can work here, if the log of the transaction manager is on a durable disk. Many teams still choose a saga, because a dead coordinator locks the order rows."}
+    "expect": "Job 1: one normal transaction. The database runs its commit protocol inside. Job 2: a saga, because the card API has no prepare step. Send the payment id with each call as an idempotency key: then a second call changes nothing. Job 3: XA can work here, if the log of the transaction manager is on a durable disk. Many teams still choose a saga, because a dead coordinator locks the order rows."}
 }
 REFS = {
  "begin": [{"title": "PostgreSQL 18: Transactions, in the tutorial", "url": PG + "tutorial-transactions.html", "kind": "docs"}],
@@ -285,9 +287,9 @@ L = {
               "It waits until PostgreSQL rolls back the prepared change",
               "It fails at once with a serialization error"],
   "answer": 1,
-  "why": "On the test Mac, the lab test got SQLSTATE 55P03, lock not available. The prepared transaction keeps its row lock on `w-17`, and nothing in PostgreSQL ends it alone. Only `COMMIT PREPARED` or `ROLLBACK PREPARED` frees the row."
+  "why": "On the test Mac, the lab test got 55P03, lock not available. SQLSTATE is the error code of the SQL standard. The prepared transaction keeps its row lock on `w-17`, and nothing in PostgreSQL ends it alone. Only `COMMIT PREPARED` or `ROLLBACK PREPARED` frees the row."
  },
- "sections": sections(FIGS, TRIES, REFS, None),
+ "sections": sections(FIGS, TRIES, REFS, ZOOM),
  "analogy": ANALOGY,
  "in_your_world": "Run `SHOW max_prepared_transactions;` on your PostgreSQL servers: a 0 means that nothing there uses 2PC. In a Java service, look for two XA data sources under JTA. A transfer that shows \"pending\" in a banking app is frequently a step of a saga.",
  "mistake": "The usual mistake is to roll back an old prepared transaction by hand, only to free a locked row. No tool reports that the payment is now half done. If the coordinator log is gone, look at the same payment on each participant. If one of them committed, commit. If one of them rolled back, roll back. If all of them are still prepared, nobody committed, so roll back all.",
@@ -306,8 +308,8 @@ L = {
     "code": "coordinator.log      wallets: pg_prepared_xacts   payouts: pg_prepared_xacts\ntxf-4 COMMIT         txf-5@wallets                txf-5@payouts\ntxf-5 COMMIT         txf-6@wallets                txf-6@payouts\n                     batch-9@ledger"},
    {"say": "Apply the rule to each id. Our ids end with `@` and the participant name. A COMMIT line means commit. No line means that no participant committed, so a rollback is safe.", "lang": "text",
     "code": "txf-5@wallets    log: COMMIT     -> COMMIT PREPARED\ntxf-6@wallets    no line         -> ROLLBACK PREPARED   (presumed abort)\nbatch-9@ledger   not ours        -> leave it\ntxf-5@payouts    log: COMMIT     -> COMMIT PREPARED\ntxf-6@payouts    no line         -> ROLLBACK PREPARED\ntxf-4            nothing left    -> it ended before the crash"},
-   {"say": "Check the order in `run` that makes the rule safe. The COMMIT line reaches disk after each yes and before the first COMMIT PREPARED. In the other order, a crash can lose the line after one side committed.", "lang": "text",
-    "code": "safe:    PREPARE all -> fsync \"txf-5 COMMIT\" -> COMMIT PREPARED wallets -> COMMIT PREPARED payouts\nunsafe:  PREPARE all -> COMMIT PREPARED wallets -> crash (no line on disk)\n         recovery: no line for txf-5 -> ROLLBACK PREPARED txf-5@payouts -> half a payment"}
+   {"say": "Check the order in `run` that makes the rule safe. The COMMIT line reaches the disk after each yes and before the first COMMIT PREPARED: `fsync` waits until the disk has the data. In the other order, a crash can lose the line after one side committed.", "lang": "text",
+    "code": "safe     1. PREPARE on both\n         2. fsync \"txf-5 COMMIT\"\n         3. COMMIT PREPARED on both\n\nunsafe   1. PREPARE on both\n         2. COMMIT PREPARED on wallets\n         3. crash: no line on the disk\n         4. recovery finds no line for txf-5\n         5. ROLLBACK PREPARED on payouts = half a payment"}
   ]
  },
  "lab": {
@@ -333,16 +335,16 @@ L = {
  "drill": {
   "title": "Find the sessions that wait for an in-doubt transaction",
   "minutes": 5,
-  "prompt": "Close the lab. Write one query for the current database. It gives one row for each prepared transaction: its gid, and the number of sessions that wait for it now. A prepared transaction with no waiter gets 0. Then compare your query with the answer.",
+  "prompt": "Close the lab. Write one query for the current database. It gives one row for each prepared transaction: its gid, and the number of sessions that wait directly for its transaction id. A prepared transaction with no waiter gets 0. Then compare your query with the answer.",
   "answer": sql(IN_DOUBT_SOLUTION)
  },
  "recap": [
-  "Two commits on two machines leave a gap, and a crash in the gap loses 30.00 with no error.",
+  "Two commits on two machines leave a gap, and a crash in the gap can lose 30.00.",
   "Two-phase commit prepares each participant, writes one COMMIT line to the coordinator log, and then commits each participant.",
   "PostgreSQL votes yes with PREPARE TRANSACTION, keeps the prepared change in `pg_prepared_xacts` with its locks, and needs `max_prepared_transactions` above 0.",
   "A dead coordinator leaves its participants in doubt with their locks, until recovery reads the log and commits or rolls back each id.",
   "XA and JTA give 2PC between products, and the log of the transaction manager must survive a lost disk.",
-  "A Percolator-style commit keeps the decision in the data, and a saga gives up isolation for local steps with compensations."
+  "A saga commits each step alone, and a refund repairs a payment that cannot finish."
  ],
  "quiz": [
   {"q": "A coordinator crashes after the two participants voted yes, and before it wrote its log line. It restarts with its log. What does recovery do with the two prepared ids?",
@@ -356,18 +358,18 @@ L = {
    "answer": 2,
    "why": "After the rollback, the id is gone. Recovery finds nothing to commit on `payouts`, and `wallets` committed long ago. The docs let the user that prepared the transaction, or a superuser, send ROLLBACK PREPARED, so it does not fail. The correct action was to read the log and send COMMIT PREPARED."},
   {"q": "A prepared transaction is in doubt for two days. VACUUM on a busy table of the same database reports many row versions that are \"dead but not yet removable\". Why?",
-   "options": ["It counts as running, so VACUUM keeps the versions it can see",
+   "options": ["It counts as running, so VACUUM keeps versions that died later",
                "A prepared transaction switches off autovacuum until it ends",
                "The dead versions belong to the prepared transaction itself",
                "VACUUM must wait for the row locks of the prepared transaction"],
    "answer": 0,
-   "why": "VACUUM removes an old version only when no running transaction can see it. A prepared transaction counts as running, so its snapshot horizon holds back the cleanup. The PostgreSQL docs warn that a long prepared transaction interferes with VACUUM, and in extreme cases forces a shutdown to prevent transaction ID wraparound.",
+   "why": "VACUUM removes an old version only when no running transaction can see it. A prepared transaction counts as running, so its old transaction id holds back the cleanup. The PostgreSQL docs warn that a long prepared transaction interferes with VACUUM, and in extreme cases forces a shutdown to prevent transaction ID wraparound.",
    "from": "txn-04"},
-  {"q": "A Quarkus service uses Narayana with the default log, and it runs in a container with no persistent volume. The container dies after the two PREPAREs and starts again. What happens to the two branches?",
+  {"q": "A Quarkus service uses Narayana with the default log, and it runs in a container with no persistent volume. The container dies after the two PREPAREs, and a new container replaces it. What is true about the two branches?",
    "options": ["Narayana commits them, because each vote was yes", "PostgreSQL rolls them back after its lock timeout",
-               "The new Narayana reads the log and finishes them", "They stay in doubt until a person decides"],
+               "The new Narayana reads the log and finishes them", "They hold their locks, and nobody knows the decision"],
    "answer": 3,
-   "why": "The default log is the folder `ObjectStore` on the local disk, and the new container has an empty disk. `recover` finds the two branches, but no log says commit or abort. PostgreSQL never ends a prepared transaction alone. The Quarkus guide gives the fix: keep the log in a database through JDBC."},
+   "why": "The default log is the folder `ObjectStore` on the local disk, and the new container has an empty disk. `recover` can list the two branches, but no log says commit or abort. PostgreSQL never ends a prepared transaction alone. The Quarkus guide gives the fix: keep the log in a database through JDBC."},
   {"q": "A payment runs as a saga. Between step 1 and step 2, a report shows `w-17` debited and `m-cafe` not credited. What is this?",
    "options": ["A bug: a saga must hide the debit until the credit", "The price of a saga: each step commits alone",
                "A sign that the workflow died and the money is lost", "A dirty read that a higher isolation level stops"],
@@ -386,7 +388,7 @@ L = {
  ],
  "explain_back": {
   "prompt": "A teammate wants one XA transaction for an order in Oracle and a message in IBM MQ, \"so that they commit together\". Explain what 2PC gives, what occurs if the service dies at the wrong moment, and what you suggest.",
-  "answer": "XA runs two-phase commit: Oracle and MQ prepare and vote yes, the transaction manager writes one COMMIT line, and then it tells the two to commit. That makes the outcome all or nothing. If the service dies after the two votes, the order rows stay locked and the message stays in doubt, until the transaction manager comes back with its log. If that log was on a lost disk, a person must guess. I suggest one local Oracle transaction for the order and an outbox row, and a separate program that sends each outbox row to MQ with an id that the warehouse checks for duplicates."
+  "answer": "XA runs two-phase commit: Oracle and MQ prepare and vote yes, the transaction manager writes one COMMIT line, and then it tells the two to commit. That makes the outcome all or nothing. If the service dies after the two votes, the order rows stay locked and the message stays in doubt, until the transaction manager comes back with its log. If that log was on a lost disk, a person must guess. I suggest one local Oracle transaction for the order and a row in an outbox, a table of messages that wait to go out, and a separate program that sends each outbox row to MQ with an id that the warehouse checks for duplicates."
  },
  "deeper": {
   "minutes": 10,

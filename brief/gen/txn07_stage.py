@@ -104,7 +104,7 @@ STAGE = {
              {"say": "So each step commits alone, and this chain is a saga.", "mark": ["svc"], "move": [[SW, "msg", 0], ["sk", "msg", 900]], "notes": [["left", "step 1: committed", "plain"]]},
              {"say": "If the second step fails, a refund goes back to the wallet.", "mark": ["w"], "move": [["sk", "back", 0, "back"], [SW, "msg", 1300]],
               "notes": [["right", "step 2: failed", "danger"], ["left", "refund: 100.00", "mint"]]},
-             {"say": "With two-phase commit, ask each database for old prepared changes each day.", "mark": ["svc", "w"], "move": [[SW, "req", 0]], "notes": [["mid", "pg_prepared_xacts", "plain"], ["left", "an empty list is good", "mint"]]},
+             {"say": "With two-phase commit, set an alarm for each prepared change older than one minute.", "mark": ["svc", "w"], "move": [[SW, "req", 0]], "notes": [["mid", "pg_prepared_xacts", "plain"], ["left", "alarm after 1 minute", "mint"]]},
          ]},
     ],
 }

@@ -120,8 +120,27 @@
     try { await navigator.clipboard.writeText(text); if (btn) { btn.classList.add("is-done"); setTimeout(() => btn.classList.remove("is-done"), 1400); } }
     catch (e) { toast("Copy is blocked here. Select the text and copy it by hand."); }
   }
-  // the copy button is an icon: two sheets, and a check mark for a moment after a click
-  const copyIcon = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g class="a"><rect x="5.5" y="5.5" width="8" height="8" rx="1.8"/><path d="M3.5 10.5 H3.3 A0.8 0.8 0 0 1 2.5 9.7 V3.3 A0.8 0.8 0 0 1 3.3 2.5 H9.7 A0.8 0.8 0 0 1 10.5 3.3 V3.5"/></g><path class="b" d="M3.5 8.5 L6.5 11.5 L12.5 4.5"/></svg>';
+  /* What a copy gives: the commands of a terminal (no prompt, no answer), or the code (no line numbers).
+     A box for one server (data-on: its host name) or for one folder (data-in: its name) gives a form that runs only there,
+     because a pasted box runs all its lines, also in the wrong place. */
+  const commandsOf = (el) => [...el.querySelectorAll(".tl.cmd")].map((c) => c.textContent);
+  function codeText(box) {
+    const cmds = commandsOf(box);
+    if (!cmds.length) return box.querySelector("pre code").textContent.replace(/\n$/, "");
+    const { on, in: folder } = box.dataset, body = cmds.join("\n");
+    const test = [on && `[ "$(hostname)" = ${on} ]`, folder && `[ "\${PWD##*/}" = ${folder} ]`].filter(Boolean).join(" && ");
+    if (!test) return body;
+    const why = [on && `This is not the server ${on}`, folder && `Open the folder ${folder} first`].filter(Boolean).join(". ");
+    return `if ${test}; then\n${body}\nelse echo "${why}. Nothing ran."; fi`;
+  }
+  // a selection inside a terminal: with a command in it, only the commands are copied. A selection in one answer or in one command stays as it is
+  document.addEventListener("copy", (ev) => {
+    const sel = getSelection(); if (!sel.rangeCount || !ev.clipboardData) return;
+    const range = sel.getRangeAt(0), at = range.commonAncestorContainer, el = at.nodeType === 1 ? at : at.parentElement;
+    if (!el.closest(".codebox pre") && !el.matches(".codebox")) return;
+    const cmds = commandsOf(range.cloneContents()).filter(Boolean); if (!cmds.length) return;
+    ev.clipboardData.setData("text/plain", cmds.join("\n")); ev.preventDefault();
+  });
   const icon = {
     map: '<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.8 5.2 7.4 3.4l5.2 1.9 4.6-1.8v11.3l-4.6 1.8-5.2-1.9-4.6 1.8z"/><path d="M7.4 3.4v11.3M12.6 5.3v11.3"/></svg>',
     films: '<svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="4" width="15" height="12" rx="2.2"/><path d="M8.4 7.4v5.2l4.4-2.6z" fill="currentColor"/></svg>',
@@ -158,25 +177,15 @@
   // the mark is the stack under a service: four layers, the top one in the accent
   const brandMark = '<svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">' + [[7.5, 3, 5, "var(--accent)"], [5.5, 7.3, 9, "var(--ink)"], [3.5, 11.6, 13, "var(--ink)"], [1.5, 15.9, 17, "var(--mark-off)"]].map(([x, y, w, f]) => `<rect x="${x}" y="${y}" width="${w}" height="2.4" rx="1.2" fill="${f}"/>`).join("") + "</svg>";
   const vbadge = (id) => (L[id] && L[id].vid ? `<span class="vbadge" title="${L[id].vid === 1 ? "Has a video" : `Has ${L[id].vid} videos`}" aria-label="has a video">${icon.video}</span>` : "");
-  function codeBox(c, title) {
-    if (!c) return "";
-    return `<div class="codebox"><div class="bar"><span class="nm">${esc(title || c.title || c.lang)}</span><span class="label">${esc(c.lang || "")}</span><button class="copy" data-act="copy-code" aria-label="Copy code" title="Copy">${copyIcon}</button></div>
-      <pre><code>${c.html}</code></pre>${c.run ? `<div class="run"><span>$</span><code>${esc(c.run)}</code><button class="copy" data-act="copy" data-text="${esc(c.run)}" aria-label="Copy command" title="Copy">${copyIcon}</button></div>` : ""}</div>`;
-  }
-
+  // One sample: a terminal, the code editor or a listing. site/codeblock.py makes the HTML of each one
+  const codeBox = (c) => (c && c.box) || "";
   // Java and Kotlin versions of one sample; html[data-pair] decides which shows
   const LANGS = { java: "Java", kotlin: "Kotlin" };
   const pairBar = () => `<div class="pairbar" role="group" aria-label="Code language">${[["java", "Java"], ["kotlin", "Kotlin"], ["both", "Both"]].map(([k, v]) => `<button data-act="lang" data-lang="${k}">${v}</button>`).join("")}</div>`;
-  function codePair(c, title, side) {
-    if (!c) return "";
-    if (!c.alt || !LANGS[c.lang] || !LANGS[c.alt.lang]) return codeBox(c, title);
-    const items = [c, c.alt].sort((a) => (a.lang === "java" ? -1 : 1));
-    return `<div class="pair${side ? " cols2" : ""}">${pairBar()}${items.map((x) => `<div class="pi" data-lang="${x.lang}">${codeBox(x, x === c ? title || x.title : x.title || LANGS[x.lang])}</div>`).join("")}</div>`;
-  }
-  function prePair(a, b) {
-    if (!b || !b.html || !LANGS[a.lang] || !LANGS[b.lang]) return a.html ? `<pre class="code"><code>${a.html}</code></pre>` : "";
-    const items = [a, b].sort((x) => (x.lang === "java" ? -1 : 1));
-    return `<div class="pair">${pairBar()}${items.map((x) => `<div class="pi" data-lang="${x.lang}"><span class="lg">${LANGS[x.lang]}</span><pre class="code"><code>${x.html}</code></pre></div>`).join("")}</div>`;
+  function codePair(c, side) {
+    if (!c || !c.alt || !LANGS[c.lang] || !LANGS[c.alt.lang]) return codeBox(c);
+    const items = [c, c.alt].sort((x) => (x.lang === "java" ? -1 : 1));
+    return `<div class="pair${side ? " cols2" : ""}">${pairBar()}${items.map((x) => `<div class="pi" data-lang="${x.lang}">${codeBox(x)}</div>`).join("")}</div>`;
   }
   const setCodePref = (v) => { S.code = v; document.documentElement.setAttribute("data-pair", v); save(); };
 
@@ -509,6 +518,7 @@
       else if (sg && L[cur] && L[cur].stage) JWStage.mount(sg, L[cur].stage, { id: cur, parts: L[cur].sections.map((x) => x.h) });
       else JWStage.drop();
     }
+    fitTables(page);
     filmPage(L[cur]);
     if ($("#hero-fig")) heroMount(); else clearInterval(heroTimer);
     $$(".sim[data-sim]").forEach((el) => simRender(el));
@@ -802,6 +812,22 @@
   const resetPageState = () => { pageState = { quiz: {}, hints: {}, tab: {}, retry: {} }; };
   resetPageState();
 
+  /* A table that is too wide takes the steps fit1 to fit4 of site/code.css, one after the other, until it fits: a cut table on a phone
+     hides a column. The page is looked at again when its size changes, for example when a closed part opens. */
+  let fitSeen = null, fitFrame = 0;
+  function fitTables(page) {
+    const steps = ["fit1", "fit2", "fit3", "fit4"];
+    let wide = [...page.querySelectorAll(".tablewrap")];
+    wide.forEach((t) => t.classList.remove(...steps));
+    for (const c of steps) {
+      wide = wide.filter((t) => t.scrollWidth > t.clientWidth + 1);
+      wide.forEach((t) => t.classList.add(c));
+    }
+    if (fitSeen === page || !window.ResizeObserver) return;
+    fitSeen = page;
+    new ResizeObserver(() => { cancelAnimationFrame(fitFrame); fitFrame = requestAnimationFrame(() => fitTables(page)); }).observe(page);
+  }
+
   /* A lesson with a film (the key "film"): web/film/film.js has the player with chapters and the diagram with the new objects.
      It loads only for such a lesson. */
   let filmLoad = null;
@@ -898,6 +924,7 @@
         ${s.aside ? callout("aside", s.aside.title || "You might be wondering", s.aside.html) : ""}
         ${s.uml ? figBlock(s.uml, si, "UML") : ""}
         ${s.figure ? figBlock(s.figure, si) : ""}
+        ${s.zoom ? zoomBox(s.zoom) : ""}
         ${s.sim ? `<div class="sim" data-sim="${l.id}-${si}"></div>` : ""}
         ${s.stepper ? `<div class="stepper" data-stepper="${l.id}-${si}" tabindex="-1"></div>` : ""}
         ${splitNext(s.html)[1] ? `<div class="prose">${splitNext(s.html)[1]}</div>` : ""}
@@ -913,16 +940,16 @@
       // three shapes: Java and Kotlin, two samples (a and b), or a table (format 2)
       const cm = l.compare, jk = !!(cm.java && cm.kotlin);
       toc.push(["compare", jk ? "Java and Kotlin" : "Side by side"]);
-      const body = jk ? codePair({ lang: "java", html: cm.java.html, title: cm.java.title, alt: { lang: "kotlin", html: cm.kotlin.html, title: cm.kotlin.title } }, cm.java.title, true)
+      const body = jk ? codePair({ ...cm.java, alt: cm.kotlin }, true)
         : cm.rows ? `<div class="tablewrap"><table><thead><tr>${cm.head.map((x) => `<th>${x}</th>`).join("")}</tr></thead><tbody>${cm.rows.map((r) => `<tr>${r.map((x) => `<td>${x}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`
-        : `<div class="duo">${[cm.a, cm.b].map((x) => `<div class="duo-i"><span class="lg">${esc(x.label)}</span>${codeBox(x, x.title || x.label)}</div>`).join("")}</div>`;
+        : `<div class="duo">${[cm.a, cm.b].map((x) => `<div class="duo-i"><span class="lg">${esc(x.label)}</span>${codeBox(x)}</div>`).join("")}</div>`;
       h += `<section class="block" id="compare"><span class="label">${jk ? "Java and Kotlin, side by side" : cm.a ? `Side by side · ${esc(cm.a.label)} and ${esc(cm.b.label)}` : "Side by side"}</span><h2>${cm.title}</h2>
         <div class="cmp">${body}<div class="prose${cm.rows ? "" : ""}">${cm.note}</div></div></section>`;
     }
     if (l.worked) {
       toc.push(["worked", "Worked example"]);
       h += `<section class="block" id="worked"><span class="label">Worked example</span><h2>${l.worked.title}</h2><ol class="worked">
-        ${l.worked.steps.map((s, k) => `<li><div class="wn"><span>${k + 1}</span>${k < l.worked.steps.length - 1 ? "<i></i>" : ""}</div><div class="wb"><div class="prose">${s.say}</div>${s.code ? prePair({ lang: s.lang, html: s.code }, s.alt) : ""}</div></li>`).join("")}</ol></section>`;
+        ${l.worked.steps.map((s, k) => `<li><div class="wn"><span>${k + 1}</span>${k < l.worked.steps.length - 1 ? "<i></i>" : ""}</div><div class="wb"><div class="prose">${s.say}</div>${codePair(s.code)}</div></li>`).join("")}</ol></section>`;
     }
     if (l.lab) {
       toc.push(["lab", "Lab"]);
@@ -931,7 +958,7 @@
       h += `<section class="block" id="lab"><div class="lab"><span class="label">Hands-on lab · about ${lb.minutes} min · labs/${esc(lb.module || t.lab)}</span><h3>${lb.title}</h3>
         ${lb.needs && lb.needs.length ? `<div class="needs"><span class="label">Needs</span>${lb.needs.map((x) => `<span class="tag">${esc(x)}</span>`).join("")}</div>` : ""}
         <div class="files">${lb.files.map((f) => `<span>${esc(f)}</span>`).join("")}</div>
-        ${codeBox({ html: esc(lb.run), lang: "bash", run: "" }, "Run the tests (from the labs folder)")}
+        ${lb.run}
         <ol>${lb.steps.map((s) => `<li>${s}</li>`).join("")}</ol>
         ${lb.hints.slice(0, shown).map((x, k) => `<div class="hint"><span class="label">Hint ${k + 1}</span>${x}</div>`).join("")}
         <div class="row">${shown < lb.hints.length ? `<button class="btn ghost sm" data-act="hint" data-id="${l.id}">${shown ? "Another hint" : "Stuck? Show a hint"}</button>` : ""}
@@ -942,7 +969,7 @@
     if (l.drill) {
       toc.push(["drill", "From memory"]);
       h += `<section class="block" id="drill"><span class="label">Drill · from memory · ${l.drill.minutes} min</span><h2>${l.drill.title}</h2><div class="prose">${l.drill.prompt}</div>
-        <details class="reveal"><summary>Show the answer</summary><div class="reveal-body">${l.drill.answer ? codePair(l.drill.answer, "Answer") : ""}</div></details></section>`;
+        <details class="reveal"><summary>Show the answer</summary><div class="reveal-body">${codePair(l.drill.answer)}</div></details></section>`;
     }
     toc.push(["quiz", "Quiz"]);
     h += `<section class="block" id="quiz"><span class="label">Exit quiz · ${l.quiz.length} questions · ${Math.ceil(l.quiz.length * 0.8)} right marks the lesson done</span><h2>Check what stuck</h2>${quizBlock(l.quiz, l.id, "lesson")}</section>`;
@@ -995,6 +1022,39 @@
     ? `<figure class="fig2${tag ? " uml" : ""}"><div class="ft"><b>${tag || "FIG " + pad(si + 1)}</b><span>${f.title}</span></div>${f.lead ? `<p class="fl">${f.lead}</p>` : ""}
         <div class="svg wide">${figTint(f.svg)}</div><div class="svg phone">${figTint(f.phone || f.svg)}</div>${f.legend ? `<ol class="o-legend">${f.legend.map((x) => `<li${x.on ? ' class="is-on"' : ""}><i>${x.n}</i>${x.text}</li>`).join("")}</ol>` : ""}<figcaption>${f.caption}</figcaption></figure>`
     : `<figure class="fig"><div class="svg">${f.svg}</div><figcaption><b>FIG ${pad(si + 1)}</b>${f.caption}</figcaption></figure>`);
+  /* A picture that the reader goes into (site/build.py, zoom, has the record). Each stop has a view: the picture moves there, the
+     names stay about the same size, and the text under it says what the thing is. A press on a name or on a thing goes there. */
+  const zoomBox = (z) => `<figure class="fig2 zoom"><div class="ft"><span>${z.title}</span></div><p class="fl">${z.lead}</p>
+        ${["wide", "phone"].map((k) => `<div class="svg ${k}" data-views="${esc(JSON.stringify(z[k].views))}">${z[k].svg}</div>`).join("")}
+        <div class="zstops" role="group" aria-label="Go to">${z.stops.map((q, i) => `<button data-act="zoom" data-z="${q.id}" data-near="${esc(q.near || "")}" aria-pressed="${!i}">${q.sign}<span>${q.name}</span></button>`).join("")}</div>
+        <div class="zsay" aria-live="polite">${z.stops.map((q, i) => `<div${i ? " hidden" : ""}><p>${q.text}</p>${q.cmd}</div>`).join("")}</div>
+        <figcaption>${z.caption}</figcaption></figure>`;
+  function zoomTo(fig, k) {
+    const stops = [...fig.querySelectorAll(".zstops button")]; if (!stops[k]) return;
+    const id = stops[k].dataset.z, whole = k === 0, near = stops[k].dataset.near || `[data-z="${id}"]`;
+    stops.forEach((b, i) => b.setAttribute("aria-pressed", i === k)); fig.querySelectorAll(".zsay > div").forEach((d, i) => { d.hidden = i !== k; });
+    fig.querySelectorAll(".svg").forEach((box) => {
+      const svg = box.querySelector("svg"), views = JSON.parse(box.dataset.views), F = views[stops[0].dataset.z], asp = F[2] / F[3];
+      // the view with some space around it, in the shape of the frame and inside the picture
+      const [vx, vy, vw, vh] = views[id], pad = whole ? 0 : Math.max(vw, vh) * 0.07;
+      const W = Math.min(F[2], Math.max(vw + 2 * pad, (vh + 2 * pad) * asp)), H = W / asp;
+      const inside = (q, from, size, len) => Math.min(Math.max(q, from), from + size - len);
+      const to = [inside(vx + vw / 2 - W / 2, F[0], F[2], W), inside(vy + vh / 2 - H / 2, F[1], F[3], H), W], from = svg.zv || [F[0], F[1], F[2]];
+      const set = (v) => { svg.zv = v; svg.setAttribute("viewBox", [v[0], v[1], v[2], v[2] / asp].map((q) => q.toFixed(2)).join(" ")); svg.style.setProperty("--zs", Math.pow(v[2] / F[2], 0.62).toFixed(3)); };
+      // the thing and what is in it stay strong, the rest gets paler
+      svg.querySelectorAll("[data-z]").forEach((g) => { const on = whole || g.matches(near); g.classList.toggle("is-off", !on); g.classList.toggle("is-at", !whole && on && g.dataset.z === id); });
+      cancelAnimationFrame(svg.zf);
+      if (matchMedia("(prefers-reduced-motion: reduce)").matches || !box.offsetWidth) { set(to); return; }
+      // the picture grows around one fixed point, so the way looks straight
+      const t0 = performance.now(), ms = 1000, r = to[2] / from[2], turn = Math.abs(r - 1) > 0.001;
+      const step = (t) => {
+        const f = Math.min(1, Math.max(0, (t - t0) / ms)), ease = f * f * f * (f * (6 * f - 15) + 10), w = from[2] * Math.pow(r, ease), g = turn ? (w - from[2]) / (to[2] - from[2]) : ease;
+        set([from[0] + (to[0] - from[0]) * g, from[1] + (to[1] - from[1]) * g, w]);
+        if (f < 1) svg.zf = requestAnimationFrame(step);
+      };
+      svg.zf = requestAnimationFrame(step);
+    });
+  }
   // a format 2 part ends with one "Next action" line; it goes after the figure and before the box to do
   const splitNext = (html) => { const k = html.lastIndexOf('<p class="nextact">'); return k < 0 ? [html, ""] : [html.slice(0, k), html.slice(k)]; };
   const callout = (kind, title, html) => `<aside class="call ${kind}"><span class="label">${title}</span><div class="prose">${html}</div></aside>`;
@@ -1252,28 +1312,27 @@
   function setupPage() {
     if (!S.seenSetup) { S.seenSetup = true; save(); }
     const repo = C.repo;
-    const cb = (title, src, lang = "bash") => codeBox({ html: esc(src), lang }, title);
-    const envs = C.envs || [];
+    const envs = C.envs || [], box = C.setup;   // the terminals: site/build.py, setup_boxes
     return `<header class="lhead"><span class="label">Before lesson one · about 30 minutes, once</span><h1>Set up the labs</h1>
       <p class="goal">Every lesson has steps you run and a lab you finish. You need three things on your laptop: JDK 25, Docker, and this repo. Everything is free and runs offline once the images are pulled.</p></header>
       <div class="prose setup">
         <section class="block flush"><h2>1. Install JDK 25</h2><p>JDK 25 is the current long-term-support release. The labs compile for Java 21, so any JDK from 21 up builds them. SDKMAN makes switching versions painless:</p>
-          ${cb("terminal", "curl -s \"https://get.sdkman.io\" | bash\nsdk install java 25-tem\nsdk install java 21-tem   # the big data labs run Spark on 21\njava -version")}
+          ${box.jdk}
           <p>On a Mac, <code>brew install openjdk@25 openjdk@21</code> works too. Gradle finds both through its toolchain support.</p></section>
         <section class="block"><h2>2. Install Docker</h2><p>Docker Desktop, OrbStack or Colima all work. Give the Docker VM at least 6 GB of memory: the Cassandra and Kafka cluster labs run three nodes at once. Check that it works:</p>
-          ${cb("terminal", "docker run --rm hello-world\ndocker compose version")}
+          ${box.docker}
           <p>Labs that talk to a real Postgres, Kafka, Redis or MongoDB start it for you with Testcontainers, so <code>./gradlew test</code> is all you run. The Try it steps use the Compose files below, which you start by hand.</p></section>
         <section class="block"><h2>3. Get the repo and prove it works</h2>
-          ${cb("terminal", `git clone ${repo}.git\ncd systems-from-zero/labs\n./gradlew :os:solutionTest`)}
+          ${box.repo}
           <p>The first run downloads Gradle, Kotlin and the libraries (a few minutes). <code>solutionTest</code> runs the tests against the reference answers, so everything should pass. That proves your setup works.</p></section>
         <section class="block"><h2>4. The lab box: a Linux shell on your Mac</h2><p>macOS is not Linux. <code>strace</code>, <code>ss</code>, <code>tc</code>, cgroups and <code>/proc</code> only exist on Linux, so the networking and operating systems lessons run their Try it steps inside a small Ubuntu container with the tools already installed:</p>
-          ${cb("from the labs folder", "docker compose -f env/labbox.yml run --rm box")}
+          ${box.labbox}
           <p>The repo's <code>labs</code> folder is mounted at <code>/labs</code> inside the box, so files you edit on the Mac show up there. Type <code>exit</code> to leave. The container is deleted, your files are not.</p></section>
         ${envs.length ? `<section class="block"><h2>5. Services for the Try it steps</h2><p>Start one when a lesson asks for it, and stop it when you are done. Each file lives in <code>labs/env</code>.</p>
           <div class="tablewrap"><table><thead><tr><th>Start it with</th><th>What you get</th><th>Used in</th></tr></thead><tbody>
           ${envs.map((e) => `<tr><td><code>${esc(e.start)}</code></td><td>${e.what}</td><td>${esc(e.tracks)}</td></tr>`).join("")}
           </tbody></table></div>
-          ${cb("stop a service and delete its data", "docker compose -f env/postgres.yml down -v")}</section>` : ""}
+          ${box.down}</section>` : ""}
         <section class="block"><h2>${envs.length ? 6 : 5}. Open it in IntelliJ IDEA</h2><p>Open the <code>labs</code> folder (not the repo root) as a Gradle project. Each module is one toolchain, with the libraries and containers its labs need: ${[...new Set(C.tracks.flatMap((t) => t.labs || [t.lab]))].map((m) => `<code>${esc(m)}</code>`).join(", ")}. A lesson's lab lives in the module whose tools it uses, and each lesson page names it. Each module has four source folders:</p>
           <div class="tablewrap"><table><thead><tr><th>Folder</th><th>What it holds</th></tr></thead><tbody>
             <tr><td><code>src/main</code></td><td>The exercises. This is where you write code (or SQL).</td></tr>
@@ -1282,9 +1341,9 @@
             <tr><td><code>src/solution</code></td><td>Reference answers. Same names, same packages. Peek last.</td></tr></tbody></table></div>
           <p>Lesson <code>${esc(ORDER[0])}</code> lives in package <code>sfz.${esc(C.tracks[0].id)}.l01</code> in every folder: the track id, then the lesson number. The same pattern holds for every lesson.</p></section>
         <section class="block"><h2>${envs.length ? 7 : 6}. The three commands you'll use</h2>
-          ${cb("run one lesson's lab tests", `./gradlew :${C.tracks[0].lab}:test --tests 'sfz.${C.tracks[0].id}.l03.*'`)}
-          ${cb("run a demo from a Try it step", "./gradlew :net:demo -Pmain=sfz.net.l06.demo.Boundaries")}
-          ${cb("check the reference answers (should always pass)", `./gradlew :${C.tracks[0].lab}:solutionTest --tests 'sfz.${C.tracks[0].id}.l03.*'`)}
+          ${box.test}
+          ${box.demo}
+          ${box.solution}
           <p>In IntelliJ you can also click the green arrow next to any test or <code>main</code>. For a Kotlin file <code>Foo.kt</code> with a top-level <code>main</code>, the class name is <code>FooKt</code>.</p></section>
         <section class="block"><h2>${envs.length ? 8 : 7}. How to use the labs</h2><p>Read the failing test first. It is the spec. Then write the code, run the tests, and repeat. A stuck test fails after 60 seconds instead of hanging. The first test that starts a container pulls its image, which can take a minute; after that it starts in seconds.</p></section>
         <div class="row"><button class="btn" data-go="${ORDER[0]}">Start lesson one</button></div>
@@ -1405,7 +1464,8 @@
       case "retake": delete pageState.quiz[a.dataset.key]; delete pageState.quiz[a.dataset.key + ":retry"]; render(true); break;
       case "scroll": { const el = document.getElementById(id); if (el) el.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" }); break; }
       case "copy": copyText(a.dataset.text, a); break;
-      case "copy-code": { const pre = a.closest(".codebox").querySelector("pre"); copyText(pre.innerText, a); break; }
+      case "copy-code": copyText(codeText(a.closest(".codebox")), a); break;
+      case "zoom": { const fig = a.closest(".zoom"); zoomTo(fig, [...fig.querySelectorAll(".zstops button")].findIndex((b) => b.dataset.z === a.dataset.z)); break; }
       case "sim-step": simStep(id, +a.dataset.ti); simRender(a.closest(".sim")); break;
       case "sim-reset": simReset(id); simRender(a.closest(".sim")); break;
       case "step": stepMove(id, (steps[id] || 0) + +a.dataset.d, a.dataset.d); break;

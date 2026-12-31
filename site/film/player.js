@@ -1,4 +1,3 @@
-/* Copied from the plugin concept-video (engine/player). Changed here: K.part, one chapter as if it were the whole video. */
 /* player.js: the video player of a learning site, with controls in the picture, on a Mac and on a phone.
    Taken from the site "AI Engineer from zero" (redo/site/app.js, Skin). Style: player.css beside it.
 
@@ -14,7 +13,13 @@
    is mixed into the film: with it, at the middle of the slider, the film itself plays, so a TV and each phone get it with no extra work.
    One <video> plays every item, so full screen stays when the next video starts.
    A button plays the video on a TV: AirPlay in Safari, Cast (Remote Playback) in Chrome and Edge. It shows only when the browser finds a TV
-   or cannot look for one by itself, and the controls of the page then steer the TV. */
+   or cannot look for one by itself, and the controls of the page then steer the TV.
+
+   This is the player 3.5.0 of the plugin concept-video. Each change for this site has the mark "This site:"
+   - pl.part(c): c = { from, to } in seconds. The player then shows and plays only this chapter, as if it were the full video, and stops at its
+     end; null gives the full video back. The site "AI Engineer from zero" has the same (K.part in its app.js).
+   - pl.skin is the set of controls (K). VideoPlayer.score reads and sets the background score for the Style menu.
+   - The page is one document that changes, so the controls of a page that is gone are forgotten (SK), and its sound stops (pl.stop). */
 (function () {
   var O = { site: document.title }, CK_IC = '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2.3 5.3 4.2 7.2 7.8 3.1" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   var esc = function (t) { return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); };
@@ -73,7 +78,7 @@
   function setScore(id, level, keep) {
     if (id === 'off' && vopt.score !== 'off') vopt.last = vopt.score;   // on a TV, "on" brings this choice back for the time after the TV
     if (id) vopt.score = id; if (level != null) vopt.level = Math.abs(level - 0.5) < 0.03 ? 0.5 : level;
-    store.set('vp-score', vopt.score); store.set('vp-level', vopt.level); SK.forEach(function (K) { SC.apply(K, keep); K.scoreUI(); });
+    store.set('vp-score', vopt.score); store.set('vp-level', vopt.level); SK.forEach(function (K) { SC.apply(K, keep); K.scoreUI(); }); tellScore();
   }
   var FS_OK = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled) && !!(document.body.requestFullscreen || document.body.webkitRequestFullscreen), fsFail = null;
   function fsEl() { return document.fullscreenElement || document.webkitFullscreenElement || null; }
@@ -190,12 +195,12 @@
 
     // where a pointer is on the picture or on the line, 0 to 1
     var along = function (e, el) { var r = el.getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)); };
-    // K.part = { from, to } (seconds): the player shows and plays only this chapter, as if it were the whole video (as on AI Engineer from zero)
+    // This site: K.part = { from, to } (seconds): the player shows and plays only this chapter
     var len = function () { return K.part ? K.part.to - K.part.from : isFinite(v.duration) && v.duration || 0; }, lo = function () { return K.part ? K.part.from : 0; };
     K.isFull = function () { var e = fsEl(); return !!(fv && fv.K === K) || !!(e && e.contains(f)); };
     K.time = function () {
       var d = len(), t = drag != null ? drag * d : Math.max(0, Math.min(d || 1e9, (v.currentTime || 0) - lo())), b = v.buffered, e = 0, s = clock(t) + ' / ' + clock(d);
-      for (var i = 0; i < b.length; i++) if (b.start(i) - lo() <= t + 0.5 && b.end(i) - lo() > e) e = b.end(i) - lo();
+      for (var i = 0; i < b.length; i++) if (b.start(i) <= t + lo() + 0.5 && b.end(i) - lo() > e) e = b.end(i) - lo();
       bar.style.setProperty('--at', d ? Math.min(1, t / d) : 0); bar.style.setProperty('--buf', d ? Math.min(1, e / d) : 0);
       if (timeEl.textContent !== s) { timeEl.textContent = s; bar.setAttribute('aria-valuemax', String(Math.floor(d))); bar.setAttribute('aria-valuenow', String(Math.floor(t))); bar.setAttribute('aria-valuetext', clock(t) + ' of ' + clock(d)); }
     };
@@ -220,7 +225,7 @@
       if (v.paused || v.ended) { if (v.ended || K.part && v.currentTime >= K.part.to - 0.2) v.currentTime = lo(); var p = v.play(); if (p && p.catch) p.catch(function () {}); SC.sync(v, 'press'); } else v.pause();
       if (!quiet && !f.classList.contains('is-new')) flash(v.paused ? IC.pause : IC.play);
     };
-    K.skip = function (s) { v.currentTime = lo() + Math.max(0, Math.min((len() || 1) - 0.25, v.currentTime - lo() + s)); flash(s < 0 ? IC.back : IC.fwd, s); K.show(); };
+    K.skip = function (s) { v.currentTime = Math.max(lo(), Math.min(lo() + (len() || 1) - 0.25, v.currentTime + s)); flash(s < 0 ? IC.back : IC.fwd, s); K.show(); };
     K.mute = function () { v.muted = !v.muted; if (!v.muted && !v.volume) v.volume = 0.5; K.show(); };
     K.full = function () {
       if (fv && fv.K === K) return fvClose();
@@ -301,7 +306,7 @@
     v.addEventListener('waiting', function () { f.classList.add('is-wait'); });
     ['playing', 'canplay', 'pause', 'emptied'].forEach(function (ev) { v.addEventListener(ev, function () { f.classList.remove('is-wait'); }); });
     ['loadedmetadata', 'durationchange', 'timeupdate', 'seeked', 'progress'].forEach(function (ev) { v.addEventListener(ev, function () { if (!raf) K.time(); if (own) drawCap(); }); });
-    v.addEventListener('timeupdate', function () { if (K.part && !v.paused && v.currentTime >= K.part.to) { v.pause(); v.currentTime = K.part.to; } });   // the end of the chapter
+    v.addEventListener('timeupdate', function () { if (K.part && !v.paused && v.currentTime >= K.part.to) { v.pause(); v.currentTime = K.part.to; } });   // This site: the end of the chapter
     v.addEventListener('ratechange', K.sync);
     if (window.IntersectionObserver) new IntersectionObserver(function (es) { if (!fv) K.seen = es[es.length - 1].isIntersecting; if (!fv && !K.seen) K.look(false); }, { threshold: 0.4 }).observe(f);
     SK.push(K); K.sync(); K.time(); return K;
@@ -360,8 +365,12 @@
     e.preventDefault(); e.stopImmediatePropagation();
   }, true);
 
-  window.VideoPlayer = { setCaptions: setCaps, playlist: function (frame, items, o) {
-    o = o || {}; if (o.site) O.site = o.site; if (o.scores) O.scores = o.scores; if (Array.isArray(O.scores)) SC.list = O.scores; else if (O.scores) SC.load();
+  // This site: the Style menu shows and changes the same score as the note button. onScore: the page follows a change in the player
+  var onScore = null, tellScore = function () { if (onScore) onScore(); };
+  window.VideoPlayer = { setCaptions: setCaps, score: { on: function () { return vopt.score !== 'off'; }, level: function () { return vopt.level; }, follow: function (f) { onScore = f; },
+    set: function (on, level) { if (level != null) setScore(null, level, true); else if (on !== (vopt.score !== 'off')) setScore(on ? vopt.last || (SC.list.filter(function (x) { return x['default']; })[0] || { id: 'default' }).id : 'off'); } },
+  playlist: function (frame, items, o) {
+    o = o || {}; SK = SK.filter(function (x) { return x.f.isConnected; }); if (skLast && !skLast.f.isConnected) skLast = null; if (o.site) O.site = o.site; if (o.scores) O.scores = o.scores; if (Array.isArray(O.scores)) SC.list = O.scores; else if (O.scores) SC.load();
     var v = frame.querySelector('video'), at = -1, rate = +store.get('vp-rate', 1) || 1, tr = document.createElement('track'), K;
     var setRate = function (r) { v.defaultPlaybackRate = v.playbackRate = r; }; setRate(rate);
     K = Skin(frame, Object.assign({ rate: { set: function (r) { store.set('vp-rate', r); rate = r; setRate(r); K.sync(); } } }, items.length > 1 ? { go: function (d) { open(at + d, true); }, can: function (d) { return !!items[at + d]; } } : {}));
@@ -374,6 +383,7 @@
     }
     v.addEventListener('play', function () { SK.forEach(function (x) { if (x !== K) x.v.pause(); }); });
     v.addEventListener('ended', function () { if (o.onEnd) o.onEnd(items[at]); if (items[at + 1]) open(at + 1, true); });
-    open(o.start || 0, false); return { video: v, open: open, at: function () { return at; }, skin: K };
+    open(o.start || 0, false); return { video: v, open: open, at: function () { return at; }, skin: K, stop: function () { v.pause(); SC.stop(v); },
+      part: function (c) { K.part = c || null; frame.classList.toggle('is-part', !!c); K.time(); } };
   } };
 })();

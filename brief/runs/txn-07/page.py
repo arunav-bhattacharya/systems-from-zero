@@ -52,6 +52,11 @@ try:
     T.clear(); T["1"] = Term("terminal 1", "wallets"); T["1"].line("UPDATE wallets SET balance_minor = 10000 WHERE id = 'w-17';")
     note("\n== Run two-phase commit by hand"); box(S["Run two-phase commit by hand"]["code"]["src"])
     note("\n== Leave a payment in doubt, then recover it"); T.clear(); box(S["Leave a payment in doubt, then recover it"]["code"]["src"])
+    note("\n== The commands of the picture"); box("""-- terminal 1 (wallets)
+BEGIN;
+UPDATE wallets SET balance_minor = balance_minor - 3000 WHERE id = 'w-17';
+PREPARE TRANSACTION 'txf-3@wallets';""")
+    for c in ("SELECT * FROM wallets ORDER BY id", "SELECT locktype, mode, granted, pid FROM pg_locks WHERE pid IS NULL", "SELECT gid, database FROM pg_prepared_xacts"): sh(f"{DC} exec db psql -U sfz -d wallets -c '{c}'")
 finally:
     subprocess.run(["bash", "-c", f"{DC} down -v -t 1"], cwd=LABS, env=ENV, capture_output=True)
     (pathlib.Path(__file__).parent / "page.log").write_text("\n".join(OUT) + "\n")
