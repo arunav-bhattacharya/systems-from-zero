@@ -28,7 +28,7 @@ stop() { time docker stop -t 10 snapbook; docker inspect -f 'status {{.State.Exi
 shop sfz-labbox:1 env/os/start.sh
 stop
 """),
-  "expect": "```text\nstatus 137\nstart.sh is number 1\nSnapbook is number 7, open orders: [1041, 1042, 1043]\n\nreal    0m10.164s\n```\n\nThe time is the line `real`. The log ends with three open orders. No line says that one is saved."},
+  "expect": "```text\nstatus 137\nstart.sh is number 1\nSnapbook is number 7, open orders: [1041, 1042, 1043]\n\nreal    0m10.164s\n```\n\nIn bash, the time is the line `real`. In zsh, the shell of a Mac, it is the number before `total`. The log ends with three open orders. No line says that one is saved."},
  "ps": {"title": "Two shops, two numbers", "minutes": 3,
   "steps": ["`box` runs commands in a new container. Its shell is number 1.", "Run it, and find the PID and the PPID of both shops."],
   "code": sh("terminal", """
@@ -59,7 +59,7 @@ box "java $S & sleep 3; kill -KILL \\$!; wait \\$!; echo status \\$?"
 """),
   "expect": "```text\nSnapbook is number 7, open orders: [1041, 1042, 1043]\nplease stop: no new orders\norder 1041 saved\norder 1042 saved\norder 1043 saved\nstatus 143\n```\n\nThe second shop prints only its first line, and then `status 137`. Your numbers can be different."},
  "exec": {"title": "One word more", "minutes": 4,
-  "steps": ["Compare the two scripts. Only one line is different.", "Start the shop with the second one, and look at number 1.", "Stop it with a clock."],
+  "steps": ["Compare the two scripts. The second one has `exec` before `java`. It has no last `echo`, because no line runs after `exec`.", "Start the shop with the second one, and look at number 1.", "Stop it with a clock."],
   "code": sh("terminal", """
 cat env/os/start.sh env/os/start-exec.sh
 shop sfz-labbox:1 env/os/start-exec.sh
@@ -104,14 +104,14 @@ L = {
   {"id": "os-01", "idea": "A program asks the kernel for each thing with a system call, and `strace` shows these calls."}
  ],
  "warmup": {
-  "q": "A Java program in a container ends with exit status 137 after exactly ten seconds. The last line of its shutdown hook is not in the log. What happened?",
+  "q": "A Java program in a container ends with exit status 137 after ten seconds. Its shutdown hook prints a line first, but the log has no such line. What happened?",
   "options": ["The hook needed ten seconds", "Java got `SIGTERM`, and ran its hooks", "Something sent `SIGKILL`, and the hook never ran", "The code called `System.exit(137)`"],
   "answer": 2,
   "why": "137 is 128 + 9, and 9 is `SIGKILL`. Docker asked first, and waited for ten seconds. No program can react to `SIGKILL`, so no Java code ran."
  },
  "sections": sections(FIGS, TRIES, REFS),
  "analogy": ANALOGY,
- "in_your_world": "You meet this in each container image. Look at the last line of your Dockerfile and at your start script. In Kubernetes, `kubectl describe pod` shows the last exit code. You can see 137 after 30 seconds: nobody heard the message. 137 with the reason `OOMKilled`: the memory limit. Spring Boot and Quarkus have a setting for a graceful shutdown, but it starts only when the signal arrives.",
+ "in_your_world": "You meet this in each container image. Look at the last line of your Dockerfile and at your start script. In Kubernetes, `kubectl describe pod` shows the last exit code. You can see 137 after 30 seconds: nobody heard the message, or the hook was too slow. 137 with the reason `OOMKilled`: the memory limit. Spring Boot and Quarkus have a setting for a graceful shutdown, but it starts only when the signal arrives.",
  "mistake": "The usual mistake is a start script or a Dockerfile line that puts a shell in front of Java. All looks well, because the new version starts. The fault shows only at the stop: ten seconds, 137, and lost work. Write `exec java` in the script, or use the form with brackets in the Dockerfile. Then look at number 1 in the running container.",
  "compare": {
   "title": "The same shop with and without one word",
@@ -177,7 +177,7 @@ L = {
    "options": ["The JVM, when it prints its first line", "The kernel, during `execve`",
                "The shell, before `fork`, and it gives the name to java", "The child, after `fork` and before `execve`"],
    "answer": 3,
-   "why": "The child still runs the code of the shell after `fork`. It opens the file and puts it on descriptor 1, and then it runs `execve`. The trace of `tinysh` showed `openat` and `dup3` in the child, between `clone` and `execve`."},
+   "why": "The child still runs the code of the shell after `fork`. It opens the file and puts it on descriptor 1, and then it runs `execve`. The trace of `tinysh` showed `openat` and `dup2` (`dup3` on arm64) in the child, between `clone` and `execve`."},
   {"q": "A Java service has a shutdown hook that saves the payments in memory. Which command skips the hook?",
    "options": ["`kill <pid>`", "`kill -9 <pid>`", "Ctrl-C in its terminal", "`docker stop` on a container where the JVM is PID 1"],
    "answer": 1,

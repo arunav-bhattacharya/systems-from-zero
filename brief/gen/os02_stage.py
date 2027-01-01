@@ -13,8 +13,8 @@ STAGE = {
     "slots": {"orders": {"wide": [182, -142], "phone": [88, -114]}, "docker": {"wide": [-182, -142], "phone": [-88, -114]}, "mid": {"wide": [0, 70], "phone": [0, -86]},
               "left": {"wide": [-182, 208], "phone": [-88, 152]}, "right": {"wide": [182, 208], "phone": [88, 152]}},
     "things": {
-        "docker": {"kind": "CallDesk", "at": [-13, 0], "phone": [-7, 0], "name": "Docker", "opts": {"person": False}},
-        "orders": {"kind": "LetterTray", "at": [0, 13], "phone": [0, 7], "name": "Open orders", "opts": {"letters": 3}},
+        "docker": {"kind": "Server", "at": [-13, 0], "phone": [-7, 0], "name": "Docker"},
+        "orders": {"kind": "Ledger", "at": [0, 13], "phone": [0, 7], "name": "Orders", "opts": {"rows": 3, "fresh": False, "scale": 1.15}},
         "one": {"kind": "Gate", "at": [0, 0], "phone": [0, 0], "name": "Number 1", "tag": "over"},
         "grace": {"kind": "Person", "at": [0, -13], "phone": [0, -7], "name": "Grace",
                   "opts": {"role": "engineer", "shirt": "teal", "face": "right", "hold": "laptop", "skin": "deep", "hair": "#1F1A17", "scale": 1.25}},

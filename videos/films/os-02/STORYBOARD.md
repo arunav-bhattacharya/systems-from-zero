@@ -25,15 +25,15 @@
 | Step | Title | View | About |
 |---|---|---|---|
 | 1 | Please stop, and nobody hears it |  | 39 s |
-| 2 | A number that is too round |  | 28 s |
+| 2 | A number that is too round |  | 29 s |
 | 3 | A cinema closes |  | 20 s |
 | 4 | One room hears nothing |  | 25 s |
 | 5 | A program with a number |  | 29 s |
-| 6 | Who started it? |  | 26 s |
-| 7 | How a shell starts a program |  | 28 s |
+| 6 | Who started it? |  | 27 s |
+| 7 | How a shell starts a program |  | 29 s |
 | 8 | Why two steps? |  | 29 s |
 | 9 | The end is a number |  | 23 s |
-| 10 | A child that nobody asks |  | 30 s |
+| 10 | A child that nobody asks |  | 31 s |
 | 11 | Ask, or force |  | 32 s |
 | 12 | Grace asks |  | 22 s |
 | 13 | Grace uses force |  | 25 s |
@@ -41,15 +41,15 @@
 | 15 | Who is number one? |  | 23 s |
 | 16 | The script hears it, and does nothing |  | 31 s |
 | 17 | One word |  | 25 s |
-| 18 | The shop needs a plan |  | 30 s |
+| 18 | The shop needs a plan |  | 31 s |
 | 19 | The stop takes less than a second |  | 19 s |
 | 20 | When Java starts other programs |  | 29 s |
 | 21 | Second by second |  | 23 s |
 | 22 | When is this important? |  | 23 s |
 | 23 | Dos and don'ts |  | 36 s |
-| 24 | The next release, and your turn |  | 21 s |
+| 24 | The next release, and your turn |  | 24 s |
 
-Total: about 10:43.
+Total: about 10:52.
 
 ### 1. Please stop, and nobody hears it
 
@@ -68,7 +68,7 @@ Total: about 10:43.
 **Picture:** Grace, a round portrait. The log of the old version: three orders open, then nothing: the last lines are missing. A list of four releases, each stop: 10 seconds. A mark at ten.
 
 1. Grace is a developer at Snapbook. She reads the log of the old version.
-2. Three orders are open. Then the log ends, with no last line.
+2. Three orders are open: paid, but only in memory. Then the log ends, with no last line.
 3. She looks at the last four releases. Each time, the old version needed ten seconds to stop.
 4. A program that works has good days and bad days. Ten, ten, ten and ten is too round.
 5. So somebody counts to ten, and then ends the program. Who is it?
@@ -107,7 +107,7 @@ Total: about 10:43.
 **Picture:** The output of ps with the second column, PPID. A tree: number 1 at the top, under it 6, 7 and 51. Number 51 is ps itself.
 
 1. The list has a second number. It says who started the process: its parent.
-2. Both programs have the parent number one. This is the shell where Grace types.
+2. Both have the parent number one. Here this is the shell, the program that reads her commands.
 3. Even the list itself is a process, number fifty-one, for a short moment.
 4. Each process has a parent, and only the first one has none. So all of them make a tree.
 5. Keep the first one in mind. It becomes important.
@@ -116,7 +116,7 @@ Total: about 10:43.
 
 **Picture:** A shell, number 67. Step 1: it copies itself, number 68, still a shell. Step 2: the copy loads ls over itself and keeps its number 68. The first shell is still there and waits.
 
-1. You type ls, and the shell starts this program. It needs two steps.
+1. The command ls shows the files of a folder. Shell number sixty-seven starts it in two steps.
 2. First, the shell makes a copy of itself. The copy has a new number, sixty-eight.
 3. Then the copy loads the program ls over itself. The number stays, and the shell in it is gone.
 4. The first step is called fork, and the second one is called exec.
@@ -148,7 +148,7 @@ Total: about 10:43.
 1. But a parent can forget to ask. Then the child has ended, and its number is still in the list.
 2. It has no memory and does no work. Only its number and its exit status wait.
 3. Such a process is called a zombie. In the list, it has the letter Z.
-4. When the parent asks, it gets the seven, and the zombie is gone.
+4. This child ended with seven. When the parent asks, it gets the seven, and the zombie is gone.
 5. One is no problem. But the computer has a limit for numbers, and thousands can fill it.
 
 ### 11. Ask, or force
@@ -179,7 +179,7 @@ Total: about 10:43.
 2. No order is saved, and no last line comes. The program had no time for it.
 3. The status is one hundred and thirty-seven: one hundred and twenty-eight and nine.
 4. Grace looks at the last release again. Its status is one hundred and thirty-seven too.
-5. So nobody asked the shop, or the shop did not hear it.
+5. So the shop did not hear the question, or it was too slow.
 
 ### 14. The shop in a package
 
@@ -226,7 +226,7 @@ Total: about 10:43.
 **Picture:** Code of the shutdown hook in a few lines. Then the version with no hook: 0.14 seconds, 143, no order saved, clay. Then with the hook.
 
 1. But to hear is not enough. First, Grace tests a shop that has no plan for the end.
-2. It stops in a tenth of a second, with one hundred and forty-three. And the three orders are gone.
+2. Java itself hears the fifteen, and it ends in a tenth of a second. But the three orders are gone.
 3. So the program needs a piece of code that runs at the end. In Java, this is a shutdown hook.
 4. It takes no new orders, and then it saves each open one.
 5. Three orders need two hundred milliseconds each. So less than one second is enough.
@@ -271,11 +271,11 @@ Total: about 10:43.
 
 ### 23. Dos and don'ts
 
-**Picture:** The board with the dos and the don'ts. Do: exec before the last program of a start script. Do: save open work in a hook, in less than ten seconds. Do: look at the time and the status of a stop. Don't: start with KILL. Don't: keep paid orders only in memory. Don't: believe a green release.
+**Picture:** The board with the dos and the don'ts. Do: exec before the last program of a start script. Do: save open work in a hook, in less than ten seconds. Do: look at the time and the last log lines of a stop. Don't: start with KILL. Don't: keep paid orders only in memory. Don't: believe a green release.
 
 1. Do write exec before the main program in a start script, because then it gets the message.
 2. Do save open work at the end, and be quicker than ten seconds, because then the nine comes.
-3. Do look at the time and the status of each stop, because they show if the message arrived.
+3. Do look at the time and the log of each stop, because they show if the work is saved.
 4. Do not begin with a nine, because the program cannot save its work.
 5. Do not keep a paid order only in memory, because a power cut sends no message.
 6. And do not trust a green release alone, because it looks only at the new version.
@@ -284,7 +284,7 @@ Total: about 10:43.
 
 **Picture:** Grace before the wall of folders. The next release: stop 0.7 s, status 143, 0 orders lost. Then the card: Your turn: time docker stop, with one of your containers.
 
-1. The next release of Snapbook comes. The old version stops in less than one second.
+1. The repaired version is live. At the release after it, its own stop takes less than one second.
 2. No order is lost, and all three customers get their book.
 3. Now it is your turn. Take one container of your own, and stop it with a clock.
-4. Does it need ten seconds? Then your program never heard the message.
+4. Does it need ten seconds? Then it did not hear the message, or its work took too long.

@@ -8,9 +8,11 @@ P0 = """Two numbers tell you how a program ended: the time of its stop, and its 
 | Before the repair | 10.15 s | 137 | 0 of 3 |
 | After the repair | 0.73 s | 143 | 3 of 3 |
 
+A container is a closed package that runs: here Java, the shop and a start command. Docker starts and stops it.
+
 A time of nearly exactly ten seconds is not work. It is a clock that ran out. Docker asks a container to stop, waits, and then ends it by force. The documents of Docker give ten seconds as the default for Linux containers. In the boxes, `-t 10` sets this number, because your Docker can have another one.
 
-The shop of this lesson is `Snapbook.java`. It has three paid orders in its memory, and it needs 200 ms to save each one. The start script is `env/os/start.sh`.
+The shop of this lesson is `Snapbook.java`. It has three paid orders in its memory. It saves them only at its end, and each one needs 200 ms. The start script is `env/os/start.sh`.
 
 Next action: start the shop as the old release did, and stop it with a clock."""
 
@@ -35,7 +37,7 @@ Next action: start the shop two times, and find the two numbers and their parent
 
 P2 = """A shell starts a program with three system calls: `fork`, `execve` and `wait`.
 
-1. `fork` copies the shell. The copy gets a new PID, and it has the same memory and the same open files.
+1. `fork` copies the shell. The copy gets a new PID, its own copy of the memory, and the same open files.
 2. `execve` loads a new program into the copy. The PID, the parent and the open files stay. The old program is gone, so a good `execve` never returns.
 3. `wait` lets the shell sleep until the child ends, and gives it the exit status.
 
