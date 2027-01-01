@@ -16,6 +16,7 @@
     s += t.paper(X[2], Y, [[2, q2, 'ok'], [3, '@wrong', 'bad'], [4, '@looks', 'pen'], [5, q5, 'ok'], [6, '@wrong', 'bad'], [6, q6, 'ok']]);
     s += p(t.GOOD(X[2] + 270, Y, 16), O(5, q5, 6)) + p(t.GOOD(X[2] + 270, Y, 16) + t.GOOD(X[0] + 270, Y, 16), O(6, q6, 7)) + p(t.GOOD(X[0] + 270, Y, 16), O(7, q7));
     s += t.tx(1055, 454, 'How do you repair it?', O(3, '@how', 4), SM(23)) + M.add(t.penG(0, 0, .8), [[4, '@pen', 1142, 566], [4, '@then', 1071, 550, 300], [4, '@looks', 1142, 566, 400], [5, 0, 1142, 566, 100, 0]]) + part(t.hl(920, 404, 270, 46) + t.box(920, 404, 270, 46, 'bad', 10) + text(1055, 435, 'only your word', SM(23, 'bad')) + t.BAD(1190, 406, 15), KP(t.now0(O(4, '@only', 5))));
+    s += p(t.BAD(X[2] + 270, Y, 16), O(3, '@wrong', '4@looks')) + p(t.BAD(X[1] + 275, Y, 16), O(6, '@wrong', '6@correct')) + p(t.BAD(X[1] + 270, Y, 16), O(7, '@gone'));
     // you go from the bank to the town office
     s += M.add('<g class="obj">' + PRO.draw('Figure', 0, 0, 1.15, { who: 'Emma', pose: 'walk', flip: 1 }) + '</g>' + text(0, 26, 'you', SM(21)), [[5, '@you', 935, 408], [5, '@go', 858, 424, 900], [6, 0, 858, 424, 200, 0]]);
     s += p(t.flame(620, 322, 1.35), O(7, '@burns'));

@@ -26,7 +26,7 @@
     s += T.svg(apple(X1, Y1, 42, '#FFFFFF', '#5F7FB8') + [0, 1, 2].map(function (i) { return d.line('M' + (X1 - 20) + ' ' + (Y1 - 12 + i * 13) + 'h12m10 0h18', '#5F7FB8', 3.4); }).join('') + apple(X3, Y1, 42, '#FFFFFF', '#5F7FB8'));
     s += T.row(X3 - 42, Y1 - 20, 40, '480', 27, { b: 2, c: '#1D3566', w: 84, al: 'center' }) + T.row(X1 - 60, Y1 - 92, 30, 'index', 22, { b: 1, w: 120, al: 'center' }) + T.row(X3 - 60, Y1 - 92, 30, 'report', 22, { b: 1, w: 120, al: 'center' }) + T.row(cx - 80, Y2 - 104, 30, 'sales page', 22, { b: 1, w: 160, al: 'center' });
     var big = function (id, s1, z, c, st, fg) { return T.g(id, T.svg(apple(cx, Y2, 52, c, st)) + T.row(cx - 52, Y2 - 24, 48, s1, z, { b: 2, c: fg, w: 104, al: 'center' }), cx, Y2); };
-    s += big('fy', 'wrong', 25, '#F6D5CB', '#B24A31', '#8E3A26') + T.g('pt', T.svg(d.box(cx - 42, Y2 - 21, 84, 42, 5, '#FFFFFF', 1.6)) + T.row(cx - 42, Y2 - 21, 42, 'right', 24, { b: 2, c: '#1D3566', w: 84, al: 'center' }), cx, Y2) + T.g('pn', T.svg(tl.penG(cx + 38, Y2 + 12, 1.05)));
+    s += big('fy', '', 25, '#F6D5CB', '#B24A31', '#8E3A26') + T.g('fw', T.row(cx - 52, Y2 - 24, 48, 'wrong', 25, { b: 2, c: '#8E3A26', w: 104, al: 'center' }), cx, Y2) + T.g('pt', T.svg(d.box(cx - 42, Y2 - 21, 84, 42, 5, '#FFFFFF', 1.6)) + T.row(cx - 42, Y2 - 21, 42, 'right', 24, { b: 2, c: '#1D3566', w: 84, al: 'center' }), cx, Y2) + T.g('pn', T.svg(tl.penG(cx + 38, Y2 + 12, 1.05)));
     s += big('fr', '520', 33, '#F6D5CB', '#B24A31', '#8E3A26') + big('fg', '480', 33, '#CFE8DF', '#2F7D55', OK) + T.g('tk', T.svg(T.tick(cx + 44, Y2 - 38, 15)));
     return s;
   };
@@ -36,6 +36,7 @@
   on('sl', 2, '@page'); on('s5', 2, '@five'); sc.play('rp', { y: 30, o: 0 }, [[3, '@report', { y: 0, o: 1 }, 320]]); on('s4', 3, '@four'); on('ne', 4, '@not'); on('fr5', 5, '@wrong');
   sc.play('h1', { o: 0 }, [[4, '@yesterday', { o: 1 }, 200], [5, '@today', { o: 0 }, 140]]); sc.play('h2', { o: 0 }, [[5, '@wrong', { o: 1 }, 220], [6, '@video', { o: 0 }, 120]]); sc.play('h3', { o: 0 }, [[6, '@truth', { o: 1 }, 260]]);
   sc.play('fy', { o: 0 }, [[4, '@yesterday', { o: 1 }, 200], [5, '@today', { o: 0 }, 160]]); ['pt', 'pn'].forEach(function (i) { sc.play(i, { o: 0 }, [[4, '@typed', { o: 1 }, 240], [5, '@today', { o: 0 }, 160]]); });
+  sc.play('fw', { o: 0 }, [[4, '@yesterday', { o: 1 }, 200], [4, '@typed', { o: 0 }, 120, 100]]);
   sc.play('fr', { o: 0, y: 0 }, [[5, '@wrong', { o: 1, y: 0 }, 240], [6, '@truth', { o: 1, y: 0 }, 10], [6, '@truth', { o: 1, y: 340, x: 150 }, 620, -60], [6, '@repair', { o: 0, y: 340, x: 150 }, 200]]);
   sc.play('fg', { s: .05, o: 0 }, [[6, '@repair', { s: .2, o: 1 }, 80], [6, '@repair', { s: 1, o: 1 }, 620, -100]]); sc.play('tk', { o: 0 }, [[6, '@copies', { o: 1 }, 220, -200]]);
   S[1] = function () {
