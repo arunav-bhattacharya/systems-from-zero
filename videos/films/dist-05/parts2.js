@@ -77,6 +77,8 @@
   t.dbc = function (s, o, kind) { return t.cell(834, 147, 352, 36, s, o, kind || 'off', t.S(20.5, kind || 'q')); };
   t.sec = function (n, o, fn) { var g = '<rect class="sheet" x="80" y="98" width="220" height="94" rx="14"/>' + n.numG(190, 130, function (s) { var q = Math.floor(s), m = Math.floor(q / 60); return fn && fn(s) && fn(s)[0] || '02:0' + m + ':' + ('0' + q % 60).slice(-2); }, { a: 'middle', s: 'font-size:21px;font-weight:600;fill:#4A5670' }) + n.numG(190, 172, function (s) { return fn && fn(s) && fn(s)[1] || 'second ' + Math.floor(s); }, { a: 'middle', s: 'font-size:30px;font-weight:700' }); return part(t.hl(80, 98, 220, 94) + g, KP(t.now0(o))); };
 
+  // what stands in the database, on the clock n: [[from, to, text, kind], ...]
+  t.dbv = function (n, l, o, now) { return part(t.hl(834, 147, 352, 36) + l.map(function (q) { var c = C[q[3] || 'off']; return n.visG(t.box(834, 147, 352, 36, q[3] || 'off', 9) + text(1010, 173, q[2], { a: 'middle', s: 'font-size:20.5px;font-weight:650;fill:' + (q[3] ? c[2] : '#4A5670') }), q[0], q[1]); }).join(''), KP(Object.assign({}, o, { now: now || [] }))); };
   // ---- the line of time
   var X0 = 212, U = 10.8; t.X = function (s) { return X0 + s * U; }; t.LY = { lock: 332, 1: 363, 2: 394, 3: 425 }; var LH = 25;
   // kinds: '1' '2' '3' = the colour of this server (a lock: full, work: pale), late, stop, dead, ask, none
@@ -88,8 +90,10 @@
     names = names.filter(function (q) { return !d.lanes || d.lanes.indexOf(q[0]) > -1; });
     names.forEach(function (q) { g += text(94, t.LY[q[0]] + 19.5, q[0] === 'lock' ? 'the lock' : q[1], { s: 'font-size:20px;font-weight:650;fill:' + (q[0] === 'lock' ? '#22304F' : C['s' + q[0]][1]) }); });
     g += '<defs><clipPath id="' + cid + '"><rect x="' + X0 + '" y="324" width="984" height="130"/></clipPath></defs><g clip-path="url(#' + cid + ')">' + (d.bars || []).map(function (q) { return t.barG.apply(0, q); }).join('') + (d.marks || []).map(function (q) { return '<circle class="own" cx="' + (t.X(q[0]) + (q[2] || 0)) + '" cy="' + (t.LY[q[1]] + 12.5) + '" r="6.500" fill="#fff" stroke="#3F7BD8" stroke-width="3"/>'; }).join('') + n.growG(X0 + 984, '<rect class="own" x="-984" y="324" width="984" height="130" fill="#fff"/>', function (s) { return 1 - s * U / 984; }) + '</g>';
-    g += '<path class="own" d="M' + X0 + ',455 H1186" stroke="#8794AE" stroke-width="2"/>'; for (i = 0; i <= 90; i += 10) g += '<path class="own" d="M' + t.X(i) + ',328 V459" stroke="#8794AE" stroke-opacity="' + (i ? .22 : .6) + '" stroke-width="1.400"/>' + text(t.X(i), 476, i === 90 ? '90 s' : String(i), { a: i === 90 ? 'end' : 'middle', s: 'font-size:20px;fill:#4A5670' }).replace('x="' + t.X(90) + '"', 'x="1194"');
+    g += '<path class="own" d="M' + X0 + ',455 H1186" stroke="#8794AE" stroke-width="2"/>'; for (i = 0; i <= 90; i += 10) g += '<path class="own" d="M' + t.X(i) + ',328 V459" stroke="#8794AE" stroke-opacity="' + (i ? .22 : .6) + '" stroke-width="1.400"/>' + text(t.X(i), 476, i === 90 ? (d.brk || '90 s') : String(i), { a: i === 90 ? 'end' : 'middle', s: 'font-size:20px;fill:#4A5670' }).replace('x="' + t.X(90) + '"', 'x="1194"');
     g += n.slideG('<path class="own" d="M' + X0 + ',324 V460" stroke="#24345A" stroke-width="2.600"/><circle class="own" cx="' + X0 + '" cy="324" r="5" fill="#24345A"/>', function (s) { return s * U; });
+    // brk: the line is cut between 80 and its end
+    if (d.brk) g += '<path class="own" d="M' + (t.X(85) - 11) + ',464 l10,-136 h12 l-10,136 Z" fill="#fff"/><path class="own" d="M' + (t.X(85) - 11) + ',464 l10,-136 M' + (t.X(85) + 1) + ',464 l10,-136" stroke="#24345A" stroke-width="2.200" stroke-linecap="round"/>';
     return part(g, KP(Object.assign({}, o, { now: d.now || [] })));
   };
   // a mark on the line of time: a small letter, or a sign, over a lane at second s
@@ -100,7 +104,7 @@
   t.GY = 207;
   // the code of a script in Redis, in the editor
   t.lua = function (q) { return q.replace(/'[^']*'/g, function (w) { return '<tspan fill=#6AAB73#>' + w + '</tspan>'; }).replace(/\b(if|then|return|end)\b/g, '<tspan fill=#CF8E6D#>$1</tspan>').replace(/redis\.call/g, '<tspan fill=#56A8F5#>redis.call</tspan>').replace(/fill=(#\w+)#>/g, 'fill="$1">'); };
-  t.edl = function (x, y, w, title, lines, o, H) { H = H || 29; return W.ide(x, y, w, 62 + lines.length * H, title, t.now0(o), '') + lines.map(function (l, i) { return W.src(x + 12, y + 70 + i * H, w - 24, i + 1, l[0], l[1] || t.now0(o), ''); }).join(''); };
+  t.edl = function (x, y, w, title, lines, o, H) { H = H || 29; return W.ide(x, y, w, 62 + lines.length * H, title, t.now0(o), '') + lines.map(function (l, i) { var q = W.src(x + 12, y + 70 + i * H, w - 24, i + 1, l[0], l[1] || t.now0(o), ''); return H > 26 ? q : q.replace(/(<rect[^>]* y=")([\d.]+)("[^>]* height=")([\d.]+)"/g, function (_, a, v, b, h) { return a + (+v + (h - H) / 2) + b + H + '"'; }); }).join(''); };
   // a gear, and the helper (two gears). The job is the large one
   t.gearG = function (x, y, r, c, n) { var s = '', i, N = n || 9, q = function (a, v) { return (x + Math.cos(a) * v).toFixed(1) + ',' + (y + Math.sin(a) * v).toFixed(1); }; for (i = 0; i < N; i++) { var a = i * 2 * Math.PI / N, u = Math.PI / N; s += (i ? 'L' : 'M') + q(a - u * .62, r * .78) + ' L' + q(a - u * .4, r) + ' L' + q(a + u * .4, r) + ' L' + q(a + u * .62, r * .78) + ' '; } return '<g class="own"><path d="' + s + 'Z" fill="' + c + '" stroke="' + c + '" stroke-width="' + r * .08 + '" stroke-linejoin="round"/><circle cx="' + x + '" cy="' + y + '" r="' + r * .32 + '" fill="#fff"/></g>'; };
   // a wheel that turns (id) around its middle
@@ -113,7 +117,7 @@
   t.print = function (o, x, y, w, h, name) { return part(t.hl(x, y, w, h) + '<rect class="sheet" x="' + x + '" y="' + y + '" width="' + w + '" height="' + h + '" rx="14"/>' + t.printerG(x + 34, y + 32, .8) + text(x + 66, y + 39, name || 'print company', { s: 'font-size:22px;font-weight:650' }), KP(t.now0(o))); };
   t.printerG = function (x, y, z) { return '<g class="own" transform="translate(' + x + ' ' + y + ') scale(' + z + ')" stroke="#4C628C" stroke-width="2" stroke-linejoin="round"><rect x="-14" y="-24" width="28" height="18" rx="2" fill="#fff"/><rect x="-25" y="-9" width="50" height="23" rx="5" fill="#DCE7FA"/><rect x="-14" y="5" width="28" height="19" rx="2" fill="#fff"/><path d="M-8,12 H8 M-8,18 H4" stroke-width="1.800"/><circle cx="17" cy="-2" r="2" fill="#4C628C" stroke="none"/></g>'; };
   // the number of a holder: a round plate in the card of its server
-  t.nrG = function (i, v, kind) { var x = t.slot(i) + 205, y = t.SY + 22, c = kind === 'bad' ? '#B4553F' : C['s' + i][1]; return '<g class="own"><circle cx="' + x + '" cy="' + y + '" r="17" fill="' + c + '" stroke="#fff" stroke-width="1.600"/></g><text class="own" x="' + x + '" y="' + (y + 7.3) + '" text-anchor="middle" style="font-size:20.5px;font-weight:700;fill:#fff">' + v + '</text>'; };
+  t.nrG = function (i, v, kind) { var x = t.slot(i) + (i === 3 ? 214 : 205), y = t.SY + 22, c = kind === 'bad' ? '#B4553F' : C['s' + i][1]; return '<g class="own"><circle cx="' + x + '" cy="' + y + '" r="17" fill="' + c + '" stroke="#fff" stroke-width="1.600"/></g><text class="own" x="' + x + '" y="' + (y + 7.3) + '" text-anchor="middle" style="font-size:20.5px;font-weight:700;fill:#fff">' + v + '</text>'; };
   // the two gears of a server: the job and its helper
   t.helpG = function (i, kind) { var x = t.slot(i) + 326, y = t.SY + 53; return t.gearG(x, y, 13, kind === 'off' ? '#8A94A6' : '#3F7BD8', 8); };
   t.sqlG = function (q) { return t.sql(q).replace(/\b(CREATE UNIQUE INDEX|CREATE INDEX|ON)\b(?![^<]*<\/tspan>)/g, '<tspan fill="#9FE0B4">$1</tspan>'); };

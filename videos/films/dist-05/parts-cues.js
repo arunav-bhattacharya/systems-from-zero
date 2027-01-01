@@ -21,6 +21,6 @@ KIT.cues = {"2": [[6, "letters", "bad", "2 letters for each customer", 1]],
  "22": [[3, "once", "good", "free at once", 1], [4, "wait", "bad", "all others wait", 1]],
  "23": [[5, "past", "bad", "10 past 2", 1]],
  "24": [[8, "rule#2", "good", "begin with the rule", 1]],
- "25": [[4, "right", "good", "it stays right", 1]],
+ "25": [[2, "old", "good", "number 34", 1], [4, "right", "good", "it stays right", 1]],
  "26": [[2, "each", "bad", "two for each customer", 1], [6, "in", "good", "the rule is in", 1]],
  "28": [[1, "invoice", "good", "one letter", 1], [4, "letters", "good", "4,100 letters", 1]]};

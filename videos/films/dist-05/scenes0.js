@@ -28,7 +28,7 @@
     // behind the scene: one room, booked for one
     var rx = x + 24, ry = b.y + 190, rw = w - 48, rh = 300, cx = rx + rw / 2;
     s += T.g('hd', T.row(x + w - 170, b.y + 40, 30, 'Behind the scene', 20.5, { c: T.MUT, w: 170, al: 'right' })) + T.g('h1', T.row(x, b.y + 84, 52, 'One room, for one team', 33, { b: 2 })) + T.g('h2', T.row(x, b.y + 84, 52, 'Two are in the room', 33, { b: 2, c: T.CLAY }));
-    s += T.g('rm', T.svg(room(T, rx, ry, rw, rh, {}))) + T.g('bk', T.svg(T.box(cx - 90, ry + rh + 32, 180, 48, 8, '#DCE6F6', 1.5)) + T.row(cx - 90, ry + rh + 32, 48, 'booked: 2 to 3', 24, { b: 2, w: 180, al: 'center' }));
+    s += T.g('rm', T.svg(room(T, rx, ry, rw, rh, {}))) + T.g('bk', T.svg(T.box(cx - 155, ry + rh + 32, 310, 50, 8, '#DCE6F6', 1.5) + d.lock(cx - 126, ry + rh + 57, .85)) + T.row(cx - 100, ry + rh + 32, 50, 'booked: computer one', 24, { b: 2, w: 245, al: 'center' }));
     s += T.g('t1', T.svg(who(d, rx + 92, ry + 88, '#8FB0EA') + who(d, rx + 92, ry + 218, '#8FB0EA')) + T.row(rx + 20, ry + 130, 30, 'computer one', 21, { b: 1, c: '#1D3566', w: 140, al: 'center' }));
     s += T.g('t2', T.svg(who(d, rx + rw - 92, ry + 88, '#E9A797') + who(d, rx + rw - 92, ry + 218, '#E9A797') + T.cross(rx + rw - 30, ry + 32, 16)) + T.row(rx + rw - 166, ry + 130, 30, 'computer two', 21, { b: 1, c: T.CLAY, w: 148, al: 'center' }));
     return s;
@@ -52,6 +52,6 @@
   ['hd', 'rm'].forEach(function (i) { sc.play(i, { o: 0 }, [[5, '@program', { o: 1 }, 260, -260]]); }); sc.play('h1', { o: 0 }, [[5, '@program', { o: 1 }, 260, -260], [6, '@two', { o: 0 }, 140]]);
   on('t1', 5, '@one'); on('bk', 5, '@lock'); sc.play('t2', { o: 0 }, [[6, '@two', { o: 1 }, 260]]); sc.play('h2', { o: 0 }, [[6, '@two', { o: 1 }, 220, -160]]);
   S[1] = function () {
-    return { bare: 1, go: sc.all(7), s: t.light() + sc.html + t.name(84, 92, ['Distributed', 'locks'], ['One lock for many computers,', 'and what it cannot promise.'], { on: 7, wait: '@video+300' }, '@computers', 84) + t.promise(92, 452, [['Build a lock', '@build'], ['Break it', '@break'], ['Repair it', '@repair']], 7) };
+    return { bare: 1, go: sc.all(7), s: t.light() + sc.html + t.name(84, 92, ['A lock for', 'many computers'], ['One of them works,', 'and the others wait.'], { on: 7, wait: '@video+300' }, '@computers', 74) + t.promise(92, 452, [['Build a lock', '@build'], ['Break it', '@break'], ['Repair it', '@repair']], 7) };
   };
 })();
