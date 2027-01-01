@@ -11,6 +11,7 @@ say = json.load(open(f"videos/films/{i}/story.json")).get("say") or {}; L = [(s[
 for s, k, l in L:
     x = np.frombuffer(subprocess.run(["ffmpeg", "-v", "error", "-i", f"build/films/{i}/clip/lines/{l['wav']}", "-f", "f32le", "-ac", "1", "-ar", "16000", "-"], capture_output=True).stdout, np.float32); t = l["text"]
     for p, q in say.items(): t = t.replace(p, q)
+    if x.size < 1600: sys.exit(f"{s}.{k}: no sound file; do not run this while `time` runs, it cuts the lines again")
     p, q = w(t), w(" ".join(z.text for z in m.transcribe(x, beam_size=1, language="en")[0]))
     d = [f"{' '.join(p[c:d])} -> {' '.join(q[e:f])}" for o, c, d, e, f in difflib.SequenceMatcher(None, p, q, False).get_opcodes() if o != "equal" and not re.search(r"\d", " ".join(q[e:f])) and "".join(p[c:d]) != "".join(q[e:f])]
     if d: print(f"{s}.{k}", " | ".join(d), flush=True)
