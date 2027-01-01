@@ -1,572 +1,431 @@
-"""Lesson txn-01, format 2 (see brief/LESSON2.md). Run: python3 brief/gen/txn01.py
+"""Lesson txn-01, the page of the film "The sum is wrong only at night" (brief/FILM.md). Run: python3 brief/gen/txn01.py
 
-The running example: Ivy, customer 9 of the course database, with accounts 109 and 209 at 5000 cents each, the data of
-the lab (labs/sql/src/test/kotlin/sfz/txn/l01/IsolationTest.kt). Each number and each output in the text comes from a
-run on the test Mac (Apple M2 Max, PostgreSQL 18.6 in Docker, pgJDBC 42.7.14) or from a source that the text names.
-The runs and the removed claims are listed in brief/retrofit/txn-01.md.
+The running example is the one of the film: the report of Fernpay, and the two accounts of Ivy with 50 dollars each. The lab uses the course database, where
+Ivy is customer 9 with the accounts 109 and 209 and 5,000 cents in each. Each output is from a run with PostgreSQL 18.7 in Docker on a Mac (Apple M2 Max),
+1 January 2027 (brief/runs/txn-01: film.log, nights.log, refused.log, extra.log), or from arithmetic, or from a source that the text names.
+EXPECT comes from the log of the boxes (brief/runs/txn-01/boxes.log).
 """
-import json, pathlib, sys
+import json, pathlib, re, sys
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "brief/gen"))
-from fig2 import Svg, sequence, compare, figure
+import txn01_parts as T
+import txn01_figs as F
+from txn01_stage import STAGE
 
-lab = "labs/sql/src"
-read = lambda p: (ROOT / p).read_text()
-
-
-def sql(path):
-    """An SQL file of the lab, read from disk, with its comment lines left out."""
-    lines = read(path).splitlines()
-    body = "\n".join(l for l in lines if not l.lstrip().startswith("--")).strip() + "\n"
-    return {"lang": "sql", "title": path.rsplit("/", 1)[1], "src": body, "file": path}
-
-
-def psql(title, src):
-    """The psql commands of a try box: the learner types them, so they live here and not in the lab."""
-    return {"lang": "postgresql", "title": title, "src": src.strip() + "\n"}
-
-
-def stack(cards, accent=None):
-    """A compare panel: cards from the top to the bottom, with an arrow between two cards. cards: (text, hue)."""
-    def draw(s, x, y):
-        for i, (t, hue) in enumerate(cards):
-            cy = y + i * 50
-            s.card(x + 30, cy, 260, 34, t, "acc" if i == accent else hue)
-            if i:
-                s.line(x + 160, cy - 15, x + 160, cy - 5, "ln", True)
-    return draw
-
-
+LAB = "labs/sql/src"
 PG = "https://www.postgresql.org/docs/18/"
 HERMITAGE = "https://github.com/ept/hermitage"
-CONNECT = "docker compose -f env/postgres.yml exec db psql -U sfz -d course"
-START = "From the `labs` folder, start PostgreSQL: `docker compose -f env/postgres.yml up -d --wait`."
-TWO = f"Open two terminals, A and B, in the `labs` folder. In each, run `{CONNECT}`."
+RUNS = ROOT / "brief/runs/txn-01"
+
+# ---------------------------------------------------------------- the numbers, read from the logs
+log = lambda n: (RUNS / n).read_text()
+for n in ("film", "nights", "refused", "extra"): assert log(n + ".log").rstrip().endswith(f"== end of {n}.sh"), n
+nights, refused = log("nights.log"), log("refused.log")
+load = re.findall(r"^([\d,]+) customers, 8 programs: 8,000 transactions.*?or more: ([\d,]+)\n.*?not done: ([\d,]+)", refused, re.M)
+join = lambda v: ", ".join(v[:-1]) + " and " + v[-1]
+gap = re.findall(r"^ +\d+ \| +99980 \| +(\d+) \| savings +\| +(\d+) \| +(\d+) \| +-20$", nights, re.M)[-1]
+VAL = {"NWRONG": F.WRONG, "NRIGHT": 100 - F.WRONG, "NLOW": F.LOW, "NHIGH": F.HIGH, "NTRANS": re.search(r"not_two_lines.*?\n[-+]+\n +(\d+) \| +0 \| +0", nights).group(1), "GAPC": gap[0], "GAPREAD": gap[1], "GAPSTART": gap[2],
+       "MANY": join([r for c, r, _ in load if c == "1,000"]), "FEW": join([r for c, r, _ in load if c == "10"]), "FEWLOST": join([g for c, _, g in load if c == "10"])}
+assert all(g == "0" for c, _, g in load if c == "1,000"); assert "processed: 94270" in log("extra.log")
+print(VAL)
+for k in range(8):
+    b = getattr(T, f"P{k}")
+    for a, v in VAL.items(): b = re.sub(rf"\b{a}\b", str(v), b)
+    setattr(T, f"P{k}", b)
+
+
+def sh(src):
+    return {"lang": "bash", "title": "terminal", "src": src.strip() + "\n"}
+
+
+TRIES = {
+ "start": {"title": "Make the sum wrong by hand", "minutes": 5,
+  "steps": ["Open a terminal in the `labs` folder. Docker must be on. Keep this terminal for all boxes, because later boxes use the names of this one.",
+            "`db` is a short name for a long command: `-f` names the file that describes the database. `up -d --wait` starts it in the background, and waits until it is ready.",
+            "`psql` is the console of PostgreSQL. `exec -T` runs it in the container of the database, and `<` gives it the commands of a file. `-q` hides short messages, and `-U sfz` is the name of the login.",
+            "Be careful: `fernpay.sql` deletes the database `fernpay` of an earlier run, and makes it again. It touches no other database.",
+            "`source` reads a small file with the two consoles into your terminal. `consoles` opens both.",
+            "`transfer savings main` sends the four commands of a transfer to the second console. `$1` and `$2` are the two names.",
+            "Guess both sums before you run the box."],
+  "code": sh(r"""
+db() { docker compose -f env/postgres.yml "$@"; }
+L01=sql/src/demo/resources/sfz/txn/l01/demo
+db up -d --wait
+db exec -T db psql -q -U sfz < $L01/fernpay.sql
+source $L01/consoles.sh
+consoles
+transfer() {
+  second "BEGIN;"
+  second "UPDATE ivy SET balance = balance - 20
+    WHERE name = '$1';"
+  second "UPDATE ivy SET balance = balance + 20
+    WHERE name = '$2';"
+  second "COMMIT;"
+}
+echo "== from savings to main"
+first "SELECT balance FROM ivy
+  WHERE name = 'main';"
+transfer savings main
+first "SELECT balance FROM ivy
+  WHERE name = 'savings';"
+echo "== from main to savings"
+second "UPDATE ivy SET balance = 50;"
+first "SELECT balance FROM ivy
+  WHERE name = 'main';"
+transfer main savings
+first "SELECT balance FROM ivy
+  WHERE name = 'savings';"
+first "SELECT sum(balance) FROM ivy;"
+""")},
+ "kill": {"title": "Kill a transfer in the middle", "minutes": 4,
+  "steps": ["`kill_first` stops the program of the first console at once, with `kill -9`, and opens a new one. This is like a crash of your program.",
+            "First with no `BEGIN`, and then with it. Guess the two balances after each crash.",
+            "In the last part, the second console is in the middle of a transfer. Guess what the first one reads, before and after the `COMMIT`."],
+  "code": sh(r"""
+LOOK="SELECT * FROM ivy ORDER BY name;"
+echo "== no BEGIN"
+first "UPDATE ivy SET balance = 50;"
+first "UPDATE ivy SET balance = balance - 20
+  WHERE name = 'savings';"
+kill_first
+first "$LOOK"
+echo "== with BEGIN"
+first "UPDATE ivy SET balance = 50;"
+first "BEGIN;"
+first "UPDATE ivy SET balance = balance - 20
+  WHERE name = 'savings';"
+kill_first
+first "$LOOK"
+echo "== what others see"
+second "BEGIN;"
+second "UPDATE ivy SET balance = balance - 20
+  WHERE name = 'savings';"
+first "$LOOK"
+second "UPDATE ivy SET balance = balance + 20
+  WHERE name = 'main';"
+second "COMMIT;"
+first "$LOOK"
+""")},
+ "nights": {"title": "Two levels, and five nights", "minutes": 5,
+  "steps": ["The first console reads two times in one transaction, and a transfer comes in between. First at the normal level, and then at Repeatable Read. Guess all four numbers.",
+            "Then the demo runs the full report for five nights, two reports side by side: one at each level. `-q` hides the messages of Gradle, `-Pmain` is the name of the program, and `-Pargs` is the number of nights.",
+            "`< /dev/null` keeps the program from reading the next lines that you paste. The demo needs about 20 seconds, and the first start needs more."],
+  "code": sh(r"""
+read_twice() {
+  second "UPDATE ivy SET balance = 50;" > /dev/null
+  first "$1"
+  first "SELECT balance FROM ivy
+    WHERE name = 'main';"
+  transfer savings main > /dev/null
+  echo "(20 dollars went from savings to main)"
+  first "SELECT balance FROM ivy
+    WHERE name = 'savings';"
+  first "COMMIT;"
+}
+read_twice "BEGIN;"
+read_twice "BEGIN ISOLATION LEVEL REPEATABLE READ;"
+demo() {
+  ./gradlew -q :sql:demo -Pargs="$2" \
+    -Pmain=sfz.txn.l01.demo.$1 < /dev/null
+}
+demo ReportKt 5
+""")},
+ "acid": {"title": "A rule that is written, and one that is not", "minutes": 4,
+  "steps": ["The first part takes 60 dollars out of an account with 50, in the middle of a transaction. Guess what the `COMMIT` answers.",
+            "The next part takes 20 out, and puts 30 in. Guess if an error comes.",
+            "Be careful: `db kill db` stops the database of this lab hard, like a loss of power for the program. Never do it with a real database. `db up` starts it again, and `consoles` opens new consoles."],
+  "code": sh(r"""
+echo "== a written rule"
+first "UPDATE ivy SET balance = 50;"
+first "BEGIN;"
+first "UPDATE ivy SET balance = balance + 60
+  WHERE name = 'main';"
+first "UPDATE ivy SET balance = balance - 60
+  WHERE name = 'savings';"
+first "$LOOK"
+first "COMMIT;"
+echo "== no rule for the sum"
+first "BEGIN;"
+first "UPDATE ivy SET balance = balance - 20
+  WHERE name = 'savings';"
+first "UPDATE ivy SET balance = balance + 30
+  WHERE name = 'main';"
+first "COMMIT;"
+first "SELECT sum(balance) FROM ivy;"
+echo "== the database dies after COMMIT"
+second "UPDATE ivy SET balance = 50;"
+transfer savings main
+db kill db
+db up -d --wait
+consoles
+first "$LOOK"
+first "SHOW synchronous_commit;"
+""")},
+ "levels": {"title": "Two programs write at the same moment", "minutes": 5,
+  "steps": ["`lost` plays two programs at one level: both read main, then one writes 70, and the other one writes 40. Right is 60.",
+            "`rule` plays two payments of 40. The rule says that 50 dollars must stay in both accounts together.",
+            "Guess the last number of each part. An error is right in two of the four parts."],
+  "code": sh(r"""
+begin_both() {
+  echo "== $1, $2"
+  second "UPDATE ivy SET balance = 50;" > /dev/null
+  first "BEGIN ISOLATION LEVEL $1;"
+  second "BEGIN ISOLATION LEVEL $1;"
+}
+lost() {
+  begin_both "$1" "one number"
+  first "SELECT balance FROM ivy
+    WHERE name = 'main';"
+  second "SELECT balance FROM ivy
+    WHERE name = 'main';"
+  first "UPDATE ivy SET balance = 70
+    WHERE name = 'main';"
+  first "COMMIT;"
+  second "UPDATE ivy SET balance = 40
+    WHERE name = 'main';"
+  second "COMMIT;"
+  first "SELECT balance FROM ivy
+    WHERE name = 'main';"
+}
+rule() {
+  begin_both "$1" "two payments"
+  first "SELECT sum(balance) FROM ivy;"
+  second "SELECT sum(balance) FROM ivy;"
+  first "UPDATE ivy SET balance = balance - 40
+    WHERE name = 'main';"
+  second "UPDATE ivy SET balance = balance - 40
+    WHERE name = 'savings';"
+  first "COMMIT;"
+  second "COMMIT;"
+  first "SELECT sum(balance) FROM ivy;"
+}
+lost "READ COMMITTED"
+lost "REPEATABLE READ"
+rule "REPEATABLE READ"
+rule "SERIALIZABLE"
+""")},
+ "bank": {"title": "Count the refused payments, and the calls to the bank", "minutes": 4,
+  "steps": ["The demo is `Refused.kt`, in the folder `labs/sql/src/demo/kotlin/sfz/txn/l01/demo`. Its function `atMostFive` is the loop of this part.",
+            "First, eight programs make 8,000 payments for 1,000 customers, and then for only 10 customers. This needs about 15 seconds.",
+            "Then the same payment of 20 dollars calls a small test bank: first inside the transaction, and then after `COMMIT`. Guess how many dollars the bank sends each time.",
+            "At its end, the demo sets all balances back to the sum of their bookings."],
+  "code": sh(r"""
+demo RefusedKt all
+""")},
+ "normal": {"title": "One query that gives its rows in portions", "minutes": 3,
+  "steps": ["The first command shows the level of a transaction that does not name one.",
+            "`DECLARE ... CURSOR` opens one query, and `FETCH 1` gives its next row. Between the two rows, a transfer comes in. Guess the two balances, and remember that the level is the normal one.",
+            "At the end, both consoles change the same row, and the database calculates. The second console waits for the first one. Here, `first` and `second` run one after the other, so you do not see the wait."],
+  "code": sh(r"""
+first "SHOW default_transaction_isolation;"
+echo "== a cursor"
+second "UPDATE ivy SET balance = 50;"
+first "BEGIN;"
+first "DECLARE report CURSOR FOR
+  SELECT * FROM ivy ORDER BY name;"
+first "FETCH 1 FROM report;"
+transfer savings main > /dev/null
+echo "(20 dollars went from savings to main)"
+first "FETCH 1 FROM report;"
+first "COMMIT;"
+echo "== the database calculates"
+second "UPDATE ivy SET balance = 50;"
+first "UPDATE ivy SET balance = balance + 20
+  WHERE name = 'main';"
+second "UPDATE ivy SET balance = balance - 10
+  WHERE name = 'main';"
+first "$LOOK"
+""")},
+ "old": {"title": "Repair your five nights", "minutes": 4,
+  "steps": ["`ask` sends one question to the database. `-d` is the name of the database, and `-c` runs one command. This box needs the nights of box 3.",
+            "The first two questions prove that no money was lost: each transfer makes 0, and each balance is the sum of its bookings. Guess the two numbers for `wrong`.",
+            "The last question shows each night again: the sum of the report, and the sum of all bookings before the report began.",
+            "`close_consoles` closes both consoles. The last line, `down -v`, stops the database of the labs and deletes it with all its data. Leave this line out if you want to keep your other lessons in it."],
+  "code": sh(r"""
+ask() {
+  db exec -T db psql -U sfz -d fernpay \
+    -c "$1" < /dev/null
+}
+ask "SELECT count(*) AS transfers,
+    count(*) FILTER (WHERE total <> 0) AS wrong
+  FROM (SELECT sum(amount) AS total FROM bookings
+    WHERE transfer > 0 GROUP BY transfer) t"
+ask "SELECT count(*) AS accounts,
+    count(*) FILTER (WHERE balance <> total)
+      AS wrong
+  FROM accounts JOIN (
+    SELECT customer, name, sum(amount) AS total
+    FROM bookings GROUP BY customer, name) b
+  USING (customer, name)"
+ask "SELECT report, level, total AS printed,
+    (SELECT sum(amount) FROM bookings
+     WHERE at < began) AS repaired
+  FROM reports ORDER BY report"
+close_consoles
+db down -v
+""")},
+}
+AFTER = {
+ "start": "50 + 30 = 80, and then 50 + 70 = 120. The last line asks for the sum in one query, and it is 100. So no dollar is missing.",
+ "kill": "With no `BEGIN`, 20 dollars are gone. With `BEGIN`, both accounts have 50 again. And the first console never reads 50 and 30 while the transfer is open.",
+ "nights": "At the normal level, 50 and 30. At Repeatable Read, 50 and 50. Your nights can be different, because the transfers come by chance. Some nights at Read Committed are right by luck. Repeatable Read is right each time.",
+ "acid": "After the error, `COMMIT` answers `ROLLBACK`, and nothing is saved. The sum of 110 is saved with no error. After the hard stop, the transfer is still there: 70 and 30.",
+ "levels": "40, 70, 20 and 60. At Read Committed, 20 dollars are lost. At Repeatable Read, the late program is refused, but the two payments both pass. Only Serializable refuses one of them.",
+ "bank": "Your numbers are different each time. With few customers, many more payments are refused, because they meet on the same rows. The bank gets two calls in both lines, but with the number of the order it sends only 20 dollars.",
+ "normal": "Both rows of the cursor have 50, also at Read Committed, because it is one query with one snapshot. The last balance of main is 50 + 20 - 10 = 60.",
+ "old": "Both `wrong` are 0. In the last table, `repaired` is 100000 for each night, also where `printed` is wrong. Your number of transfers is different.",
+}
+if (RUNS / "boxes.log").exists():      # the real output of each box, in the order of the page
+    boxes = re.split(r"== box \d+\n", log("boxes.log"))[1:]
+    for (k, t), out in zip(TRIES.items(), boxes): t["expect"] = "```text\n" + out.strip("\n") + "\n```\n\n" + AFTER[k]
+else:
+    for k, t in TRIES.items(): t["expect"] = AFTER[k]
+
+D = lambda t, u, k="docs": {"title": t, "url": u, "kind": k}
+ISO = D("PostgreSQL 18: Transaction isolation", PG + "transaction-iso.html")
+REFS = {
+ "tutorial": [D("PostgreSQL 18 tutorial: Transactions", PG + "tutorial-transactions.html")],
+ "tutorial2": [D("PostgreSQL 18: BEGIN", PG + "sql-begin.html")],
+ "iso": [ISO],
+ "commit": [D("PostgreSQL 18: Asynchronous commit", PG + "wal-async-commit.html"), D("PostgreSQL 18: Constraints", PG + "ddl-constraints.html")],
+ "retry": [D("PostgreSQL 18: Serialization failure handling", PG + "mvcc-serialization-failure-handling.html")],
+ "others": [D("MySQL 8.4: Consistent nonlocking reads", "https://dev.mysql.com/doc/refman/8.4/en/innodb-consistent-read.html"),
+            D("Oracle 19c: Data concurrency and consistency", "https://docs.oracle.com/en/database/oracle/oracle-database/19/cncpt/data-concurrency-and-consistency.html"),
+            D("SQL Server: SET TRANSACTION ISOLATION LEVEL", "https://learn.microsoft.com/en-us/sql/t-sql/statements/set-transaction-isolation-level-transact-sql"),
+            D("Hermitage: testing transaction isolation levels", HERMITAGE, "read")],
+ "ddia": [D("Designing Data-Intensive Applications, 2nd edition, chapter 8 (Kleppmann and Riccomini)", "https://dataintensive.net/", "read")],
+}
+FIGS = {"eighty": F.EIGHTY, "killed": F.KILLED, "nights": F.NIGHTS, "refuse": F.REFUSE, "order": F.ORDER, "map": F.MAP}
 
-# ------------------------------------------------------------------ part 1
-S0 = """Put the debit and the credit of a transfer between `BEGIN` and `COMMIT`. Then a crash between the two statements undoes the debit, and no money goes missing.
-
-The example of this lesson is Ivy, customer 9 of the course database. She has two accounts, 109 and 209, with 5000 cents each in the column `balance_minor`. She moves 20.00 from 109 to 209. That is two statements:
-
-```sql
-UPDATE accounts SET balance_minor = balance_minor - 2000 WHERE account_id = 109;
-UPDATE accounts SET balance_minor = balance_minor + 2000 WHERE account_id = 209;
-```
-
-Outside a transaction, each statement commits alone. This is autocommit, the default of psql and of a new JDBC connection. If the program dies after the first statement, 109 keeps its debit and 209 never gets the credit. In the box, that run left 109 at 3000 and 209 at 5000.
-
-A transaction is a group of statements that the database applies together, or not at all. `BEGIN` starts it. Its changes are a draft that no other session sees. `COMMIT` makes the full draft permanent in one step. `ROLLBACK`, a lost connection or a crash before `COMMIT` throws the full draft away.
-
-Why is the commit one step? On `COMMIT`, PostgreSQL writes one commit record to the write-ahead log, the notebook of the database on disk. With `synchronous_commit = on`, the default, it answers only after that record is on disk. Before the record, the transaction did not occur. After it, all of it did.
-
-An error also spoils the full transaction. In the box, the credit breaks a CHECK rule of the table. After that error, PostgreSQL refuses each statement with `current transaction is aborted`, and the `COMMIT` at the end prints `ROLLBACK`.
-
-In Kotlin, a JDBC program sets `conn.autoCommit = false`, runs the two updates, and calls `conn.commit()`. On an exception it calls `conn.rollback()`.
-
-Next action: run the box, and write the balance of 109 that you expect after each crash."""
-
-def fig0(wide):
-    return compare("Two versions of one transfer with the same crash after the debit. In autocommit, the debit is "
-                   "committed, the credit never runs, and 109 shows 3000 while 209 shows 5000. In one transaction, the "
-                   "debit is only a draft, PostgreSQL rolls it back, and both accounts show 5000.", 190,
-                   ("Autocommit", stack([("debit 109: committed", "lilac"), ("crash", "stone"),
-                                         ("credit 209: never runs", "stone"), ("109: 3000, 209: 5000", "peach")])),
-                   ("One transaction", stack([("debit 109: in the draft", "lilac"), ("crash", "stone"),
-                                              ("PostgreSQL rolls back", "stone"), ("109: 5000, 209: 5000", "mint")], 3)),
-                   wide=wide)
-
-FIG0 = figure(
-    "The same crash loses 20.00 in autocommit and nothing in a transaction",
-    "Two versions of Ivy's transfer, with a crash after the debit. Top to bottom is the order in time.",
-    fig0(True), fig0(False),
-    "Runs of the box on the test Mac. `\\q` in the middle of the box closes the session, as a crash does.")
-
-TRY0 = psql("psql, database course", r"""
--- 1. autocommit: the debit commits alone, then the program "crashes"
-UPDATE accounts SET balance_minor = balance_minor - 2000 WHERE account_id = 109;
-\q
--- open psql again
-SELECT account_id, balance_minor FROM accounts WHERE customer_id = 9 ORDER BY account_id;
-UPDATE accounts SET balance_minor = 5000 WHERE account_id = 109;
-
--- 2. one transaction, and the same crash
-BEGIN;
-UPDATE accounts SET balance_minor = balance_minor - 2000 WHERE account_id = 109;
-\q
--- open psql again
-SELECT account_id, balance_minor FROM accounts WHERE customer_id = 9 ORDER BY account_id;
-
--- 3. an error in the middle of a transaction
-BEGIN;
-UPDATE accounts SET balance_minor = balance_minor - 2000 WHERE account_id = 109;
-UPDATE accounts SET balance_minor = balance_minor + 2000, status = 'open' WHERE account_id = 209;
-SELECT account_id, balance_minor FROM accounts WHERE customer_id = 9 ORDER BY account_id;
-COMMIT;
-""")
-
-# ------------------------------------------------------------------ part 2
-S1 = """ACID names four promises of a transaction, and only two of them are clear. Read each letter as follows:
-
-| Letter | It sounds like | What PostgreSQL gives you |
-|---|---|---|
-| Atomicity | all or nothing | a transaction that fails before `COMMIT` leaves no change, so you can run it again |
-| Consistency | the data stays valid | the rules that you wrote as constraints, and no others |
-| Isolation | no interference | what your isolation level allows; the default is Read Committed |
-| Durability | committed data survives | the commit record is on disk before `COMMIT` answers, with the default settings |
-
-Atomicity is about faults, not about other sessions. The part "Moving money takes two changes" showed it: the crash threw the full draft away. What other sessions see at the same time is the job of isolation.
-
-Consistency is your job. The database checks only the rules that you wrote down. In the box, PostgreSQL refuses a refund of 0, because the table has the rule `CHECK (amount_minor > 0)`. Then it accepts refunds of 58000 in all on payment 5, a payment of 48000. Nobody wrote the rule "refunds stay at or below the payment".
-
-Durability has a setting. With `synchronous_commit = off`, `COMMIT` answers before its record is on disk. The PostgreSQL docs say that a crash then loses the last few transactions. The window is at most three times `wal_writer_delay`, which was 200ms on the test Mac. The docs also say that the data stays consistent: the loss is a loss of the newest commits, not a corruption.
-
-So "ACID compliant" tells you little about isolation. Ask a better question of each database: which races does its default level let through? The next parts answer it for PostgreSQL.
-
-Next action: run the box, and decide before each INSERT if PostgreSQL accepts it."""
-
-TRY1 = psql("psql, database course", r"""
-SHOW transaction_isolation;
-SHOW synchronous_commit;
-SELECT p.amount_minor,
-       (SELECT sum(r.amount_minor) FROM refunds r WHERE r.payment_id = p.payment_id) AS refunded
-FROM payments p WHERE p.payment_id = 5;
-
-BEGIN;
-INSERT INTO refunds (payment_id, amount_minor, reason, created_at) VALUES (5, 40000, 'customer_request', now());
-SELECT sum(amount_minor) AS refunded FROM refunds WHERE payment_id = 5;
-INSERT INTO refunds (payment_id, amount_minor, reason, created_at) VALUES (5, 0, 'customer_request', now());
-ROLLBACK;
-""")
-
-# ------------------------------------------------------------------ part 3
-S2 = """An isolation level decides one thing: from which moment a statement reads. That moment is a snapshot. A statement sees each change that committed before its snapshot, and nothing else.
-
-PostgreSQL keeps old versions of a row, so a reader never waits for a writer. It also never shows a change that is not committed. That error, a dirty read, does not occur at any level in PostgreSQL.
-
-1. Read Committed, the default, takes a new snapshot at the start of each statement. In the box, A read 109 as 5000. B took 1000 and committed. A read again in the same transaction and got 4000. That is a non-repeatable read.
-2. Repeatable Read takes one snapshot at the first statement and keeps it to the end. This is snapshot isolation. In the box, A read 4000 two times, also after B committed 3000.
-
-Repeatable Read also changes writes. A then tried to update 109, the row that B changed after A's snapshot. PostgreSQL refused with `could not serialize access due to concurrent update`, SQLSTATE 40001. A writes over no version that it did not see.
-
-The PostgreSQL docs give the table of the standard levels. PostgreSQL allows fewer anomalies than the SQL standard does: its Repeatable Read has no phantom reads. The docs also say that each program at Repeatable Read or Serializable must be ready to retry after 40001.
-
-Do not trust the name of a level. Hermitage, a set of tests by Martin Kleppmann, runs the same races against many databases. In its table, Oracle "serializable" is snapshot isolation. MySQL "repeatable read" stops neither the lost update nor write skew. The table "Same name, different promise" below gives more.
-
-Next action: open two terminals, and run the box one statement at a time."""
-
-def fig2(wide):
-    return compare("Two versions of the same reads. At Read Committed, A reads 5000, B takes 1000 and commits, and A "
-                   "reads 4000. At Repeatable Read, A reads 4000, B takes 1000 and commits, and A reads 4000 again from "
-                   "its first snapshot.", 140,
-                   ("Read Committed", stack([("A reads 5000", "sky"), ("B takes 1000, commits", "peach"),
-                                             ("A reads 4000", "sky")], 2)),
-                   ("Repeatable Read", stack([("A reads 4000", "sky"), ("B takes 1000, commits", "peach"),
-                                              ("A reads 4000 again", "sky")])),
-                   wide=wide)
-
-FIG2 = figure(
-    "Read Committed reads at each statement, and Repeatable Read keeps its first snapshot",
-    "The two SELECTs of session A, with one commit of session B between them. Top to bottom is the order in time.",
-    fig2(True), fig2(False),
-    "Runs of the box on the test Mac. The second block starts at 4000, because B committed in the first block.")
-
-TRY2 = psql("psql, two sessions on database course", r"""
--- A, at Read Committed (the default)
-BEGIN;
-SELECT balance_minor FROM accounts WHERE account_id = 109;
--- B
-UPDATE accounts SET balance_minor = balance_minor - 1000 WHERE account_id = 109;
--- A
-SELECT balance_minor FROM accounts WHERE account_id = 109;
-COMMIT;
-
--- A, now at Repeatable Read
-BEGIN ISOLATION LEVEL REPEATABLE READ;
-SELECT balance_minor FROM accounts WHERE account_id = 109;
--- B
-UPDATE accounts SET balance_minor = balance_minor - 1000 WHERE account_id = 109;
--- A
-SELECT balance_minor FROM accounts WHERE account_id = 109;
-UPDATE accounts SET balance_minor = balance_minor - 500 WHERE account_id = 109;
-\echo :SQLSTATE
-ROLLBACK;
-UPDATE accounts SET balance_minor = 5000 WHERE account_id = 109;
-""")
-
-# ------------------------------------------------------------------ part 4 (the video "write-skew" sits here)
-S3 = """Two withdrawals that each check Ivy's total and then change a different account both pass, at Read Committed and at Repeatable Read. Ivy ends at minus 60.00, and nothing reports an error.
-
-The rule of the bank: one account can go below zero, if Ivy's total stays at zero or above. Two withdrawals of 8000 come at the same moment, one from 109 and one from 209. Each runs one transaction:
-
-```sql
-BEGIN ISOLATION LEVEL REPEATABLE READ;
-SELECT sum(balance_minor) FROM accounts WHERE customer_id = 9;                    -- 10000: allowed
-UPDATE accounts SET balance_minor = balance_minor - 8000 WHERE account_id = 109;  -- B: 209
-COMMIT;
-```
-
-Both read 10000 from snapshots taken before either one wrote. A changes 109 and B changes 209. Different rows means different row locks, so neither waits. No row has two writers, so Repeatable Read finds nothing to refuse.
-
-Both commit. On the test Mac, 109 and 209 then read minus 3000 each. The same run at Read Committed gave the same result.
-
-This is write skew. Each transaction read rows that the other one then changed. Each write was correct for the data that its transaction saw. One after the other, the second withdrawal sees 2000 and refuses. Together, they make a state that no order of the two can make.
-
-Each rule that reads rows that it does not write has this gap. Examples are a daily limit of one shop, checked at several card readers, or two refunds that each check what is left of one payment.
-
-There are two fixes:
-
-1. Lock the rows of the rule before the check: `SELECT ... FROM accounts WHERE customer_id = 9 FOR UPDATE`. On the test Mac, B's lock waited for A's commit. Then B read a total of 2000.
-2. Run at Serializable, the subject of the next part.
-
-Hermitage lists Oracle "serializable" as snapshot isolation. So on Oracle, a check across rows needs the lock of fix 1, whatever the level is called.
-
-Next action: run the box, and decide before the two COMMITs if one of them fails."""
-
-def fig3(wide):
-    return sequence(
-        "Sequence with three parties: withdrawal A and withdrawal B each read Ivy's total from the accounts as 10000. "
-        "A takes 8000 from 109 and commits. B takes 8000 from 209 and commits. Both commits work, and the total is "
-        "minus 6000 with no error.",
-        [(("Withdrawal A", "A"), "sky"), (("accounts", "accounts"), "lilac"), (("Withdrawal B", "B"), "sky")],
-        [("call", 0, 1, ("SELECT sum", "sum")), ("reply", 1, 0, "10000"),
-         ("call", 2, 1, ("SELECT sum", "sum")), ("reply", 1, 2, "10000"),
-         ("call", 0, 1, ("109 minus 8000, COMMIT", "109, COMMIT")),
-         ("call", 2, 1, ("209 minus 8000, COMMIT", "209, COMMIT")),
-         ("note", 1, ("total: -6000", "-6000"), "acc", ("no error", "no error"))], wide=wide)
-
-FIG3 = figure(
-    "Each withdrawal saw 10000 and changed its own row, so Ivy's total fell to minus 6000",
-    "The statements of two withdrawals at Repeatable Read, from the top to the bottom.",
-    fig3(True), fig3(False),
-    "Run of the box on the test Mac. Read Committed gave the same result. No row had two writers, so nothing waited.")
-
-TRY3 = psql("psql, two sessions on database course", r"""
--- A
-BEGIN ISOLATION LEVEL REPEATABLE READ;
-SELECT sum(balance_minor) FROM accounts WHERE customer_id = 9;
--- B
-BEGIN ISOLATION LEVEL REPEATABLE READ;
-SELECT sum(balance_minor) FROM accounts WHERE customer_id = 9;
--- A: 10000 >= 8000, so withdraw from 109
-UPDATE accounts SET balance_minor = balance_minor - 8000 WHERE account_id = 109;
--- B: 10000 >= 8000, so withdraw from 209
-UPDATE accounts SET balance_minor = balance_minor - 8000 WHERE account_id = 209;
--- A
-COMMIT;
--- B
-COMMIT;
--- A
-SELECT account_id, balance_minor FROM accounts WHERE customer_id = 9 ORDER BY account_id;
-UPDATE accounts SET balance_minor = 5000 WHERE customer_id = 9;
-""")
-
-# ------------------------------------------------------------------ part 5
-S4 = """Run the two withdrawals at Serializable. PostgreSQL then aborts one of them with SQLSTATE 40001, and your code runs that transaction again from `BEGIN`.
-
-Serializable promises a result that some order of the transactions, one after the other, can also give. PostgreSQL keeps that promise with Serializable Snapshot Isolation (SSI). Each transaction reads from one snapshot, as at Repeatable Read. On top of that, PostgreSQL notes what each transaction read and checks each write against the notes.
-
-A read 209, and B wrote it. B read 109, and A wrote it. No order of A and B explains both, so PostgreSQL aborts one.
-
-On the test Mac, A's `COMMIT` worked. B's `COMMIT` failed:
-
-```text
-ERROR:  could not serialize access due to read/write dependencies among transactions
-DETAIL:  Reason code: Canceled on identification as a pivot, during commit attempt.
-```
-
-The abort is half of the fix. The other half is the retry: run all of B again, reads included. In the box, B's new snapshot showed a total of 2000, so B refuses. A retry of only the failed statement reuses the old read, and the old read is the bug.
-
-Retry only the codes that mean "nothing occurred, try again":
-
-1. 40001, a serialization failure.
-2. 40P01, a deadlock: two transactions that each wait for a lock of the other.
-
-A CHECK violation (23514) fails the same way each time, so throw it. The PostgreSQL docs say that a duplicate key (23505) needs more care: it can be a hidden conflict or a lasting fault. Give the loop a limit of attempts. The lab builds this loop as `serializable` in `Retry.kt`.
-
-Keep side effects out of the loop. An email or a call to another service runs again on each attempt, and an abort does not undo it. Send it after the commit.
-
-Next action: run part 1 of the box, and read the SQLSTATE of B's COMMIT."""
-
-def fig4(wide):
-    return sequence(
-        "Sequence with three parties: A and B each read the total and update their own account at Serializable. A "
-        "commits. B's commit fails with 40001. B runs again from BEGIN, reads a total of 2000, and refuses.",
-        [(("Withdrawal A", "A"), "sky"), ("PostgreSQL", "lilac"), (("Withdrawal B", "B"), "sky")],
-        [("call", 0, 1, ("sum, debit 109", "sum, 109")), ("call", 2, 1, ("sum, debit 209", "sum, 209")),
-         ("call", 0, 1, "COMMIT"), ("reply", 1, 0, ("committed", "ok")),
-         ("call", 2, 1, "COMMIT"), ("reply*", 1, 2, "40001"),
-         ("call", 2, 1, ("BEGIN again, sum", "again, sum")), ("reply", 1, 2, ("2000: refuse", "2000"))], wide=wide)
-
-FIG4 = figure(
-    "At Serializable, B's COMMIT fails with 40001, and B's retry reads 2000 and refuses",
-    "The statements of the two withdrawals, from the top to the bottom.",
-    fig4(True), fig4(False),
-    "Run of the box on the test Mac. The lab test `two withdrawals through serializable` checks the same result with two threads.")
-
-TRY4 = psql("psql, two sessions on database course", r"""
--- 1. the two withdrawals at SERIALIZABLE
--- A
-BEGIN ISOLATION LEVEL SERIALIZABLE;
-SELECT sum(balance_minor) FROM accounts WHERE customer_id = 9;
--- B
-BEGIN ISOLATION LEVEL SERIALIZABLE;
-SELECT sum(balance_minor) FROM accounts WHERE customer_id = 9;
--- A
-UPDATE accounts SET balance_minor = balance_minor - 8000 WHERE account_id = 109;
--- B
-UPDATE accounts SET balance_minor = balance_minor - 8000 WHERE account_id = 209;
--- A
-COMMIT;
--- B
-COMMIT;
-\echo :SQLSTATE
--- 2. B runs again from the start
-BEGIN ISOLATION LEVEL SERIALIZABLE;
-SELECT sum(balance_minor) FROM accounts WHERE customer_id = 9;
-ROLLBACK;
--- A: put the money back
-UPDATE accounts SET balance_minor = 5000 WHERE customer_id = 9;
-""")
-
-# ------------------------------------------------------------------ part 6
-S5 = """A retry is safe only when the program knows that the first attempt failed. After a lost answer to `COMMIT`, it does not know. So send one idempotency key with each attempt.
-
-The case: the program sends `COMMIT` for a charge of 42.00. The commit record can reach the disk, and then the network between the program and the database goes away. On the test Mac, a small Java program cut the connection before `commit()`. pgJDBC threw SQLSTATE 08006, `An I/O error occurred while sending to the backend`. The driver sees only a broken connection, so the error cannot say if the commit reached the disk. A blind retry can charge Ivy two times.
-
-An idempotency key is a value that the program chooses one time for each charge, before the first attempt. Each attempt sends the same key. A UNIQUE constraint on the key column allows one row for each key. Idempotent means that two runs have the same effect as one run.
-
-The table `payments` has such a column: `payment_uid`, with a UNIQUE constraint and a default of `uuidv7()`. The default is the trap. Each attempt that leaves the column out gets a new uid, so the constraint never matches. In the box, two attempts with no key gave two rows, ids 38 and 39.
-
-With the key, insert with `ON CONFLICT (payment_uid) DO NOTHING`. The first attempt inserted row 40. The second attempt printed `INSERT 0 0` and returned no row. When the insert returns no row, read the row of the key and return it. Then the caller gets the same answer as from the first attempt.
-
-So sort the failures into three groups:
-
-1. 40001 and 40P01: nothing occurred. Run the full transaction again.
-2. 08006 and other codes that start with 08: the result is unknown. Retry only with the same key.
-3. 23514 and other rule errors: the same result each time. Do not retry.
-
-Next action: run the box, and count the rows that each pair of inserts leaves."""
-
-def fig5(wide):
-    return compare("Two versions of a retry after a lost answer. With a new key on each attempt, the second INSERT adds "
-                   "a second row and Ivy pays two times. With the same key, the second INSERT finds the key and adds "
-                   "nothing, so one row stays.", 190,
-                   ("New key each attempt", stack([("attempt 1: row 38", "lilac"), ("answer lost", "stone"),
-                                                   ("attempt 2: row 39", "lilac"), ("2 rows: paid twice", "peach")])),
-                   ("Same key each attempt", stack([("attempt 1: row 40", "lilac"), ("answer lost", "stone"),
-                                                    ("attempt 2: INSERT 0 0", "lilac"), ("1 row: paid once", "mint")], 3)),
-                   wide=wide)
-
-FIG5 = figure(
-    "With one key on each attempt, a lost answer gives one charge, not two",
-    "Two versions of the same retry of a 42.00 charge. Top to bottom is the order in time.",
-    fig5(True), fig5(False),
-    "Runs of the box on the test Mac. The row ids depend on the rows that your database already has.")
-
-TRY5 = psql("psql, database course", r"""
--- a charge sent two times with no key: each attempt gets a new payment_uid
-INSERT INTO payments (card_id, merchant_id, amount_minor, status, created_at)
-VALUES (5, 2, 4200, 'succeeded', now()) RETURNING payment_id;
-INSERT INTO payments (card_id, merchant_id, amount_minor, status, created_at)
-VALUES (5, 2, 4200, 'succeeded', now()) RETURNING payment_id;
-
--- the same charge with the key that the client chose before its first attempt
-INSERT INTO payments (payment_uid, card_id, merchant_id, amount_minor, status, created_at)
-VALUES ('019a6f00-0000-7000-8000-00000000c0de', 5, 2, 4200, 'succeeded', now())
-ON CONFLICT (payment_uid) DO NOTHING RETURNING payment_id;
-INSERT INTO payments (payment_uid, card_id, merchant_id, amount_minor, status, created_at)
-VALUES ('019a6f00-0000-7000-8000-00000000c0de', 5, 2, 4200, 'succeeded', now())
-ON CONFLICT (payment_uid) DO NOTHING RETURNING payment_id;
-
-SELECT count(*) FROM payments WHERE card_id = 5 AND amount_minor = 4200;
-DELETE FROM payments WHERE card_id = 5 AND amount_minor = 4200;
-""")
-
-# ------------------------------------------------------------------ the record
 L = {
  "id": "txn-01",
  "format": 2,
  "title": "What a transaction promises: ACID and isolation levels",
- "minutes": 65,
- "goal": "By the end, you can group statements into a transaction and say which races each isolation level of PostgreSQL lets through. You can also write a retry that charges one time only.",
+ "film": "txn-01",
+ "terminal": {"dir": "labs"},
+ "minutes": 75,
+ "lead": "Each night, a report adds up all accounts, and on many nights, some dollars are missing. In the morning, the same report is right. The money was never gone.",
+ "goal": "By the end, you can put changes that belong together into one transaction. You can say what each isolation level of PostgreSQL lets through. And you can write a loop that repeats a refused transaction, and pays one time only.",
  "before": [
-  {"id": "store-06", "idea": "PostgreSQL writes each change to the write-ahead log on disk before it changes the data, and replays the log after a crash."},
-  {"id": "sql-09", "idea": "`INSERT ... ON CONFLICT DO NOTHING` inserts a row only when no row with the same unique key exists."}
+  {"id": "sql-10", "idea": "A program opens a connection to the database and sends its commands there. A transaction holds changes that belong together."},
+  {"id": "store-06", "idea": "A database writes each change into its log before it changes the table. After a crash, it reads the log and makes the changes again."},
+  {"id": "sql-02", "idea": "A table has rules. `CHECK` refuses a row with a wrong value, and `UNIQUE` refuses a value that is there already."}
  ],
  "warmup": {
-  "q": "Ivy has 5000 cents in account 109 and 5000 in account 209. Two withdrawals of 8000 run at the same moment at Repeatable Read. Each checks that her total covers 8000, then takes 8000 from a different account. What occurs?",
-  "options": ["The second withdrawal waits for the first, then sees 2000 and refuses",
-              "Both commit, and her total ends at minus 6000",
-              "The second COMMIT fails with SQLSTATE 40001",
-              "The second UPDATE fails, because the first one changed her total"],
+  "q": "Ivy has 50 dollars in her main account and 50 in her savings. A report reads main. Then 20 dollars go from savings to main. Then the report reads savings. Which sum does it print?",
+  "options": ["100, because the money only moved", "80, because it read main before and savings after the transfer", "120, because it counted the 20 dollars two times", "It gets an error, because a row changed"],
   "answer": 1,
-  "why": "On the test Mac, both COMMITs worked, and 109 and 209 read minus 3000 each. The two transactions changed different rows, so neither waited for a lock. Repeatable Read refuses only a write to a row that changed after its snapshot. The 40001 comes at Serializable: the part \"Serializable stops Ivy\" shows it."
+  "why": "Main was 50 at the first read, and savings was 30 at the next one: 50 + 30 = 80. The 20 dollars are in no number. No error comes, because each query alone is right. In the other direction, the sum is 120."
  },
- "sections": [
-  {"h": "Moving money takes two changes, and a crash can land between them", "body": S0, "figure": FIG0,
-   "refs": [{"title": "PostgreSQL 18 tutorial: Transactions", "url": PG + "tutorial-transactions.html", "kind": "docs"}],
-   "try": {"title": "Crash a transfer two ways", "minutes": 4,
-    "steps": [START, f"Open psql: `{CONNECT}`.",
-              "Run the box one block at a time. After each `\\q`, open psql again with the same command.",
-              "Before each SELECT, write the balance of 109 that you expect."],
-    "code": TRY0,
-    "expect": "Block 1 leaves the debit and loses the credit: 109 reads 3000 and 209 reads 5000. Block 2 loses nothing: 109 and 209 read 5000, because PostgreSQL rolled back the open transaction. In block 3, the SELECT inside the transaction showed 109 at 3000 before the error. Then:\n\n```text\nERROR:  new row for relation \"accounts\" violates check constraint \"accounts_status_check\"\nDETAIL:  Failing row contains (209, customer, 9, null, USD, open, 7000, 2026-01-20 11:06:00+00).\nERROR:  current transaction is aborted, commands ignored until end of transaction block\nROLLBACK\n```\n\nThe `COMMIT` printed `ROLLBACK`, and 109 is at 5000 again."}},
-  {"h": "ACID: four promises, and the fine print on each", "body": S1,
-   "no_figure": "The four letters have the same three properties, so the part gives them as a table. The box shows the one relation that matters: a rule that is written is kept, and a rule that is not written is not.",
-   "refs": [{"title": "PostgreSQL 18: Asynchronous commit", "url": PG + "wal-async-commit.html", "kind": "docs"}],
-   "try": {"title": "Find what the database keeps, and what it does not", "minutes": 3,
-    "steps": [f"Open psql: `{CONNECT}`.",
-              "Run the two SHOW lines and the SELECT of payment 5.",
-              "Run the transaction one statement at a time. Before each INSERT, decide if PostgreSQL accepts it."],
-    "code": TRY1,
-    "expect": "The settings are `read committed` and `on`. Payment 5 is 48000, and 18000 of it is refunded. The first INSERT works, and the sum is 58000. The second INSERT fails:\n\n```text\nERROR:  new row for relation \"refunds\" violates check constraint \"refunds_amount_minor_check\"\nDETAIL:  Failing row contains (8, 5, 0, customer_request, 2026-12-19 03:19:47.311864+00).\n```\n\nThe ROLLBACK removes the refund of 40000. The refund id (8 on a new database) goes up on each run, because PostgreSQL never gives a number of a sequence back."}},
-  {"h": "Isolation levels: which moment a transaction reads, and names that mislead", "body": S2, "figure": FIG2,
-   "refs": [{"title": "PostgreSQL 18: Transaction isolation", "url": PG + "transaction-iso.html", "kind": "docs"},
-            {"title": "Hermitage: testing transaction isolation levels", "url": HERMITAGE, "kind": "read"}],
-   "try": {"title": "Run the same SELECT two times at two levels", "minutes": 5,
-    "steps": [START, TWO,
-              "Run the Read Committed block. Switch terminals at each comment. Compare A's two reads.",
-              "Run the Repeatable Read block. Decide what A's second SELECT and A's UPDATE print."],
-    "code": TRY2,
-    "expect": "At Read Committed, A reads 5000, then 4000. At Repeatable Read, A reads 4000 two times, and its UPDATE fails:\n\n```text\nERROR:  could not serialize access due to concurrent update\n40001\n```\n\nAfter the ROLLBACK, 109 reads 3000: both changes of B. The last statement puts 5000 back."}},
-  {"h": "Ivy goes below zero: write skew, a rule over two rows", "body": S3, "figure": FIG3,
-   "refs": [{"title": "Hermitage: testing transaction isolation levels", "url": HERMITAGE, "kind": "read"}],
-   "try": {"title": "Overdraw Ivy at Repeatable Read", "minutes": 4,
-    "steps": [TWO,
-              "Run the box. Switch terminals at each comment.",
-              "Before the two COMMITs, decide if one of them fails. Then read the two balances."],
-    "code": TRY3,
-    "expect": "Both sums print 10000. Both UPDATEs print `UPDATE 1` at once, and both COMMITs print `COMMIT`:\n\n```text\n account_id | balance_minor\n------------+---------------\n        109 |         -3000\n        209 |         -3000\n(2 rows)\n```\n\nIvy's total is minus 6000, with no error. The last statement puts 5000 back in each account."}},
-  {"h": "Serializable stops Ivy, and the retry has to be safe to repeat", "body": S4, "figure": FIG4,
-   "refs": [{"title": "PostgreSQL 18: Serialization failure handling", "url": PG + "mvcc-serialization-failure-handling.html", "kind": "docs"}],
-   "try": {"title": "Abort one withdrawal, then retry it", "minutes": 4,
-    "steps": [TWO,
-              "Run part 1. Switch terminals at each comment. Read the SQLSTATE of B's COMMIT.",
-              "Run part 2 in B. Read the total that B's retry sees."],
-    "code": TRY4,
-    "expect": "Everything up to A's `COMMIT` is the same as at Repeatable Read. Then B's `COMMIT` fails:\n\n```text\nERROR:  could not serialize access due to read/write dependencies among transactions\nDETAIL:  Reason code: Canceled on identification as a pivot, during commit attempt.\nHINT:  The transaction might succeed if retried.\n40001\n```\n\nB's retry reads a total of 2000, so the withdrawal refuses. 109 reads minus 3000 and 209 reads 5000 until the last statement."}},
-  {"h": "A lost answer to COMMIT: the idempotency key", "body": S5, "figure": FIG5,
-   "refs": [{"title": "PostgreSQL 18: INSERT, the ON CONFLICT clause", "url": PG + "sql-insert.html", "kind": "docs"}],
-   "try": {"title": "Send one charge two times", "minutes": 3,
-    "steps": [f"Open psql: `{CONNECT}`.",
-              "Run the two inserts with no key. Write the two ids.",
-              "Run the two inserts with the key. Then count the rows."],
-    "code": TRY5,
-    "expect": "The inserts with no key return two new ids (38 and 39 on a new database): two charges. With the key, the first insert returns a new id (40), and the second returns no row:\n\n```text\n payment_id\n------------\n(0 rows)\n\nINSERT 0 0\n count\n-------\n     3\n(1 row)\n```\n\nThree rows: two from the pair with no key, one from the pair with the key. The last statement deletes the three rows."}}
- ],
- "analogy": "Picture the two cashiers Anna and Ben, each with a till, and one shop rule: the two tills together keep at least 100 in change. Each cashier looks at both tills, sees 160, and takes 80 from their own till. Each pen guards one till, so neither cashier waits for the other. The shop ends with 0 in change. One pen for both tills is the lock of all of Ivy's rows, and a manager who stops one cashier at the end is Serializable. The picture breaks at the retry: a cashier forgets nothing, but a transaction must read again from the start.",
- "in_your_world": "You meet this in each service that checks a rule before a write: a credit limit, the stock of one product, a budget across cards. Run `SHOW default_transaction_isolation;` on your database: on PostgreSQL it says `read committed`. Search your code for a SELECT that checks a total, followed by an UPDATE of one row. That pair needs a lock, a constraint or Serializable. Also search for each retry: it needs a key if it can repeat a charge.",
- "mistake": "The usual mistake is to retry only the statement that failed with 40001. The old read stays, so the retry writes a value from the old snapshot, and the race comes back. Roll back and run the full transaction again from `BEGIN`, reads included. Put the `COMMIT` inside the retry: in the box of the part on Serializable, the conflict came at `COMMIT`.",
+ "sections": T.sections(FIGS, TRIES, REFS),
+ "analogy": T.ANALOGY,
+ "in_your_world": "Look for a report, an export or a dashboard that reads with more than one query. Look also for a program that reads a total first, and then writes one row.\n\nRun `SHOW default_transaction_isolation;` on your PostgreSQL. If nobody changed it, it says `read committed`. Then each query of your report has a snapshot of its own. Put the queries into one transaction at Repeatable Read, and compare both sums on a busy day.",
+ "mistake": "The usual mistake is to send only the failed command again after 40001. Its number comes from the old snapshot, so the lost change is back. Call `rollback()`, and begin again from `BEGIN`, with all queries. The next mistake is a call to a bank or a mail inside the loop: each try sends it again. Save an order in the transaction, and call after `COMMIT`, with its number.",
  "compare": {
-  "title": "Same name, different promise",
-  "head": ["Level name", "Database", "What Hermitage measured"],
-  "rows": [["READ COMMITTED", "PostgreSQL, Oracle, SQL Server (default)", "Stops dirty reads. Lets the lost update and write skew through."],
-           ["REPEATABLE READ", "PostgreSQL", "Snapshot isolation. Stops the lost update. Lets write skew through."],
-           ["REPEATABLE READ", "MySQL InnoDB (default)", "Stops neither the lost update nor write skew."],
-           ["SERIALIZABLE", "Oracle", "Snapshot isolation. Lets write skew through."],
-           ["SERIALIZABLE", "PostgreSQL, MySQL, SQL Server", "Serializable. Stops each race of the tests."]],
-  "note": "From the summary table of Hermitage, read for this lesson. The PostgreSQL rows agree with the runs of the boxes on the test Mac. The MySQL, Oracle and SQL Server rows are not measured here; the lesson on lost updates runs the MySQL case."
+  "title": "The same name, and other work",
+  "head": ["Level", "Database", "Lost change", "Two payments break a rule"],
+  "rows": [["Read Committed", "PostgreSQL, Oracle, SQL Server", "possible", "possible"],
+           ["Repeatable Read", "PostgreSQL", "refused", "possible"],
+           ["Repeatable Read", "MySQL InnoDB", "possible", "possible"],
+           ["Serializable", "Oracle", "refused", "possible"],
+           ["Serializable", "PostgreSQL, MySQL, SQL Server", "stopped", "stopped"]],
+  "note": "The lines of PostgreSQL are measured here. The others are from the table of Hermitage, a set of tests by Martin Kleppmann. For PostgreSQL, Oracle and SQL Server, Read Committed is the normal level, and for MySQL it is Repeatable Read."
  },
  "worked": {
-  "title": "Sort the failures of one charge",
+  "title": "One payment, and each error that it can get",
   "steps": [
-   {"say": "A charge runs in a retry loop. List the errors that the loop can see, with the code that the test Mac printed for each one.", "lang": "text",
-    "code": "could not serialize access ...                 40001\ndeadlock detected                              40P01\nAn I/O error occurred while sending ...        08006\nduplicate key value violates unique ...        23505\nviolates check constraint ...                  23514"},
-   {"say": "For each error, ask if the transaction occurred. The codes 40001 and 40P01 abort it, so nothing occurred. The code 08006 can come after the commit record reached the disk, so nobody knows. The code 23514 is a rule, and a second attempt breaks the same rule. A plain 23505 on `payment_uid` means that the key is there already.", "lang": "text",
-    "code": "40001, 40P01    nothing occurred    -> run the full transaction again\n08006           unknown             -> retry with the same payment_uid\n23505           key is there        -> read the row of the key\n23514           same result         -> throw"},
-   {"say": "Check the key. The retry after 08006 is safe only because each attempt sends the same `payment_uid`, chosen before the first attempt. With `ON CONFLICT (payment_uid) DO NOTHING`, an attempt that finds the key inserts nothing. The code then reads the row of the key.", "lang": "text",
-    "code": "attempt 1:  INSERT key k   -> row 40, COMMIT, answer lost (08006)\nattempt 2:  INSERT key k   -> INSERT 0 0\n            SELECT payment_id WHERE payment_uid = k   -> 40\nresult:     one charge, and the caller gets 40 both times"}
+   {"say": "A payment of Ivy runs in the loop. These are the errors that it can see, with their codes.", "lang": "text",
+    "code": "40001  could not serialize\n40P01  deadlock detected\n08006  the connection broke\n23505  duplicate key value\n23514  violates check"},
+   {"say": "For each error, ask one question: is the payment saved? With 40001 and 40P01, nothing is saved. With a code that begins with 08, nobody knows, because the connection can break after the COMMIT. With 23514, a rule is broken, and it will be broken again.", "lang": "text",
+    "code": "40001  not saved  begin again\n40P01  not saved  begin again\n08006  not known  same number\n23505  it is there  read it\n23514  not saved  show error"},
+   {"say": "The code 08006 needs the number of the payment. The first try was saved, and only its answer got lost. The next try sends the same number, and the UNIQUE rule finds it. So the program reads the saved row, and Ivy pays one time.", "lang": "text",
+    "code": "try 1: INSERT 7001\n  saved, answer lost\ntry 2: INSERT 7001\n  23505, it is there\n  SELECT 7001: 20, done"}
   ]
  },
  "lab": {
-  "title": "Stop the double withdrawal, then write the retry loop",
+  "title": "Stop the double withdrawal, then write the loop",
   "minutes": 15,
   "needs": ["Docker"],
-  "files": [f"{lab}/main/resources/sfz/txn/l01/withdraw.sql", f"{lab}/main/kotlin/sfz/txn/l01/Retry.kt"],
+  "files": [f"{LAB}/main/resources/sfz/txn/l01/withdraw.sql", f"{LAB}/main/kotlin/sfz/txn/l01/Retry.kt"],
   "run": "./gradlew :sql:test --tests 'sfz.txn.l01.*'",
   "steps": [
-   "Run the tests from the `labs` folder. On the test Mac, 7 of the 10 tests failed: 2 `withdraw` tests and the 5 `serializable` tests.",
-   "Read `withdraw.sql`. The tests run it in two sessions at once, one statement at a time, and print each statement in the failure.",
-   "Fix `withdraw.sql`: change its isolation level, or lock the rows of the rule before the UPDATE. Run the tests.",
-   "Write `serializable` in `Retry.kt` from its KDoc: autocommit off, SERIALIZABLE, work, commit, retry on 40001 and 40P01.",
-   "Run the tests until all 10 pass. The last test runs two real withdrawals on two threads."
+   "Run the tests from the `labs` folder. Before your work, 7 of the 10 tests fail. They run your SQL file in two consoles at the same time.",
+   "Read `withdraw.sql`. Ivy is customer 9 here, with 5,000 cents in account 109 and in 209. One account can go below zero, but not both together.",
+   "Repair `withdraw.sql`: change its level, or lock the rows of the rule before the UPDATE. Run the tests.",
+   "Write `serializable` in `Retry.kt`. Its comment says what it must do: no autocommit, the level Serializable, the work, COMMIT, and a new try after 40001 and 40P01.",
+   "Run the tests until all 10 pass. The last one runs two real withdrawals at the same time."
   ],
   "hints": [
-   "`BEGIN ISOLATION LEVEL SERIALIZABLE;` is a fix of one line. The tests retry a session that fails with 40001, and the retry sees the first withdrawal.",
-   "The lock fix stays at Read Committed: `SELECT 1 FROM accounts WHERE customer_id = (SELECT customer_id FROM accounts JOIN withdrawal USING (account_id)) FOR UPDATE;` before the UPDATE. At Repeatable Read the same lock gave 40001 on the test Mac.",
-   "In `serializable`, call `conn.commit()` inside the try. Catch `SQLException`, roll back, and rethrow unless `e.sqlState` is 40001 or 40P01 and attempts remain."
+   "`BEGIN ISOLATION LEVEL SERIALIZABLE;` repairs the first file with one line. The tests begin again after 40001, and the new try sees the first withdrawal.",
+   "The way with a lock stays at Read Committed. Before the UPDATE: `SELECT 1 FROM accounts WHERE customer_id = (SELECT customer_id FROM accounts JOIN withdrawal USING (account_id)) FOR UPDATE;`",
+   "In `serializable`, call `conn.commit()` inside the `try`. Catch `SQLException`, call `rollback()`, and throw the error again, unless `e.sqlState` is 40001 or 40P01 and tries are left."
   ],
   "done_when": "All 10 tests in `IsolationTest` pass."
  },
  "drill": {
-  "title": "The anomaly table, from memory",
+  "title": "The table of the levels, with the page closed",
   "minutes": 4,
-  "prompt": "Close the lesson. For PostgreSQL, write what occurs at Read Committed, Repeatable Read and Serializable for a dirty read, a non-repeatable read, a lost update and write skew. Then write one sentence on when a retry after a failed COMMIT is safe. Compare with the answer.",
-  "answer": {"lang": "text", "src": "                     Read Committed   Repeatable Read   Serializable\ndirty read           never            never             never\nnon-repeatable read  occurs           never             never\nlost update          occurs           error 40001       error 40001\nwrite skew           occurs           occurs            error 40001\n\nA retry after a failed COMMIT is safe only if each attempt sends the same\nidempotency key under a UNIQUE constraint, because the first COMMIT can have\nreached the disk before the connection broke."}
+  "prompt": "Close the page. Write what happens at the three levels of PostgreSQL. Take four cases: a change before its COMMIT, a later query, two programs that write one number, and two payments that break a rule together. Then write one sentence: when is it safe to send a payment again, after the answer to COMMIT got lost?",
+  "answer": {"lang": "text", "src": "RC: Read Committed\nRR: Repeatable Read\nS:  Serializable\n\n              RC    RR    S\nearly look    no    no    no\nnew values    yes   no    no\nlost change   yes   40001 40001\nbroken rule   yes   yes   40001\n\nIt is safe if each try sends\nthe same number, and a UNIQUE\nrule takes it only one time."}
  },
  "recap": [
-  "A transaction makes several changes count as one: a crash or an error before the commit record reaches the write-ahead log undoes all of them.",
-  "ACID is four promises: a failed transaction leaves nothing, only written rules are kept, isolation is your level, and durability has a setting.",
-  "Read Committed takes a snapshot for each statement; Repeatable Read keeps one and refuses a write over a newer row with 40001.",
-  "Write skew lets two transactions that each check a rule over two rows break the rule together, at Read Committed and at Repeatable Read.",
-  "Serializable aborts one of them with 40001, and the program runs the full transaction again, reads included.",
-  "After a lost answer to `COMMIT`, a retry is safe only with an idempotency key under a UNIQUE constraint."
+  "A report with many queries reads many moments. If money moves in between, its sum is wrong, with no error.",
+  "A transaction makes all its changes count, or none. A crash before `COMMIT` takes nothing away.",
+  "Read Committed takes a new snapshot for each query. Repeatable Read takes one, with the first query, and keeps it.",
+  "ACID promises the rules that you wrote, and only as much isolation as your level.",
+  "Two payments can each be right and break a rule together. Only Serializable refuses one of them, with 40001.",
+  "After 40001, begin again from `BEGIN`, at most five times. Call the bank after `COMMIT`, with the number of the order."
  ],
  "quiz": [
-  {"q": "At Read Committed, transaction A counts the ledger entries of account 109 two times. Between the two counts, B adds an entry for 109 and commits. What does A's second count return?",
-   "options": ["The same as the first: a transaction sees one picture", "One more than the first: each statement takes a new snapshot",
-               "An error, because rows changed while A ran", "The same as the first, unless A used FOR UPDATE"],
+  {"q": "At Read Committed, a transaction counts the bookings of an account two times. Between the two counts, another program adds a booking and commits. What does the later count return?",
+   "options": ["The same as the first: a transaction sees one moment", "One more than the first: each query takes a new snapshot", "An error, because rows changed while it ran", "The same as the first, if the transaction began with BEGIN"],
    "answer": 1,
-   "why": "Read Committed takes a new snapshot at the start of each statement, so the second count sees B's committed row. In the box of the part on isolation levels, A read 5000 and then 4000 in one transaction. At Repeatable Read, the two counts agree."},
-  {"q": "A new database says \"Full ACID\" on its home page. Two requests read one customer's total, and each takes money from a different account. What does the label tell you about them?",
-   "options": ["They behave as if they ran one after the other", "That they cannot lose an update, because of the I in ACID",
-               "Nothing yet: find which races its default level lets through", "Nothing can fail if both run in a transaction"],
+   "why": "Read Committed takes a new snapshot for each query, so the later count sees the new booking. `BEGIN` does not change this. At Repeatable Read, both counts are equal."},
+  {"q": "A new database says \"Full ACID\" on its home page. Two requests read the total of one customer, and each takes money from a different account. What do these words tell you about them?",
+   "options": ["They work as if they ran one after the other", "They cannot lose a change, because of the I in ACID", "Nothing yet: find out what its normal level lets through", "Nothing can go wrong if both run in a transaction"],
    "answer": 2,
-   "why": "ACID promises some isolation level, not which one. PostgreSQL defaults to Read Committed, and the write skew of Ivy passed at that level on the test Mac. Read the default level, and look it up in a test such as Hermitage."},
-  {"q": "A transaction at Repeatable Read fails on its third statement with SQLSTATE 40001. What must the program do?",
-   "options": ["Roll back, and run the full transaction again from BEGIN", "Run the third statement again in the same transaction",
-               "Switch that statement to Read Committed and run it again", "Nothing, because PostgreSQL retried it already"],
+   "why": "ACID promises some isolation, and does not say which level. In PostgreSQL, the normal level is Read Committed, and two such payments both passed in the test. Look for the normal level, and for its limits in the manual."},
+  {"q": "A transaction at Repeatable Read fails at its third command with 40001. What must the program do?",
+   "options": ["Call rollback, and run all of it again from BEGIN", "Send the third command again in the same transaction", "Send only this command at Read Committed", "Nothing, because PostgreSQL repeats it by itself"],
    "answer": 0,
-   "why": "After an error, the transaction accepts only ROLLBACK. The retry must also read again, because 40001 means that the reads are old. One statement again writes a value from the old snapshot: the lost update that the error stopped."},
-  {"q": "A shop can take at most 1000.00 a day. On Oracle at SERIALIZABLE, each payment sums today's takings and inserts the payment if it fits. Two card readers take a payment at the same moment. What can occur?",
-   "options": ["Nothing bad, because SERIALIZABLE stops each race", "One INSERT always fails with a serialization error",
-               "The second SELECT waits until the first transaction commits", "Both inserts commit, and the shop goes over the limit"],
+   "why": "After an error, the transaction takes only `ROLLBACK`. And the numbers that it read are old. So the new try must read again too. Only the last command again writes a number from the old snapshot."},
+  {"q": "A shop can take at most 1,000 dollars a day. On Oracle at Serializable, each payment adds up the payments of today, and saves a new one if it fits. Two card machines pay at the same moment. What can happen?",
+   "options": ["Nothing bad, because Serializable stops all such cases", "One INSERT always fails with an error", "The later SELECT waits until the first transaction commits", "Both are saved, and the shop is over its limit"],
    "answer": 3,
-   "why": "Hermitage lists Oracle SERIALIZABLE as snapshot isolation. The two payments read the same total and insert different rows, so no row has two writers: write skew. Lock one row that each payment must touch, such as the shop row, with SELECT ... FOR UPDATE."},
-  {"q": "A Kotlin service sends COMMIT for a charge, and pgJDBC throws SQLSTATE 08006. What must it do?",
-   "options": ["Retry with a new payment_uid, because the old attempt failed", "Retry with the same payment_uid and ON CONFLICT DO NOTHING",
-               "Report a failure, because no answer means no charge", "Send COMMIT again on a new connection"],
+   "why": "In Hermitage, Serializable of Oracle works with one snapshot. Both payments read the same total and add different rows, so no row has two writers. Let each payment lock one row that all of them need, for example the row of the shop."},
+  {"q": "A program sends COMMIT for a payment, and the connection breaks. The error has the code 08006. What must it do?",
+   "options": ["Pay again with a new number, because the old try failed", "Pay again with the same number, and a UNIQUE rule on it", "Tell the customer that nothing was paid", "Send COMMIT again on a new connection"],
    "answer": 1,
-   "why": "The commit record can be on disk before the connection broke, so the result is unknown. A retry with the same key inserts if the first attempt failed and finds the row if it worked. A new uid makes a lost answer into a double charge, as the two rows 38 and 39 of the box show. A COMMIT on a new connection commits nothing.",
+   "why": "The payment can be saved already, and only the answer is lost. With the same number, the database saves it if it is not there, and finds it if it is. A new number can pay two times. A `COMMIT` on a new connection saves nothing, because a transaction lives in one connection.",
    "from": "sql-09"}
  ],
  "terms": [
-  {"term": "Transaction", "plain": "A group of statements whose changes become permanent together at COMMIT, or not at all."},
-  {"term": "Autocommit", "plain": "The mode in which each statement is a transaction of its own. psql and a new JDBC connection use it."},
-  {"term": "Snapshot", "plain": "The moment from which a statement reads: it sees each change that committed before it, and nothing else."},
-  {"term": "Isolation level", "plain": "The setting that decides when a transaction takes its snapshot, and which conflicts become errors."},
-  {"term": "Write skew", "plain": "Two transactions read the same rows, change different rows, and together break a rule that each one checked."},
-  {"term": "Serialization failure (40001)", "plain": "PostgreSQL aborts a transaction because its commit breaks the isolation level. Run the full transaction again."},
-  {"term": "Idempotency key", "plain": "A value that the program chooses one time for an operation and sends with each attempt; a UNIQUE constraint makes a repeat do nothing."}
+  {"term": "Transaction", "plain": "A group of changes and queries between BEGIN and COMMIT. All of its changes count, or none."},
+  {"term": "Autocommit", "plain": "Each command is a transaction of its own. This is the normal way of psql and of a new JDBC connection."},
+  {"term": "ACID", "plain": "Four promises: atomic, consistent, isolated, durable."},
+  {"term": "Snapshot", "plain": "All rows as they were committed at one moment. A query reads from it, and sees nothing that came later."},
+  {"term": "Isolation level", "plain": "It says how much a transaction sees from the work of others, and what the database refuses."},
+  {"term": "Lost change", "plain": "Two programs read one number and both write it. The later one writes over the first one. Also: lost update."},
+  {"term": "Serializable", "plain": "The strongest level: the result is as if the transactions ran one after the other."},
+  {"term": "40001", "plain": "The code for a refused transaction: nothing was saved, begin again. Also: serialization failure."}
  ],
  "explain_back": {
-  "prompt": "A teammate says: \"PostgreSQL is ACID, so two payments at once cannot break our data. And a retry is always safe.\" Explain where each half is wrong.",
-  "answer": "ACID gives atomic, durable commits at some isolation level, and PostgreSQL's default is Read Committed. At that level, two payments that each check a total and change a different row both pass: on the test Mac, Ivy ended at minus 6000. A lock on the rows of the rule, or Serializable, stops it. A retry after 40001 or 40P01 is safe if it runs the full transaction again. A retry after a lost answer to COMMIT is safe only with the same idempotency key, because the first attempt can have committed."
+  "prompt": "A colleague says: \"Our report runs in a transaction, and PostgreSQL has ACID. So its sum must be right.\" Explain in some sentences why this can be wrong, and what you change.",
+  "answer": "BEGIN and COMMIT make the changes of a transaction complete, but a report changes nothing. What it sees depends on its level. The normal level of PostgreSQL is Read Committed, and there, each query has a snapshot of its own. If a transfer comes between two queries, the report reads one account before it and one after it. So money is missing, or it is counted two times. I begin the report at Repeatable Read. Then all queries read from one snapshot. If the report needs only the sum, one query is enough."
  },
  "deeper": {
-  "minutes": 10,
-  "body": "Read Committed has a special rule for writes. An UPDATE can find that another transaction changed its row and committed. Then it applies the change to the new version, and it checks its WHERE again. That rule is why `SET balance_minor = balance_minor - 1000` loses no update at Read Committed. The PostgreSQL docs on transaction isolation describe it. The lesson \"Lost updates: row locks, SKIP LOCKED and job queues\" runs it.\n\nThe notes of SSI have a cost of their own. The lesson \"Concurrency control: locks, deadlocks and SSI\" shows how PostgreSQL keeps them, and when it aborts a transaction that did nothing wrong.\n\nA rule over rows that do not exist yet needs more than a lock on the rows that you read. Two bookings of one free room are an example. The lesson \"Write skew and phantoms: when there is no row to lock\" builds it."
+  "minutes": 8,
+  "body": "A report at Repeatable Read never gets 40001 if it only reads. At Serializable, also a report can be refused. PostgreSQL has a special form for it: `BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY DEFERRABLE`. It waits at its start until it has a safe snapshot, and then nothing refuses it.\n\nIs a report at Repeatable Read always as if one after the other? No. In rare cases, it sees a state that no order of the writers explains. The documentation of PostgreSQL shows it with a list that is closed, and one late entry. For a sum of accounts with complete transfers, one snapshot is enough.\n\nAt Read Committed, an `UPDATE` has its own rule. It waits for a row that somebody else is about to change, takes the newest value, and checks its `WHERE` again. So `balance = balance - 10` loses nothing. A number that your program calculated before is not checked.\n\nSerializable notes what each transaction reads, and it sometimes notes more than one row at a time. So it also refuses some transactions that do no harm. The lesson \"Concurrency control: locks, deadlocks and SSI\" shows how this works."
  },
  "sources": [
   {"title": "PostgreSQL 18: Transaction isolation", "url": PG + "transaction-iso.html"},
   {"title": "PostgreSQL 18: Serialization failure handling", "url": PG + "mvcc-serialization-failure-handling.html"},
   {"title": "PostgreSQL 18: Asynchronous commit", "url": PG + "wal-async-commit.html"},
+  {"title": "MySQL 8.4: Consistent nonlocking reads", "url": "https://dev.mysql.com/doc/refman/8.4/en/innodb-consistent-read.html"},
   {"title": "Hermitage: testing transaction isolation levels", "url": HERMITAGE}
  ]
 }
-# the stage: the lesson in steps, at the top of the page (brief/gen/txn01_stage.py)
-from txn01_stage import STAGE
 L["stage"] = STAGE
-out = ROOT / "content/lessons/txn-01.json"
-out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
-print(out)
+dest = ROOT / "content/lessons/txn-01.json"
+dest.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
+print(dest.relative_to(ROOT), [len(s["body"].split()) for s in L["sections"]])
