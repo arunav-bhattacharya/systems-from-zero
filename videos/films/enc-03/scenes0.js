@@ -6,6 +6,7 @@
     var x = b.x, y = b.y, w = b.w, day = function (id, s) { return T.g(id, T.row(x + w - 128, y + 20, 40, s, 23, { b: 2, w: 128, al: 'center' })); };
     var s = T.t(x, y, 'My page', 27, { b: 2 }) + T.t(x, y + 36, 'Edith', 22, { c: T.MUT });
     s += T.svg(T.box(x + w - 128, y - 4, 128, 68, 10, '#fff', 1.3, '#8EA3C6') + T.box(x + w - 128, y - 4, 128, 18, 6, '#BFD0EE', 0) + T.d.disc(x + w - 104, y - 3, 4, '#24345A', 0) + T.d.disc(x + w - 24, y - 3, 4, '#24345A', 0)) + day('d1', 'Monday') + day('d2', 'Tuesday') + day('d3', 'Thursday');
+    s += [['k1', '10:02'], ['k2', '18:15'], ['k3', '20:10']].map(function (q) { return T.g(q[0], T.t(x + 4, y - 108, q[1], 20, { b: 1, c: T.MUT })); }).join('');
     s += T.g('fe', T.t(x, y + 98, 'For an emergency', 21, { c: T.MUT })) + T.btn('sb', x, y + 372, w, 'Save');
     s += T.svg(T.box(x, y + 130, w, 104, 14, '#F3F6FB', 1.3, '#B9C6DC')) + T.t(x + 16, y + 142, 'My daughter', 21, { c: T.MUT });
     s += T.g('em', T.svg(T.dash(x + 12, y + 176, w - 24, 46, 9, '#C99283'))) + T.g('nu', T.row(x + 16, y + 176, 46, '01632 960142', 27, { b: 2 }));
@@ -42,11 +43,12 @@
   sc.play('sv', { o: 0 }, [[2, '@saved', { o: 1 }, 220], [3, '@next', { o: 0 }, 140], [3, '@types', { o: 1 }, 220, -420], [3, '@later', { o: 0 }, 140, 200]]);
   sc.play('go', { o: 0 }, [[3, '@gone', { o: 1 }, 200], [3, '@types', { o: 0 }, 140], [3, '@gone#2', { o: 1 }, 200]]);
   sc.play('ne', { o: 0 }, [[4, '@error', { o: 1 }, 200]]);
+  [['k1', '', '@next'], ['k2', '@next', '@two'], ['k3', '@two', '']].forEach(function (q) { var m = []; if (q[1]) m.push([3, q[1], { o: 1 }, 180, -140]); if (q[2]) m.push([3, q[2], { o: 0 }, 140]); sc.play(q[0], q[1] ? { o: 0 } : {}, m); });
   sc.play('d1', {}, [[3, '@next', { o: 0 }, 140]]); sc.play('d2', { o: 0 }, [[3, '@next', { o: 1 }, 180, -140], [3, '@two', { o: 0 }, 140]]); sc.play('d3', { o: 0 }, [[3, '@two', { o: 1 }, 180, -140]]);
   sc.play('h1', {}, [[4, '@know', { o: 0 }, 160, 160]]); sc.play('h2', { o: 0 }, [[4, '@know', { o: 1 }, 220, -40], [5, '@topic', { o: 0 }, 10, 60]]); sc.play('h3', { o: 0 }, [[5, '@topic', { o: 1 }, 10, 60]]);
   [0, 1, 2].forEach(function (i) { sc.play('l' + i, { o: 0 }, [[4, '@writes', { o: 1 }, 200, -i * 330]]); });
   sc.play('mi', { o: 0 }, [[4, '@know', { o: 1 }, 240], [5, '@topic', { o: 0 }, 160]]); sc.play('ok', { o: 0 }, [[5, '@topic', { o: 1 }, 240, -180]]); sc.play('wd', { o: 0 }, [[5, '@topic', { o: 1 }, 240, -180]]);
   S[1] = function () {
-    return { bare: 1, go: sc.all(6), s: t.light() + sc.html + t.name(84, 86, ['The telephone number', 'that goes away'], ['Old and new programs', 'on the same data'], { on: 5, wait: '@topic+800' }, '@topic', 56) + t.promise(92, 446, [['Find the lost number', '@find'], ['Move data in a live app', '@move']], 6) };
+    return { bare: 1, go: sc.all(6), s: t.light() + sc.html.replace(/9:41/g, '') + t.name(84, 86, ['The telephone number', 'that goes away'], ['Old and new programs', 'on the same data'], { on: 5, wait: '@topic+800' }, '@topic', 56) + t.promise(92, 446, [['Find the lost number', '@find'], ['Move data in a live app', '@move']], 6) };
   };
 })();
