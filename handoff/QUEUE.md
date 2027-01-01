@@ -14,4 +14,4 @@ Change only the row of your lesson, and only the column of your side. A date, or
 | sql-08 | 2026-12-31 | 2026-12-31, a second voice for steps 5, 9, 20, 22 (OFFSET) | 2026-12-31, record closed again | 2026-12-31, second render, looked at, second copy on Mac 2 | 2027-01-01 |
 | sql-09 | 2026-12-31 | 2026-12-31 | 2026-12-31, record closed with the real times | 2026-12-31, looked at, second copy on Mac 2 | 2027-01-01 |
 | store-04 | 2026-12-31 | 2026-12-31, a second voice for step 17 | 2026-12-31, record closed with the real times | 2026-12-31, second render, looked at, second copy on Mac 2 | 2027-01-01 |
-| store-07 | 2027-01-01 | in work | in work: a helper draws the 27 scenes | no | no: the owner looks first |
+| store-07 | 2027-01-01 | 2027-01-01 | 2027-01-01, record closed with the real times | in work | no: the owner looks first |
