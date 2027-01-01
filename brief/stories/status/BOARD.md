@@ -2,7 +2,7 @@
 
 Words = script of the film, page, diagram, notes. Scenes = the pictures of the film. Check = a fresh checker looked at all of it. This file is made by `tools/board.py`.
 
-**Ready of 158: words 16, scenes 15, check 15.** The voices and the films: `python3 tools/filmq.py status`.
+**Ready of 158: words 16, scenes 16, check 15.** The voices and the films: `python3 tools/filmq.py status`.
 
 | Lesson | Words | Scenes | Check | Open |
 |---|---|---|---|---|
@@ -102,7 +102,7 @@ Words = script of the film, page, diagram, notes. Scenes = the pictures of the f
 | repl-07 Leaderless replication: quorums, hinted handoff and read repair |  |  |  |  |
 | repl-08 Concurrent writes: last write wins, version vectors and CRDTs |  |  |  |  |
 | **Partitioning** | | | | |
-| shard-01 Splitting data: key ranges, hashes and tenants | ready | in work | ready | 3 to run later (notes) |
+| shard-01 Splitting data: key ranges, hashes and tenants | ready | ready | ready | 3 to run later (notes) |
 | shard-02 Partitioning: consistent hashing and hot keys |  |  |  |  |
 | shard-03 Rebalancing and request routing |  |  |  |  |
 | shard-04 Secondary indexes across shards: local and global |  |  |  |  |
@@ -112,7 +112,7 @@ Words = script of the film, page, diagram, notes. Scenes = the pictures of the f
 | shard-08 DynamoDB under the hood: partitions, routers and capacity |  |  |  |  |
 | shard-09 Inside a search cluster: OpenSearch nodes, shards and replicas |  |  |  |  |
 | **Transactions** | | | | |
-| txn-01 What a transaction promises: ACID and isolation levels |  |  |  |  |
+| txn-01 What a transaction promises: ACID and isolation levels | in work |  |  |  |
 | txn-02 Lost updates: row locks, SKIP LOCKED and job queues |  |  |  |  |
 | txn-03 Write skew and phantoms: when there is no row to lock |  |  |  |  |
 | txn-04 MVCC: versions, snapshots and VACUUM |  |  |  |  |
