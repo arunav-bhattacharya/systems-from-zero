@@ -82,4 +82,7 @@ For the drawer:
 - A block of dots says how many people one dot is.
 - The last step shows the screen of the opening again, now with the cure.
 
+For the words and the voice together: a sentence that ends with a single letter ("copy A.") before one that begins with "A" gets its pause at the wrong place. Write one of them in another way (repl-03).
+For the opening: look at the picture of the person first. In repl-03 the train already stood there, so "it leaves in two minutes" and not "it comes".
+
 For the voice: read each line of the hearing test that is a technical word. Spoken forms in the key `say`: `"OFFSET": "offset"`, `"mmap": "M map"`, `"Seq Scan": "seek scan"`, `"ticket-b": "ticket B"`.

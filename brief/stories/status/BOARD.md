@@ -2,7 +2,7 @@
 
 Words = script of the film, page, diagram, notes. Scenes = the pictures of the film. Check = a fresh checker looked at all of it. This file is made by `tools/board.py`.
 
-**Ready of 158: words 14, scenes 13, check 13.** The voices and the films: `python3 tools/filmq.py status`.
+**Ready of 158: words 14, scenes 14, check 13.** The voices and the films: `python3 tools/filmq.py status`.
 
 | Lesson | Words | Scenes | Check | Open |
 |---|---|---|---|---|
@@ -95,8 +95,8 @@ Words = script of the film, page, diagram, notes. Scenes = the pictures of the f
 | **Replication** | | | | |
 | repl-01 One leader, many followers: sync, async and failover |  |  |  |  |
 | repl-02 Replication logs: statements, WAL and logical rows |  |  |  |  |
-| repl-03 When followers lag: read-your-writes, monotonic reads and consistent prefix | ready | in work | ready | 2 to run later (notes) |
-| repl-04 PostgreSQL replication, backups and failover |  |  |  |  |
+| repl-03 When followers lag: read-your-writes, monotonic reads and consistent prefix | ready | ready | ready | 2 to run later (notes) |
+| repl-04 PostgreSQL replication, backups and failover | in work |  |  |  |
 | repl-05 Many leaders: geo-distribution and write conflicts |  |  |  |  |
 | repl-06 Local-first software and sync engines |  |  |  |  |
 | repl-07 Leaderless replication: quorums, hinted handoff and read repair |  |  |  |  |
