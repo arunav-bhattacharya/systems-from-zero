@@ -38,12 +38,12 @@ STAGE = {
         {"part": 2, "title": "Yes, no, unknown", "show": BASE,
          "beats": [
              {"say": "So a request has three ends: yes, no, and unknown. No answer means unknown.", "mark": ["frank"], "notes": [["frank", "unknown", "sand"]]},
-             {"say": "One error is sure. If no connection opens, the request never left the phone.", "mark": ["frank"], "dim": ["server"], "notes": [["frank", "sure: not paid", "mint"]]},
+             {"say": "If no connection opens, this try never left the phone. But an earlier try can still be on its way.", "mark": ["frank"], "dim": ["server"], "notes": [["frank", "this try: not sent", "sand"]]},
          ]},
         {"part": 3, "title": "The receipt and the limit", "show": BASE,
          "beats": [
              {"say": "TCP gives a receipt when the bytes are in the other computer. But it does not say that a program read them.", "mark": ["server"], "move": [[FS, "req", 0], [FS, "msg", 700, "back"]], "notes": [["mid", "93 bytes wait", "sand"], ["table", "0 payments", "sand"]]},
-             {"say": "The server stops for four seconds, and then all answers come. Until then, late and dead look the same.", "mark": ["server"], "dim": ["server"], "notes": [["mid", "late or dead?", "danger"]]},
+             {"say": "The server stops for four seconds, and then all answers come. Until then, late and dead look the same.", "mark": ["server"], "dim": ["server"], "notes": [["mid", "late or dead?", "danger"], ["table", "1,000 payments", "sand"]]},
          ]},
         {"part": 4, "title": "Try again, and pay two times", "show": BASE,
          "beats": [
@@ -58,9 +58,9 @@ STAGE = {
          ]},
         {"part": 6, "title": "The open payments", "show": ALL,
          "beats": [
-             {"say": "Is the money at another bank? Then the server saves the payment as open, and asks the bank with the same key.", "mark": ["bank"], "move": [[ST, "write", 0], [SB, "req", 800]], "notes": [["table", "open", "sand"]]},
-             {"say": "No answer comes, so the payment stays open. Each minute, a job asks again.", "mark": ["job"], "move": [[JS, "req", 0], [SB, "req", 800], [SB, "msg", 1600, "back"]], "notes": [["left", "each minute", "sand"], ["right", "7f3a, paid", "mint"]]},
-             {"say": "After ten minutes, the job cancels the key. Then the bank refuses a late request.", "mark": ["bank"], "move": [[JS, "req", 0], [SB, "req", 800]], "notes": [["right", "cancelled", "sand"]]},
+             {"say": "Is the money at another bank? Then the server saves the payment as open, and asks the bank with the same key.", "mark": ["bank"], "move": [[ST, "write", 0], [SB, "req", 800]], "notes": [["table", "7f3a, open", "sand"]]},
+             {"say": "No answer comes, so the payment stays open. Each minute, a job asks again.", "mark": ["job"], "move": [[JS, "req", 0], [SB, "req", 800], [SB, "msg", 1600, "back"]], "notes": [["left", "each minute", "sand"], ["right", "7f3a, paid", "mint"], ["table", "7f3a, paid", "mint"]]},
+             {"say": "Another payment gets no answer for ten minutes. So the job cancels its key, and the bank refuses a late request.", "mark": ["bank"], "move": [[JS, "req", 0], [SB, "req", 800]], "notes": [["right", "91d0, cancelled", "sand"], ["table", "91d0, cancelled", "sand"]]},
          ]},
         {"part": 7, "title": "Give the money back", "show": BASE,
          "callout": ["insight", "Rule", "One payment, one key. Make it before the first try, and send the same one again."],

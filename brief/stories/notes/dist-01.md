@@ -12,6 +12,8 @@ The words are ready. The film is not drawn, and no voice is recorded.
 - The cut in one direction is real (iptables in the network card of the server). The connection was open before. The phone gets no receipt, and the money is taken. A new connection does not open at all, because TCP needs both directions.
 - New: one error is sure (connection refused). New: two requests at the same moment, the same key with another amount, a crash in the middle of the transaction.
 - New: the job cancels an old payment. The bank writes the key as cancelled, so a late request is refused.
+- New: step 21, Frank wants to pay cash. The app cancels first, in the server of Fernpay, and waits for the answer. Measured in both orders.
+- New: step 12, a sure error speaks of one try only. An earlier try can still be on its way.
 - New: step 25, the payments of the past, with a pair that is not a fault (two coffees).
 - The comparison (steps 10 and 11) has 8% of the words.
 - The interactive box of the story is not made. Box 2 of the page does the same in a real network.
@@ -29,15 +31,18 @@ The words are ready. The film is not drawn, and no voice is recorded.
 - Step 5 to 9: `cases.log`. Step 12: `film.log`, 8. Step 13: `film.log`, 7. Step 14: `cut.log`. Step 15: `limit.log`, run 1. Step 16: `count.log`, the first block. Step 17: `film.log`, 1. Step 18: `film.log`, 9 (each run has another key; the film shows 7f3a). Step 19: `film.log`, 4. Step 20: `cases.log`, the two blocks at the end, and `film.log`, 2 and 3. Step 22: `bank.log`, 1. Step 23: `bank.log`, 2 to 4. Step 25: `repair.log`.
 - Step 19: after the crash in the middle, the real number of the next payment is 8034, because PostgreSQL leaves out numbers after a crash. Show only the counts and the balance.
 - Step 23: the clock of ten minutes is the story. In the test, the job cancels at once.
+- Step 21: `cancel.log`, 1 and 2 (the cash), and `film.log`, 9 (the app). The gate opens only at the answer “cancelled”.
+- Step 23, last sentence: `bank.log`, 5, key a4f7.
+- No button to pay stands beside an unknown payment, in the steps 21 and 28. “Ask again” comes only after the tries.
 - Step 22 uses the key 7f3a again. It is the payment of another person with a card, so show no portrait of Frank there.
 - Typed commands: step 5 the `curl`, step 19 the `INSERT`, step 25 the search. All others appear.
 - "Idempotency key" is spoken one time, in step 18. UUID, curl, ACK and names with an underscore are never spoken.
 
 ## Check of the words
-The writer read the script as a beginner, and then as an engineer with the logs beside it. A fresh reader has not read it.
+The writer read the script as a beginner and as an engineer. Then a fresh reader: 30 points, all repaired (1 January 2027).
 
 ## Measured
-On the Mac (Apple M2 Max), PostgreSQL 18.7 and Python 3.14 in Docker, 1 January 2027. Scripts and logs are in `brief/runs/dist-01/`. `all.sh` runs all of them, and `down.sh` takes all away.
+On the Mac (Apple M2 Max), PostgreSQL 18.7 and Python 3.14 in Docker, 1 January 2027. Scripts and logs are in `brief/runs/dist-01/`. `all.sh` runs all of them, and `down.sh` takes all away. After `count.log`, `limit.log` and `cut.log`, the server got the answer to cancel and the rule for the bill. These three logs were not made again.
 
 | Fact | Log |
 |---|---|
@@ -55,6 +60,10 @@ On the Mac (Apple M2 Max), PostgreSQL 18.7 and Python 3.14 in Docker, 1 January 
 | A stop of 4 s with 50 payments in a second: 191 to 196 answers later than 0.5 s, 55 to 61 later than 3 s | `limit.log` |
 | 1,000 payments: 177 with no answer, 82 of them paid. 75 two times with no key, 0 with it | `count.log` |
 | The other bank: open, the job, cancel, a late request, two jobs at the same time with 20 payments | `bank.log` |
+| Cancel first, then a late request: `cancelled`, 200 dollars stay. Request first, then cancel: `paid`. During the work: `paid`. Also with the other bank | `cancel.log`, 1 to 7 |
+| Too little money: `UPDATE 0`, and the row becomes `refused` | `cancel.log`, 8 |
+| One bill from 20 phones with 20 keys: 1 payment and 19 refusals. A refused bill can be paid later. `ON CONFLICT (key)` alone gives an error for the bill | `cancel.log`, 9 to 11 |
+| `curl` has the number 28 for two timeouts, with two texts | `cancel.log`, 12 |
 | The search finds two pairs of nine payments. The money goes back one time in two runs | `repair.log` |
 | The demos of the lab | `demos.log` |
 | The boxes of the page, in one console | `boxes.log` |
@@ -72,7 +81,7 @@ Examples: Fernpay, Frank, the taxi, the times of the day, the ten seconds of the
 | A POST goes to the next server only with `non_idempotent` | [nginx](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_next_upstream) |
 | 136 failures in 25 systems: 90% silent, 88% with one computer cut off | [Alquraan and colleagues](https://www.usenix.org/system/files/osdi18-alquraan.pdf), from the older page |
 | Broken devices and links in a data center | [Bailis and Kingsbury](https://aphyr.com/posts/288-the-network-is-reliable), from the older page |
-| The switch that worked only in part | [Cloudflare](https://blog.cloudflare.com/a-byzantine-failure-in-the-real-world/), from the older page |
+| The switch that worked only in part: node 1 did not reach node 3 well, and both reached node 2 | [Cloudflare](https://blog.cloudflare.com/a-byzantine-failure-in-the-real-world/) |
 
 ## To run
 - A real phone that changes from the mobile network to a wifi. The old and the new address are known from net-07.
@@ -105,5 +114,5 @@ Examples: Fernpay, Frank, the taxi, the times of the day, the ten seconds of the
 | transaction | known from sql-10, one sentence | 19 | 6 |
 | longer waits between the tries (backoff) | known from found-03, one sentence | 21 | 7 |
 | open payment and its job | new | 22, 23 | 7 |
-| cancel a key | new | 23 | 7 |
+| cancel a key | new | 21, 23 | 7 |
 | search for payments of the past | new here in short | 25 | 8 |

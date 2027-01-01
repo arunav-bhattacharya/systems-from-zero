@@ -23,14 +23,14 @@ RUNS = ROOT / "brief/runs/dist-01"
 
 # ---------------------------------------------------------------- the numbers, read from the logs
 log = lambda n: (RUNS / n).read_text()
-for n in ("cases", "film", "limit", "cut", "count", "bank", "repair"): assert log(n + ".log").rstrip().endswith(f"== end of {n}.sh"), n
+for n in ("cases", "film", "cancel", "limit", "cut", "count", "bank", "repair"): assert log(n + ".log").rstrip().endswith(f"== end of {n}.sh"), n
 run1 = log("limit.log"); run1 = run1[run1.index("== run 1"):run1.index("== run 2")]
 later = dict(re.findall(r"limit +([\d.]+) s: +(\d+)", run1))
 c = log("count.log"); ten = c[c.index("== 10 of 100 messages lost, 2 tries, nokey"):]; dark = c[c.index("== 20 of 100 messages lost, 2 tries, nokey"):]
 none, paid = re.search(r"try 1:.*?, +(\d+) have none, and +(\d+) of", ten).groups(); two = re.search(r"try 2:.*more: (\d+)", ten)[1]
 dnone, dpaid = re.search(r"try 1:.*?, +(\d+) have none, and +(\d+) of", dark).groups()
 assert (none, paid) == ("177", "82") and re.search(r"try 2:.*more: (\d+)", c[c.index("2 tries, key"):])[1] == "0"
-VAL = {"LA": later["0.5"], "LB": later["1"], "LC": later["2"], "LD": later["3"], "C2": two, "DARK": dnone, "DPAID": dpaid}
+VAL = {"LA": later["0.5"], "LB": later["1"], "LC": later["2"], "LD": later["3"], "C2": two, "DARK": dnone, "DPAID": dpaid, "MS0": re.search(r"after (\d+) milli", log("cases.log"))[1]}
 print(VAL)
 for k in range(8):
     b = getattr(T, f"P{k}")
@@ -73,11 +73,12 @@ DRILL = """fun onRequest(from: String,
 TRIES = {
  "start": {"title": "Pay two times, and read the log", "minutes": 4,
   "steps": ["Open a terminal in the `labs` folder. Docker must be on. Keep this terminal for all boxes, and use these commands only here.",
-            "`-f` names the file that describes the parts. `up -d --wait` starts them in the background, and waits until all are ready.",
-            "`--progress quiet` hides the messages of Docker. The `<` before `/dev/null` keeps a command from eating the next lines that you paste.",
+            "`-f` names the file that describes the parts. `up -d --wait` starts them in the background, and waits until all are ready. The first start downloads two official images, PostgreSQL and Python.",
+            "`\"$@\"` stands for all words that you write after `dc`. `--progress quiet` hides the messages of Docker. The `<` before `/dev/null` keeps a command from eating the next lines that you paste.",
             "`BILL` is the text of the request. `2>&1` shows errors at the same place as answers.",
             "`exec db psql` opens the console of PostgreSQL in the part `db`. `-T` runs it without a screen of its own, `-U sfz` is the name of the login, and `-c` runs one command.",
-            "Guess how many rows two equal requests make."],
+            "`logs server` shows the log of the server, and `--no-log-prefix` leaves out the name before each line. Guess how many rows two equal requests make.",
+            "To run the box a second time, first run `dc down -v`. Be careful: this stops all parts of this lab, and deletes them with all their payments."],
   "code": sh(r"""
 dc() {
   docker compose --progress quiet \
@@ -102,6 +103,7 @@ dc exec -T db psql -U sfz -c "
             "`empty` starts again. `TRUNCATE` deletes all rows of the table `payments` of this lab, and `RESTART IDENTITY` begins again with number 8001. Never use it on a real table.",
             "`look` counts the payments: once when `curl` has given up, and once six seconds later.",
             "`pause` stops the server, and `unpause` lets it go on. `kill` ends it at once, as if its computer goes off. `up` starts it again.",
+            "`lose-request` is case 1, `slow-request` case 2, `lose-answer` case 5 and `slow-answer` case 6. With the stopped server, `kill` is case 3 and `unpause` is case 4.",
             "Before each case, guess the two numbers. The box needs about one minute."],
   "code": sh(r"""
 sql() {
@@ -190,8 +192,8 @@ look "one request"
 net good
 """)},
  "key": {"title": "The same key, and a closed app", "minutes": 6,
-  "steps": ["`KEY` is the bill with a key. First, the answer gets lost, and the same request goes out again. Guess the number of rows.",
-            "Then two requests come at the same time. `\"work\": 1` makes the first one work for one second. The next line has the same key with another amount.",
+  "steps": ["`KEY` is the bill with a key, and the database lets each key in only one time. First, the answer gets lost, and the same request goes out again. Guess the number of rows.",
+            "Then two requests come at the same time. `\"work\": 1` makes the first one work for one second. Then comes the same key with another amount: `sed s/40/45/` changes the 40 in the text to 45.",
             "`app.py` plays the app: it makes a key for the bill `ride-512`, saves it in a file, and tries. `rm -f` deletes the saved key of an earlier run.",
             "`timeout -s KILL 2.8` ends the app after 2.8 seconds, as if somebody closes it. The word `Killed` is right here.",
             "At the end, the 1,000 payments run again, now each one with its key."],
@@ -223,8 +225,9 @@ dc exec -T phone python count.py 2 key
 net good
 """)},
  "bank": {"title": "The bank gives no answer", "minutes": 5,
-  "steps": ["`card` pays with a card of another bank. So the server asks the bank over `net2`, and waits one second.",
-            "`orders` prints the list of the bank. `-d bank` names its database.",
+  "steps": ["First, Frank wants to pay cash while his request is late. `cancel` sends the key to the server. Guess its answer, and what the late request does.",
+            "`card` pays with a card of another bank. The server asks the bank over `net2` and waits one second, so here `curl` waits a bit longer: `-m 3`.",
+            "`orders` prints the list of the bank, and `-d bank` names its database. `TRUNCATE orders` empties this list of the lab, so that you can run the box again.",
             "`job.py 0 600` is one run of the job. The first number says how many seconds a payment must be open: here 0, and in real life 60. The last number says after how many seconds the job cancels.",
             "`job.py 0 0` cancels at once. In this case, the first request is still on its way. Guess what the bank does with it."],
   "code": sh(r"""
@@ -235,6 +238,10 @@ card() {
   curl -sS -m 3 -d "{\"key\": \"$1\", $BILL}" \
     localhost:18080/card
 }
+cancel() {
+  curl -sS -m 3 -d "{\"key\": \"$1\", $BILL}" \
+    localhost:18080/cancel
+}
 mine() {
   sql "SELECT id, key, state
     FROM payments ORDER BY id"
@@ -243,7 +250,15 @@ orders() {
   dc exec -T db psql -U sfz -d bank -At -c \
     "SELECT key, state FROM orders ORDER BY at"
 }
+empty; net slow-request
+pay "$KEY"
+net good; cancel 7f3a
+sleep 6; mine
+sql "SELECT balance FROM accounts
+  WHERE name = 'frank'"
 empty
+dc exec -T db psql -U sfz -d bank -q \
+  -c "TRUNCATE orders"
 net2 lose-answer; card 7f3a
 echo "here:"; mine
 echo "at the bank:"; orders
@@ -316,7 +331,7 @@ AFTER = {
  "tcp": "0 bytes without a receipt, and 93 bytes that no program has read. Nothing is paid, until the program goes on. Then about 200 answers come later than half a second. Your numbers are a little different.",
  "count": "By the calculation, 190 have no answer and 90 of them are paid. The run is close to it. About 75 people paid two times after one new try. The single request at the end made two payments, and nobody tapped again.",
  "key": "One row each time. The first of the two requests at the same time works for one second, and the other one waits for it. Both get payment 8001. In the last line, nobody paid two times. Your key for `ride-512` is different.",
- "bank": "First the payment is open here and paid at the bank, and the job brings both together. Then the job cancels the key `91d0`. The late request comes some seconds later, and the bank finds `cancelled already`.",
+ "bank": "The late request of Frank takes nothing: his key is cancelled, and he still has 200 dollars. Then the payment with the card is open here and paid at the bank, and the job brings both together. Then the job cancels the key `91d0`. The late request comes some seconds later, and the bank finds `cancelled already`.",
  "back": "Two pairs: Tom with 45 seconds, and Frank with 20 seconds. The first run gives 40 dollars back, and the next run changes nothing.",
 }
 if (RUNS / "boxes.log").exists():      # the real output of each box, in the order of the page
@@ -455,7 +470,7 @@ L = {
  },
  "deeper": {
   "minutes": 8,
-  "body": "How often do networks break? Bailis and Kingsbury collected public reports in \"The Network Is Reliable\" (2014). The title is a joke. One report counts about 5 broken devices and 41 broken links each day in the data centers of one large company.\n\nAlquraan and colleagues looked at 136 failures after cuts in the network, in 25 known systems (2018). In 90% of them, the client got no error and no warning. In 88%, it was enough to cut off one computer. So a small test finds most of them: cut off one computer, and save and read.\n\nCuts in one direction are real too. In 2020, a switch at Cloudflare worked only in part. Some servers reached each other, and others did not. The dashboard and the API had trouble for more than six hours.\n\n`DelayDemo` in the lab loses nothing, and 2 of 100 packets wait up to three seconds. With a limit of two seconds, 13 of 1,000 payments have no answer, and all 13 are paid. Run it with `./gradlew -q :sim:demo -Pmain=sfz.dist.l01.demo.DelayDemoKt`."
+  "body": "How often do networks break? Bailis and Kingsbury collected public reports in \"The Network Is Reliable\" (2014). The title is a joke. One report counts about 5 broken devices and 41 broken links each day in the data centers of one large company.\n\nAlquraan and colleagues looked at 136 failures after cuts in the network, in 25 known systems (2018). In 90% of them, the client got no error and no warning. In 88%, it was enough to cut off one computer. So a small test finds most of them: cut off one computer, and save and read.\n\nA cut can also be only between some computers. In 2020, a switch at Cloudflare worked only in part. Two servers did not reach each other well, and both reached a third one. The dashboard and the API had trouble for more than six hours.\n\n`DelayDemo` in the lab loses nothing, and 2 of 100 packets wait up to three seconds. With a limit of two seconds, 13 of 1,000 payments have no answer, and all 13 are paid. Run it with `./gradlew -q :sim:demo -Pmain=sfz.dist.l01.demo.DelayDemoKt`."
  },
  "sources": [
   {"title": "Stripe API reference: idempotent requests", "url": STRIPE},

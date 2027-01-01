@@ -18,11 +18,11 @@ And this is what happened at the airport:
 | Time | Phone | Server |
 |---|---|---|
 | 14:02:11 | sends the first request | takes 40, balance 160 |
-| one second later | changes from the mobile network to the wifi | its answer goes to the old address |
+| in the same moment | changes from the mobile network to the wifi | its answer goes to the old address |
 | 14:02:21 | gives up: "No network" | |
 | 14:02:31 | the new tap, a new request | takes 40, balance 120 |
 
-Each tap made a new request, and nothing in it said "this is the same payment". So each check said yes. The balance was high enough, and two taxis for 40 dollars on one day are possible. A bank sees it in the same way: two orders, two numbers.
+Each tap made a new request, and nothing in it said "this is the same payment". So each check said yes. The balance was high enough, and two taxis for 40 dollars on one day are possible.
 
 Some libraries for payments make a key for each call, and use it again when the library itself tries again. That does not help here. A new tap is a new call, and it gets a new key.
 
@@ -47,7 +47,7 @@ The phone printed the same line each time. Only the milliseconds were a little d
 
 ```text
 curl: (28) Operation timed out
-  after 2003 milliseconds
+  after MS0 milliseconds
   with 0 bytes received
 ```
 
@@ -88,13 +88,15 @@ Not each error is unknown. Ask one question: can the request have left the phone
 | Error | Did the server get it? | Result |
 |---|---|---|
 | connection refused | no, no program listens there | sure: not paid |
-| connection not open before the limit | no, the request did not go out | sure: not paid |
+| connection not open before the limit | no, this try did not go out | sure: not paid |
 | timeout after the request | maybe | unknown |
 | connection reset, after the request | maybe, it can die after the payment | unknown |
 | answer with the code 500, 502 or 504 | maybe, something behind it broke | unknown |
 | "refused: balance too small" | yes, and this is a real answer | sure: not paid |
 
 "Sure" is true only for this one try. If an earlier try is still on its way, the payment stays unknown.
+
+Be careful with `curl`: both timeouts have the number 28, and only the text is different. "Connection timed out" means that the connection did not open. "Operation timed out ... with 0 bytes received" means that the request went out.
 
 The demo `SilenceDemo` is from the lab of this lesson. It plays the six cases in calculated time, so each run prints the same lines. In the lab, the phone is a shop, and the server is the `issuer`, the bank of the card. "Charged" means paid.
 
@@ -160,7 +162,7 @@ Nobody must tap for a copy. A request can arrive two times for other reasons:
 | a queue, a list of work | nobody said "done", so it gives out the same work again |
 | a person | the screen says "No network" |
 
-Nginx, a known proxy, sends a `POST` on to the next server only if you allow it with `non_idempotent`. It does this because a `POST` often changes something.
+Nginx is a known proxy. After a request went out, it sends a `POST` to the next server only if you allow it with `non_idempotent`. The reason: a `POST` often changes something.
 
 TCP removes copies, but only inside one connection. A new try opens a new connection, so for TCP it is a new request.
 
@@ -190,31 +192,43 @@ UPDATE accounts
 SET balance = balance - 40
 WHERE name = 'frank'
   AND balance >= 40;
+-- only after UPDATE 0: too little money
+UPDATE payments SET state = 'refused'
+WHERE key = '7f3a';
 COMMIT;
 ```
 
-`UNIQUE` on the column `key` lets each key in only one time. `ON CONFLICT (key) DO NOTHING` means: if the key is there, insert nothing and give no error. Then no row comes back. So the server skips the `UPDATE`, reads the old row, and sends the old answer.
+`ON CONFLICT (key) DO NOTHING` means: if the key is there, insert nothing and give no error. Then no row comes back. So the server skips both `UPDATE`, reads the old row, and sends the old answer.
+
+The program must look at the first `UPDATE`. `UPDATE 1` means that the money is taken. `UPDATE 0` means too little money, and without the next command, the row stays `paid`.
 
 | What can happen | What the server does | Measured |
 |---|---|---|
-| a crash between key and money | the transaction is gone, both are not saved | 0 payments, 200 dollars. The new try pays |
+| a crash between key and money | saves none of them | 0 payments, 200 dollars. The new try pays |
 | two requests at the same moment | the later one waits for the first one | 1.0 s and 0.7 s, both get payment 8001 |
 | the same key, 45 and not 40 dollars | refuses, with the code 422 | "this key belongs to a payment of 40" |
 | not enough money | saves `refused` with the key | the new try gets `refused` too |
 
-After a refusal, Frank puts money into his account and wants to pay. This is a new decision, so the app makes a new key.
+After `refused` or `cancelled`, Frank can decide to pay again. This is a new decision, so the app makes a new key.
 
-With the key, all six cases end with one payment. Of the 1,000 payments, none was paid two times.
+With the key, all six cases end with one payment.
 
-A bill on two phones gets two keys. If each bill has its own number, add a rule for it: `UNIQUE (bill)`. Then the database refuses the later payment too.
+A bill on two phones gets two keys. If each bill has its own number, add a rule for it:
 
-Here the key stays in the row for ever. Some services keep it for a limited time, Stripe for example for at least 24 hours in its older interface. After that, the same key counts as new. More is in the lesson "Rate limiting and idempotency keys".
+```sql
+CREATE UNIQUE INDEX ON payments (bill)
+WHERE state IN ('open', 'paid');
+```
+
+A refused or cancelled payment does not block the bill. Write `ON CONFLICT DO NOTHING` with no `(key)`, because this catches both rules. Then the server answers: "this bill has a payment already: paid, payment 8001". In the test, 20 phones paid one bill at the same moment: one payment, and 19 such answers.
+
+Here the key stays in the row for ever. Stripe deletes keys of its older interface after 24 hours or later, and then the same key counts as new. So finish each open payment before this. Stripe also saves an error 500 with the key. If you get the same one each time, a person must look at it. More is in the lesson "Rate limiting and idempotency keys".
 
 Next action: run the box. The second half closes the app in the middle and opens it again."""
 
 P6 = """Somebody must come back to each unknown payment. On the phone, this is the app. On the server, it is a job.
 
-This is the plan of the app:
+The plan of the app:
 
 | Second | What it does | The screen |
 |---|---|---|
@@ -223,9 +237,16 @@ This is the plan of the app:
 | 3 to 5, 7 to 9, 13 to 15 | tries 2, 3 and 4 | the same |
 | 15 | stops | "We do not know it yet" |
 
-The waits get longer, so that a server with too much work can get well. With many phones, add a random part, so that they do not all come back at the same moment.
+The waits get longer, so that a server with too much work can get well. Add a random part, so that not all phones come back at the same moment.
 
-Never offer a second way to pay while the result is unknown. If Frank pays cash, the late request can still arrive.
+If Frank pays cash now, the late request can still take his money. So the app first sends `cancel` with the key. Measured in both orders:
+
+| First at the server | Answer to `cancel` | Cash? |
+|---|---|---|
+| `cancel` | `cancelled`, and the late request takes nothing | safe |
+| the request | `paid` | not needed |
+
+The server saves the key as cancelled, or it finds the payment. If `cancel` gets no answer, cash is not safe. Send it again.
 
 When the money is at another bank, the server must ask it over a network. The bank has its own database, so one transaction cannot hold both. So the order is:
 
@@ -250,9 +271,9 @@ The job runs each minute, and takes each payment that is open for more than a mi
 | open for more than 10 minutes | cancel, key `91d0` | writes "cancelled" | not paid |
 | the same, but the bank has paid | cancel, key `a4f7` | the old answer | paid |
 
-Why does it cancel, and not only ask? "The bank does not know it" can change one second later, when a late request arrives. After `cancel`, the key is taken. The late request then finds it, and the bank refuses.
+Why does it cancel, and not only ask? "The bank does not know it" can change one second later, when a late request arrives. After `cancel`, the key is taken, and the bank refuses it. Does your bank have no `cancel`? Then keep the payment open, and let a person ask the bank.
 
-Two jobs at the same time are harmless. In a test with 20 open payments, the bank paid each one only one time. A payment that stays open for an hour needs a person, so set an alarm for the oldest one.
+Two jobs at the same time are harmless, because both send the same key. Set an alarm for a payment that stays open for an hour.
 
 Next action: run the box. `net2` is the network between the server and the bank."""
 
@@ -267,7 +288,7 @@ This is the rule of Olivia for a pair: the same account, the same receiver, the 
 
 Grace also paid 40 dollars two times on this day, but to taxi 12 and to taxi 30. So the rule does not take her. A tighter time finds fewer false pairs, and misses people who waited longer before they tapped again. No rule knows the truth, so ask the customer.
 
-Giving money back is a payment too, and it can also run two times. So its key comes from the payment that it repairs: `back-8006`. The box runs it two times, and the account changes only the first time.
+Giving money back is a payment too, and it can also run two times. So its key comes from the payment that it repairs: `back-8006`. The box runs it two times, and the account changes only the first time. The 40 dollars come from taxi 88, because it got 80 for one ride. The box changes only the account of Frank.
 
 You do not need a key for each request:
 
@@ -276,7 +297,7 @@ You do not need a key for each request:
 | show my balance | changes nothing | no |
 | set my address to this one | gives the same address | no |
 | pay, order, send a message | counts again | yes |
-| pay bill 2026-118, and the server lets each bill in one time | is refused | the number is the key |
+| pay bill 2026-118, and the server lets each bill in one time | is refused | no, the rule for the bill does it |
 
 And this is the short list:
 

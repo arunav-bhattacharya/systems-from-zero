@@ -15,7 +15,7 @@
 
 1. The friend understands that two messages mean one dinner. A server sees two requests, and only the key tells it that they are one payment.
 2. The small network of the film is a program between the phone and the server, in Docker on one Mac. It takes the connection itself, and then it loses a request or an answer, or keeps it for five seconds. In step 14, the cut is real: the kernel of the server throws away each packet to the phone.
-3. In the six cases, the times are 2,003 to 2,011 milliseconds. The limit is the same, and the rest is chance.
+3. In the six cases, the times are 2,001 to 2,009 milliseconds. The limit is the same, and the rest is chance.
 4. Case 3 in the test: the program is stopped, the request waits in the kernel, and then the container is killed. If only the program dies and its computer goes on, the phone often gets an error at once: connection reset. This error is unknown too, because the program can die after the payment.
 5. Case 4 in the test is a stop of some seconds on purpose. In real life, it comes from a computer with too much work, from a virtual machine that is moved, or from a program that cleans its memory. Another video is about it.
 6. In real life, a mobile phone often notices a change of the network and gives an error at once, and not after ten seconds. The app knows as little as after a timeout.
@@ -26,47 +26,48 @@
 11. In step 16, the phones try again only one time. After this, 32 still have no answer. With five tries, all have one.
 12. The app in step 21 is an example: four tries, two seconds each. Take a limit from the times of your own server. The video about load balancers and time limits shows how.
 13. With a card of another bank, the real way goes through a card network with its own messages. They also have a number for each payment and a message to take it back. Here, one bank stands for all of this.
-14. In step 23, two jobs can work on the same open payment at the same time. In a test with 20 payments, the bank paid each one one time, because both jobs send the same key.
-15. A payment that the job cancels after ten minutes is a choice of the company. The app then says: not paid.
-16. In step 25, the nine payments are an example. On a real table, the search needs an index, and the five minutes are a guess. Two people who share one account can really pay two times.
-17. In step 25, the forty dollars come out of the account of taxi 88, because it got eighty. The small test moves only the money of Frank.
-18. The key 7f3a is short, so that you can read it. A real key is a long random value, for example a UUID. With four signs, two payments soon have the same key.
-19. All names, amounts, numbers and the company are invented. All tests ran with PostgreSQL 18.7 and Python 3.14 in Docker on one Mac, 1 January 2027.
+14. In step 21, Frank cancels in the server of Fernpay. Measured in both orders: cancel first, and the late request takes nothing; request first, and the answer is paid. If cancel gets no answer, cash is not safe yet.
+15. In step 23, two jobs can work on the same open payment at the same time. In a test with 20 payments, the bank paid each one one time, because both jobs send the same key.
+16. The ten minutes until the job cancels are a choice of the company. The app then says: not paid. A new payment after this gets a new key. Some banks have no cancel. Then the payment stays open, and a person asks the bank.
+17. In step 25, the nine payments are an example. On a real table, the search needs an index, and the five minutes are a guess. Two people who share one account can really pay two times.
+18. In step 25, the forty dollars come out of the account of taxi 88, because it got eighty. The small test moves only the money of Frank.
+19. The key 7f3a is short, so that you can read it. A real key is a long random value, for example a UUID. With four signs, two payments soon have the same key.
+20. All names, amounts, numbers and the company are invented. All tests ran with PostgreSQL 18.7 and Python 3.14 in Docker on one Mac, 1 January 2027.
 
 ## Steps
 
 | Step | Title | View | About |
 |---|---|---|---|
 | 1 | Did he pay or not? |  | 38 s |
-| 2 | Two lines in the log |  | 31 s |
+| 2 | Two lines in the log |  | 28 s |
 | 3 | Why nobody stopped it |  | 33 s |
-| 4 | Three places, six cases |  | 29 s |
+| 4 | Three places, six cases |  | 25 s |
 | 5 | A network that you can break |  | 28 s |
-| 6 | On the way there |  | 26 s |
-| 7 | In the server |  | 27 s |
-| 8 | On the way back |  | 23 s |
-| 9 | Six cases, one silence |  | 27 s |
+| 6 | On the way there |  | 21 s |
+| 7 | In the server |  | 23 s |
+| 8 | On the way back |  | 20 s |
+| 9 | Six cases, one silence |  | 28 s |
 | 10 | Eight o’clock? |  | 34 s |
 | 11 | Ask the same thing again |  | 37 s |
-| 12 | Yes, no, unknown |  | 28 s |
+| 12 | Yes, no, unknown |  | 34 s |
 | 13 | The receipt |  | 37 s |
-| 14 | You hear me, I do not hear you |  | 30 s |
+| 14 | You hear me, I do not hear you |  | 27 s |
 | 15 | A longer limit? |  | 35 s |
 | 16 | One thousand payments |  | 33 s |
 | 17 | Two times, and nobody tapped |  | 34 s |
 | 18 | A key for the payment |  | 34 s |
 | 19 | Key and money together |  | 36 s |
 | 20 | All six again, with the key |  | 41 s |
-| 21 | What the screen says |  | 32 s |
+| 21 | What the screen says |  | 38 s |
 | 22 | The server waits too |  | 36 s |
-| 23 | A job each minute |  | 38 s |
-| 24 | All parts in one picture |  | 31 s |
+| 23 | A job each minute |  | 44 s |
+| 24 | All parts in one picture |  | 27 s |
 | 25 | The payments of the past |  | 36 s |
 | 26 | When you need no key |  | 25 s |
 | 27 | Dos and don’ts |  | 35 s |
 | 28 | Two taps, one payment |  | 36 s |
 
-Total: about 15:09.
+Total: about 15:04.
 
 ### 1. Did he pay or not?
 
@@ -89,7 +90,6 @@ Total: about 15:09.
 3. It sends a request: pay forty dollars to taxi 88. The server sends an answer: paid.
 4. The server also writes what it does into a file, its log. Olivia looks at the day of Frank.
 5. She finds two lines, twenty seconds apart. Both say: paid, forty dollars.
-6. For the server, nothing went wrong.
 
 ### 3. Why nobody stopped it
 
@@ -111,7 +111,6 @@ Total: about 15:09.
 3. These are three places. In each one, it can get lost, or it can only be late.
 4. Three times two: six cases.
 5. The phone stands before all this as before a tunnel. Something goes in, and nothing comes out.
-6. Can it see which of the six cases it has?
 
 ### 5. A network that you can break
 
@@ -125,24 +124,22 @@ Total: about 15:09.
 
 ### 6. On the way there
 
-**Picture:** The same three boxes, the table empty again, the account 200. Case 1: the switch on “lose the request”; the blue card falls down in the network. Console “the phone”: curl: (28) Operation timed out after 2003 milliseconds with 0 bytes received. The table: 0 rows; the log of the server: empty. Case 2: the switch on “hold for 5 s”; the blue card waits in the network, beside a clock. The phone: the same line, 2009 milliseconds; the table: 0 rows. Then the clock goes on to six more seconds; the card goes into the server, one row comes, and the account goes to 160; the phone is dark.
+**Picture:** The same three boxes, the table empty again, the account 200. Case 1: the switch on “lose the request”; the blue card falls down in the network. Console “the phone”: curl: (28) Operation timed out after 2005 milliseconds with 0 bytes received. The table: 0 rows; the log of the server: empty. Case 2: the switch on “hold for 5 s”; the blue card waits in the network, beside a clock. The phone: the same line, 2001 milliseconds; the table: 0 rows. Then the clock goes on to six more seconds; the card goes into the server, one row comes, and the account goes to 160; the phone is dark.
 
 1. Case one: the request gets lost on its way. After two seconds, the phone gives up.
 2. Timed out, zero bytes received. And the table has no payment.
 3. Case two: the request is only late. The phone shows the same words.
 4. The table is empty too, at this moment. But six seconds later, the payment is there.
-5. The phone gave up long ago, and now the money is gone.
 
 ### 7. In the server
 
-**Picture:** The same three boxes, a new start: table empty, account 200. Case 3: the blue card arrives at the server; before it gets to the program, the server goes dark, like a pulled plug. Console “the phone”: the same line (28), 2007 milliseconds. The table: 0 rows, also after six seconds. Case 4: the server does not go dark, but it gets grey and stands still, with a pause sign; the blue card waits before the program. The phone: the same line, 2010 milliseconds; 0 rows. Then the pause sign goes away, the program takes the card, and one row comes: 8001, paid. The account: 160.
+**Picture:** The same three boxes, a new start: table empty, account 200. Case 3: the blue card arrives at the server; before it gets to the program, the server goes dark, like a pulled plug. Console “the phone”: the same line (28), 2003 milliseconds. The table: 0 rows, also after six seconds. Case 4: the server does not go dark, but it gets grey and stands still, with a pause sign and a small label “too much work”; the blue card waits before the program. The phone: the same line, 2005 milliseconds; 0 rows. Then the pause sign goes away, the program takes the card, and one row comes: 8001, paid. The account: 160.
 
 1. Case three: the request arrives. But the server loses its power before it does the work.
 2. The phone shows the same words again. And this payment never comes.
 3. Case four: the program stops, but only for some seconds.
-4. For example, its computer has too much to do.
-5. The phone gives up. Then the program goes on, and takes the money.
-6. It does not know that nobody waits any more.
+4. The phone gives up. Then the program goes on, and takes the money.
+5. It does not know that nobody waits any more.
 
 ### 8. On the way back
 
@@ -152,7 +149,6 @@ Total: about 15:09.
 2. Case six: the answer is only late. It comes after five seconds.
 3. But the phone does not listen any more.
 4. Both times, the payment was in the table before the phone gave up.
-5. And both times, the phone showed the same words.
 
 ### 9. Six cases, one silence
 
@@ -161,7 +157,7 @@ Total: about 15:09.
 1. Now she puts all six side by side. The phone sees the same, six times: nothing.
 2. And the money? When the phone gives up, it is gone in two cases of six.
 3. Six seconds later, it is gone in four of six.
-4. So no answer is not a no. Here, it was more often a yes.
+4. So no answer is not a no. In four of these six cases, it was a yes.
 5. And a look into the table does not settle it. A late request can still come.
 
 ### 10. Eight o’clock?
@@ -196,7 +192,8 @@ Total: about 15:09.
 2. Over a network, it has a third end: nothing. One part broke, and the others do not know it.
 3. The app of Fernpay had no place for this third end. After a timeout, it said: no network.
 4. For Frank, this sounded like: not paid. The right word is unknown.
-5. One error is sure. If no connection opens, the request never left the phone.
+5. One error is sure. If no connection opens, this try never left the phone.
+6. But an earlier try can still be on its way. Then the payment stays unknown.
 
 ### 13. The receipt
 
@@ -218,7 +215,6 @@ Total: about 15:09.
 3. For the phone, this server is dead.
 4. For the server, all is well. It writes into its log: paid, forty dollars.
 5. Before, she had a receipt, and nothing was paid. Now she has no receipt, and it is paid.
-6. So the receipt does not settle it.
 
 ### 15. A longer limit?
 
@@ -229,7 +225,7 @@ Total: about 15:09.
 3. Then it goes on, and it pays them all. No answer gets lost, but many are late.
 4. With a limit of half a second, the phones give up on about two hundred good payments.
 5. With three seconds, it is still over fifty. And the next stop can be longer than four.
-6. A late server and a dead one look the same. So no limit is right.
+6. A late server and a dead one look the same. So each limit is only a guess.
 
 ### 16. One thousand payments
 
@@ -240,7 +236,7 @@ Total: about 15:09.
 3. Ten of one hundred answers get lost too. This is a tenth of nine hundred: ninety.
 4. One hundred and ninety have no answer, and ninety of them are paid. This is nearly half.
 5. The real test is close: one hundred and seventy-seven with no answer, eighty-two of them paid.
-6. Now each of these phones sends again. And seventy-five people pay two times.
+6. Now each of these phones sends again. Most arrive, and seventy-five people pay two times.
 
 ### 17. Two times, and nobody tapped
 
@@ -273,7 +269,7 @@ Total: about 15:09.
 3. The server saves the row with its key. Is the key new? Then it also takes the money.
 4. Is the key there already? Then it takes nothing, and sends the old answer again: paid.
 5. Key and money are in one transaction. This means: both are saved, or none of them.
-6. Without this, a crash can take away the key, and not the payment. Then the next try pays again.
+6. Without this, a crash can save the payment and lose its key. Then the next try pays again.
 
 ### 20. All six again, with the key
 
@@ -289,14 +285,15 @@ Total: about 15:09.
 
 ### 21. What the screen says
 
-**Picture:** The phone of Frank, large. The old screen “No network” with the button “Pay” gets a red cross and goes away. The new one: “We check your payment. Please do not pay again.”, and no button. Below it a line of time with four tries: a try, 2 s; wait 1 s; a try; wait 2 s; a try; wait 4 s; a try. A counter: 4 x 2 + 1 + 2 + 4 = 15 s. Beside the line a small server with a hot head; the gaps get longer, and it cools down. Then the end of the line: “We do not know it yet. We send you a message.” A hand with cash goes up, and a small sign: “not yet”. Last, the wifi sign comes back, and the same key goes out again.
+**Picture:** The phone of Frank, large. The old screen “No network” with the button “Pay” gets a red cross and goes away. The new one: “We check your payment. Please do not pay again.”, and no button to pay. Below it a line of time with four tries: a try, 2 s; wait 1 s; a try; wait 2 s; a try; wait 4 s; a try. A counter: 4 x 2 + 1 + 2 + 4 = 15 s. Beside the line a small server with a hot head; the gaps get longer, and it cools down. Then the end of the line: “We do not know it yet. We send you a message.”, and now two buttons: “Ask again” and “Cancel, I pay cash”; from each one a line goes to the same key 7f3a. Then a hand with cash stands before a closed gate; the card “cancel 7f3a” goes to the server; the table writes 7f3a, cancelled; the answer “cancelled” comes back, and only now the gate opens, green; the late first request comes to the table, finds 7f3a, and takes nothing. Last, the same picture with the other answer: “paid”; the gate stays closed, and the hand puts the cash back.
 
-1. The words on the screen change too. Not no network, but: we check your payment.
-2. And the button to pay goes away.
+1. The words on the screen change too. The app now says: we check your payment.
+2. The button to pay goes away. Later, a new one comes: ask again.
 3. The app tries four times, two seconds each. Between the tries, it waits one, two and four seconds.
-4. The waits get longer, because a server with too much work needs time.
-5. After fifteen seconds, it says: we do not know it yet, and we send you a message.
-6. The key stays in the phone. When the network is back, the app asks again with it.
+4. After fifteen seconds, it says: we do not know it yet, and we send you a message.
+5. The key stays in the phone. With it, the app asks again, or it cancels the payment.
+6. Frank wants to pay cash? The app cancels first, and waits for the answer: cancelled.
+7. If the answer is paid, he keeps his cash.
 
 ### 22. The server waits too
 
@@ -305,31 +302,31 @@ Total: about 15:09.
 1. The money of Frank was at Fernpay. Other people pay with the card of another bank.
 2. Then the server must ask this bank, over a network. Now the server stands before the tunnel.
 3. So it first saves the payment, with the mark open. Only then it asks the bank, with the same key.
-4. Does the bank say paid? Then the mark changes. Does no answer come? Then it stays open.
+4. Does the bank say paid, or refused? Then the mark changes. No answer? Then it stays open.
 5. Why save it first? If the server crashes in the middle, the open row is still in its table.
 6. So nobody forgets this payment. Somebody must only look for it.
 
 ### 23. A job each minute
 
-**Picture:** A clock that ticks each minute, and a small worker with a list: “open, older than one minute”. It takes row 8001 and sends the same request with the key 7f3a to the bank. Three ways, each one at its word. First: the bank finds 7f3a, “paid” comes back, and the row turns from open to paid, green. Second: row 8002, key 8c21; the bank has no such key; it pays now; green. Third: row 8003, key 91d0, a clock “10 minutes”; the worker sends “cancel 91d0”; the bank writes 91d0, cancelled; then the late first request comes out of the tunnel, finds the entry, and is refused. The real lines, console “test on a laptop, the bank”: cancel, key 91d0: cancelled; pay, key 91d0: cancelled already.
+**Picture:** A clock that ticks each minute, and a small worker with a list: “open, older than one minute”. It takes row 8001 and sends the same request with the key 7f3a to the bank. Three ways, each one at its word. First: the bank finds 7f3a, “paid” comes back, and the row turns from open to paid, green. Second: row 8002, key 8c21; the bank has no such key; it pays now; green. Third: row 8003, key 91d0, a clock “10 minutes”; the worker sends “cancel 91d0”; the bank writes 91d0, cancelled; then the late first request comes out of the tunnel, finds the entry, and is refused. Fourth: row 8004, key a4f7; the bank has paid, and its answer was lost; the worker sends “cancel a4f7”, the bank answers “paid”, and the row turns from open to paid, green. The real lines, console “test on a laptop, the bank”: cancel, key 91d0: cancelled; pay, key 91d0: cancelled already.
 
 1. A job does this. A job is a program that starts by itself, here each minute.
 2. It looks for payments that are open for over a minute. It sends each one again, with its key.
 3. The bank knows the key? It gives the old answer: paid. It does not know it? Then it pays now.
-4. But after ten minutes, nobody waits any more. So the job cancels the key.
+4. The bank gives no answer for ten minutes? Then the job stops, and cancels the key.
 5. Why not only ask, and believe a no? Because the first request can still be on its way.
-6. After this, the bank has an entry for the key: cancelled. So it refuses the late one.
+6. After the cancel, the bank has an entry for the key. So it refuses the late one.
+7. And if the bank has paid already, it says: paid. Then the mark changes to paid.
 
 ### 24. All parts in one picture
 
-**Picture:** One map, from left to right. The phone of Frank with the key in its drawer; the network as a tunnel; the server; below it the table with the rows key, amount, paid, open; a clock with the job; a second tunnel; the other bank with its own list of keys. Each way lights up at its word: bill and key; request with key to the server; the server to the table; the answer back; then the new try on the same way; the server to the bank with the same key; the job from the table to the bank.
+**Picture:** One map, from left to right. The phone of Frank with the key in its drawer; the network as a tunnel; the server; below it the table with the rows key, amount, paid, open; a clock with the job; a second tunnel; the other bank with its own list of keys. Each way lights up at its word: bill and key; request with the key through the tunnel to the server; the server to the table; the answer back; then the new try on the same way; the server to the bank with the same key; the job from the table to the bank.
 
 1. All parts in one picture. The app makes a key for the bill, and saves it.
-2. The request takes the key with it through the network.
-3. The server saves key and money together, and it answers.
-4. No answer? The app sends the same key again, and it gets the old answer.
-5. Is the money at another bank? Then the server sends the key there, and the job asks again.
-6. So each side can ask again, and the money moves one time.
+2. The server saves key and money together, and it answers.
+3. No answer? The app sends the same key again, and it gets the old answer.
+4. Is the money at another bank? Then the server sends the key there, and the job asks again.
+5. So each side can ask again, and the money moves one time.
 
 ### 25. The payments of the past
 
@@ -340,7 +337,7 @@ Total: about 15:09.
 3. In the day of Frank, she finds two pairs: Frank and his taxi, and Tom at a kiosk.
 4. But Tom really had two coffees. So a list is not enough, and a person must ask.
 5. Frank gets his forty dollars back. This is a payment too, so it has a key of its own.
-6. It comes from payment 8006. So a second start of the program gives nothing back.
+6. The key comes from payment 8006. So a second start of the program gives nothing back.
 
 ### 26. When you need no key
 
@@ -350,7 +347,7 @@ Total: about 15:09.
 2. Show my balance: ask two times, and nothing changes.
 3. My new address is this one: send it two times, and the address is the same.
 4. You need a key when a second time counts: to pay, to order, to send.
-5. And if each bill has its own number, and can be paid one time, this number is your key.
+5. Does each bill have its own number, and can it be paid only one time? Then this is your key.
 
 ### 27. Dos and don’ts
 
@@ -359,13 +356,13 @@ Total: about 15:09.
 1. Do make the key before the first try, because after a timeout it is too late.
 2. Do save the key and the money in one transaction, because a crash can come between them.
 3. Do say: we check your payment. Because no network sounds like not paid.
-4. Do not turn a timeout into failed, because in four of six cases the money was gone.
+4. Do not turn a timeout into failed, because the money can be gone, or go later.
 5. Do not make a new key for each try, because then the server sees a new payment.
 6. Do not trust the receipt of TCP, because it also comes when no program reads the bytes.
 
 ### 28. Two taps, one payment
 
-**Picture:** The hall of step 1 again, Frank with his suitcase. His screen: “Taxi 88, 40 dollars”, a tap, the wheel; the sign of the mobile network changes to the wifi. Then: “We check your payment. Please do not pay again.”, with a small button “Ask again”. He taps it. “Paid”, green. Then the console “the real server, log”: paid 40, payment 9120, key c05e; key c05e is there already: payment 9120, paid. The list of the day: one payment, 40. Behind the scene again: the tunnel, the car with its number plate c05e, and at the far end the list with the same number and a tick. Your turn: an editor with one line, “key = ?”.
+**Picture:** The hall of step 1 again, Frank with his suitcase. His screen: “Taxi 88, 40 dollars”, a tap, the wheel; the sign of the mobile network changes to the wifi. Then: “We check your payment. Please do not pay again.”, with no button to pay. After the wheel, the button “Ask again” comes. He taps it. “Paid”, green. Then the console “the real server, log”: paid 40, payment 9120, key c05e; key c05e is there already: payment 9120, paid. The list of the day: one payment, 40. Behind the scene again: the tunnel, the car with its number plate c05e, and at the far end the list with the same number and a tick. Your turn: an editor with one line, “key = ?”.
 
 1. Some weeks later, Frank stands in the same hall, and his taxi waits. He taps, and the wheel turns.
 2. The phone changes to the wifi again. Now the app says: we check your payment.

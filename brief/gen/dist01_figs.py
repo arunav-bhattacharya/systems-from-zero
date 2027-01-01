@@ -26,22 +26,22 @@ V6 = [("When the phone gives up", lambda s, x, y: cases(s, x, y, False)), ("Six 
 SIX = figure("Not paid now can be paid later", "The same six cases at two moments. The phone shows the same line in each of them.", compare(L6, 136, *V6), compare(L6, 136, *V6, wide=False),
              "From `cases.log`. The numbers are those of the table above.")
 
-T3 = [(("yes", "an answer: paid"), ("show it", "show it"), "mint"), (("no", "an answer: refused"), ("show it", "show the reason"), "stone"), (("refused", "connection refused"), ("sure: not paid", "sure: the request never went out"), "stone"),
+T3 = [(("yes", "an answer: paid"), ("show it", "show it"), "mint"), (("no", "an answer: refused"), ("show it", "show the reason"), "stone"), (("refused", "connection refused"), ("sure: not paid", "sure: this try never went out"), "stone"),
       (("no answer", "no answer, or an error later"), ("unknown", "unknown: try again with the same key"), "acc")]
 
 
 def three(wide):
     from fig2 import Svg
     w = 700 if wide else 340
-    L = "Four ends of a request. An answer paid: show it. An answer refused: show it. Connection refused: sure, not paid. No answer: unknown, so send the same request again with the same key."
+    L = "Four ends of a request. An answer paid: show it. An answer refused: show it. Connection refused: sure, this try never went out. No answer: unknown, so send the same request again with the same key."
     s = Svg(w, 76 if wide else 4 * 66 + 6, L)
     for i, (t, sub, hue) in enumerate(T3):
-        if wide: s.card(10 + i * 172, 8, 164, 58, ["paid", "refused", "no connection", "no answer"][i], hue, sub=["sure: paid", "sure: not paid", "sure: not paid", "unknown"][i])
+        if wide: s.card(10 + i * 172, 8, 164, 58, ["paid", "refused", "no connection", "no answer"][i], hue, sub=["sure: paid", "sure: not paid", "this try: not sent", "unknown"][i])
         else: s.card(10, 6 + i * 66, 320, 56, t[1], hue, sub=sub[1])
     return s.svg()
 
 
-THREE = figure("Three ends are sure, and one is unknown", "What the phone gets, and what it means.", three(True), three(False), "The last card also stands for a connection that breaks after the request, and for the codes 500, 502 and 504.")
+THREE = figure("Three ends are sure, and one is unknown", "What the phone gets, and what it means.", three(True), three(False), "The third card speaks of one try only. An earlier one can still be on its way. The last card also stands for a connection that breaks after the request, and for the codes 500, 502 and 504.")
 
 
 def receipt(wide):
@@ -70,9 +70,9 @@ def key(wide):
 
 KEY = figure("The same key gets the old answer", "Case 5 with a key, from the top to the bottom.", key(True), key(False), "From `cases.log`, the new try with the same key.")
 
-O = [(("1 open", "1 save as open"), ("with the key", "with the key, and COMMIT"), "stone"), (("2 ask the bank", "2 ask the bank"), ("same key", "with the same key"), "stone"), (("3 the answer", "3 the answer"), ("paid, or refused", "change open to paid, or refused"), "mint"), (("no answer", "no answer?"), ("the job asks", "it stays open, and the job asks again"), "acc")]
-LO = "Four steps of a payment with another bank: save it as open with the key, ask the bank with the same key, write the answer. With no answer, it stays open, and the job asks again."
-OPEN = figure("First save it as open, and then ask the bank", "The order on the server.", flow(LO, O), flow(LO, O, wide=False), "The three kinds of answers that the job gets are in `bank.log`.")
+O = [(("1 open", "1 save as open"), ("with the key", "with the key, and COMMIT"), "stone"), (("2 ask the bank", "2 ask the bank"), ("same key", "with the same key"), "stone"), (("3 no answer", "3 no answer?"), ("the job asks", "it stays open, and the job asks again"), "acc"), (("4 an answer", "4 an answer"), ("paid, or refused", "change open to paid, or refused"), "mint")]
+LO = "Four steps of a payment with another bank: save it as open with the key, ask the bank with the same key. With no answer, it stays open, and the job asks again. When an answer comes, change open to paid or refused."
+OPEN = figure("First save it as open, and then ask the bank", "The order on the server. With a quick answer, step 3 falls away.", flow(LO, O), flow(LO, O, wide=False), "The three kinds of answers that the job gets are in `bank.log`.")
 
 
 def pairs(s, x, y, found):
