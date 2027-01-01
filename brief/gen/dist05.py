@@ -1,547 +1,537 @@
-"""Lesson dist-05, format 2 (see brief/LESSON2.md). Run: python3 brief/gen/dist05.py
+"""Lesson dist-05, the page of the film "He took the lock of somebody else" (brief/FILM.md). Run: python3 brief/gen/dist05.py
 
-The running example: the nightly payout job `settle` on three servers (`pod-a`, `pod-b`, `pod-c`), one lock in Redis
-under `lock:settle`, and the payout file of `batch-118`, the data of the lab (labs/redis/src/*/sfz/dist/l05/). Each
-number and each output in the text comes from a run on the test Mac (Apple M2 Max, Redis 8.10.3 in Docker) or from a
-source that the text names. The runs are listed in brief/retrofit/dist-05.md. This lesson is a pairs lesson: each
-Java sample has its Kotlin twin. No stage: another agent adds it later.
+The running example is the one of the film: the job "invoices for November" on three servers, 4,000 customers, a lock with a limit of 30 seconds and a job of 40.
+The boxes use a small copy of it in Docker (labs/env/night.yml), ten times quicker. The lab is a lock in Java and a store in Kotlin (labs/redis, package sfz.dist.l05).
+Each output is from a run with Redis 8.10.3, PostgreSQL 18.7 and Python 3.14 in Docker on a Mac (Apple M2 Max), 1 January 2027 (brief/runs/dist-05), or from
+arithmetic, or from a source that the text names. EXPECT comes from the log of the boxes (brief/runs/dist-05/boxes.log).
 """
-import json, pathlib, sys
+import json, pathlib, re, sys
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "brief/gen"))
-from fig2 import Svg, sequence, compare, figure
+import dist05_parts as T
+import dist05_figs as F
+from dist05_stage import STAGE
 
 read = lambda p: (ROOT / p).read_text()
 lab = "labs/redis/src"
-DEMO_J = f"{lab}/demo/java/sfz/dist/l05/demo/WatchdogDemo.java"
-DEMO_K = f"{lab}/demo/kotlin/sfz/dist/l05/demo/WatchdogDemo.kt"
-LOCK_SOL = f"{lab}/solution/java/sfz/dist/l05/RedisLock.java"
+RUNS = ROOT / "brief/runs/dist-05"
+PG = "https://www.postgresql.org/docs/18/"
 REDIS_LOCKS = "https://redis.io/docs/latest/develop/clients/patterns/distributed-locks/"
 KLEPPMANN = "https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html"
 ANTIREZ = "https://antirez.com/news/101"
 JEPSEN = "https://jepsen.io/analyses/etcd-3.4.3"
 REDISSON = "https://redisson.pro/docs/data-and-services/locks-and-synchronizers/"
-
-
-def cli(title, src):
-    """The redis-cli lines of a try box: the learner types them, so they live here and not in the lab."""
-    return {"lang": "text", "title": title, "src": src.strip() + "\n"}
-
-
-# ------------------------------------------------------------------ part 1
-S0 = """Take the lock with one command, `SET lock:settle pod-a NX PX 10000`, and know its risk: Redis deletes the key after 10 seconds, also when the holder still works.
-
-The example of this lesson is the nightly payout job `settle`. It builds the payout file of `batch-118`, the list that tells the bank what to pay each shop. The job must run one time. Three servers, `pod-a`, `pod-b` and `pod-c`, can run it, so one dead server does not stop the payouts.
-
-Inside one JVM, a lock lives in the shared memory. The three servers share no memory, so the lock lives in Redis:
-
-- `NX` sets the key only if it does not exist. Redis runs one command at a time, so exactly one server gets `OK`.
-- `PX 10000` gives the key a deadline of 10,000 ms in the same command. A holder that crashes cannot block the job forever.
-- A lock with a deadline is a lease: the right to act until a time.
-
-The deadline protects the job from a dead holder. It does not protect the job from a slow holder. Redis deletes the key at the deadline, and nothing tells the holder.
-
-The box replays one bad night on the test Mac. Server A took the lock, and server B got `(nil)`. A then stopped for more than 10 seconds, as in the lesson "Process pauses: when your own program stops the world".
-
-`PTTL` then printed `-2`: the key was gone. B took the lock. A woke up and sent `DEL lock:settle`, and Redis replied `(integer) 1`. That 1 was the lock of B. Then server C took the lock while B still worked.
-
-Three servers ran a job that must run one time. Each command did what its server asked. The lock service enforces the deadline, and no part of the system makes the holder stop.
-
-Next action: start Redis, open two prompts, and predict each reply of the box before you run it."""
-
-def fig0(wide):
-    return sequence(
-        "Sequence with four parties: server A sets the lock with a 10 second lease and gets OK. A pauses. After the "
-        "lease ends, server B sets the lock and gets OK. A wakes and sends DEL, and Redis replies 1: it deleted the lock "
-        "of B. Server C then sets the lock and gets OK.",
-        [(("Server A", "A"), "sky"), ("Redis", "lilac"), (("Server B", "B"), "sky"), (("Server C", "C"), "sky")],
-        [("call", 0, 1, ("SET NX PX 10000", "SET NX")), ("reply", 1, 0, "OK"),
-         ("note", 0, ("paused 10 s", "paused"), "stone"),
-         ("call", 2, 1, ("SET NX, after the lease", "SET NX")), ("reply", 1, 2, "OK"),
-         ("call", 0, 1, "DEL lock:settle"), ("reply*", 1, 0, ("1: the lock of B", "1: B's lock")),
-         ("call", 3, 1, "SET NX"), ("reply", 1, 3, ("OK, while B works", "OK"))], wide=wide)
-
-FIG0 = figure(
-    "A's late DEL freed the lock of B, and C got in",
-    "The commands of the box, from the top to the bottom. Server A holds the lock with a 10 second lease.",
-    fig0(True), fig0(False),
-    "Run of the box on Redis 8.10.3 on the test Mac. The `DEL` of A replied `(integer) 1`, and A cannot tell from the reply whose key it was.")
-
-TRY0 = cli("two redis-cli prompts (lines with # are notes)", """
-# prompt A
-DEL lock:settle
-SET lock:settle pod-a NX PX 10000
-# prompt B
-SET lock:settle pod-b NX PX 10000
-PTTL lock:settle
-# wait 10 seconds: the lease of A ends while A is "paused"
-PTTL lock:settle
-SET lock:settle pod-b NX PX 30000
-# prompt A: A wakes up and releases its lock
-DEL lock:settle
-# prompt B, now as server C
-SET lock:settle pod-c NX PX 30000
-GET lock:settle
-""")
-
-# ------------------------------------------------------------------ part 2
-S1 = """Store a random token in the lock, and release with one script that deletes the key only if it still holds your token. Then a late holder cannot delete the lock of the next holder.
-
-Each attempt to take the lock makes a new random value, the lock token: `SET lock:settle 6f1e... NX PX 30000`. The lab uses `UUID.randomUUID()`. The Redis docs assume 20 bytes from `/dev/urandom`. The server name is not sufficient as a token. One server can take the lock two times, and its old attempt then looks like its new one.
-
-Why not GET, compare in your code, then DEL? That is a check, then an act, with a gap between them. A sends GET and sees its own token. A then stops for a GC pause, its lease ends, and B takes the lock. A's DEL arrives and deletes the lock of B. The lesson "Serial execution: Redis MULTI, WATCH and Lua" showed the same race.
-
-A Lua script runs as one command, and no other command runs in the middle of it:
-
-```text
-if redis.call('GET', KEYS[1]) == ARGV[1] then
-    return redis.call('DEL', KEYS[1])
-end
-return 0
-```
-
-On Redis 8.4 and later, one command does the same: `DELEX lock:settle IFEQ <token>`. To extend a lease, use `SET lock:settle <token> IFEQ <token> PX 30000`. It changes the deadline only if the key still holds your token, and it returns nil if not. The Redis docs give the two commands with the version 8.4.0.
-
-On the test Mac, the late release of A with the script returned `(integer) 0`, and `GET` still showed the token of B. The extend with the token of A returned `(nil)`.
-
-Know what this fixes. A cannot delete the lock of B, so C stays out. A and B still both ran the job: the lease of A ended while A worked, and no release undoes that.
-
-Next action: run the box, and compare the reply of the script with the reply of the plain `DEL` in the box above."""
-
-def rel_panel(script):
-    def draw(s, x, y):
-        if script:
-            s.card(x + 60, y, 200, 46, "EVAL compare, DEL", "sky", sub="one command")
-            s.card(x + 60, y + 78, 200, 46, "key holds tok-b", "lilac", sub="no match: return 0")
-            s.card(x + 60, y + 156, 200, 46, "lock of B stays", "mint", sub="C gets nil")
-        else:
-            s.card(x + 60, y, 200, 46, "GET: tok-a, mine", "sky", sub="command 1")
-            s.card(x + 60, y + 78, 200, 46, "pause, lease ends", "stone", sub="B sets tok-b")
-            s.card(x + 60, y + 156, 200, 46, "DEL lock:settle", "acc", sub="command 2: deletes B's")
-        s.line(x + 160, y + 50, x + 160, y + 72, "ln", True)
-        s.line(x + 160, y + 128, x + 160, y + 150, "ln", True)
-    return draw
-
-L1 = ("Two versions of the release of server A. With GET, compare and DEL, a pause between the two commands lets the "
-      "lease end and B set its token, so the DEL deletes the lock of B. With one script, the compare sees the token of B "
-      "and returns 0, so the lock of B stays.")
-V1 = [("GET, compare, then DEL", rel_panel(False)), ("One script", rel_panel(True))]
-FIG1 = figure(
-    "Two commands leave a gap, one script does not",
-    "The release of server A after its lease ended. Each card is one step, from the top to the bottom.",
-    compare(L1, 210, *V1), compare(L1, 210, *V1, wide=False),
-    "The script is the one of the Redis docs on distributed locks. On the test Mac it returned `(integer) 0` for the token of A.")
-
-TRY1 = cli("one redis-cli prompt", """
-DEL lock:settle
-SET lock:settle tok-b-6f1e NX PX 30000
-EVAL "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0" 1 lock:settle tok-a-91c2
-GET lock:settle
-DELEX lock:settle IFEQ tok-a-91c2
-DELEX lock:settle IFEQ tok-b-6f1e
-SET lock:settle tok-c-0d77 NX PX 2000
-SET lock:settle tok-c-0d77 IFEQ tok-c-0d77 PX 30000
-PTTL lock:settle
-SET lock:settle tok-a-91c2 IFEQ tok-a-91c2 PX 30000
-""")
-
-# ------------------------------------------------------------------ part 3
-S2 = """Keep the lease short and renew it while the job runs. Redisson does this with a thread that it calls the watchdog. Renewal makes the gap smaller, and it does not close it.
-
-Why not one long lease? A 10 minute lease protects a slow job. A server that dies one second after it takes the lock then blocks the payouts for 9 minutes and 59 seconds.
-
-Redisson is a Java library that builds locks on Redis. Its `RLock`, taken with `lock()` and no lease time, gets a lease of `lockWatchdogTimeout`. The Redisson docs give 30 seconds as the default, and the watchdog extends the lease while the Redisson instance is alive. The demo sets the timeout to 3 seconds. On the test Mac, in four runs:
-
-- With `lock()`, `PTTL` every 500 ms stayed between 1,981 and 2,998 ms for 4 seconds. The watchdog renewed the lease about once a second.
-- With `lock(2, SECONDS)`, a fixed lease, `PTTL` read 1,490, 980, 477, then `-2`: the key was gone after 2 seconds.
-
-The watchdog is a thread in the same JVM. A stop-the-world GC pause stops it too, and so does each other cause of the lesson on process pauses. A check "do I still hold it?" before each write does not help either: the pause can start after the check.
-
-Does a stronger lock service help? etcd and ZooKeeper copy each change to several machines, so one crashed machine loses no lock. Their locks are leases too: an etcd lock key belongs to a lease that the client keeps alive, and a frozen client stops renewing.
-
-Not measured here. Source: Jepsen tested etcd 3.4.3 in 2020. With lease times of 1, 2 and 3 seconds, its locks failed to keep holders apart after minutes of testing, also in healthy clusters. One test had five clients, two second leases and a pause every five seconds. The set that the lock guarded lost about 18% of the confirmed updates. Jepsen's advice: use a fencing token, such as the etcd revision of the lock key.
-
-Next action: run `WatchdogDemo`, and find the lowest `PTTL` of the first line."""
-
-def ttl_chart(wide):
-    W = 700 if wide else 340
-    H = 236 if wide else 256
-    s = Svg(W, H, "A line chart of the time to live of the lock, read every 500 ms for 4 seconds. With the watchdog, it "
-                  "goes between about 2,480 and 2,990 ms and never reaches 0. With a fixed 2 second lease, it falls to "
-                  "1,492, 980 and 474 ms, and the key is gone at 2 seconds.")
-    x0, x1 = (78, 530) if wide else (52, 326)
-    y0, y1 = 30, 170
-    X = lambda t: x0 + (x1 - x0) * t / 4
-    Y = lambda v: y1 - (y1 - y0) * v / 3000
-    s.line(x0, y0 - 6, x0, y1, "axis")
-    s.line(x0, y1, x1, y1, "axis")
-    for v, t in ((0, "0"), (1500, "1,500"), (3000, "3,000")):
-        s.text(x0 - 6, Y(v) + 4, t, "cap sm mute", "end")
-    for t in (1, 2, 3, 4):
-        s.text(X(t), y1 + 18, f"{t} s", "cap sm mute")
-    s.text((x0 + x1) / 2, y1 + 38, "time after lock()", "cap mute")
-    s.text(x0 - 4, 16, "PTTL, ms", "cap mute", "start")
-    dog = [2484, 2986, 2481, 2986, 2483, 2987, 2476, 2977]
-    fix = [1492, 980, 474, -2, -2, -2]
-    pts = [(X(0.5 * (i + 1)), Y(v)) for i, v in enumerate(dog)]
-    for (a, b), (c, d) in zip(pts, pts[1:]):
-        s.line(a, b, c, d, "ln")
-    for a, b in pts:
-        s.rect(a - 3, b - 3, 6, 6, "bar mint", rx=1)
-    fp = [(X(0.5 * (i + 1)), Y(max(v, 0))) for i, v in enumerate(fix)]
-    for (a, b), (c, d) in zip(fp, fp[1:]):
-        s.line(a, b, c, d, "ln-r")
-    for a, b in fp:
-        s.rect(a - 3, b - 3, 6, 6, "bar sky", rx=1)
-    if wide:
-        s.text(x1 + 12, Y(2730) + 4, "lock(), watchdog", "lbl", "start")
-        s.text(x1 + 12, Y(0) - 8, "lock(2, SECONDS)", "lbl", "start")
-        s.card(X(2) - 4, Y(0) - 64, 150, 30, "key gone at 2 s", "acc")
-    else:
-        s.text(x1, 228, "solid: lock(), watchdog", "cap sm", "end")
-        s.text(x1, 246, "dashed: lock(2, SECONDS)", "cap sm", "end")
-        s.card(X(2) - 4, Y(0) - 60, 120, 28, "gone at 2 s", "acc")
-    return s.svg()
-
-FIG2 = figure(
-    "The watchdog kept the lease alive; 2 s did not",
-    "The time to live of the lock in ms, read every 500 ms. The watchdog timeout is 3 seconds.",
-    ttl_chart(True), ttl_chart(False),
-    "Run 3 of `WatchdogDemo` on the test Mac (Redisson, Redis 8.10.3). Four runs gave a lowest value between 1,981 and 2,477 ms.")
-
-TRY2 = {"lang": "java", "title": "WatchdogDemo.java", "src": read(DEMO_J), "file": DEMO_J,
-        "run": "./gradlew :redis:demo -Pmain=sfz.dist.l05.demo.WatchdogDemo",
-        "alt": {"lang": "kotlin", "title": "WatchdogDemo.kt", "src": read(DEMO_K), "file": DEMO_K,
-                "run": "./gradlew :redis:demo -Pmain=sfz.dist.l05.demo.WatchdogDemoKt"}}
-
-# ------------------------------------------------------------------ part 4 (the video "fencing-tokens" sits here)
-S3 = """Give each new holder a larger number, the fencing token, and make the store refuse a write with a token lower than one it accepted. The holder cannot know that its lease ended, so the store decides.
-
-Who sees each write? Only the thing that the job writes: here the payout store of `batch-118`. This lesson calls it the resource.
-
-1. The acquire script takes the lock and runs `INCR fence:{settle}` in the same step. Server A gets 33. B, the next holder, gets 34.
-2. Each write to the store carries the token.
-3. The store keeps the highest token that it accepted, and refuses a lower one.
-
-When A wakes from its pause and writes with 33 after B wrote with 34, the store refuses the write. On the test Mac, the box played the store with a Redis hash and a script. The write of B returned 1, the write of A returned 0, and the hash kept `fence` 34 with the 4,210 payouts of B.
-
-The numbers 33 and 34 come from the post of Martin Kleppmann on distributed locking. In a database table, the store side is one condition: `UPDATE payout_files SET content = :c, fence = :t WHERE batch = :b AND fence <= :t`. Zero rows changed means that a newer holder wrote.
-
-The store learns about 34 only when B writes. If A writes before B, the store accepts 33, and that is correct: A is still the newest writer.
-
-The counter needs care. It gets no deadline, so it never goes back to 0. It must stay on a Redis that does not evict it. It is only as safe as that one server. If the primary dies before its last increments reach the replica, a new holder can get a number again. A consensus store such as etcd already keeps such a number: the revision of each change.
-
-Ask one question about each lock. Is it for efficiency, where a double run costs some work? A single Redis key with a token is sufficient. Is it for correctness, where a double run pays the shops two times? Then the store must check a fencing token, or a unique constraint must make the second run fail.
-
-Next action: run the box, and predict the reply of the write of A before you send it."""
-
-def fig3(wide):
-    return sequence(
-        "Sequence with four parties: server A acquires the lock and gets token 33, then pauses. Server B acquires the "
-        "lock after the lease ends and gets token 34. B writes the file with 34, and the store accepts it. A wakes and "
-        "writes with 33, and the store refuses, because 33 is lower than 34.",
-        [(("Server A", "A"), "sky"), ("Redis", "lilac"), (("Server B", "B"), "sky"), (("Payout store", "Store"), "lilac")],
-        [("call", 0, 1, "acquire"), ("reply", 1, 0, "token 33"), ("note", 0, ("paused", "paused"), "stone"),
-         ("call", 2, 1, "acquire"), ("reply", 1, 2, "token 34"),
-         ("call", 2, 3, "write, 34"), ("reply", 3, 2, ("OK, highest is 34", "OK")),
-         ("call", 0, 3, "write, 33"), ("reply*", 3, 0, ("refused: 33 < 34", "refused"))], wide=wide)
-
-FIG3 = figure(
-    "The store refuses token 33 after it accepted 34",
-    "The messages of one night with fencing, from the top to the bottom.",
-    fig3(True), fig3(False),
-    "The lab test `with fencing, a holder that paused past its lease cannot overwrite` checks this order, and it passed on the test Mac.")
-
-FENCE = "local f = tonumber(redis.call('HGET', KEYS[1], 'fence') or '0') if tonumber(ARGV[1]) < f then return 0 end redis.call('HSET', KEYS[1], 'fence', ARGV[1], 'content', ARGV[2]) return 1"
-TRY3 = cli("one redis-cli prompt", f"""
-DEL payout:batch-118
-SET fence:{{settle}} 32
-INCR fence:{{settle}}
-INCR fence:{{settle}}
-EVAL "{FENCE}" 1 payout:batch-118 34 "B: 4210 payouts"
-EVAL "{FENCE}" 1 payout:batch-118 33 "A: 4198 payouts"
-HGETALL payout:batch-118
-""")
-
-# ------------------------------------------------------------------ part 5
-S4 = """Do not buy safety with Redlock, a lock on five Redis servers. For efficiency, one Redis is sufficient. For correctness, let the resource decide.
-
-Why more servers? One Redis primary with a replica can lose a lock. The Redis docs give the order:
-
-1. Client A takes the lock on the primary.
-2. The primary crashes before the key reaches the replica.
-3. The replica becomes the primary, without the key.
-4. Client B takes the same lock.
-
-Redlock is the answer of the Redis docs. It runs five separate primaries that copy nothing to each other. A client sends `SET key token NX PX ttl` to each of them. It holds the lock only if at least 3 said yes, and if the full attempt took less than the lease.
-
-Not measured here. Source: the two posts of 2016.
-
-Martin Kleppmann argued that Redlock depends on timing: bounded network delay, bounded pauses and bounded clock error. A clock jump can end a key early, and a pause can come after the last check. Redlock also gives no fencing token, because a random value has no order.
-
-Salvatore Sanfilippo (antirez), who made Redis, replied that Redlock needs clocks that count time at about the same speed, not clocks that agree. He agreed that Redis must move to a monotonic clock.
-
-The tools moved on. The Redis docs ask you to read the two posts and to implement fencing tokens. They also say that Redis does not use a monotonic clock for TTL expiration. The Redisson docs mark `RedLock` as deprecated, superseded by `RLock` and `RFencedLock`, because its safety is contested.
-
-So choose by the cost of a double run:
-
-- Efficiency: one Redis key with a token and the safe release.
-- Correctness: a fencing token that the store checks, a unique constraint, or a row lock in the database. The lesson "Lost updates: row locks, SKIP LOCKED and job queues" shows the row lock.
-
-Next action: do the box below, and choose a lock for each of its three jobs."""
-
-def fig4(wide):
-    return sequence(
-        "Sequence with four parties: client A sets the lock on the primary and gets OK. The primary crashes before the key "
-        "reaches the replica. The replica becomes the primary without the key. Client B sets the same lock on it and gets "
-        "OK, so two clients hold the lock.",
-        [(("Client A", "A"), "sky"), ("Primary", "lilac"), ("Replica", "lilac"), (("Client B", "B"), "sky")],
-        [("call", 0, 1, "SET NX PX"), ("reply", 1, 0, "OK"),
-         ("note", 1, "crash", "stone", ("key not copied", "not copied")),
-         ("note", 2, ("now the primary", "promoted"), "lilac"),
-         ("call", 3, 2, "SET NX PX"), ("reply*", 2, 3, ("OK: two holders", "OK: 2 holders"))], wide=wide)
-
-FIG4 = figure(
-    "A failover can give one lock to two clients",
-    "The order that the Redis docs give for a primary with a replica, from the top to the bottom.",
-    fig4(True), fig4(False),
-    "Not measured on the test Mac. Source: Redis docs, \"Distributed locks with Redis\", the part on failover.")
-
-# ------------------------------------------------------------------ code for the compare, the worked example and the drill
-ACQ_J = """Optional<RedisLock.Lease> lease = lock.tryAcquire("settle", Duration.ofSeconds(30));
-if (lease.isEmpty()) return;                                   // another pod runs the batch
+KERNEL = "https://docs.kernel.org/networking/ip-sysctl.html"
+STRIPE = "https://docs.stripe.com/api/idempotent_requests"
+for n in ("night", "lock", "repairs", "redis", "rule", "database", "repair"):
+    if "--draft" not in sys.argv: assert (RUNS / f"{n}.log").read_text().rstrip().endswith(f"== end of {n}.sh"), n
+
+
+def sh(src):
+    return {"lang": "bash", "title": "terminal", "src": src.strip() + "\n"}
+
+
+TRIES = {
+ "start": {"title": "Three servers, and no lock", "minutes": 4,
+  "steps": ["Open a terminal in the `labs` folder. Docker must be on. Keep this terminal for all boxes, and use these commands only here.",
+            "`-f` names the file that describes the parts. `up -d --wait` starts them in the background, and waits until all are ready. The first start can download three official images: Redis, PostgreSQL and Python.",
+            "`\"$@\"` stands for all words after the name of a function. `--progress quiet` hides the messages of Docker. The `<` before `/dev/null` keeps a command from eating the next lines that you paste.",
+            "`exec db psql` opens the console of PostgreSQL in the part `db`. `-T` runs it without a screen of its own, `-U sfz` is the login, `-d` names the database, and `-c` runs one command. `-q` hides short messages, and `-At` prints only the values.",
+            "Be careful: `night` deletes all invoices, letters and locks of this lab. `TRUNCATE` empties a table, `RESTART IDENTITY` begins its numbers with 1 again, and `FLUSHALL` empties Redis. Never use them on real data.",
+            "Then `night` sets two o'clock to three seconds from now, and the speed to 10.",
+            "`servers` starts the job on all three servers, waits for them, and sorts the log by time. In `sort`, `-k1,1` means the first word, and `-s` keeps the order of equal times.",
+            "The words after `servers` choose the repairs, and `nolock` means no lock. `press` sends a command to the print company, and `letters` counts what it got.",
+            "Guess first: how many letters for 4,000 customers?"],
+  "code": sh(r"""
+dc() {
+  docker compose --progress quiet \
+    -f env/night.yml "$@" < /dev/null
+}
+dc up -d --wait
+sql() {
+  dc exec -T db psql -U sfz -q -At -c "$1"
+}
+press() {
+  dc exec -T db psql -U sfz -d print \
+    -q -At -c "$1"
+}
+night() {
+  sql "TRUNCATE invoices, payments, jobs
+    RESTART IDENTITY"
+  press "TRUNCATE letters RESTART IDENTITY"
+  dc exec -T redis redis-cli FLUSHALL
+  sql "UPDATE night SET speed = 10,
+    start = clock_timestamp()
+      + interval '3 s'"
+}
+servers() {
+  ( for s in one two three; do
+      dc exec -T $s python job.py $s "$@" &
+    done; wait ) | sort -s -k1,1
+}
+letters() {
+  press "SELECT 'letters each: ' || n
+      || ', customers: ' || count(*)
+    FROM (SELECT count(*) AS n FROM letters
+      GROUP BY customer) c
+    GROUP BY n ORDER BY n"
+}
+night
+servers nolock
+letters
+""")},
+ "lock": {"title": "Take the lock, and play the night", "minutes": 5,
+  "steps": ["`red` sends one command to Redis. `--no-raw` shows the kind of the answer, for example `(integer)` or `(nil)`.",
+            "`DEL` deletes the entry of this lab. `PTTL` shows how many milliseconds are left. -1 means no limit, and -2 means that the entry is not there.",
+            "First a lock with no limit, and then one with two seconds. Guess the answer of each `SET`.",
+            "Then the night of November, with no repair. `servers` with no word after it is the program of this night: a lock with a limit, and a simple `DEL` at the end.",
+            "Look for the second at which two servers are at work."],
+  "code": sh(r"""
+red() {
+  dc exec -T redis redis-cli --no-raw "$@"
+}
+red DEL lock:invoices
+red SET lock:invoices one NX
+red SET lock:invoices two NX
+red PTTL lock:invoices
+red DEL lock:invoices
+red SET lock:invoices one NX PX 2000
+red SET lock:invoices two NX PX 2000
+sleep 2.1
+red PTTL lock:invoices
+red SET lock:invoices two NX PX 2000
+night
+servers
+letters
+""")},
+ "mark": {"title": "Delete only your own lock", "minutes": 4,
+  "steps": ["First the gap. `GET` shows the own mark `6f1e`. Then the limit of two seconds ends, and server two writes `9c22`: guess the answer of `DEL`.",
+            "`LOOK` holds the script. `EVAL` runs it: the 1 says that one name of an entry follows, and the last word is the mark.",
+            "`DELEX ... IFEQ` is the same in one command. It needs Redis 8.4 or newer.",
+            "Then the night with the repair `mark`. Find the line in which server one deletes nothing."],
+  "code": sh(r"""
+red DEL lock:invoices
+red SET lock:invoices 6f1e NX PX 2000
+red GET lock:invoices
+sleep 2.1
+red SET lock:invoices 9c22 NX PX 30000
+red DEL lock:invoices
+red SET lock:invoices 9c22 NX PX 30000
+LOOK="if redis.call('GET', KEYS[1]) == ARGV[1]
+then return redis.call('DEL', KEYS[1])
+end return 0"
+red EVAL "$LOOK" 1 lock:invoices 6f1e
+red DELEX lock:invoices IFEQ 6f1e
+red GET lock:invoices
+red EVAL "$LOOK" 1 lock:invoices 9c22
+night
+servers mark
+letters
+""")},
+ "helper": {"title": "The helper, and a silent Redis", "minutes": 4,
+  "steps": ["The repair `helper` starts a second thread in each program. Count its messages in the log.",
+            "In the other night, only server one works. `( ... ) &` runs commands beside the next one. After 1.2 seconds of the night, `pause` stops Redis, and `unpause` lets it go on four seconds later.",
+            "`night` comes three seconds before two o'clock, so `sleep 4.2` ends at second 12 of the night.",
+            "Guess at which second of the night the job stops. Your terminal can print a line with a number for `&`."],
+  "code": sh(r"""
+night
+servers mark helper
+letters
+night
+( sleep 4.2; dc pause redis
+  sleep 4; dc unpause redis ) &
+dc exec -T one python job.py one mark helper
+wait
+letters
+""")},
+ "stop": {"title": "Stop server one for a minute", "minutes": 5,
+  "steps": ["`kill -STOP` stops a program at once, and `kill -CONT` lets it go on. The program notices nothing. Its number stands in the file `/tmp/pid`.",
+            "`sleepy` does this to server one: from about second 22 to second 82 of the night.",
+            "The first night has the mark and the helper. Guess how many customers get two letters.",
+            "The other night also has the repair `number`. Find `UPDATE 0`, and the customer with whom the next server begins.",
+            "The last line shows the row of the job: month, how far it is, the highest number, and if it is done."],
+  "code": sh(r"""
+sleepy() {
+  dc exec -T one sh -c 'sleep 5
+    kill -STOP $(cat /tmp/pid); sleep 6
+    kill -CONT $(cat /tmp/pid)'
+}
+night
+sleepy &
+servers mark helper
+letters
+night
+sleepy &
+servers mark helper number
+letters
+sql "SELECT * FROM jobs"
+""")},
+ "key": {"title": "A crash after the letters", "minutes": 4,
+  "steps": ["`sql \"CREATE UNIQUE INDEX ...\"` adds the rule of the next part, because the repair `rule` needs it. `IF NOT EXISTS` lets you run the box again.",
+            "`dies2` lets server one die after it sent the letters 1,401 to 1,500, and before it notes this.",
+            "The invoices of these 100 customers are still `open`. Guess how many new letters come when they are sent again.",
+            "`again.py 1` takes each invoice that is open for more than one second. In real life, take some minutes.",
+            "Then server two does the rest of the job, and the last line counts all letters."],
+  "code": sh(r"""
+sql "TRUNCATE invoices RESTART IDENTITY"
+sql "CREATE UNIQUE INDEX IF NOT EXISTS
+  one_invoice ON invoices (customer, month)
+  WHERE state <> 'cancelled'"
+night
+dc exec -T one python job.py one \
+  nolock rule dies2
+letters
+sql "SELECT state, count(*) FROM invoices
+  GROUP BY state ORDER BY state"
+sleep 1.1
+dc exec -T two python again.py 1
+dc exec -T two python job.py two \
+  nolock rule
+letters
+""")},
+ "rule": {"title": "No lock, and a lock in PostgreSQL", "minutes": 5,
+  "steps": ["First, all three servers begin at two o'clock, with no lock. Only the rule and the keys protect the customers. Guess the sum of the three numbers of invoices.",
+            "`save` tries to save the invoice of Paula one more time. With no `-q`, `psql` prints `INSERT 0 1` for a new row, and `INSERT 0 0` for none. The last number counts the rows.",
+            "`dblock` takes the lock in PostgreSQL in place of Redis. `kill -KILL` ends the program of server one at about second 22.",
+            "Look how long the lock stays after this."],
+  "code": sh(r"""
+night
+servers nolock rule
+letters
+save() {
+  dc exec -T db psql -U sfz -c "
+    INSERT INTO invoices
+      (customer, month, amount, state)
+    VALUES (1500, '2026-11', 310, 'open')
+    ON CONFLICT (customer, month)
+      WHERE state <> 'cancelled'
+      DO NOTHING"
+}
+save
+night
+dc exec -T one sh -c 'sleep 5
+  kill -KILL $(cat /tmp/pid)' &
+servers dblock rule
+letters
+""")},
+ "repair": {"title": "Repair the double invoices", "minutes": 6,
+  "steps": ["Be careful: `DROP INDEX` takes the rule away, so that the night of November can come again. Do this only in this lab.",
+            "The `INSERT` plays the customers: 1 to 2,500 pay one invoice, and 2,501 to 2,640 pay both. `n` numbers the invoices of each customer.",
+            "`rule` tries to add the rule. Guess what the database says before the repair.",
+            "`cancel` keeps one invoice for each customer and month: a paid one if there is one, or else the first. `x.n > 1` are all others.",
+            "`back` gives the money for paid and cancelled invoices back. Its key lets each payment go back only one time. Both run two times.",
+            "Be careful: the last line, `down -v`, stops all parts of this lab, and deletes them with all their data. To run a box again after this, begin with box 1."],
+  "code": sh(r"""
+sql "DROP INDEX one_invoice"
+night
+servers
+letters
+sql "INSERT INTO payments
+  SELECT 'pay-' || id, id, amount
+  FROM (SELECT *, row_number() OVER
+      (PARTITION BY customer ORDER BY id) n
+    FROM invoices) i
+  WHERE customer <= 2500 AND n = 1
+     OR customer BETWEEN 2501 AND 2640"
+p() {
+  dc exec -T db psql -U sfz -c "$1" 2>&1
+}
+rule() {
+  p "CREATE UNIQUE INDEX one_invoice
+    ON invoices (customer, month)
+    WHERE state <> 'cancelled'"
+}
+cancel() {
+  p "UPDATE invoices i SET state = 'cancelled'
+    FROM (SELECT v.id, row_number() OVER
+        (PARTITION BY customer, month
+         ORDER BY p.key IS NULL, v.id) n
+      FROM invoices v LEFT JOIN payments p
+        ON p.invoice = v.id
+      WHERE v.state <> 'cancelled') x
+    WHERE i.id = x.id AND x.n > 1"
+}
+back() {
+  p "INSERT INTO payments
+      (key, invoice, amount)
+    SELECT 'back-' || i.id, i.id, -p.amount
+    FROM invoices i JOIN payments p
+      ON p.key = 'pay-' || i.id
+    WHERE i.state = 'cancelled'
+    ON CONFLICT (key) DO NOTHING"
+}
+rule
+cancel; back
+cancel; back
+rule
+dc down -v
+""")},
+}
+AFTER = {
+ "start": "Three times the same work: each customer has three letters. The `OK` is the answer of `FLUSHALL`.",
+ "lock": "With no limit, `PTTL` prints -1. After two seconds, the lock is gone, and `PTTL` prints -2. In the night, server two begins at second 30, and server one is still at work. Then `DEL` prints 1, and server three gets in. Who of the two waiting servers is first can change.",
+ "mark": "The simple `DEL` prints 1, and the lock of server two is gone. The script and `DELEX` print 0, and `9c22` stays. In the night, server one gets a 0 too. But each customer still has two letters, because the job is longer than the limit.",
+ "helper": "With the helper, each customer has one letter. In the other night, the job stops before the lock is gone, so not all customers have a letter. The next server can go on. Your seconds can be a little different.",
+ "stop": "In the first night, the next server begins with customer 1, so about 2,100 customers get two letters. Server one can also send 100 more after its stop. In the other one, the next server goes on where server one stopped. The write with 1 gets `UPDATE 0`, because the row has the 2. The count begins with 1 here, because `night` empties Redis. Your customers can be a little different.",
+ "key": "100 invoices are open, and no new letter goes out: the print company knows the keys. At the end, each customer has one letter.",
+ "rule": "The sum is 4,000, and each customer has one letter. One server can make all, or they share them. The invoice of Paula is there already, so `INSERT 0 0`. In the other night, server one dies, and another one gets the lock at once, with no wait for a limit.",
+ "repair": "The rule can not go in first. The repair cancels 4,000 invoices and gives money back to 140 customers. The next run changes nothing, and then the rule goes in. The customer in the line `DETAIL` can be another one.",
+}
+if (RUNS / "boxes.log").exists():      # the real output of each box, in the order of the page
+    boxes = re.split(r"== box \d+\n", (RUNS / "boxes.log").read_text())[1:]
+    for (k, t), out in zip(TRIES.items(), boxes): t["expect"] = "```text\n" + out.replace("== end of the boxes", "").strip("\n") + "\n```\n\n" + AFTER[k]
+else:
+    for k, t in TRIES.items(): t["expect"] = AFTER[k]
+
+D = lambda t, u, k="docs": {"title": t, "url": u, "kind": k}
+REFS = {
+ "job": [D("Distributed locks with Redis (Redis docs)", REDIS_LOCKS)],
+ "set": [D("SET: NX and PX (Redis docs)", "https://redis.io/docs/latest/commands/set/")],
+ "script": [D("DELEX (Redis docs)", "https://redis.io/docs/latest/commands/delex/"), D("EVAL (Redis docs)", "https://redis.io/docs/latest/commands/eval/")],
+ "helper": [D("Locks and synchronizers (Redisson docs)", REDISSON)],
+ "number": [D("How to do distributed locking (Martin Kleppmann)", KLEPPMANN, "read")],
+ "lost": [D("How to do distributed locking (Martin Kleppmann)", KLEPPMANN, "read"), D("Is Redlock safe? (antirez)", ANTIREZ, "read")],
+ "pg": [D("PostgreSQL 18: advisory locks", PG + "explicit-locking.html#ADVISORY-LOCKS"), D("PostgreSQL 18: INSERT, ON CONFLICT", PG + "sql-insert.html")],
+ "index": [D("PostgreSQL 18: partial unique index", PG + "indexes-partial.html")],
+}
+FIGS = {"night": F.NIGHT, "limit": F.LIMIT, "delete": F.DELETE, "helper": F.HELPER, "number": F.NUMBER, "lost": F.LOST, "rule": F.RULE, "repair": F.REPAIR}
+
+# ------------------------------------------------------------------ code for the compare, the worked example and the drill (the lab: the job "settle" writes a payout file)
+ACQ_J = """Optional<RedisLock.Lease> lease =
+    lock.tryAcquire("settle",
+        Duration.ofSeconds(30));
+// another server does it
+if (lease.isEmpty()) return;
 try {
-    String file = buildPayoutFile("batch-118");
-    boolean written = ledger.write("batch-118", lease.get().fence(), file);   // the store checks the fence
-    if (!written) log.warn("a newer holder wrote; this file is not saved");
+  String file =
+      buildPayoutFile("batch-118");
+  // the store checks the number
+  boolean written = ledger.write(
+      "batch-118",
+      lease.get().fence(), file);
+  if (!written)
+    log.warn("old number, not saved");
 } finally {
-    lock.release(lease.get());                                 // compare and delete: never the lock of another pod
+  // only the own lock
+  lock.release(lease.get());
 }"""
-ACQ_K = """inline fun <T> RedisLock.withLock(resource: String, lease: Duration, block: (RedisLock.Lease) -> T): T? {
-    val held = tryAcquire(resource, lease).orElse(null) ?: return null   // another pod runs it
-    try {
-        return block(held)
-    } finally {
-        release(held)                                          // compare and delete: never the lock of another pod
-    }
+ACQ_K = """inline fun <T> RedisLock.withLock(
+    resource: String,
+    lease: Duration,
+    block: (RedisLock.Lease) -> T
+): T? {
+  // null: another server does it
+  val held =
+      tryAcquire(resource, lease)
+          .orElse(null) ?: return null
+  try {
+    return block(held)
+  } finally {
+    release(held)   // only the own lock
+  }
 }
 
-lock.withLock("settle", Duration.ofSeconds(30)) { lease ->
-    val written = ledger.write("batch-118", lease.fence(), buildPayoutFile("batch-118"))   // the store checks the fence
-    if (!written) log.warn("a newer holder wrote; this file is not saved")
+lock.withLock("settle",
+    Duration.ofSeconds(30)) { lease ->
+  // the store checks the number
+  val written = ledger.write(
+      "batch-118", lease.fence(),
+      buildPayoutFile("batch-118"))
+  if (!written)
+    log.warn("old number, not saved")
 }"""
 REL_J = """static final String RELEASE = \"\"\"
-        if redis.call('GET', KEYS[1]) == ARGV[1] then
-            return redis.call('DEL', KEYS[1])
-        end
-        return 0
-        \"\"\";
-
-boolean release(String key, String token) {
-    return Long.valueOf(1).equals(redis.eval(RELEASE, List.of(key), List.of(token)));   // one command
-}
-
-boolean releaseOnRedis84(String key, String token) {
-    return redis.delex(key, CompareCondition.valueEq(token)) == 1;                      // DELEX key IFEQ token
-}
-// GET then DEL is two commands: a pause between them lets the lease end, and the DEL removes the lock of the next holder"""
-REL_K = """val RELEASE = \"\"\"
-    if redis.call('GET', KEYS[1]) == ARGV[1] then
-        return redis.call('DEL', KEYS[1])
+    if redis.call('GET', KEYS[1])
+        == ARGV[1] then
+      return redis.call('DEL', KEYS[1])
     end
     return 0
-\"\"\".trimIndent()
+    \"\"\";
 
-fun release(key: String, token: String): Boolean =
-    redis.eval(RELEASE, listOf(key), listOf(token)) == 1L                                 // one command
+boolean release(
+    String key, String token) {
+  Object deleted = redis.eval(RELEASE,
+      List.of(key), List.of(token));
+  return Long.valueOf(1)
+      .equals(deleted);
+}
 
-fun releaseOnRedis84(key: String, token: String): Boolean =
-    redis.delex(key, CompareCondition.valueEq(token)) == 1L                              // DELEX key IFEQ token
-// GET then DEL is two commands: a pause between them lets the lease end, and the DEL removes the lock of the next holder"""
+// Redis 8.4: DELEX key IFEQ token
+boolean releaseInOne(
+    String key, String token) {
+  return redis.delex(key,
+    CompareCondition.valueEq(token)
+  ) == 1;
+}
+// GET, then DEL: the limit can end
+// in between, and DEL hits the next
+// lock."""
+REL_K = """val RELEASE = \"\"\"
+    if redis.call('GET', KEYS[1])
+        == ARGV[1] then
+      return redis.call('DEL', KEYS[1])
+    end
+    return 0
+    \"\"\".trimIndent()
+
+fun release(
+    key: String, token: String) =
+  redis.eval(RELEASE,
+      listOf(key), listOf(token)) == 1L
+
+// Redis 8.4: DELEX key IFEQ token
+fun releaseInOne(
+    key: String, token: String) =
+  redis.delex(key,
+    CompareCondition.valueEq(token)
+  ) == 1L
+// GET, then DEL: the limit can end
+// in between, and DEL hits the next
+// lock."""
 
 # ------------------------------------------------------------------ the record
 L = {
  "id": "dist-05",
  "format": 2,
  "title": "Leases, locks and fencing tokens",
- "minutes": 60,
- "goal": "By the end, you can build a Redis lock that never deletes the lock of another server. You can explain why a lease cannot stop a paused holder. You can also make the store refuse a late writer with a fencing token.",
+ "film": "dist-05",
+ "terminal": {"dir": "labs"},
+ "minutes": 75,
+ "lead": "Paula gets two letters with the same invoice. Only one server may do the job of the night, and it had a lock. But the lock ended after 30 seconds, and the job needed 40.",
+ "goal": "By the end, you can build a lock for many servers, and name the fault that each repair stops. You can let the database refuse an old holder. And you can say when a rule in a table is better than a lock.",
  "before": [
-  {"id": "dist-04", "idea": "A GC pause, a page fault or a stopped VM can freeze a program at any line, also after its last check."},
-  {"id": "cache-02", "idea": "Redis runs one command at a time, so one command or one Lua script is atomic."}
+  {"id": "dist-01", "idea": "No answer does not mean no. A key for each piece of work makes a second try harmless."},
+  {"id": "dist-04", "idea": "A program can stop at any line, go on later, and notice nothing."},
+  {"id": "txn-02", "idea": "`UPDATE 0` is no error. The program must look at it."}
  ],
  "warmup": {
-  "q": "Server A holds `lock:settle` with a 10 second lease, pauses for longer, and server B takes the lock. A wakes up and sends `DEL lock:settle`. What does Redis reply?",
-  "options": ["`(integer) 0`, because the key now belongs to B",
-              "`(integer) 1`, and the lock of B is gone",
-              "An error, because A no longer holds the lock",
-              "`(integer) 1`, but Redis keeps the key of B"],
+  "q": "Server one has a lock with a limit of 30 seconds. Its job needs 40, so server two gets the lock at second 30. At second 40, server one sends `DEL lock:invoices`. What does Redis do?",
+  "options": ["It answers 0, because the lock belongs to server two",
+              "It answers 1, and the lock of server two is gone",
+              "It gives an error, because server one has no lock any more",
+              "It answers 1, and keeps the lock of server two"],
   "answer": 1,
-  "why": "On the test Mac, the `DEL` of A replied `(integer) 1`, and server C then took the lock while B still worked. `DEL` does not know who owns a key. The fix is a token in the key and a release that compares it."
+  "why": "`DEL` does not know who wrote an entry. In the test, the answer was 1, and then server three also got the lock. The cure is a mark in the lock, and a script that looks at it before it deletes."
  },
- "sections": [
-  {"h": "A Redis lock and its deadline", "body": S0, "figure": FIG0,
-   "refs": [{"title": "Distributed locks with Redis (Redis docs)", "url": REDIS_LOCKS, "kind": "docs"},
-            {"title": "SET: NX and PX (Redis docs)", "url": "https://redis.io/docs/latest/commands/set/", "kind": "docs"}],
-   "try": {"title": "Let a lease end, then delete B's lock", "minutes": 4,
-    "steps": ["From the `labs` folder, start Redis: `docker compose -f env/redis.yml up -d --wait`.",
-              "Open two prompts with `docker compose -f env/redis.yml exec redis redis-cli`, one for A and one for B.",
-              "Run the box line by line. Wait 10 seconds at the note.",
-              "Predict each reply before you send the line."],
-    "code": TRY0,
-    "expect": "```text\n(integer) 0\nOK\n(nil)\n(integer) 9843\n(integer) -2\nOK\n(integer) 1\nOK\n\"pod-c\"\n```\n\nThe first `PTTL` shows the ms that are left, a little under 10000. After the wait, `-2` means that the key is gone. The `DEL` of A returns 1: it deleted the lock of B. Then C gets `OK` while B still works. The first `DEL` prints 1 if an earlier run left the key."}},
-  {"h": "Release only your own lock", "body": S1, "figure": FIG1,
-   "refs": [{"title": "DELEX (Redis docs)", "url": "https://redis.io/docs/latest/commands/delex/", "kind": "docs"},
-            {"title": "SET: IFEQ (Redis docs)", "url": "https://redis.io/docs/latest/commands/set/", "kind": "docs"}],
-   "try": {"title": "Release by token", "minutes": 3,
-    "steps": ["At a redis-cli prompt, clear the key, and let server B take the lock with the token `tok-b-6f1e`.",
-              "Play the late release of A with the script and the old token of A. Then try `DELEX` with each token.",
-              "Take the lock as C with a 2 second lease, extend it, then try to extend it with the token of A."],
-    "code": TRY1,
-    "expect": "```text\n(integer) 1\nOK\n(integer) 0\n\"tok-b-6f1e\"\n(integer) 0\n(integer) 1\nOK\nOK\n(integer) 29908\n(nil)\n```\n\nThe script returns 0, and the key still holds the token of B. `DELEX` with the token of A returns 0, and with the token of B it returns 1. The extend sets the 2 second lease to 30 seconds. The extend with the token of A returns nil and changes nothing. The first `DEL` prints 0 if no key was left."}},
-  {"h": "Renew the lease: the watchdog", "body": S2, "figure": FIG2,
-   "refs": [{"title": "Locks and synchronizers (Redisson docs)", "url": REDISSON, "kind": "docs"},
-            {"title": "Jepsen: etcd 3.4.3", "url": JEPSEN, "kind": "read"}],
-   "try": {"title": "Watch the watchdog renew a lease", "minutes": 3,
-    "steps": ["With Redis on, run the demo from the `labs` folder with the command of the box. It takes about 8 seconds.",
-              "Read the first `PTTL` line. Find the lowest value, and how often the value goes up again.",
-              "Read the second line, with a fixed 2 second lease, and find the first `-2`."],
-    "code": TRY2,
-    "expect": "One run on the test Mac:\n\n```text\nlock() with the watchdog. Redis holds a hash: {cb59f3ab-...:3=1}\n  PTTL every 500 ms for 4 s: 2484 2986 2481 2986 2483 2987 2476 2977\nlock(2, SECONDS), no watchdog.\n  PTTL every 500 ms for 3 s: 1492 980 474 -2 -2 -2   (-2: the key is gone)\n  isHeldByCurrentThread() = false\nRFencedLock tokens for two acquisitions: 5, 6\n```\n\nThe watchdog puts the value back near 3,000 about once a second. In another run, the lowest value was 1,981. The tokens of the last line grow by 2 with each run, and they start at 1 on a new Redis. Your numbers can be different."}},
-  {"h": "Fencing tokens: the store says no", "body": S3, "figure": FIG3,
-   "refs": [{"title": "How to do distributed locking (Martin Kleppmann)", "url": KLEPPMANN, "kind": "read"},
-            {"title": "etcd API guarantees: revisions", "url": "https://etcd.io/docs/v3.6/learning/api_guarantees/", "kind": "docs"}],
-   "try": {"title": "Fence a write by hand", "minutes": 3,
-    "steps": ["At a redis-cli prompt, clear the hash, set the counter to 32, and take two tokens: one for A, one for B.",
-              "Let B write with its token. Then let A write with its older token.",
-              "Read the hash. Predict what the write of A returns if B never wrote."],
-    "code": TRY3,
-    "expect": "```text\n(integer) 0\nOK\n(integer) 33\n(integer) 34\n(integer) 1\n(integer) 0\n1) \"fence\"\n2) \"34\"\n3) \"content\"\n4) \"B: 4210 payouts\"\n```\n\nThe write of A returns 0, because 33 is lower than 34. If B never wrote, the write of A returns 1: fencing refuses a holder only after a newer holder wrote."}},
-  {"h": "Redlock and the argument about it", "body": S4, "figure": FIG4,
-   "refs": [{"title": "How to do distributed locking (Martin Kleppmann)", "url": KLEPPMANN, "kind": "read"},
-            {"title": "Is Redlock safe? (antirez)", "url": ANTIREZ, "kind": "read"}],
-   "try": {"title": "Choose a lock for three jobs", "minutes": 3,
-    "steps": ["Job 1 sends a reminder email each night. Two emails cost nothing but a complaint.",
-              "Job 2 builds the payout file. Job 3 moves a payment row from `pending` to `sent` in PostgreSQL.",
-              "For each job, write the lock and the check that you choose."],
-    "expect": "Job 1: one Redis key with a token, for efficiency. Job 2: a lock with a fencing token that the payout store checks. Job 3: no Redis lock at all: `SELECT ... FOR UPDATE SKIP LOCKED` on the row, or `UPDATE ... WHERE status = 'pending'`, so the database refuses the second run."}}
- ],
- "analogy": "Picture Anna and Ben, the two cashiers who share one paper tally and one pen. The pen is now in the office, and the manager lends it for 10 minutes: a lease. Anna takes it and gets a long phone call. After 10 minutes, the manager gives Ben a second pen, and Anna still writes when she hangs up. So each pen gets a number, 33 and 34. The tally gets a rule: no line with a pen number lower than the last one.\n\nThe picture breaks in one place. A real manager can walk over and take the pen, and Redis cannot reach into a paused server.",
- "in_your_world": "You meet this lock in each scheduled job that runs on more than one pod. Examples are a nightly settlement, a cleanup with `@Scheduled` and ShedLock, and a leader election in Kubernetes. Ask what the job writes, and whether that store can check a number. A Kafka producer epoch and a Raft term do the work of a fencing token too. If the job writes to PostgreSQL, a row lock or a unique key is often simpler than a Redis lock.",
- "mistake": "The usual mistake is to trust the lock and fence nothing, because the job \"has the lock\". A GC pause after the lock check, or a slow job, lets the lease end, and two servers write. No error shows: the payout file is just wrong. The fix is a fencing token that the store checks, or a unique constraint that makes the second run fail.",
+ "sections": T.sections(FIGS, TRIES, REFS),
+ "analogy": T.ANALOGY,
+ "in_your_world": "You have this lock in each job with a timer that runs on more than one server: an invoice run, a clean-up, a report. Libraries such as ShedLock give you the lock with a limit, and you choose the limit.\n\nFind one such job. Write down what happens if two servers do it at once. If the answer is double money, write the rule that must be true, and put it into the table. Then compare the limit with the longest run of the last months.",
+ "mistake": "The usual mistake is to trust the lock: \"only one can be here\". A long stop, a slow run or a Redis that starts again breaks this, and no error comes. So ask at each write: what if two are here? The answer is a number, a unique rule or a key, at the place where the data is.",
  "compare": {
-  "title": "Take the lock, write with the fence, release: Java and Kotlin",
+  "title": "Take the lock, write with the number, delete the lock: Java and Kotlin",
   "java": {"title": "SettlementJob.java", "src": ACQ_J},
   "kotlin": {"title": "SettlementJob.kt", "src": ACQ_K},
-  "note": "Both send the same two scripts to Redis: the acquire (SET NX PX, then INCR the fence) and the compare and delete release. Java repeats the try and finally at each place that takes the lock. Kotlin writes it one time, as an inline extension function, so no caller can forget the release. Neither version trusts the lock alone: the write carries the fence, and the store decides."
+  "note": "The lab has another job, `settle`: it writes one payout file for the shops. The number of the holder is `fence` in the code. Both versions send the same two scripts to Redis. Java repeats `try` and `finally` at each place that takes the lock. Kotlin writes them one time, in `withLock`, so nobody can forget to delete the lock. And both look at the answer of `write`."
  },
  "worked": {
-  "title": "Build the lock one failure at a time",
+  "title": "Build the lock one fault at a time",
   "steps": [
-   {"say": "First one wins. `NX` creates the key only if it does not exist. It fails the first time a holder crashes: the key stays forever.", "lang": "text",
-    "code": "SET lock:settle pod-a NX"},
-   {"say": "Add a deadline in the same command. Add a new random token for each attempt, so the holder can prove later that the lock is its own.", "lang": "java",
-    "code": "String token = UUID.randomUUID().toString();\nboolean got = redis.set(\"lock:settle\", token, SetParams.setParams().nx().px(30_000)) != null;   // \"OK\" or null",
+   {"say": "The first one wins: `NX` writes the entry only if it is not there. The fault: if the holder dies, the entry stays for ever.", "lang": "text",
+    "code": "SET lock:settle one NX"},
+   {"say": "Add a limit in the same command, and a new random mark for each try. In the code, the mark is `token`.", "lang": "java",
+    "code": "String token =\n    UUID.randomUUID().toString();\n// \"OK\", or null\nboolean got = redis.set(\n    \"lock:settle\", token,\n    SetParams.setParams()\n        .nx().px(30_000)) != null;",
     "alt_lang": "kotlin",
-    "alt_code": "val token = UUID.randomUUID().toString()\nval got = redis.set(\"lock:settle\", token, SetParams.setParams().nx().px(30_000)) != null   // \"OK\" or null"},
-   {"say": "Release only your own lock: compare and delete in one command. On Redis 8.4 and later that is `DELEX`.", "lang": "java",
-    "code": "boolean released = redis.delex(\"lock:settle\", CompareCondition.valueEq(token)) == 1;   // DELEX ... IFEQ token",
+    "alt_code": "val token =\n    UUID.randomUUID().toString()\n// \"OK\", or null\nval got = redis.set(\n    \"lock:settle\", token,\n    SetParams.setParams()\n        .nx().px(30_000)) != null"},
+   {"say": "Delete only your own lock: look and delete in one command. In Redis 8.4 and newer, this is `DELEX`.", "lang": "java",
+    "code": "boolean released = redis.delex(\n  \"lock:settle\",\n  CompareCondition.valueEq(token)\n) == 1;",
     "alt_lang": "kotlin",
-    "alt_code": "val released = redis.delex(\"lock:settle\", CompareCondition.valueEq(token)) == 1L   // DELEX ... IFEQ token"},
-   {"say": "Number the holders. The acquire script adds one to a counter only when the SET worked, so a failed attempt uses no number.", "lang": "text",
-    "code": "if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', ARGV[2]) then\n    return redis.call('INCR', KEYS[2])     -- KEYS[2] = fence:{settle}, no TTL\nend\nreturn 0"},
-   {"say": "Make the store check the number. This step protects the data, and it lives in your database, not in Redis.", "lang": "sql",
-    "code": "UPDATE payout_files\n   SET content = :content, fence = :fence\n WHERE batch = :batch\n   AND fence <= :fence;     -- 0 rows: a newer holder wrote; stop"}
+    "alt_code": "val released = redis.delex(\n    \"lock:settle\",\n    CompareCondition.valueEq(token)\n  ) == 1L"},
+   {"say": "Give each holder a number. The script adds one only if the `SET` worked, so a `no` uses no number. `KEYS[2]` is the count, with no limit.", "lang": "text",
+    "code": "if redis.call('SET', KEYS[1],\n    ARGV[1], 'NX', 'PX',\n    ARGV[2]) then\n  return redis.call(\n    'INCR', KEYS[2])\nend\nreturn 0"},
+   {"say": "Let the database check the number. Zero rows mean: a newer holder was here, so stop.", "lang": "sql",
+    "code": "UPDATE payout_files\nSET content = :content,\n    fence = :fence\nWHERE batch = :batch\n  AND fence <= :fence;"}
   ]
  },
  "lab": {
-  "title": "A Redis lock with tokens and fencing, and the store that checks it",
-  "minutes": 12,
+  "title": "A lock with a mark and a number, and the store that checks it",
+  "minutes": 15,
   "needs": ["Docker"],
   "files": [f"{lab}/main/java/sfz/dist/l05/RedisLock.java", f"{lab}/main/kotlin/sfz/dist/l05/PayoutLedger.kt"],
   "run": "./gradlew :redis:test --tests 'sfz.dist.l05.*'",
   "steps": [
-   "Run the tests from the `labs` folder. Testcontainers starts Redis 8.10. On the test Mac, all 13 tests failed.",
-   "In `RedisLock.java`, write the `ACQUIRE` script and `tryAcquire`, from their Javadoc.",
-   "Write the `RELEASE` script, then `extend` with one `SET ... IFEQ`. Run `RedisLockTest` again.",
-   "In `PayoutLedger.kt`, write `write` with one call to `compute`. Run all 13 tests."
+   "Run the tests from the `labs` folder. They start a Redis of their own in Docker. Before your work, all 13 fail.",
+   "Read the names first. In the code, the mark is `token`, the number of the holder is `fence`, and the limit is `lease`. The store is `PayoutLedger`.",
+   "In `RedisLock.java`, write the script `ACQUIRE` and then `tryAcquire`. The text above each one says what it must do.",
+   "Write the script `RELEASE` and use it in `release`. Then write `extend` with one `SET ... IFEQ`. Run `RedisLockTest` again.",
+   "In `PayoutLedger.kt`, write `write` with one call of `compute`. Run all 13 tests."
   ],
   "hints": [
-   "`if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', ARGV[2]) then return redis.call('INCR', KEYS[2]) end return 0`. The Lua number arrives in Java as a `Long`.",
-   "`redis.set(key, token, SetParams.setParams().condition(CompareCondition.valueEq(token)).px(ms))` returns null when the condition was false.",
-   "Inside `compute`, return `old` to keep the stored file, or `PayoutFile(fence, content)` to replace it. A `var written = false` outside the lambda records the branch."
+   "`if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', ARGV[2]) then return redis.call('INCR', KEYS[2]) end return 0`. In Java, the number arrives as a `Long`.",
+   "`redis.set(key, token, SetParams.setParams().condition(CompareCondition.valueEq(token)).px(ms))` gives null when the mark is another one.",
+   "Inside `compute`, return `old` to keep the file, or `PayoutFile(fence, content)` to replace it. A `var written = false` before it remembers the way."
   ],
   "done_when": "All 13 tests in `sfz.dist.l05` pass."
  },
  "drill": {
-  "title": "Safe release from memory",
-  "minutes": 4,
-  "prompt": "Close the lab. Write `release(key, token)` two times: with the compare and delete Lua script, and with the Redis 8.4 command. Then write one sentence on why GET in your code and then DEL is not safe.",
+  "title": "Delete your own lock, from memory",
+  "minutes": 5,
+  "prompt": "Close the lab. Write `release(key, token)` two times: with the script, and with the command of Redis 8.4. Then write one sentence: why is a `GET` in your code, and then a `DEL`, not safe?",
   "answer": {"lang": "java", "src": REL_J, "alt": {"lang": "kotlin", "src": REL_K}}
  },
  "recap": [
-  "`SET key token NX PX ms` takes a lease in one command, and Redis ends it at the deadline also when the holder still works.",
-  "A random token and a compare and delete script (or `DELEX ... IFEQ`) stop a late holder from deleting the next lock.",
-  "A watchdog renews the lease while the JVM runs, but a pause stops the watchdog too, and etcd locks are leases as well.",
-  "A fencing token grows with each holder, and the store refuses a write with a token lower than one it accepted.",
-  "Redlock depends on timing and gives no fencing token, so use one Redis for efficiency and a check in the store for correctness."
+  "A lock for many servers is one entry in a place that all can reach. The limit belongs into the same command, or a dead server blocks the work.",
+  "A limit can end while the holder still works. Nobody tells the holder.",
+  "Write a random mark into the lock, and look and delete in one script. Then nobody deletes the lock of somebody else.",
+  "A helper makes the limit new while the job works. With no yes, the job must stop before the limit.",
+  "A full stop of the program also stops the helper. Only the database can refuse the late write, with a higher number for each holder.",
+  "If a table can check what must be true, begin with a unique rule. A lock only saves work."
  ],
  "quiz": [
-  {"q": "A job releases its Redis lock with `GET`, a compare in Kotlin, and then `DEL`. In production, two pods sometimes run the job at once. What is the most likely cause?",
-   "options": ["The UUID tokens of two pods are equal", "A pause between GET and DEL lets the lease end, and the DEL deletes the next lock",
-               "Redis runs two `SET NX` commands at the same moment", "The lease is too short for the Redis clock"],
+  {"q": "A job looks at its lock with `GET`, compares the mark in the program, and then sends `DEL`. Sometimes two servers do the job at once. What can be the reason?",
+   "options": ["Two servers made the same random mark", "The limit ended between `GET` and `DEL`, and the `DEL` hit the next lock",
+               "Redis worked on two `SET ... NX` at the same moment", "The clock of Redis is slower than the one of the server"],
    "answer": 1,
-   "why": "GET and DEL are two commands with a gap. If the lease ends in the gap and another pod takes the lock, the DEL deletes that lock, and a third pod can get in. One script, or `DELEX ... IFEQ`, has no gap."},
-  {"q": "A team moves its lock from Redis to etcd, which copies each change to three machines. A GC pause of 20 seconds still lets two holders write. Why?",
-   "options": ["etcd copies changes too slowly", "etcd keeps no lease, so the lock never ends",
-               "The lock is still a lease, and the paused holder does not know that it ended", "Three machines need a fourth to agree"],
+   "why": "Between two commands is a gap. If the limit ends there and another server takes the lock, `DEL` deletes this new lock. One script, or `DELEX ... IFEQ`, has no gap."},
+  {"q": "A team takes its lock from etcd in place of Redis. etcd saves each change on most of its three computers. A program stops for 20 seconds, and two holders write again. Why?",
+   "options": ["etcd copies its changes too slowly", "The locks of etcd have no limit, so they never end",
+               "This lock also ends when its holder is silent, and the holder does not know it", "Three computers are not enough, it needs four"],
    "answer": 2,
-   "why": "The etcd lock key belongs to a lease that the client keeps alive. A paused client stops renewing, the lease ends, and a new holder takes the lock. No lock service can stop the old holder from writing when it wakes. Jepsen saw this in etcd 3.4.3, and advised a fencing token."},
-  {"q": "The payout store accepted a write with token 34. A write with token 35 arrives. What does the store do?",
-   "options": ["It accepts the write, and 35 is now the highest token", "It refuses the write, because 34 still holds the lock",
-               "It asks Redis whether 35 holds the lock", "It accepts the write, but keeps 34 as the highest token"],
+   "why": "A stopped program cannot say \"still at work\", so its lock ends. More computers help when a computer dies, and not when the holder stops. The writes still need a number that the store checks."},
+  {"q": "The row of the job has the number 34. A write with 35 arrives. What does the database do?",
+   "options": ["It saves the write, and the row now has 35", "It refuses, because 34 still has the lock",
+               "It asks Redis if 35 has the lock", "It saves the write, and keeps 34"],
    "answer": 0,
-   "why": "The rule is: refuse a token lower than the highest that the store accepted. 35 is higher, so it comes from a newer holder. The store saves the write and keeps 35."},
-  {"q": "The fence counter `fence:{settle}` has a TTL of one day, and Redis runs with `maxmemory-policy volatile-lru`. What can go wrong?",
-   "options": ["Nothing, because INCR resets the TTL", "Redis can evict the counter or let it expire, and the next holder gets token 1 again",
-               "The counter grows past the size of a 64-bit number", "The acquire script fails, because a key with a TTL cannot be incremented"],
+   "why": "The condition is `number <= 35`, and 34 is not higher. A higher number comes from a newer holder. The database does not know the lock, and it does not need to."},
+  {"q": "The entry `number:invoices` gets a limit of one day, \"to keep Redis clean\". What can go wrong?",
+   "options": ["Nothing, because `INCR` makes the limit new", "The count begins again with 1, and the database refuses the right holder",
+               "The count gets too large for Redis", "The script fails, because `INCR` needs an entry with no limit"],
    "answer": 1,
-   "why": "A counter that goes back to 1 gives a new holder a token lower than the one that the store accepted. The store then refuses the correct holder. The counter needs no TTL, and `volatile-*` policies evict only keys with a TTL.",
+   "why": "After the entry is gone, `INCR` begins with 1. The row still has 34, so each write of the new holder gets `UPDATE 0`. The count must never go back.",
    "from": "cache-05"},
-  {"q": "A nightly job sends one summary email to each shop. Two emails on a rare night cost only a complaint. Which lock fits?",
-   "options": ["Redlock on five Redis servers", "A lock with a fencing token that the mail server checks",
-               "One Redis key with a token and a safe release", "A PostgreSQL row lock held during the full run"],
+  {"q": "Server one saved the invoice as `open`, and then it died. Nobody knows if the letter went out. What is right?",
+   "options": ["Delete the invoice, so that the next server makes it again", "Write `sent`, because most letters go out",
+               "Send the letter again with the same key", "Send the letter again with a new key"],
    "answer": 2,
-   "why": "This lock is for efficiency: a rare double run costs little. One Redis key with a token is sufficient. Redlock costs five servers and gives no fencing token, and a mail server cannot check a token."}
+   "why": "With the same key, the print company prints a missing letter, and prints nothing if it knows the key. A new key looks like a new letter.",
+   "from": "dist-01"}
  ],
  "terms": [
-  {"term": "Lease", "plain": "A lock with a deadline: the right to act until a time, which the lock service enforces."},
-  {"term": "Lock token", "plain": "A random value in the lock key, so a holder can release or extend only its own lock."},
-  {"term": "Compare and delete", "plain": "A release that deletes the key only if it still holds your token, in one command."},
-  {"term": "Watchdog", "plain": "A thread in Redisson that extends a lease while the program that holds the lock runs."},
-  {"term": "Fencing token", "plain": "A number that grows with each new holder; the resource refuses a write with a lower number."},
-  {"term": "Resource", "plain": "The thing that the job writes, such as a file store or a table: the only party that sees each write."},
-  {"term": "Redlock", "plain": "A lock on five separate Redis primaries that a client holds when 3 of them say yes in time."}
+  {"term": "Lease", "plain": "A lock with a limit, for example 30 seconds. Then it ends by itself."},
+  {"term": "Lock token", "plain": "On this page, the mark: a random text in the lock, so that a holder can find out if the lock is its own."},
+  {"term": "Script (Lua)", "plain": "Some commands that Redis does as one step. No other command comes in between."},
+  {"term": "Watchdog", "plain": "On this page, the helper: a part of the program that makes the limit new while the job works."},
+  {"term": "Fencing token", "plain": "On this page, the number of the holder. It gets higher with each new holder, and the store refuses a lower one."},
+  {"term": "Unique index", "plain": "A rule of a table: no two rows with the same values in these columns."},
+  {"term": "Advisory lock", "plain": "A lock in PostgreSQL with a number that you choose. It ends with its connection."},
+  {"term": "Redlock", "plain": "A lock on five separate Redis programs. At least three must say yes."}
  ],
  "explain_back": {
-  "prompt": "A teammate says: \"Our settlement job holds a Redis lock with a 30 second lease and a watchdog, so it can never run twice.\" Explain what can still happen, and what you add.",
-  "answer": "The watchdog is a thread in the same JVM, so a long GC pause stops it, and the lease ends while the job still believes it holds the lock. Another pod takes the lock and writes the payout file, and then the first pod wakes and writes its old file. No lock service can stop that write. I add a fencing token: each holder gets a larger number with the lock, each write carries it, and the store refuses a number lower than the last one it accepted."
+  "prompt": "A colleague says: \"Our job has a lock in Redis with 30 seconds and a helper. So it can never run two times.\" Explain what can still happen, and what you add.",
+  "answer": "The helper is a part of the same program. If the program stops for a minute, the helper stops too, and the lock ends. Another server takes it. Then the first one goes on, and it still believes that it has the lock. Redis can also die and lose the lock. So I ask what must be true, and I let the store check it: a unique rule for the invoices, or a higher number for each holder. For a letter or a payment outside, I send a key. The lock stays, because it saves double work."
  },
  "deeper": {
-  "minutes": 10,
-  "body": "Google's Chubby lock service has fencing from the start. A holder asks for a sequencer, and passes it with each write. The sequencer names the lock and the number of times it changed hands.\n\nThe same number has other names. Raft numbers each leader with a term, and a Kafka producer gets a higher epoch each time it starts again. Both do the work of a fencing token, and the tracks \"Consistency and consensus\" and \"Messaging\" come back to them.\n\nIf the resource is a database, its own locks avoid two systems. `SELECT ... FOR UPDATE` holds a row lock until the transaction ends, and `pg_advisory_lock` gives a named lock that ends with the session. If the connection dies, PostgreSQL rolls back the transaction and frees the lock, and no clock decides when it ends.\n\nRedisson's `RFencedLock` returns a token with each lock: `lockAndGetToken()` or `tryLockAndGetToken()`. Its docs say that the guarded service must refuse a token lower than the highest that it accepted, the rule of the lab's `PayoutLedger`."
+  "minutes": 8,
+  "body": "The same number has other names. Raft counts its leaders with a term. A Kafka producer with a fixed name gets a higher epoch when it starts again. Both let others refuse an old one.\n\netcd gives each change a revision, a number that only goes up. You can use the revision of the lock as the number of the holder. Jepsen tested the locks of etcd 3.4.3 in 2020, with limits of 1 to 3 seconds. Two holders were there at the same time, also in healthy clusters. In one test with stops, about 18% of the saved changes were lost. The advice is the one of this lesson: a number that the store checks.\n\nRedisson has `RFencedLock`, which gives a number with each lock. Its page calls the older `RedLock` deprecated, so do not use it for new work. `WatchdogDemo` in the lab shows the helper of Redisson with a limit of three seconds. Start Redis with `docker compose -f env/redis.yml up -d --wait`, and then run `./gradlew -q :redis:demo -Pmain=sfz.dist.l05.demo.WatchdogDemo`.\n\nIn PostgreSQL, a job can also be a row, \"taken until 10:15\". The lesson \"Lost updates\" shows it. This is a lock with a limit too, so it needs the same look at the end: is the job still mine?"
  },
  "sources": [
   {"title": "Distributed locks with Redis (Redis docs)", "url": REDIS_LOCKS},
   {"title": "How to do distributed locking (Martin Kleppmann, 2016)", "url": KLEPPMANN},
   {"title": "Is Redlock safe? (antirez, 2016)", "url": ANTIREZ},
   {"title": "Jepsen: etcd 3.4.3 (2020)", "url": JEPSEN},
-  {"title": "Locks and synchronizers (Redisson docs)", "url": REDISSON}
+  {"title": "Linux kernel documentation: IP sysctl, tcp_keepalive_time", "url": KERNEL}
  ]
 }
-# the stage: the lesson in five steps, at the top of the page (brief/gen/dist05_stage.py)
-from dist05_stage import STAGE
 L["stage"] = STAGE
-out = ROOT / "content/lessons/dist-05.json"
-out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
-print(out)
+dest = ROOT / "content/lessons/dist-05.json"
+dest.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
+print(dest.relative_to(ROOT))
