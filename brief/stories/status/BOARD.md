@@ -2,7 +2,7 @@
 
 Words = script of the film, page, diagram, notes. Scenes = the pictures of the film. Check = a fresh checker looked at all of it. This file is made by `tools/board.py`.
 
-**Ready of 158: words 20, scenes 19, check 19.** The voices and the films: `python3 tools/filmq.py status`.
+**Ready of 158: words 20, scenes 20, check 19.** The voices and the films: `python3 tools/filmq.py status`.
 
 | Lesson | Words | Scenes | Check | Open |
 |---|---|---|---|---|
@@ -125,7 +125,7 @@ Words = script of the film, page, diagram, notes. Scenes = the pictures of the f
 | dist-02 Detecting failure: timeouts, heartbeats and gray failure |  |  |  |  |
 | dist-03 Clocks you can't trust: wall clocks, monotonic clocks and NTP |  |  |  |  |
 | dist-04 Process pauses: when your own program stops the world |  |  |  |  |
-| dist-05 Leases, locks and fencing tokens | ready | in work | ready | 5 to run later (notes) |
+| dist-05 Leases, locks and fencing tokens | ready | ready | ready | 5 to run later (notes) |
 | dist-06 Ordering without a shared clock: logical clocks and IDs |  |  |  |  |
 | dist-07 System models: crashes, lies, safety and liveness |  |  |  |  |
 | dist-08 Testing distributed systems: Jepsen, TLA+ and simulation |  |  |  |  |

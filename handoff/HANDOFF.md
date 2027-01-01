@@ -33,7 +33,7 @@ Also: the release of `txn-07` has a yes, and only this one. Each other film is s
 | txn-07 | ready | ready | ready | ready | **live since 31 December 2026** |
 | sql-03, found-02, net-01, net-12, os-02, os-07, sql-08, sql-09, store-04 | ready | ready | ready | ready, looked at | **live since 1 January 2027** |
 | store-07, cache-06, enc-03, repl-03, repl-04, shard-01 | ready | ready | ready | ready, looked at | **live since 1 January 2027** |
-| txn-01, dist-01, txn-02 | ready | ready | ready | ready, looked at, on the preview | no: the owner answers first |
+| txn-01, dist-01, txn-02, dist-05 | ready | ready | ready | ready, looked at, on the preview | no: the owner answers first |
 
 The state of each step is in `QUEUE.md`. The eight finished films are on the preview address (https://sample-systems-from-zero.ai-arunav.workers.dev, made with `tools/preview.sh`; then `git restore web`), and the owner looks at them there. Three scripts for the Mac: `handoff/scripts/hearstage.py` hears the diagram voices, `handoff/scripts/closecheck.sh` closes the record of a film after the real word times, and `handoff/scripts/filmlook.sh` makes two pictures of a finished film (each place with a quick change, and 12 frames).
 
@@ -43,7 +43,7 @@ The state of each step is in `QUEUE.md`. The eight finished films are on the pre
 
 **The tracker of the owner:** a private page, made by `tools/board.py` and `tools/tracker.py` from git, the lanes and the live site; tasks, order, open questions and diary stand in `brief/stories/status/now.json`. Update and publish it each time that a film is ready or released.
 
-**Then the next core films, in this order (two side by side):** dist-05, msg-01, stream-02, derive-03.
+**Then the next core films, in this order (two side by side):** msg-01, stream-02, derive-03.
 **After them, the eight films of decision A.** The owner decided the split and the seven boxes (see above).
 
 What we learned with eight films:
