@@ -15,14 +15,14 @@ A. Split the eight long films like this:
 | found-03 | The rest | "Annualized failure rate" goes to a box on the page |
 | found-06 | The rest | "Expand and contract" and "feature flag" go to enc-03 |
 | sql-10 | The rest | "SQL injection", "transaction" and "migration" get a film of their own |
-| store-08 | The word search and the search by meaning | Time and places go out. The place is open: ask the owner |
+| store-08 | The word search and the search by meaning | Time goes to batch-04, places to cache-04 (the owner, 1 January 2027) |
 | shard-07 | The vote and the repeat | The key and the balancer get their own film |
-| batch-09 | The bad rows | "VARIANT", "Spark Connect" and the own function go out. The place is open: ask the owner |
+| batch-09 | The bad rows | "VARIANT" goes to a box on the page of batch-05, "Spark Connect" to batch-06, the own function to batch-08 (the owner, 1 January 2027) |
 | derive-06 | The delete | The fair model gets its own film |
 
 B. The seven gaps (field `missing` in `brief/stories/g*.json`) become short boxes on a page, not new lessons.
 
-In the stories since 31 December 2026: the second films of sql-10, shard-07 and derive-06 are in the field `second_film` (slugs sql-10b, shard-07b, derive-06b), the boxes in `boxes`, and what waits for an answer in `parked`. The tools know only one film for each lesson: a second film needs a small change in `tools/` and `site/film/` first.
+In the stories since 31 December 2026: the second films of sql-10, shard-07 and derive-06 are in the field `second_film` (slugs sql-10b, shard-07b, derive-06b), the boxes in `boxes`. The tools know only one film for each lesson: a second film needs a small change in `tools/` and `site/film/` first.
 
 Also: the release of `txn-07` has a yes, and only this one. Each other film is shown to the owner first. No commit of `web/`.
 
@@ -41,7 +41,7 @@ The state of each step is in `QUEUE.md`. The eight finished films are on the pre
 **The tracker of the owner:** a private page, made by `tools/board.py` and `tools/tracker.py` from git, the lanes and the live site; tasks, order, open questions and diary stand in `brief/stories/status/now.json`. Update and publish it each time that a film is ready or released.
 
 **Then the next core films, one at a time, in this order:** store-07, cache-06, enc-03, repl-03, repl-04, shard-01, txn-01, txn-02, dist-01, dist-05, msg-01, stream-02, derive-03.
-**After them, the eight films of decision A.** The owner decided the split and the seven boxes (see above). Open are only the places for the parts that leave store-08 and batch-09 (field `parked`): the owner was asked.
+**After them, the eight films of decision A.** The owner decided the split and the seven boxes (see above).
 
 What we learned with eight films:
 - Show a card only when its text comes: `ready.py <id> scenes` stops when a card is empty for about 8 seconds.
@@ -232,7 +232,7 @@ Ask the owner about: money, Higgsfield credits, a new host or Worker, downloads 
 | The sample "Two-phase commit" | Answered: yes on 31 December 2026. The yes to the list came too. It is not live yet | Release it now from the Mac, as the first lesson |
 | The list of all stories (STOP 2) | Answered: yes on 31 December 2026 | – |
 | Split eight long films? Seven gaps: short boxes or new lessons? | Answered on 31 December 2026: split, and boxes. The details are at the top of this file | – |
-| Where do the moved parts of store-08 and batch-09 go? | Asked on 31 December 2026. In the stories they stand in the field `parked` | Time to batch-04, places to cache-04, the own function to batch-08, Spark Connect to batch-06, VARIANT as a box on the page of batch-05 |
+| Where do the moved parts of store-08 and batch-09 go? | Answered on 1 January 2027: "Go with your suggestion" | In the stories: time in batch-04, places in cache-04, own function in batch-08, Spark Connect in batch-06, VARIANT as a box of batch-05 |
 | 67 finished pictures for 158 lessons, so each one comes two or three times, at least 20 lessons apart | Not asked yet. Ask at STOP 2 | Yes, with no new pictures and no credits |
 | Which lessons are the 20 to 25 core lessons? | Comes out of the stories (key `core`). Ask at STOP 2 | The proposal of item 4 |
 | May the copies of the skills stay in this public repository? | Asked on 31 December 2026 | Yes while the move runs, then take `handoff/skills/` out. Do not make the repository private: the live site gets the older videos from its public release `videos` |

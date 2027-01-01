@@ -2,7 +2,7 @@
 
 Words = script of the film, page, diagram, notes. Scenes = the pictures of the film. Check = a fresh checker looked at all of it. This file is made by `tools/board.py`.
 
-**Ready of 158: words 11, scenes 10, check 10.** The voices and the films: `python3 tools/filmq.py status`.
+**Ready of 158: words 11, scenes 11, check 10.** The voices and the films: `python3 tools/filmq.py status`.
 
 | Lesson | Words | Scenes | Check | Open |
 |---|---|---|---|---|
@@ -67,7 +67,7 @@ Words = script of the film, page, diagram, notes. Scenes = the pictures of the f
 | store-04 B+trees | ready | ready | ready | 1 to run later (notes) |
 | store-05 LSM trees, SSTables and Bloom filters |  |  |  |  |
 | store-06 Write-ahead logging and crash recovery |  |  |  |  |
-| store-07 Indexes and reading EXPLAIN | ready | in work | ready | 1 to run later (notes) |
+| store-07 Indexes and reading EXPLAIN | ready | ready | ready | 1 to run later (notes) |
 | store-08 Indexes for text, time and vectors |  |  |  |  |
 | store-09 Query execution: iterators, joins and vectors |  |  |  |  |
 | store-10 Query optimization and cardinality estimates |  |  |  |  |

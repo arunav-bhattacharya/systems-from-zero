@@ -88,7 +88,7 @@ Made by a script from g01.json to g26.json. 890 concepts, and each one is new in
 - `cache-01` Why caches work: latency, locality and hit ratios: ladder of memory; a few keys get most questions (locality); curve of misses and size; a copy can be old or gone
 - `cache-02` Inside an in-memory store: how Redis executes commands: one command after the other; cost by the number of keys; SCAN in small pieces; text on the wire (RESP); many commands in one trip (pipeline)
 - `cache-03` Core data types and their encodings: five types of values; ranking (sorted set); rank and equal points; small form and large form (listpack); cost of one key; large key
-- `cache-04` Bitmaps, HyperLogLog, geo and the Redis 8 built-ins: numbers that you must not add; one bit for each person (bitmap); estimate from the longest row (HyperLogLog); merge of two counts; places as sorted numbers (geohash)
+- `cache-04` Bitmaps, HyperLogLog, geo and the Redis 8 built-ins: numbers that you must not add; one bit for each person (bitmap); estimate from the longest row (HyperLogLog); merge of two counts; places as sorted numbers (geohash); index of boxes (R-tree)
 - `cache-05` Expiry, eviction and memory: end of a key (TTL); when an ended key leaves; full memory says no (noeviction); rules for what goes (eviction); cache apart from data
 - `cache-06` Caching patterns and stampedes: ask the cache first (cache-aside); who loads and who writes (five patterns); stampede; one loads, the others wait (single-flight); ends at different times (jitter for a TTL); load again before the end
 - `cache-07` Keeping a cache honest: invalidation, leases and consistency: delete the copy, do not write it; late reader (stale set); permission to fill (lease); version in the copy; follow the log of the database (CDC)
@@ -188,11 +188,11 @@ Made by a script from g01.json to g26.json. 890 concepts, and each one is new in
 - `batch-01` Why big data systems exist, and when you don't need one: bytes that the question reads; speed of one machine; fixed price of a cluster; slowest task (straggler); work goes to the data
 - `batch-02` Batch on one machine: pipes, sorting and hashing: small programs in one line (pipe); count with a map (hash aggregation); count with order (sort aggregation); sort in parts (external merge sort); number of different values
 - `batch-03` HDFS and MapReduce: the ideas that survived: map, shuffle, reduce; add up before sending (combiner); what may be added in parts; blocks in three copies (HDFS); store apart from the machines (object storage)
-- `batch-04` Hive: SQL on files, partitions and the metastore: files as a table (external table); one folder for each day (partition folder); skip folders (partition pruning); list of tables and folders (metastore); many tiny files
+- `batch-04` Hive: SQL on files, partitions and the metastore: files as a table (external table); one folder for each day (partition folder); skip folders (partition pruning); list of tables and folders (metastore); many tiny files; chunk of time
 - `batch-05` Columnar files: Parquet internals and pushdown: last page of the file (Parquet footer); parts of a file (row group); filter that goes to the file (predicate pushdown); asked or really skipped
-- `batch-06` The Spark execution model: plan now, work later (lazy); line that starts the work (action); one task for each piece; steps with no shuffle between (stage); list of steps for each piece (lineage)
+- `batch-06` The Spark execution model: plan now, work later (lazy); line that starts the work (action); one task for each piece; steps with no shuffle between (stage); list of steps for each piece (lineage); send only the plan (Spark Connect)
 - `batch-07` The shuffle, partitioning and joins: what a shuffle costs (shuffle files); copy the small side (broadcast join); number of parts after the shuffle; hint
-- `batch-08` The optimizer, AQE, skew and caching: change the query before it runs (Catalyst); change the plan while it runs (AQE); see the giant part; keep a result (cache)
+- `batch-08` The optimizer, AQE, skew and caching: change the query before it runs (Catalyst); change the plan while it runs (AQE); see the giant part; keep a result (cache); own function is a black box
 - `batch-09` Spark 4 for JVM engineers: Connect, ANSI and VARIANT: stop at a bad value (ANSI mode); try and keep the reason (try_cast); rows in, rows out
 - `batch-10` Warehouses and dimensional models: OLAP and star schemas: long table of events (fact table); small tables around it (dimension, star schema); write over (type 1); new row with dates (type 2); own number for each row (surrogate key); one wide table
 - `batch-11` Lakehouse tables with Apache Iceberg: table as a list of files (table format, Iceberg); state of the table (snapshot in Iceberg); change in one moment (commit of the pointer); read an old state (time travel); columns with a number
@@ -210,14 +210,6 @@ Made by a script from g01.json to g26.json. 890 concepts, and each one is new in
 - `derive-05` Trust, but verify: audits, checksums and silent corruption: compare line by line (reconciliation); number of a text (hash, SHA-256); tree of numbers (Merkle tree); chain of numbers (hash chain); number kept outside
 - `derive-06` Doing the right thing: bias, privacy, consent and the law: way of a delete for each copy; throw the key away (crypto-shredding); collect less. **Second film** "Refused, and nobody knows why": measure the faults for each group; a person who can change it
 
-## Parked: the place waits for the owner
-
-- chunk of time (out of `store-08`). Suggestion: batch-04: there, each day has its own folder, and an old month goes away in one step. It is the same idea, first for a table of PostgreSQL.
-- index of boxes (R-tree) (out of `store-08`). Suggestion: cache-04: there, Bruno looks for shops that are near. The boxes of PostGIS and the short codes of Redis answer the same question.
-- own function is a black box (out of `batch-09`). Suggestion: batch-08: there, Spark changes the query before it runs. An own function is the place where it cannot look inside.
-- send only the plan (Spark Connect) (out of `batch-09`). Suggestion: batch-06: there, the viewer learns who plans and who works. Spark Connect moves only the planner out of the program.
-- free document with types (VARIANT) (out of `batch-09`). Suggestion: a short box on the page of batch-05, because VARIANT stores typed values inside a Parquet file.
-
 ## Boxes on a page, not in a film (the seven gaps, and one of found-03)
 
 - `found-01` What is the folder "labs"?
@@ -225,6 +217,7 @@ Made by a script from g01.json to g26.json. 890 concepts, and each one is new in
 - `found-03` How often does a disk break?
 - `found-05` Serverless
 - `found-05` Microservices
+- `batch-05` A document with types: VARIANT (out of `batch-09`)
 - `found-06` The same alarm with a real tool
 - `net-03` What is a VPN?
 - `net-10` Where does a private key live?
