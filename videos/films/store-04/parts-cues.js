@@ -1,5 +1,5 @@
 // signs on the things that the voice explains, made from signs.txt by cv.py DIR signs
-KIT.cues = {"2": [[4, "found", "good", "rows=1.00", 0], [4, "threw", "bad", "9999999", 0], [6, "three", "bad", "about 3 s, for each search", 1]],
+KIT.cues = {"2": [[4, "threw", "bad", "9999999", 0], [6, "three", "bad", "about 3 s, for each search", 1]],
  "3": [[2, "nobody", "bad", "no index on the payment number", 0], [5, "mixed", "bad", "So the numbers come mixed", 0]],
  "4": [[2, "signs", "bad", "no sign", 0], [3, "ten", "good", "10 rooms: fine", 0], [3, "evening", "bad", "6,000 rooms: all evening", 1]],
  "5": [[3, "stand#2", "good", "4242", 0], [5, "other", "good", "One look: five floors are out", 0]],
@@ -21,4 +21,4 @@ KIT.cues = {"2": [[4, "found", "good", "rows=1.00", 0], [4, "threw", "bad", "999
  "22": [[4, "ten", "bad", "8.2 s", 0], [6, "asks", "good", "Make it only when somebody asks this", 0]],
  "23": [[2, "zero", "look", "0.2 ms", 0], [7, "few", "good", "An index is for a few rows out of many", 0]],
  "24": [[3, "address#2", "good", "The address leads to one page of the table", 0]],
- "26": [[1, "once", "good", "€53.24", 0], [2, "back", "good", "money back", 0]]};
+ "26": [[1, "once", "good", "found at once", 0], [2, "back", "good", "money back", 0]]};

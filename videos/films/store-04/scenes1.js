@@ -5,12 +5,12 @@
   S[2] = function () {
     var s = '', X = 300, i;
     s += W.who('Emma', 176, 250, 1.6, { on: 0, now: ['1@emma'] });
-    s += t.ter(X, 104, 900, 6, 'Emma’s SQL console', [[t.sql('EXPLAIN (ANALYZE, COSTS OFF) SELECT * FROM payments'), { on: 1, now: ['1@plan'], wait: '@asks' }], [t.sql('  WHERE payment_no = 4242424;'), { on: 1, now: [], wait: '@asks' }], [' ' + t.red('Seq Scan') + ' on payments (... rows=1.00 loops=1)', { on: 2, now: ['2@scan', '4@found'], wait: '@shows' }], ['   Filter: (payment_no = 4242424)', { on: 2, now: ['3@compares'], wait: L(2, '@shows', 150) }], ['   Rows Removed by Filter: ' + t.red('9999999'), { on: 2, now: ['4@threw'], wait: L(2, '@shows', 300) }], [' Execution Time: 3291.361 ms', { on: 2, now: ['6@three'], wait: L(2, '@shows', 450) }]], { on: 0 });
+    s += t.ter(X, 104, 900, 7, 'Emma’s SQL console', [[t.sql('EXPLAIN (ANALYZE, COSTS OFF) SELECT * FROM payments'), { on: 1, now: ['1@plan'], wait: '@asks' }], [t.sql('  WHERE payment_no = 4242424;'), { on: 1, now: [], wait: '@asks' }], [' ' + t.red('Seq Scan') + ' on payments (... rows=1.00 loops=1)', { on: 2, now: ['2@scan', '4@found'], wait: '@shows' }], ['   Filter: (payment_no = 4242424)', { on: 2, now: ['3@compares'], wait: L(2, '@shows', 150) }], ['   Rows Removed by Filter: ' + t.red('9999999'), { on: 2, now: ['4@threw'], wait: L(2, '@shows', 300) }], [' ...', { on: 2, now: [], wait: L(2, '@shows', 400) }], [' Execution Time: 3291.361 ms', { on: 2, now: ['6@three'], wait: L(2, '@shows', 450) }]], { on: 0 });
     s += t.tx(80, 426, 'The table', { on: 3, now: [], wait: '@reads' }, B) + t.tiles(X, 388, 30, 30.2, 24, 60, { on: 3, wait: '@reads' });
     for (i = 0; i < 29; i++) s += t.tiles(X + i * 30.2, 388, 1, 0, 24, 60, { on: 3, wait: L(3, '@start', i * 80) }, 'bad');
     s += t.tiles(X + 29 * 30.2, 388, 1, 0, 24, 60, { on: 4, wait: '@found' }, 'ok') + t.line('M' + X + ',470 H1194 m-9,-8 l9,8 l-9,8', { on: 3, wait: '@start' }, '#B4553F', 3.4);
     s += t.cell(80, 520, 300, 66, '1.4 GB', { on: 5, now: ['5@one'], wait: '@one' }, '') + t.tx(405, 562, '÷', { on: 5, now: [], wait: '@half' }, { a: 'middle', s: 'font-size:32px;font-weight:650' }) + t.cell(430, 520, 320, 66, '0.5 GB each second', { on: 5, now: ['5@half'], wait: '@half' }, '') + t.tx(775, 562, '=', { on: 6, now: [], wait: '@three' }, { a: 'middle', s: 'font-size:32px;font-weight:650' }) + t.cell(800, 520, 400, 66, 'about 3 s, for each search', { on: 6, now: ['6@three'], wait: '@three' }, 'bad');
-    return { s: s, dy: 10 };
+    return { s: s, dy: 8 };
   };
 
   S[3] = function () {
@@ -37,13 +37,13 @@
   var guy = function (id, mv, keys) { k.fly(id, mv, mv ? keys : [[0, keys[keys.length - 1][1], keys[keys.length - 1][2]]]); };
   S[4] = function () {
     var s = t.DEF, i, n, T0 = L(2, '@walk', 300), T1 = L(2, '@each', 500);
-    s += t.hotel(HX, HY, { on: 0 });
+    s += t.hotel(HX, HY, { on: 0 }, 0);
     for (n = 1; n < 7; n++) s += t.floor(HX, HY, n, { on: n > 1 ? 3 : 2, wait: n > 1 ? L(3, '@walk', (n - 2) * 260) : '@walk' }, 'bad');
-    s += t.cell(NX, 346, 400, 50, '6,000 rooms', { on: 1, now: ['1@six'], wait: '@six' }, '') + t.room(EX, EY, EW, EH, { on: 1, now: [], wait: '@look' }, 'Entrance hall') + t.guest(460, EY + EH - 14, 1.4, { on: 1, off: '2@walk', now: ['1@room'], wait: '@look' });
+    s += t.cell(NX, 346, 400, 50, '6,000 rooms', { on: 1, now: ['1@six'], wait: '@six' }, '') + t.room(EX, EY, EW, EH, { on: 1, now: [], wait: '@look' }, 'Entrance hall') + t.guest(440, EY + EH - 14, 1.4, { on: 1, off: '2@walk', now: ['1@room'], wait: '@look' });
     s += t.cell(556, EY + 54, 190, 62, 'no sign', { on: 2, now: ['2@signs'], wait: '@no' }, 'off');
-    s += t.room(CX, CY, CW, CH, { on: 2, now: [], wait: '@walk' }, '') + t.doors(DX, FL, { on: 2, wait: '@walk' }) + t.tx(1180, CY + 32, 'Floor 1', { on: 2, now: [], wait: '@walk' }, Object.assign({ a: 'end' }, B));
-    DX.forEach(function (x, i) { s += t.plate(x, CY + 10, '' + (1000 + i), { on: 2, now: [], wait: T0 + (T1 - T0) * (x - 405) / 620 }, 'bad'); });
-    s += t.tx(960, CY + 116, '...', { on: 2, now: [], wait: '@walk' }, B) + t.guest(405, GY, 1.4, { on: 2, now: ['2@walk'], wait: '@walk' }, 'g4b');
+    s += t.room(CX, CY, CW, CH, { on: 2, now: [], wait: '@walk' }, '') + t.doors(DX, FL, { on: 2, wait: '@walk' });
+    DX.forEach(function (x, i) { s += t.plate(x, CY + 10, ['3187', '1052', '5420', '2716', '1909'][i], { on: 2, now: [], wait: T0 + (T1 - T0) * (x - 405) / 620 }, 'bad'); });
+    s += t.tx(956, CY + 30, '...', { on: 2, now: [], wait: '@walk' }, B) + t.guest(405, GY, 1.4, { on: 2, now: ['2@walk'], wait: '@walk' }, 'g4b');
     s += t.cell(NX, 414, 400, 50, '10 rooms: fine', { on: 3, now: ['3@ten'], wait: '@ten' }, 'ok') + t.cell(NX, 482, 400, 50, '6,000 rooms: all evening', { on: 3, now: ['3@evening'], wait: '@thousand' }, 'bad');
     s += t.cell(CX, 584, CW, 56, 'A scan does this with the rows of a table', { on: 4, now: ['4@scan'], wait: '@scan' }, 'bad');
     var z = [620, 0], go = { 0: function () { k.fly('g4b', false, [[0, [0, 0], 1]]); }, 2: function (mv) { guy('g4b', mv, [[0, [0, 0], 1], [T0, [0, 0], 1, 'linear'], [T1, z, 1]]); } };
@@ -51,10 +51,10 @@
     return { s: s, dy: 0, go: go };
   };
   S[5] = function () {
-    var s = t.DEF, n, z = [-330, 0];
-    s += t.hotel(HX, HY, { on: 0 }) + t.room(EX, EY, EW, EH, { on: 0, now: [] }, '') + t.tx(EX + 18, EY + 31, 'Entrance hall', { on: 0, now: [] }, B) + t.guest(450, EY + EH - 14, 1.3, { on: 0, off: '2@floor', now: [] });
+    var s = t.DEF, n, z = [-232, 0];
+    s += t.hotel(HX, HY, { on: 0 }, 0) + t.digits(HX, HY, { on: 1, wait: '@signs' }) + t.room(EX, EY, EW, EH, { on: 0, now: [] }, '') + t.tx(EX + 18, EY + 31, 'Entrance hall', { on: 0, now: [] }, B) + t.guest(440, EY + EH - 14, 1.3, { on: 0, off: '2@floor', now: [] });
     s += t.board(560, EY, 190, '4000 to 4999', 'floor 4', { on: 1, now: ['1@sign'], wait: '@sign' }) + t.floor(HX, HY, 4, { on: 1, wait: '@floor' }, 'ok');
-    s += t.room(CX, CY, CW, CH, { on: 2, now: [], wait: 0 }, '') + t.doors(DX, FL, { on: 2, wait: 0 }) + t.tx(960, CY + 116, '...', { on: 2, now: [], wait: 0 }, B) + t.board(996, CY, 190, '4200 to 4299', 'to the left', { on: 2, now: ['2@sign'], wait: '@sign' }) + t.guest(1060, GY, 1.3, { on: 2, now: ['3@stand#2'], wait: '@floor' }, 'g5b', 0);
+    s += t.room(CX, CY, CW, CH, { on: 2, now: [], wait: 0 }, '') + t.doors(DX, FL, { on: 2, wait: 0 }) + t.tx(956, CY + 30, '...', { on: 2, now: [], wait: 0 }, B) + t.board(996, CY, 190, '4200 to 4299', 'to the left', { on: 2, now: ['2@sign'], wait: '@sign' }) + t.guest(962, GY, 1.3, { on: 2, now: ['3@stand#2'], wait: '@floor' }, 'g5b', 0);
     DX.forEach(function (x, i) { if (i !== 2) s += t.plate(x, CY + 10, '' + (4240 + i), { on: 3, now: [], wait: L(3, '@doors', i * 120) }, ''); });
     s += t.plate(DX[2], CY + 10, '4242', { on: 3, now: ['3@room'], wait: L(3, '@doors', 240) }, 'ok') + t.ring(DX[2] - 38, FL - 122, 76, 124, { on: 3, now: [], wait: '@stand#2' });
     [['The sign in the hall', '@two'], ['The sign on the floor', '@signs'], ['The corridor', '@corridor']].forEach(function (q, i) { var y = 346 + i * 52; s += t.cell(NX + 46, y, 354, 44, q[0], { on: 4, now: ['4' + q[1]], wait: q[1] }, 'ok') + t.num(NX + 18, y + 22, i + 1, { on: 4, wait: q[1] }); });
@@ -74,6 +74,9 @@
     Q.forEach(function (q, i) {
       var b = +q[4][0], w = q[4].slice(1), y = Y(i), o = { on: b, now: [], wait: w }, a = X(q[0] - .5), z = X(q[1] + .5), m = X(q[2]);
       s += t.tx(80, y + 29, 'Look ' + (i + 1), o, { c: 'k' }) + part('<rect class="own" x="200" y="' + (y + 15) + '" width="810" height="10" rx="5" fill="#E6EAF1"/>', KP(o)) + part('<rect class="own" x="' + a + '" y="' + (y + 9) + '" width="' + (z - a) + '" height="22" rx="5" fill="#BBD0F2"/>', KP(o));
+      // the part that is out gets grey at its words; the last two ranges are short, so their numbers stand beside them
+      if (i < 2) { var g0 = i ? a : m, g1 = i ? m : z; s += part('<rect class="own" x="' + (g0 - 1) + '" y="' + (y + 7) + '" width="' + (g1 - g0 + 2) + '" height="26" fill="#fff"/><rect class="own" x="' + g0 + '" y="' + (y + 9) + '" width="' + (g1 - g0) + '" height="22" rx="5" fill="#E1E6EF"/>', KP({ on: b, now: [], wait: i ? '@lower' : '@upper' })); }
+      if (i === 4 || i === 5) s += part('<rect class="own" x="562" y="' + (y + 5) + '" width="104" height="30" fill="#fff"/>' + text(614, y + 27, q[0] + ' to ' + q[1], { a: 'middle', c: 'k', s: 'font-size:22px' }), KP(o));
       s += t.cell(m - 25, y + 1, 50, 38, '' + q[2], { on: b, now: [q[4]], wait: w }, i === 6 ? 'ok' : 'blue') + t.tx(1050, y + 29, q[3], { on: b, now: [], wait: q[5] ? q[5].slice(1) : L(b, w, 250) }, i === 6 ? G : B);
     });
     s += t.cell(80, 550, 1120, 58, 'Search by halves: each look throws away half of the rest', { on: 6, now: ['6@halves'], wait: '@halves' }, 'ok');
@@ -97,10 +100,10 @@
   S[8] = function () {
     var s = '', P = function (i) { return 80 + i * 40.15; }, M = function (i) { return P(i) + 18; }, J = [14, 7, 10, 12, 11], y = 186, i, h;
     s += t.tx(80, 128, 'The sorted list, on the disk', { on: 0, now: ['1@disk'] }, B) + t.tiles(P(0), y, 28, 40.15, 36, 62, { on: 1, wait: 0 });
-    J.forEach(function (p, i) { var w = L(2, '@far', i * 520 - 300), o = { on: 2, wait: w }; if (i) { var a = M(J[i - 1]), b = M(p), g = b > a ? -12 : 12; s += t.line('M' + a + ',' + (y - 24) + ' C' + a + ',' + (y - 40 - Math.abs(b - a) * .1) + ' ' + b + ',' + (y - 40 - Math.abs(b - a) * .1) + ' ' + b + ',' + (y - 24), o, '#8FA9D6', 2.6); } s += t.tiles(P(p), y, 1, 0, 36, 62, o, i < 4 ? 'bad' : 'blue') + t.num(M(p), y + 38, i + 1, o); });
+    J.forEach(function (p, i) { var w = i < 4 ? L(2, '@far', i * 520 - 300) : '@one', o = { on: i < 4 ? 2 : 5, wait: w }; if (i) { var a = M(J[i - 1]), b = M(p), g = b > a ? -12 : 12; s += t.line('M' + a + ',' + (y - 24) + ' C' + a + ',' + (y - 40 - Math.abs(b - a) * .1) + ' ' + b + ',' + (y - 40 - Math.abs(b - a) * .1) + ' ' + b + ',' + (y - 24), o, '#8FA9D6', 2.6); } s += t.tiles(P(p), y, 1, 0, 36, 62, o, i < 4 ? 'bad' : 'blue') + t.num(M(p), y + 38, i + 1, o); });
     // one page, open: 366 numbers as dots
     h = ''; for (i = 0; i < 366; i++) h += '<circle class="own" cx="' + (102 + (i % 61) * 8.35) + '" cy="' + (350 + Math.floor(i / 61) * 24) + '" r="2.700" fill="#A9B8D2"/>';
-    s += t.line('M' + M(11) + ',' + (y + 66) + ' V286', { on: 3, wait: '@page' }, '#8FA9D6', 2.6) + t.page(80, 290, 540, 210, 'One page of the list', { on: 3, now: ['3@page', '5@pages'], wait: '@page' }, 'blue', '8 KB') + part(h, KP({ on: 3, now: [], wait: '@page' }));
+    s += t.line('M' + M(11) + ',' + (y + 66) + ' V286', { on: 3, wait: '@page' }, '#8FA9D6', 2.6) + t.tx(M(11) + 12, y + 86, 'the last page', { on: 3, off: 5, now: [], wait: '@page' }, { s: 'font-size:21px;fill:#4A5670' }) + t.tx(M(11) + 12, y + 86, 'look 5', { on: 5, now: [], wait: '@one' }, { s: 'font-size:21px;fill:#4A5670' }) + t.page(80, 290, 540, 210, 'One page of the list', { on: 3, now: ['3@page', '5@pages'], wait: '@page' }, 'blue', '8 KB') + part(h, KP({ on: 3, now: [], wait: '@page' }));
     s += t.cell(80, 522, 260, 50, '366 numbers', { on: 5, now: ['5@hundred'], wait: '@three' }, '') + t.cell(360, 522, 260, 50, 'we used one', { on: 5, now: ['5@one'], wait: '@used' }, 'bad') + part('<circle class="own" cx="' + (102 + 30 * 8.35) + '" cy="398" r="9" fill="#2E5FB4"/>', KP({ on: 5, now: [], wait: '@one#2' }));
     s += part('<rect class="own" x="86" y="330" width="532" height="58" rx="6" fill="#fff" fill-opacity=".78"/><rect class="own" x="86" y="388" width="254" height="22" fill="#fff" fill-opacity=".78"/>', KP({ on: 6, now: [], wait: '@half' }));
     s += t.duo(660, 290, 540, '24 looks: about 15 pages', 'The last looks stay inside one page', { on: 3, now: ['3@fifteen'], wait: '@twenty' }, NAVY, { on: 3, wait: '@twenty' }) + t.duo(660, 404, 540, 'Each page: a trip to the disk', 'The search waits', { on: 4, now: ['4@trip'], wait: '@trip' }, RED, { on: 4, wait: '@waits' }, R) + t.cell(660, 522, 540, 50, 'One answer: higher, or lower', { on: 6, now: ['6@higher'], wait: '@higher' }, '');
