@@ -59,7 +59,7 @@
 | 26 | Dos and don’ts |  | 32 s |
 | 27 | Ivo on the platform again |  | 31 s |
 
-Total: about 15:09.
+Total: about 15:10.
 
 ### 1. 50 dollars, and the page says zero
 
@@ -197,7 +197,7 @@ Total: about 15:09.
 
 **Picture:** Copy A with a large card “report: all cards, 6 s”. Inside main: a changed row in two versions, an old grey one and a new one; a broom takes the old one away, and this clean-up goes into the log as an entry. At copy A, the entry “clean up” stands in front of the report and waits; the payments stand behind it, red. The report ends, all go on: 3.6 s. Then the same with a report of 60 s: a clock runs to 30, and the report gets a red cross: ERROR: canceling statement due to conflict with recovery. The real lines: copy A longest 30,197 ms, copy B longest 11 ms.
 
-1. And at five o’clock, what happened to Ivo? In this minute, a report ran on copy A.
+1. And at five o’clock, what happened to Ivo? In this minute, copy A also worked on a report.
 2. A report reads many rows, and it wants to see them as they were at its start.
 3. When a row changes, PostgreSQL keeps the old version for a while, and cleans it up later.
 4. This clean-up also comes to the copy in the log. But the report there still needs the old rows.
@@ -316,7 +316,7 @@ Total: about 15:09.
 4. The fault was in the page. So Cityline must repair the harm, and not only for Ivo.
 5. Rosa searches for the same card and the same amount two times in two minutes, in that evening.
 6. She finds two cards. But maybe one person wanted to pay two times.
-7. So no program takes a payment away. Cityline asks: do you want one of them back?
+7. So a program must not take a payment away. Cityline asks: do you want one of them back?
 8. Ivo says yes. His refund is a new row in the table of the refunds. Both payments stay.
 
 ### 24. All parts in one picture
