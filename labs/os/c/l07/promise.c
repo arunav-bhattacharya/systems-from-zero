@@ -3,6 +3,7 @@
 //   gcc -O2 -o /tmp/promise os/c/l07/promise.c
 //   /tmp/promise 100 0       reserve 100 GB, touch nothing
 //   /tmp/promise 4 1024      reserve 4 GB, then touch 1 GB of it, 64 MB at a time
+//   /tmp/promise 12 0 5      reserve 12 GB, touch nothing, and keep the promise for 5 seconds
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,5 +49,6 @@ int main(int argc, char **argv) {
         if ((off + 4096) % (64 << 20) == 0)
             printf("touched %4zu MB, RSS %4ld MB\n", (off + 4096) >> 20, field_mb("/proc/self/status", "VmRSS"));
     }
+    if (argc > 3) sleep(atoi(argv[3]));                     // keep the promise for some seconds
     return 0;
 }

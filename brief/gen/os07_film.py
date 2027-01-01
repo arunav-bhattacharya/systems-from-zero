@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""The script of the film of os-07, "The number 137". Run: python3 brief/gen/os07_film.py
+It writes videos/films/os-07/story.json. Each output that the film shows is in brief/runs/os-07/film.log: a night job in Java (Poster.java) in a container with 1,024 MB, and the small C programs cow.c and promise.c."""
+import json, pathlib
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+S = []
+def step(title, picture, *lines, **k): S.append({"title": title, "picture": picture, **k, "lines": list(lines)})
+
+step("The number 137",
+     "Zoe at home at night, beside a dark window. On her laptop: the poster job is gone, the log stops in the middle of a line, and the number 137. Behind the scene: a lift from the front with open doors and a sign “1,000 kg”. Four people stand inside, the sign is red, and the largest one is red. At the title the largest one takes a second lift, and both signs are green.",
+     "It is night, and Zoe is at home. At two, a job makes a poster of all photos of today.",
+     "But then the job is gone. No poster is there, and no error.",
+     "The log stops in the middle of a line. The only trace is a number: one hundred and thirty-seven.",
+     "The computer promised more memory than it had.",
+     "Then the memory was full, and the largest program had to leave, with no warning.",
+     "The topic is promises of memory: how a computer makes them, and how it breaks them.",
+     "In this video, you read this number, and you say who must leave when the memory is full.",
+     open={"problem": "A night job is gone with no error. Its log stops in the middle of a line, and the only trace is the number 137.",
+           "topic": "Promises of memory", "promise": "You read the number 137, you say who must leave when the memory is full, and you calculate how much memory a container needs."})
+step("A line with no end",
+     "Zoe, a round portrait. The end of the log: resizing photo 1692, 1693, and then “resizing photo ” with no number. Two rows: the test with 10 photos: ready. The night with 2,400 photos: gone.",
+     "Zoe is a developer at Snapbook, a shop for photo books. She looks at the last line of the log.",
+     "Each line has the number of a photo. In the last one, this number is missing.",
+     "When Java has too little memory, it writes an error with the line of code. This log has no error.",
+     "In the test, all is well. But it has ten photos, and the night has two thousand four hundred.")
+step("More tickets than seats",
+     "A plane with 100 seats. The airline sells 110 tickets. On most days, ten people do not come, and each person at the gate gets a seat.",
+     "Think of an airline. It sells one hundred and ten tickets for a plane with one hundred seats.",
+     "This is no mistake. On most days, ten people do not come, and all others get a seat.",
+     "So a ticket is only a promise, and at the sale nobody sees a problem.")
+step("One day, all of them come",
+     "The same gate. 110 people come. Ten too many. In this story, the staff choose the person with the most luggage. This person stays, and the plane leaves.",
+     "But one day, all of them come. Now ten people too many stand at the gate.",
+     "The plane cannot grow. So somebody must stay here, and the staff at the gate decide.",
+     "In this story, they choose the people with the most luggage.",
+     "These people did nothing wrong, and nobody asked them. The promise was too large.")
+step("Take the number apart",
+     "137 = 128 + 9. The sign 9 KILL. The terminal: docker inspect says 137 true.",
+     "When a signal ends a program, the status is one hundred and twenty-eight plus its number.",
+     "So one hundred and thirty-seven is one hundred and twenty-eight plus nine.",
+     "Nine is the signal KILL. No program can stop it, and no program even sees it.",
+     "Zoe asks Docker, the tool that runs the job in a closed package, a container.",
+     "It says one hundred and thirty-seven, and true at the word OOM. This is short for out of memory.",
+     "So the memory was full, and somebody sent a nine. Who was it?")
+step("A promise of memory",
+     "A program asks for memory and gets four addresses, all empty. Below: pages of 4 KB. It touches one: a real page comes. Two numbers: promised 4 pages, touched 1 page.",
+     "When a program asks for memory, it gets addresses. Behind them, no real memory is there yet.",
+     "Memory comes in small pieces of four kilobytes. One piece is called a page.",
+     "At the first touch of a page, the program waits for a moment, and it gets a real one.",
+     "The kernel gives it. The kernel is the core of the system, and it owns all memory.",
+     "So two numbers are important: the promised memory, and the touched memory.",
+     "The promise is the ticket. The touch is the person at the gate.")
+step("A copy in four milliseconds",
+     "A program with 512 MB. Two bars on one scale: to copy the memory 194 ms, fork 4 ms. A question mark.",
+     "Linux makes such promises in many places. The first one is fork: a program makes a copy of itself.",
+     "Zoe takes a program with five hundred and twelve megabytes.",
+     "To copy this memory byte by byte takes nearly two hundred milliseconds.",
+     "Now she copies the whole program with fork. The copy is there after four milliseconds.",
+     "And the copy can read all of the memory. How is this possible?")
+step("Nobody copied",
+     "Two programs, one row of pages. Lines from both to the same pages. A small sign on each page: ask first. The copy writes into page 3: only page 3 is there two times.",
+     "Nobody copied the memory. Both programs look at the same pages.",
+     "The kernel only puts a note on each page: do not write here, ask me first.",
+     "As long as both only read, one set of pages is enough for two.",
+     "Now the copy writes one letter into page three. The kernel copies this one page, and no other.",
+     "So only a changed page is there two times. This is called copy-on-write.")
+step("Count the real memory",
+     "Bars: after fork shared 512. After the writes: shared 384, own 128 for each of the two. The sum: 640 and not 1,024.",
+     "Zoe counts. After fork, all five hundred and twelve megabytes are shared.",
+     "The copy writes into each fourth page. Now one hundred and twenty-eight megabytes are its own.",
+     "So both together use six hundred and forty megabytes, and not one thousand and twenty-four.",
+     "But the promise is larger. If one of them writes into each page, both together need it all.")
+step("A file can be a promise too",
+     "A file of 256 MB on the disk. mmap: a row of empty places in the program. Touch: the pages come in. The numbers: 33 MB, 33 MB, 289 MB.",
+     "A file can be such a promise too. A program says: show me this file as memory.",
+     "It has two hundred and fifty-six megabytes. The answer comes at once, and memory is still empty.",
+     "Then the program touches each page, and now the pages of the file come in.",
+     "This is called mmap. Some databases read their large files in this way.",
+     "The kernel can take such a page back when nobody changed it, because the file still has it.")
+step("More promises than memory",
+     "A computer with 16 GB. Program 1 asks for 12 GB: yes. Program 2 asks for 12 GB: yes. A bar with 24 over the line of 16. Then 100 GB: no.",
+     "How many promises does the kernel give? Zoe tests it on a computer with sixteen gigabytes.",
+     "One program asks for twelve gigabytes. The answer is yes.",
+     "A second one asks for twelve too, and the answer is yes again. Now twenty-four are promised.",
+     "This is called overcommit: more promises than memory.",
+     "It mostly goes well, because most programs touch only a part of their memory.",
+     "For one hundred gigabytes in one piece, the kernel says no. Some computers say yes even to this.")
+step("A limit for one container",
+     "A container with a limit of 256 MB. promise asks for 4 GB: yes. It touches 64, 128, 192. Then: Killed. Status 137.",
+     "The poster job has a container of its own. With no limit, it can take the memory of all others.",
+     "So a container gets a limit. Zoe tests a small one: two hundred and fifty-six megabytes.",
+     "A program in it asks for four gigabytes. The answer is yes, because a promise is cheap.",
+     "It touches pages: sixty-four, one hundred and twenty-eight, one hundred and ninety-two megabytes.",
+     "And then comes one word: killed. The status is one hundred and thirty-seven.")
+step("Why is no error there?",
+     "Two moments in time. Moment 1: “4 GB, please” - “Yes”. Moment 2: a line of code writes into a page; the limit is full. No way for an answer. The kernel looks for free pages, finds too few, and sends 9.",
+     "Why does the program get no error?",
+     "When it asked for the memory, all was well, and the answer was yes.",
+     "Later, it only writes a number into a page. To such a line of code, nobody can say no.",
+     "But the limit is full, and a page is needed now. First, the kernel takes back pages with no use.",
+     "If this is not enough, it must end a program. This part of the kernel is called the OOM killer.")
+step("Who must leave?",
+     "One container of 256 MB, two programs. The large one: 160 MB, it sleeps. The small one grows to 64, 128. The large one gets the 9. The small one ends with 0.",
+     "Whom does it choose? Zoe starts two programs in one container.",
+     "The large one has one hundred and sixty megabytes. It sleeps, and it asks for nothing.",
+     "Then a small one starts. It touches page after page, up to one hundred and twenty-eight megabytes.",
+     "Together, this is too much. The large one gets the nine, and the small one ends with zero.",
+     "So the kernel looks at the size, and not at who asked last. Often, your service is the largest.")
+step("Two limits of a Java program",
+     "Two containers of 256 MB with the same program. Left: heap 121 MB, full first: OutOfMemoryError with a line of code, status 1. Right: heap up to 989 MB, the container is full first: no error, 137.",
+     "Java has a limit of its own, for its heap. This is the place for the objects of a program.",
+     "So a Java program in a container has two limits, and each one ends it in another way.",
+     "Zoe takes a program that only collects memory, in the container with the small limit.",
+     "First, its heap is small, and it is full first. Java writes an error, and the status is one.",
+     "Then the heap may grow to one gigabyte. Now the container is full first.",
+     "No error comes, only one hundred and thirty-seven. This is the night of the poster.")
+step("The graph is calm",
+     "The graph of the heap: 111, 181, 312, 325, 449 of 773. Calm. Then the second line: the full process: 244, 433, 551, 759, 879. The line of the limit at 1,024.",
+     "The poster has a container with one thousand and twenty-four megabytes. The heap may take most.",
+     "The graph of the heap is calm. At photo two thousand, four hundred and forty-nine are in use.",
+     "But the library for the poster takes its memory outside the heap, and the graph does not show it.",
+     "The full process has eight hundred and seventy-nine megabytes at the same photo.",
+     "Before the last photo, the container is full, and the kernel ends the job.")
+step("Calculate the night",
+     "A bar from three parts: 544 photos in the heap, 300 poster outside the heap, 251 Java itself and free room. Sum 1,095. The line of the limit: 1,024.",
+     "How much does the whole night need? Zoe gives the job a larger container, and measures it.",
+     "The photos in the heap take five hundred and forty-four megabytes.",
+     "The poster outside the heap takes three hundred.",
+     "Java itself, and the free room of its heap, take two hundred and fifty-one.",
+     "Together, this is one thousand and ninety-five. The limit was one thousand and twenty-four.",
+     "And the test with ten photos needs about one hundred. So it was always green.")
+step("The lost lines",
+     "The job with a box “8 KB”. Lines fall into the box. A full box goes to the log. The last box is half full when the 9 comes: it is gone. The log: 1,693. The job: after 2,000.",
+     "One question is left: why does the log stop in the middle of a line?",
+     "The job does not write each line at once. It collects them, and writes blocks of eight kilobytes.",
+     "The end of a block can be in the middle of a line.",
+     "The next block was not full when the nine came, so its lines are lost.",
+     "The job was at about photo two thousand. The log ends at sixteen hundred and ninety-three.")
+step("Enough room",
+     "The container: 1,536 MB. The bar of 1,095 fits, with room. The terminal: poster is ready, 2400 photos, 0 false. Two graphs: the heap and the full process.",
+     "Now Zoe gives the container one and a half gigabytes: the full need, and some room.",
+     "She starts the night again. All photos are on the poster, and the status is zero.",
+     "Another cure is to need less: the job can make the poster in parts, with fewer photos in memory.",
+     "And Zoe adds a second graph: the memory of the full process, beside the heap.")
+step("From yes to 137",
+     "The whole way in one row: ask - yes - touch - the count goes up - the limit - take pages back - the largest one gets a 9 - 137.",
+     "Look at the whole way again.",
+     "The program asks for memory, and the kernel says yes. This is only a promise.",
+     "The program touches the pages, and the count of its container goes up.",
+     "At the limit, the kernel takes back what it can. Then the largest program gets a nine.",
+     "The program can say nothing. Only the number one hundred and thirty-seven stays.")
+step("When is this right?",
+     "Three rows: a job that anybody can start again: right. A database: bad, give it enough room. A program that needs more and more: repair it.",
+     "Is such a hard end always bad? No. It keeps all other programs on the computer alive.",
+     "It is right for a program that anybody can start again, and that loses nothing.",
+     "For a database, it is a bad end. So give it enough room, and a container of its own.",
+     "And some programs take more and more memory, and never give it back. More room only moves the end.")
+step("Dos and don’ts",
+     "Two cards: Do and Do not, with three rows each.",
+     "Do look at the exit status, because the log of the program cannot tell you.",
+     "Do measure the full process with the real work of the night, because the heap is only a part.",
+     "Do make the container larger than the heap, because Java needs memory outside it too.",
+     "Do not answer with a larger heap, because then the container can be full even earlier.",
+     "Do not test only with ten photos, because a small test never comes near the limit.",
+     "And do not trust a yes to a request for memory, because it is only a promise.")
+step("Two o’clock again, and your turn",
+     "Zoe at night. The poster is ready, status 0. Your turn: docker inspect on a container of your own. Three numbers: the heap, the full process, the limit.",
+     "It is two o’clock again. The job ends with zero, and the poster is ready.",
+     "Now it is your turn. Take one container of your own, and look at its last status.",
+     "Then compare three numbers: the heap, the full process, and the limit of the container.")
+
+story = {
+ "slug": "os-07", "lesson": "os-07", "title": "Promises of memory", "style": 2,
+ "claim": "The kernel promises more memory than it has. When the promise cannot be kept, it ends the largest program with no warning, and only the number 137 stays.",
+ "idea": "A night job is gone at two o'clock, and its log stops in the middle of a line. The airline with 110 tickets for 100 seats shows one time, in steps 3 and 4, a promise, a gate, and somebody who must stay. Then the film takes the number 137 apart and builds the promise: addresses, pages, fork with copy-on-write, a file in memory, overcommit. In a small container the promise cannot be kept, and the largest program must leave. At the end, Zoe calculates the night: 1,095 MB in a container of 1,024.",
+ "map": [["A promise of memory", "A ticket"], ["A page that is touched", "A person at the gate"], ["The memory of the computer", "The seats"], ["The OOM killer", "The staff at the gate"]],
+ "limits": [
+  "A real airline asks who wants to stay, and pays for it. The staff of this story choose by luggage, because the kernel chooses by size, and asks nobody.",
+  "Poster.java is a small program of the lab: 200 KB for a small photo in the heap, and 128 KB for its place on the poster outside the heap. The outputs are real runs in Docker on Linux with 16 GB.",
+  "The times of step 7 are from a computer in the cloud. On a test Mac, the copy took 24 to 28 ms, and fork about 1 ms.",
+  "Java with -Xmx800m shows 773 MB, because one small part of the heap is always kept empty.",
+  "The photo at which the job ends changes a little in each run.",
+  "A kernel with the setting overcommit_memory = 1 says yes to 100 GB too. With 2, it gives no more promises than it can keep.",
+  "The OOM killer chooses by size, and a setting for each program (oom_score_adj) can change the choice."],
+ "poster": "1.9", "say": {}, "fine": [],
+ "view": {"open": [1], "analogy": [3, 4], "back": [6], "job": [16, 17, 19], "where": [2, 21], "when": [21], "dos": [22],
+  "hard": {"the number 137": [5], "a promise of memory": [6, 7, 8, 9, 10], "more promises than memory": [11], "no error": [12, 13], "who must leave": [14], "two limits": [15, 16, 17], "the lost lines": [18]}},
+ "steps": S}
+(ROOT / "videos/films/os-07").mkdir(parents=True, exist_ok=True)
+(ROOT / "videos/films/os-07/story.json").write_text(json.dumps(story, ensure_ascii=False, indent=1) + "\n")
