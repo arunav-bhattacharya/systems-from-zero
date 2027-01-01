@@ -20,3 +20,11 @@ Start each round with `git pull --rebase` on the branch `handoff/systems-from-ze
 5. Fill in the row, commit, push.
 
 The release stays on the Mac: the films are not in git, each deploy replaces all files of the site, and the sign-in for Cloudflare is only there.
+
+## Two lessons side by side (the owner, 1 January 2027: "you can leverage Mac 2 to get things done faster")
+
+- Two lessons are in work at the same time, from two different subjects. While one is drawn, the next one is written.
+- This Mac: the tests with Docker and Java, the words, the drawings, the release. Mac 2 has no Docker.
+- Mac 2: each voice (`tools/filmq.py voice --far ID`), each render (`tools/filmq.py render --far ID`), and the heavy checks of a drawn film: `tools/far.sh ID slides check empty scan`. It brings the slides back.
+- After the voice: `tools/filmq.py time ID`, and not the engine directly. The render lane waits until this lane has marked the times. For shard-01 it waited 18 minutes for nothing.
+- Only one job for one film at a time, because `far.sh` copies the work folder of the film there and back.
