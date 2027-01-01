@@ -59,3 +59,6 @@ In the cloud: Linux x86_64, Java 21, Docker, 31 December 2026 (the clock of the 
 - A fresh helper looked at all slides: 12 points, all repaired (the taxi call, "the pool is first" in place of "closes first", the lamp after the reset, two scales, and others).
 - Emma is the developer (`emma-office`). In the taxi story, You is `cu12` and the office is `cu9`.
 - "The pool is first" means: it does not use the old connection again. The Java pool can close it a little later, and the log shows it.
+
+## Check
+2026-12-31, on the Mac: all slides again with the real word times. The record is closed.
