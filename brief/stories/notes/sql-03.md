@@ -58,3 +58,10 @@ The times of the join methods (17,242 ms and 110.7 ms) are from an older run on 
 | query inside a query | new here in one sentence (sql-05 goes deeper) | 16 | 4 |
 | the trap of NOT IN | new | 17, 18, 19 | 5 |
 | plan (EXPLAIN), hash table | new here in one step (sql-05, store-09 go deeper) | 21 | 6 |
+
+## Film
+- Files: `scenes0.js` (opening, a zip from the front), `scenes1.js` (2 to 9), `scenes2.js` (10 to 17), `scenes3.js` (18 to 25), `parts.js` (console with the prompt `shop(#`, cards of customers and payments, coats, the zip), `signs.txt` (49 signs).
+- Drawn before the voice, with estimated word times. After `voice time`: `check empty scan`, look at all slides again, then `record`.
+- Helper in steps 4 and 18: a man (`cu17`), because the voice says "he". Lena is `cu16`, the same person as guest 4.
+- The command of the last step is `git grep`, because it also finds `NOT IN (` with the SELECT on the next line, as Zoe writes it. Tested on both forms.
+- Step 20 says "NOT EXISTS: 400" on a card. The run is in `film.log`.

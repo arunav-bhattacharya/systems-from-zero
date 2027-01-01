@@ -120,8 +120,8 @@ WHERE customer_id NOT IN (SELECT customer_id FROM accounts);
  "own": {"title": "Look into your own code", "minutes": 5,
   "steps": ["Go to the folder of a project with SQL in it, and run the command.", "For each line that it finds: can the column in the inner query be NULL?", "If yes, write the same question with `NOT EXISTS`, and compare the number of rows.",
             f"Clean up: in the SQL console, run `\\c course` and then `DROP DATABASE shop;`. Leave it with `\\q`."],
-  "code": {"lang": "bash", "title": "in your project", "src": "grep -rniE \"not in *\\( *select\" --include='*.sql' --include='*.kt' --include='*.java' .\n"},
-  "expect": "Each line of the output is a file, a line number and the query. No output means that no such query stands on one line. A query over two lines stays out of sight."},
+  "code": {"lang": "bash", "title": "in your project", "src": "git grep -niE \"not in *\\( *(select|$)\"\n"},
+  "expect": "Each line of the output is a file, a line number and the query. The pattern finds `NOT IN (` with a `SELECT` behind it or on the next line. No output means that Git knows no file with such a line."},
 }
 REFS = {
  "join": [{"title": "PostgreSQL 18: Joined tables", "url": PG + "queries-table-expressions.html", "kind": "docs"}],

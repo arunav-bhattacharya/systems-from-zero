@@ -5,4 +5,4 @@ Change only the row of your lesson, and only the column of your side. A date, or
 | Lesson | Cloud: words ready | Mac: voice, times | Cloud: drawn and checked | Mac: rendered | Mac: live |
 |---|---|---|---|---|---|
 | txn-07 | 2026-12-30 | 2026-12-30 | 2026-12-30 | 2026-12-30 | no: ready for the release. The owner said yes to the list on 2026-12-31 |
-| sql-03 | 2026-12-31 | no | no: the drawing started on 2026-12-31 | no | no |
+| sql-03 | 2026-12-31 | no: can start now | no: drawn and checked on 2026-12-31 with estimated word times (`ready.py sql-03 scenes`: READY). Left after the real times: `time`, `check empty scan`, slides, `record` | no | no |

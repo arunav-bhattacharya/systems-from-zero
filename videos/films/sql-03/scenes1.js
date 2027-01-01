@@ -31,11 +31,15 @@
     s += tags(function (i) { return { on: 1, now: i === 2 ? ['1@numbers', '3@numbers', '4@guest'] : i === 3 ? ['1@numbers', '5@guest'] : ['1@numbers', '3@numbers'], wait: L(1, '@numbers', -100) + i * 110 }; });
     s += t.rail(650, 1150, RY + 2, { on: 2, wait: '@coats' });
     CX.forEach(function (x, i) { var late = i > 2; s += t.coat(x, CY, 1.18, i, CN[i], { on: late ? 4 : 2, now: late ? ['4@two'] : i === 2 ? ['3@coat', '4@guest'] : ['3@coat'], wait: late ? L(4, '@brought', -100) + (i - 3) * 260 : L(2, '@coats', -100) + i * 150 }); });
-    s += part(label(900, 404, 'The coats, in another room'), { on: 2, now: ['2@room'], wait: '@another' });
-    s += t.duo(652, 454, 548, 'The same number', 'A coat and its guest belong together', { on: 3, off: '4@guest', now: ['3@together'], wait: '@numbers' }, NAVY, { on: 3, off: '4@guest', wait: '@bring' });
-    s += t.duo(652, 454, 250, 'Guest 3', 'Three coats', { on: 4, now: ['4@guest'], wait: '@guest' }, NAVY, { on: 4, wait: '@three#2' }) + t.duo(922, 454, 278, 'Guest 4', 'No coat, but a guest', { on: 5, now: ['5@guest'], wait: '@guest' }, NAVY, { on: 5, wait: '@no' });
-    s += part(label(323, 540, 'The list of guests'), { on: 5, now: ['5@list'], wait: '@stands' });
-    return { s: s, dy: 10 };
+    s += part(label(900, 140, 'The coats, in another room'), { on: 2, now: ['2@room'], wait: '@another' });
+    // one line for each number, one after the other. Then three lines from guest 3
+    var way = function (a, b, v, o, n) { return part('<path d="M' + GX[a] + ',' + (GY + 74) + ' V' + (v - 14) + ' q0,14 14,14 H' + (CX[b] - 14) + ' q14,0 14,-14 V388" fill="none" stroke="#5F7FB8" stroke-width="3.4" stroke-linecap="round"/>', Object.assign({ cls: 'draw keep' }, o)); };
+    [['@numbers', '@coat'], ['@coat', '@guest'], ['@guest', 0]].forEach(function (q, i) { s += way(i, i, 522, { on: 3, off: q[1] ? '3' + q[1] : '4@brought', wait: q[0] }); });
+    s += [0, 1, 2].map(function (n) { return way(2, 2 + n, 522, { on: 4, wait: L(4, '@brought', 0) + n * 260 }); }).join('');
+    s += t.duo(652, 550, 548, 'The same number', 'A coat and its guest belong together', { on: 3, off: '4@guest', now: ['3@together'], wait: '@numbers' }, NAVY, { on: 3, off: '4@guest', wait: '@bring' });
+    s += t.duo(652, 550, 250, 'Guest 3', 'Three coats', { on: 4, now: ['4@guest'], wait: '@guest' }, NAVY, { on: 4, wait: '@three#2' }) + t.duo(922, 550, 278, 'Guest 4', 'No coat, but a guest', { on: 5, now: ['5@guest'], wait: '@guest' }, NAVY, { on: 5, wait: '@no' });
+    s += part(label(323, 566, 'The list of guests'), { on: 5, now: ['5@list'], wait: '@stands' });
+    return { s: s, dy: 0 };
   };
 
   // step 4: the wet paper and the careful helper
@@ -43,8 +47,8 @@
     var s = '', H = [610, 470];
     s += guests(function (i) { return { on: 0, now: i === 3 ? ['3@guest', '4@hers'] : [] }; }) + tags(function (i) { return { on: 0, now: i === 3 ? ['3@guest'] : [] }; });
     s += t.rail(650, 1220, RY + 2, { on: 0 }); [690, 778, 866, 954, 1042].forEach(function (x, i) { s += t.coat(x, CY, 1.08, i, CN[i], { on: 0 }); });
-    s += t.coat(1150, CY, 1.08, 5, '', { on: 1, now: ['1@coat', '3@wet', '4@coat'], wait: '@coat' }, 1) + part(label(1112, 394, 'A wet paper'), { on: 1, now: ['1@wet'], wait: '@wet' });
-    s += W.who('work', H[0] + 96, 560, 1.15, { on: 2, now: ['2@helper', '3@helper', '4@he', '5@helper'], wait: '@helper' }, { who: 'work' }, 'Helper');
+    s += t.coat(1150, CY, 1.08, 5, '', { on: 1, now: ['1@coat', '3@wet', '4@coat'], wait: '@coat' }, 1) + part(label(1132, 396, 'Wet paper'), { on: 1, now: ['1@wet'], wait: '@wet' });
+    s += W.who('cu17', H[0] + 96, 560, 1.15, { on: 2, now: ['2@helper', '3@helper', '4@he', '5@helper'], wait: '@helper' }, { who: 'cu17' }, 'Helper');
     s += t.duo(800, 430, 400, 'Which guests have no coat?', 'The question to the helper', { on: 2, off: 4, now: ['2@guests'], wait: '@which' }, NAVY);
     s += t.duo(800, 430, 400, '“Perhaps this coat is hers”', 'So he does not name guest 4', { on: 4, now: ['4@perhaps'], wait: '@perhaps' }, '#8A94A8', { on: 4, wait: '@not' });
     s += part(label(0, 560, 'He names nobody', null, { left: 800 }), { on: 4, now: ['4@nobody'], wait: '@nobody' });

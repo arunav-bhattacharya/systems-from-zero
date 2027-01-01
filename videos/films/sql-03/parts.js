@@ -44,7 +44,7 @@
   t.env = function (x, y, z, c) { return '<g class="own" transform="translate(' + x + ' ' + y + ') scale(' + z + ')"><rect x="-27" y="-18" width="54" height="36" rx="4" fill="' + (c || '#fff') + '" stroke="#8793AC" stroke-width="1.6"/><path d="M-26,-16 L0,5 L26,-16" fill="none" stroke="#8793AC" stroke-width="1.6" stroke-linejoin="round"/></g>'; };
 
   /* ---- the party: a guest with a number, a coat on a hanger with a paper */
-  t.guest = function (i, x, y, z, o) { return part(k.halo(x, y, 31 * z, 14 * z) + k.draw('Figure', x, y, z, { pose: 'stand', who: ['cu12', 'cu15', 'cu17', 'cu16'][i], flip: 0 }), KP(o)); };
+  t.guest = function (i, x, y, z, o) { return part(k.halo(x, y, 31 * z, 14 * z) + k.draw('Figure', x, y, z, { pose: 'stand', who: ['cu12', 'cu15', 'cu6', 'cu16'][i] }), KP(o)); };
   var TONE = [['#7E94B8', '#647CA3', '#95A9CA'], ['#B98A6A', '#9C7154', '#CDA384'], ['#7FA08A', '#66866F', '#98B7A2'], ['#8E7FA8', '#746590', '#A698BE'], ['#A7746F', '#8C5D59', '#BE8F8A'], ['#8F979F', '#757D86', '#A9B0B8']];
   t.coat = function (x, y, z, tone, n, o, wet) {
     var c = TONE[tone], s = '<g class="own" transform="translate(' + x + ' ' + y + ') scale(' + z + ')"><path d="M0,-58 v-7 a5,5 0 1 1 5,-5" fill="none" stroke="#7C89A3" stroke-width="2.6" stroke-linecap="round"/>'

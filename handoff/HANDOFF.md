@@ -11,7 +11,7 @@ Read in this order: this file, `rules/OWNER-PROMPT.md`, `SKILLS.md`, `../brief/F
 - Stories written, checked and pushed: 157 of 157 (g01 to g26).
 - **STOP 2 is over.** The owner, 31 December 2026, to "Do you say yes to the 157 stories and the 25 core lessons?": "Yes to both".
 - Next: the words of the core lessons, in the order of `CONCEPTS.md`, one lesson at a time. `sql-03` was the first, because it needs only PostgreSQL. Next: found-02.
-- `sql-03` "Joins": script, page, diagram words, notes and logs are ready. Lab tests: 6 of 6 pass. A fresh reader checked it, 20 findings repaired. `ready.py sql-03 words` says READY. The voice on the Mac can start. The cloud draws at the same time, with estimated word times.
+- `sql-03` "Joins": script, page, diagram words, notes and logs are ready. Lab tests: 6 of 6 pass. A fresh reader checked it, 20 findings repaired. `ready.py sql-03 words` says READY. All 25 scenes are drawn, with 49 signs. A second fresh helper looked at each slide: 14 points, 13 repaired, and one left as it is (step 20 shows the 400 of NOT EXISTS on a card and not in the console). `ready.py sql-03 scenes` says READY. Next: the voice on the Mac (`MAC.md`, job 1). Then the cloud checks the pictures with the real times and writes the record.
 - Maven Central often answers 429 (too many requests) in the cloud. Run Gradle with `--max-workers=1`, and try again after a minute.
 - `brief/stories/MAKE.md` is written (item 7).
 - On a Mac now: the release of `txn-07` (`QUEUE.md`, `MAC.md` job 2, step 4).

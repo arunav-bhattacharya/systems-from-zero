@@ -37,10 +37,10 @@
     var s = '', X = 80, R = [[0, '4 May'], [1, '2 March'], [2, '11 April'], [2, '20 May'], [2, '9 June'], [3, '∅']], y = function (i) { return 216 + i * 62; }, M = 500, Z = 850;
     s += part('<rect class="hl" x="74" y="98" width="392" height="98" rx="16"/><rect class="sheet" x="80" y="104" width="380" height="86" rx="12"/>' + text(130, 142, 'LEFT JOIN', B) + text(130, 173, 'Six finished rows', { c: 'k' }), KP({ on: 1, now: ['1@join'], wait: '@join' })) + t.num(106, 134, 1, { on: 1, wait: '@join' });
     s += part('<rect class="hl" x="' + (M - 6) + '" y="98" width="322" height="98" rx="16"/><rect class="sheet" x="' + M + '" y="104" width="310" height="86" rx="12"/>' + text(M + 50, 142, 'WHERE', B) + text(M + 50, 173, 'April or later?', { c: 'k' }), KP({ on: 1, now: ['1@filter', '5@where'], wait: '@filter' })) + t.num(M + 26, 134, 2, { on: 1, wait: '@filter' });
-    s += part(text(Z, 142, 'The answer', B) + text(Z, 173, 'Only the rows with a yes', { c: 'k' }), KP({ on: 1, now: [], wait: '@finished' }));
+    s += part(text(Z, 142, 'The answer', B), KP({ on: 2, now: [], wait: 0 })) + part(text(Z, 173, 'Only the rows with a yes', { c: 'k' }), KP({ on: 5, now: [], wait: '@only' }));
     R.forEach(function (r, i) {
       s += t.cu(r[0], X, y(i), 380, { on: 1, now: i === 1 ? ['2@bens'] : i === 5 ? ['3@lenas'] : [], wait: L(1, '@join', 200) + i * 80 }, '', r[1]);
-      if (i !== 1 && i !== 5) s += t.cell(M, y(i), 310, 50, 'Yes', { on: 1, wait: L(1, '@finished', 0) + i * 70 }, 'ok') + t.cu(r[0], Z, y(i), 350, { on: 1, wait: L(1, '@finished', 0) + 260 + i * 70 }, 'ok', r[1]);
+      if (i !== 1 && i !== 5) s += t.cell(M, y(i), 310, 50, 'Yes', { on: 2, wait: 60 + i * 60 }, 'ok') + t.cu(r[0], Z, y(i), 350, { on: 2, wait: 300 + i * 60 }, 'ok', r[1]);
     });
     s += t.cell(M, y(1), 310, 50, 'No', { on: 2, now: ['2@not'], wait: '@not' }, 'bad') + t.cu(1, Z, y(1), 350, { on: 2, now: ['2@goes'], wait: '@goes' }, 'off', 'gone');
     s += t.cell(M, y(5), 310, 50, '∅: nobody knows', { on: 3, off: '4@unknown', now: ['3@empty'], wait: '@later' }, 'q') + t.cell(M, y(5), 310, 50, 'Unknown', { on: 4, now: ['4@unknown'], wait: '@unknown' }, 'q') + t.cu(3, Z, y(5), 350, { on: 5, now: ['5@lena'], wait: '@lena' }, 'off', 'gone');
@@ -54,7 +54,7 @@
     ].concat([' name  | id', '-------+----', ' Asha  |  1', ' Ben   |  ∅', ' Farid |  3', ' Farid |  4', ' Farid |  5', ' Lena  |  ∅', '(6 rows)'].map(function (l, i) { return [l, { on: 3, now: i === 3 ? ['3@ben'] : [], wait: 0 }]; })), { on: 1, wait: 0 }, H);
     s += t.duo(R, 104, rw, 'ON: what is a pair', 'Which payments are a partner?', { on: 1, now: ['1@on', '2@partner', '4@on'], wait: '@on' }, GREEN, { on: 1, wait: '@on' });
     s += t.duo(R, 210, rw, 'WHERE: throws finished rows away', 'The April condition does not stand here now', { on: 4, now: ['4@where'], wait: '@where' }, NAVY, { on: 4, wait: '@away' });
-    s += t.con(R, 316, rw, 10, 'Only the empty places', [['shop=# SELECT c.name FROM customers c', { on: 5, wait: 0 }], ['shop-# LEFT JOIN payments p ON p.customer_id = c.id'.replace(' ON p.customer_id = c.id', ''), { on: 5, wait: 0 }], ['shop-#   ON p.customer_id = c.id', { on: 5, wait: 0 }], ['shop-#   AND ' + A, { on: 5, wait: 0 }], ['shop-# WHERE p.id IS NULL;', { on: 5, now: ['5@no'], wait: '@asks' }], [' name', { on: 6, wait: 0 }], ['------', { on: 6, wait: 0 }], [' Ben', { on: 6, now: ['6@ben'], wait: 0 }], [' Lena', { on: 6, now: ['6@ben'], wait: 0 }], ['(2 rows)', { on: 6, wait: 0 }]], { on: 5, wait: 0 }, 26);
+    s += t.con(R, 316, rw, 10, 'Only the empty places', [['shop=# SELECT c.name FROM customers c', { on: 5, wait: 0 }], ['shop-# LEFT JOIN payments p ON p.customer_id = c.id'.replace(' ON p.customer_id = c.id', ''), { on: 5, wait: 0 }], ['shop-#   ON p.customer_id = c.id', { on: 5, wait: 0 }], ['shop-#   AND ' + A, { on: 5, wait: 0 }], ['shop-# WHERE p.id IS NULL;', { on: 5, now: ['5@no'], wait: '@asks' }], [' name', { on: 6, wait: 0 }], ['------', { on: 6, wait: 0 }], [' Ben', { on: 6, now: ['6@ben'], wait: 0 }], [' Lena', { on: 6, now: ['6@ben'], wait: 0 }], ['(2 rows)', { on: 6, wait: 0 }]], { on: 5, wait: 0 }, 27);
     return { s: s, dy: 0 };
   };
 

@@ -18,20 +18,20 @@
     s += T.t(cx - 176, y0 - 32, 'Customers', 22, { b: 1 }) + T.t(cx + 76, y0 - 32, 'Payments', 22, { b: 1 }) + T.svg(j.zipTape(cx, y0, H));
     HAS.forEach(function (i) { s += T.svg(j.zipTooth(cx, y0 + 26 + i * G, 0, 'ok') + j.zipTooth(cx, y0 + 26 + i * G + G / 2, 1, 'ok')); });
     LOST.forEach(function (i, n) { var v = y0 + 26 + i * G; s += T.g('l' + n, T.svg(j.zipTooth(cx, v, 0, 'mark'))) + T.g('b' + n, T.svg(j.zipTooth(cx, v, 0, 'bad'))); });
-    s += T.g('g', T.svg(j.zipTooth(cx, y0 + 26 + 7 * G - 4, 1, 'q')) + T.row(cx + 20, y0 + 26 + 7 * G - 20, 32, '∅', 24, { b: 2, c: '#4A5670', w: 50, al: 'center' }));
+    s += T.g('g', T.svg(j.zipTooth(cx, y0 + 26 + 7.5 * G, 1, 'q')) + T.row(cx + 20, y0 + 26 + 7.5 * G - 16, 32, '∅', 24, { b: 2, c: '#4A5670', w: 50, al: 'center' }));
     // the tray, with an empty place beside each tooth
-    s += T.g('tray', T.svg(d.shape('M' + (cx - 176) + ' ' + ty + 'h12v66h328v-66h12v78h-352z', d.c.mid, 1.6)) + [0, 1, 2].map(function (n) { var x = cx - 152 + n * 106; return T.svg(d.box(x, ty + 14, 54, 26, 5, d.c.green, 1.5, '#2F7D55') + T.dash(x + 58, ty + 14, 34, 26, 5)); }).join('') + T.row(cx - 164, ty + 40, 26, '400 customers', 20.5, { w: 328, al: 'center', b: 1 }));
+    s += T.g('tray', T.svg(d.shape('M' + (cx - 176) + ' ' + ty + 'h12v76h328v-76h12v88h-352z', d.c.mid, 1.6)) + [0, 1, 2].map(function (n) { var x = cx - 152 + n * 106; return T.svg(d.box(x, ty + 14, 54, 26, 5, d.c.green, 1.5, '#2F7D55') + T.dash(x + 58, ty + 14, 34, 26, 5)); }).join('') + T.row(cx - 164, ty + 46, 26, '400 customers', 20.5, { w: 328, al: 'center', b: 1 }));
     return s;
   };
   sc = k.scr({ id: 'z1', open: 1, pair: 'zoe-office', clean: 1, title: 'Customers', tag: 'Zoe, developer', sad: [3, '@truth'], three: [5, '@cause'], off: [6, '@joins'], ray: [1, '@zoe'], x: 414, wide: 326, panelWidth: 352, shift: { x: 150 }, big: { x: 0 },
-    cue: { want: ['400 names', [3, '@four']], got: ['Zero names', [2, '@zero']] }, body: body, panel: panel });
+    cue: { want: ['400 names', [3, '@four']], got: ['Zero names', [3, '@truth']] }, body: body, panel: panel });
   sc.play('q0', {}, [[2, '@zero', { o: 0 }, 160, 80]]); sc.play('a0', { o: 0 }, [[2, '@zero', { o: 1 }, 260, -40], [3, '@truth', { o: 0 }, 200]]); sc.play('a1', { o: 0 }, [[3, '@truth', { o: 1 }, 260, -60]]);
   [['tm', 3, '@team'], ['tr', 3, '@four'], ['ne', 4, '@error']].forEach(function (q) { sc.play(q[0], { in: 1 }, [[q[1], q[2]]]); });
   sc.play('h1', {}, [[5, '@empty', { o: 0 }, 160, 160]]); sc.play('h2', { o: 0 }, [[5, '@empty', { o: 1 }, 260, -40], [6, '@joins', { o: 0 }, 10, 60]]); sc.play('h3', { o: 0 }, [[6, '@joins', { o: 1 }, 10, 60]]);
   sc.play('g', { y: -24, o: 0 }, [[5, '@account', { y: 0, o: 1 }, 320]]);
-  LOST.forEach(function (i, n) { var to = { x: -8, y: (9.2 - i) * G, o: 0 }; sc.play('l' + n, {}, [[5, '@empty', { o: 0 }, 120, n * -90]]); sc.play('b' + n, { o: 0 }, [[5, '@empty', { o: 1 }, 120, n * -90], [5, '@empty', to, 520, -420 - n * 90]]); });
+  LOST.forEach(function (i, n) { var to = { x: -70 + n * 106, y: 356 + 22 + 27 - 26 - i * G, o: 1 }; sc.play('l' + n, {}, [[5, '@empty', { o: 0 }, 120, n * -90]]); sc.play('b' + n, { o: 0 }, [[5, '@empty', { o: 1 }, 120, n * -90], [5, '@empty', to, 520, -420 - n * 90], [6, '@joins', { x: to.x, y: to.y, o: 0 }, 10, 60]]); });
   sc.play('tray', { y: 20, o: 0 }, [[6, '@keeps', { y: 0, o: 1 }, 340]]);
   S[1] = function () {
-    return { bare: 1, go: sc.all(7), s: t.light() + sc.html + t.name(84, 86, ['Joins'], ['How a database puts two', 'tables together'], { on: 6, wait: '@joins+800' }, '@database', 104) + t.promise(92, 446, [['Count the rows of a join', '@count'], ['Keep the rows with no partner', '@find'], ['Find who did not pay', '@customers']], 7) };
+    return { bare: 1, go: sc.all(7), s: t.light() + sc.html + t.name(84, 86, ['Joins'], ['How a database puts two', 'tables together'], { on: 6, wait: '@joins+800' }, '@database', 104) + t.promise(92, 446, [['Count the rows of a join', '@count'], ['Find who did not pay', '@find']], 7) };
   };
 })();
