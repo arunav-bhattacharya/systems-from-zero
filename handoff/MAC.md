@@ -29,3 +29,4 @@ The release stays on the Mac: the films are not in git, each deploy replaces all
 - Mac 2: each voice (`tools/filmq.py voice --far ID`), each render (`tools/filmq.py render --far ID`), and the heavy checks of a drawn film: `tools/far.sh ID slides check empty scan`. It brings the slides back.
 - After the voice: `tools/filmq.py time ID`, and not the engine directly. The render lane waits until this lane has marked the times. For shard-01 it waited 18 minutes for nothing.
 - Only one job for one film at a time, because `far.sh` copies the work folder of the film there and back.
+- Preview and release while other lessons are in work: `tools/relref.sh <live commit> <unfinished ids>`, then `SFZ_REF=$(cat build/release.ref) tools/preview.sh "..."` or `tools/ship.sh`. The live commit stands in `HANDOFF.md`.
