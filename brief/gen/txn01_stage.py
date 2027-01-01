@@ -51,7 +51,7 @@ STAGE = {
          "beats": [
              {"say": "Two payments of forty dollars come at the same moment. Each one reads one hundred and says: allowed.", "mark": ["ivy"], "move": [[ID, "write", 0], [ID, "write", 350]], "notes": [["ivy", "40 and 40", "sand"], ["mid", "50 and 50", "sand"]]},
              {"say": "At Repeatable Read, both are saved. Only twenty dollars stay, and the rule says fifty.", "mark": ["main"], "notes": [["mid", "10 and 10", "danger"]]},
-             {"say": "At Serializable, the database refuses one of them. So the rule holds.", "mark": ["main"], "move": [[ID, "heavy", 0, "back"]], "notes": [["mid", "10 and 50", "mint"], ["ivy", "error 40001", "sand"]]},
+             {"say": "At Serializable, the database refuses one of them. So the rule holds.", "voice": "At serialyzable, the database refuses one of them. So the rule holds.", "mark": ["main"], "move": [[ID, "heavy", 0, "back"]], "notes": [["mid", "10 and 50", "mint"], ["ivy", "error 40001", "sand"]]},
          ]},
         {"part": 5, "title": "Refused, so try again", "show": ["report", "ivy", "main", "bank"],
          "beats": [
@@ -63,7 +63,7 @@ STAGE = {
          "beats": [
              {"say": "One query for the sum is right at each level, because it has one snapshot.", "mark": ["report"], "move": [[RD, "req", 0], [RD, "msg", 800, "back"]], "notes": [["rep", "one query", "mint"]]},
              {"say": "Many queries that must fit together need Repeatable Read.", "mark": ["photo"], "move": [[DP, "msg", 0]], "notes": [["front", "one snapshot", "mint"]]},
-             {"say": "A rule over more than one account needs Serializable, and a loop around the payment.", "mark": ["ivy"], "move": [[ID, "write", 0]], "notes": [["ivy", "five tries", "sand"]]},
+             {"say": "A rule over more than one account needs Serializable, and a loop around the payment.", "voice": "A rule over more than one account needs serialyzable, and a loop around the payment.", "mark": ["ivy"], "move": [[ID, "write", 0]], "notes": [["ivy", "five tries", "sand"]]},
          ]},
         {"part": 7, "title": "The old nights", "show": TWO,
          "callout": ["insight", "Rule", "Changes that belong together need one transaction. Queries that belong together need one snapshot."],

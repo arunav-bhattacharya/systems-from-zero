@@ -283,7 +283,7 @@ story = {
   "In step 25, the lock and the change in the UPDATE itself are topics of the video about lost changes.",
   "In step 27, the time of a booking is the moment at which its transaction began. Both bookings of a transfer have the same time, so each old sum counts both or none."],
  "poster": "1.9",
- "say": {"PostgreSQL": "post gress", "Fernpay": "Fern pay", "MySQL": "my sequel", "SQL": "sequel", "ACID": "acid", "UPDATE": "update", "40001": "forty thousand one", "7001": "seven thousand one",
+ "say": {"Serializable": "serialyzable", "Each payment read an": "Each payment red an", "PostgreSQL": "post gress", "Fernpay": "Fern pay", "MySQL": "my sequel", "SQL": "sequel", "ACID": "acid", "UPDATE": "update", "40001": "forty thousand one", "7001": "seven thousand one",
          "99,955": "ninety-nine thousand, nine hundred and fifty-five", "99,970": "ninety-nine thousand, nine hundred and seventy", "100,010": "one hundred thousand and ten"}, "fine": [],
  "view": {"open": [1], "analogy": [6, 7], "back": [2, 3, 28], "job": [3, 4, 5, 8, 9, 12, 13, 14, 17, 21, 22, 27], "where": [20, 24], "when": [25], "dos": [26],
   "hard": {"why the sum is wrong": [3, 4, 5], "all or nothing": [8, 9, 10], "nobody sees half a transfer": [11], "one snapshot for each query, or for all": [12, 13, 14], "the four promises": [15, 16], "two writers": [17], "a rule over two rows": [18, 19], "what each level lets through": [20], "try again, safely": [21, 22, 23], "the old reports": [27]}},
