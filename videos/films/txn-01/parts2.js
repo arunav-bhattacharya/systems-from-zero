@@ -26,6 +26,8 @@
     // a person at 0 0; the place comes from go
     h.fig = function (id, f, o, more) { return part('<g id="' + id + '"><g class="obj">' + k.draw('Figure', 0, 0, Z * .98, f) + (more || '') + '</g></g>', Object.assign({ cls: 'keep', now: [] }, o)); };
     h.load = function () { return k.draw('SmallBox', -23 * Z, -37 * Z, Z * .84, { flat: 1 }) + k.draw('SmallBox', -23 * Z, -37 * Z - 17 * .84 * Z, Z * .84, { flat: 1 }); };
+    // the name of a person, with a thin line: 0 above the head, 1 below the feet
+    h.tag = function (s1, below) { var w = k.tw2(s1, 21, 650) + 24, y = below ? 24 : -93 * Z - 44; return '<path class="own" d="M0,' + (below ? 5 : -93 * Z - 2) + ' V' + (below ? y : y + 32) + '" stroke="#4A5E85" stroke-width="2"/><rect class="own" x="' + -w / 2 + '" y="' + y + '" width="' + w + '" height="32" rx="9" fill="#fff" stroke="#8FA3C4" stroke-width="1.600"/>' + k.text(0, y + 23, s1, { a: 'middle', s: 'font-size:21px;font-weight:650' }); };
     h.sign = function (v, s, o, kind) { var a = h.at(-U, v, H + 20); return t.cell(a[0] - 66, a[1] - 18, 132, 36, s, t.now0(o), kind || '', { nf: 1, s: 'font-size:21px;font-weight:650;fill:' + t.C[kind || ''][2] }); };
     return h;
   };
