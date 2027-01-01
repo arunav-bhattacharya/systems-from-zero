@@ -98,7 +98,7 @@ step("Why is no error there?",
      "Why does the program get no error?",
      "When it asked for the memory, all was well, and the answer was yes.",
      "Later, it only writes a number into a page. To such a line of code, nobody can say no.",
-     "The limit is full, and a page is needed now. First, the kernel takes back pages of unchanged files.",
+     "The limit is full, and a page is needed now. First, the kernel takes back unchanged file pages.",
      "If this is not enough, it must end a program. This part of the kernel is called the OOM killer.")
 step("Who must leave?",
      "One container of 256 MB, two programs. The large one: 160 MB, it sleeps. The small one grows to 64, 128. The large one gets the 9. The small one ends with 0.",
