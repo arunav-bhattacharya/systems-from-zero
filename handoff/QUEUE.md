@@ -20,6 +20,6 @@ Change only the row of your lesson, and only the column of your side. A date, or
 | repl-03 | 2027-01-01 | 2027-01-01, a second voice for steps 1, 13, 23 and 27 | 2027-01-01, record closed with the real times | 2027-01-01, looked at, second copy on Mac 2 | 2027-01-01, live |
 | repl-04 | 2027-01-01, 31 points of a fresh reader repaired | 2027-01-01, 14:51, each sentence heard | 2027-01-01, 32 findings repaired, record closed | 2027-01-01, looked at, second copy on Mac 2 | 2027-01-01, live |
 | shard-01 | 2027-01-01, 24 points repaired, READY words | 2027-01-01, 15:03, second takes for steps 3, 14 and 20, each sentence heard | 2027-01-01, 28 findings repaired, record closed | 2027-01-01, looked at, second copy on Mac 2 | 2027-01-01, live |
-| txn-01 | 2027-01-01, 20 points repaired, READY words | 2027-01-01, 15:13 | drawn, a fresh checker looks at the slides | no | no |
+| txn-01 | 2027-01-01, 20 points repaired, READY words | 2027-01-01, 15:13 | drawn, 29 findings of a fresh checker in repair | no | no |
 | dist-01 | 2027-01-01, 30 points repaired, READY words | 2027-01-01, 14:52 | in work | no | no |
 | txn-02 | in work on the Mac | no | no | no | no |

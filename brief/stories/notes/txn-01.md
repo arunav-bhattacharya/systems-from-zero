@@ -107,3 +107,5 @@ Examples: Fernpay, Ivy, the thousand customers, all amounts, the planned transfe
 | begin a refused transaction again | new | 21 | 6 |
 | the call after COMMIT, with an order | new here in short | 22, 23 | 6 |
 | repair of old reports from the bookings | new | 27 | 8 |
+
+- The table of step 20: all 12 cells ran at each level with PostgreSQL 18.7, see `brief/runs/txn-01/levels.sh` and `levels.log` (1 January 2027). Each cell is as in the film.
