@@ -53,3 +53,9 @@ In the cloud: Linux x86_64, Java 21, Docker, 31 December 2026 (the clock of the 
 | number for each purchase | owner is cache-08, here only the idea | 15 | 5 |
 | limit for connection, answer, full call (deadline) | new | 17, 18 | 6 |
 | order of the idle times | new | 16, 20 | 7 |
+
+## Film
+- Files: `scenes0.js` (opening: a telephone whose cable is cut behind a computer in the middle), `scenes1.js` (2 to 9), `scenes2.js` (10 to 16), `scenes3.js` (17 to 23), `parts.js` (helpers `KIT.tl`; `t.clk` is a clock card, `t.lamp` a lamp), `signs.txt` (50 signs).
+- A fresh helper looked at all slides: 12 points, all repaired (the taxi call, "the pool is first" in place of "closes first", the lamp after the reset, two scales, and others).
+- Emma is the developer (`emma-office`). In the taxi story, You is `cu12` and the office is `cu9`.
+- "The pool is first" means: it does not use the old connection again. The Java pool can close it a little later, and the log shows it.

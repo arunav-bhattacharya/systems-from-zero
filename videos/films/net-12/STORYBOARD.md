@@ -6,7 +6,7 @@
 
 | Real thing | In the story |
 |---|---|
-| The limit for a wait | You let it ring for one minute |
+| The limit for a wait | You wait one minute for an answer |
 | A second try | You call again after a pause |
 | A number for each purchase | The order number |
 | The load balancer | The taxi office |
@@ -27,8 +27,8 @@
 |---|---|---|---|
 | 1 | The first call after a quiet night |  | 38 s |
 | 2 | Thirty mornings |  | 28 s |
-| 3 | A taxi at night |  | 28 s |
-| 4 | One number for all taxis |  | 22 s |
+| 3 | A taxi at night |  | 29 s |
+| 4 | One number for all taxis |  | 23 s |
 | 5 | One address, two servers |  | 28 s |
 | 6 | Emma sees it work |  | 20 s |
 | 7 | One server dies |  | 31 s |
@@ -42,14 +42,14 @@
 | 15 | A number for each purchase |  | 30 s |
 | 16 | The pool is first |  | 34 s |
 | 17 | Three waits in one call |  | 30 s |
-| 18 | Ten seconds, and no limit |  | 38 s |
+| 18 | Ten seconds, and no limit |  | 39 s |
 | 19 | Twenty-seven requests for one click |  | 32 s |
 | 20 | All clocks on one line |  | 29 s |
 | 21 | When you do not need this |  | 22 s |
 | 22 | Dos and don'ts |  | 32 s |
 | 23 | The next morning, and your turn |  | 26 s |
 
-Total: about 11:02.
+Total: about 11:05.
 
 ### 1. The first call after a quiet night
 
@@ -75,19 +75,19 @@ Total: about 11:02.
 
 ### 3. A taxi at night
 
-**Picture:** You at the left with a telephone, a taxi office at the right. A clock: one minute of ringing, then you stop. A short pause, then a second call. Beside it, grey: one hour of ringing.
+**Picture:** You at the left with a telephone, a taxi office at the right. A clock: one minute with no answer, then you stop. A short pause, then a second call. Beside it, grey: one hour.
 
-1. It is late, and you want a taxi. You call the taxi office, and it rings.
-2. You wait for one minute, and not for one hour. So your wait has a limit.
-3. Nobody answers, so you make a short pause, and you call again.
-4. But did the first call order a taxi? If you order two times, two taxis come.
+1. It is late, and you want a taxi. You call the taxi office, and you say your address.
+2. You wait for the answer for one minute, and not for one hour. So your wait has a limit.
+3. No answer comes, so you make a short pause, and you call again.
+4. But did the office hear the first order? If it did, two taxis come.
 5. So you say your order number each time. Now the office sends only one taxi.
 
 ### 4. One number for all taxis
 
 **Picture:** The office in the middle, three taxis at the right: one is free, one is busy, one has a broken engine. Your call goes only to the office. The office sends the free one.
 
-1. You do not know the numbers of the drivers. You know only the number of the office.
+1. You do not know the phone numbers of the drivers. You know only the number of the office.
 2. The office knows which taxis are free, and which one is broken.
 3. So it gives you a good one, and you do not see the change.
 4. Cityline has the same form: one app, one office in the middle, and two ticket servers.
@@ -229,7 +229,7 @@ Total: about 11:02.
 
 **Picture:** The terminal with the four lines of Timeouts.java. Line 3 in clay: 10.0 s, 200, 20 bytes. Under it twenty small pieces on a line, one each half second. Line 4 in green: a limit for the full call, 2.0 s.
 
-1. She tests her limits with a bad server. Each limit is one second.
+1. She tests the limits with a bad server. In this test, each one is one second.
 2. An address with no computer: the call stops after one second. Good.
 3. A server that thinks for three seconds: the call stops after one second. Good.
 4. But the third call needs ten seconds, and no limit stops it. Why?
@@ -256,7 +256,7 @@ Total: about 11:02.
 2. For one call: first the connection, then one answer, and then the full call.
 3. The full call has two tries: one second, a short pause, one more second. So two point one.
 4. For a quiet connection: first the pool, then the balancer, and the server at the end.
-5. The side that sends the next request must close first. Then nobody sends into a dead line.
+5. The side that sends the next request must be first. Then nobody sends into a dead line.
 
 ### 21. When you do not need this
 
@@ -272,7 +272,7 @@ Total: about 11:02.
 **Picture:** The board with the dos and the don'ts. Do: a limit for the full call. Do: the pool closes first. Do: a number for each purchase. Don't: a second try in each program. Don't: trust the header of a caller. Don't: test only with traffic.
 
 1. Do set a limit for the full call, because small pieces can pass all other limits.
-2. Do let the pool close first, because the balancer does not tell you.
+2. Do let the pool be first, because the balancer does not tell you.
 3. Do give each purchase a number, because then a second try is safe.
 4. Do not try again in each program, because three times three times three is twenty-seven.
 5. Do not trust a header from outside, because each caller can write it.
@@ -283,7 +283,7 @@ Total: about 11:02.
 **Picture:** Emma beside the round window, morning light. 05:31, the first ticket: 200, green. The log of the month: 0 errors. Then the card: Your turn: write down three idle times: pool, balancer, server.
 
 1. The next morning, Emma opens the log. The first ticket of the day works.
-2. The pool closed the old connection at five minutes past one, and the ticket got a new one.
+2. After five minutes, the pool did not use the old connection again. So the ticket got a new one.
 3. Now it is your turn. Look for three numbers in your system.
 4. How long does your pool keep a quiet connection, how long the balancer, and how long the server?
 5. Is the pool the smallest one?

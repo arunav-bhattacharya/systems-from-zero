@@ -147,7 +147,7 @@ The last box shows why the pause before a second try is random. It is a calculat
 
 Next action: run it, stop the copy, and write down the three idle times of your own system."""
 
-ANALOGY = ("You call a taxi office. You let it ring for one minute and not for one hour (a limit). Nobody answers, so you call again after a short pause (a second try). "
+ANALOGY = ("You call a taxi office. You wait one minute for an answer, and not one hour (a limit). No answer comes, so you call again after a short pause (a second try). "
            "You say your order number each time, so only one taxi comes (a number for each purchase). You know only the number of the office, and the office gives you a free taxi (a load balancer).\n\n"
            "The picture stops here. You hear when a telephone line is dead. A program sees it only when it sends something.")
 
