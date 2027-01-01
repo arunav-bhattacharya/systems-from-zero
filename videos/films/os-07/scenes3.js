@@ -63,7 +63,7 @@
     var s = '', Q = 300;
     s += W.who('Zoe', 170, 226, 1.5, { on: 0, now: ['1@again'] });
     s += t.cell(Q, 112, 440, 64, 'The poster is ready', { on: 1, now: ['1@poster'], wait: '@poster' }, 'ok') + t.cell(Q + 460, 112, 440, 64, 'status 0', { on: 1, now: ['1@zero'], wait: '@zero' }, 'ok');
-    s += part(label(0, 318, 'Your turn', null, { left: 80 }), { on: 2, now: ['2@turn'], wait: '@turn' }) + t.ter(80, 348, 1120, 1, 'Your terminal', [['$ docker inspect -f \'{{.State.ExitCode}} {{.State.OOMKilled}}\' my-container', { on: 2, now: ['2@look'], wait: '@take' }]], { on: 2, wait: '@turn' });
+    s += part(label(0, 318, 'Your turn', null, { left: 300 }), { on: 2, now: ['2@turn'], wait: '@turn' }) + t.ter(80, 348, 1120, 1, 'Your terminal', [['$ docker inspect -f \'{{.State.ExitCode}} {{.State.OOMKilled}}\' my-container', { on: 2, now: ['2@look'], wait: '@take' }]], { on: 2, wait: '@turn' });
     s += [['1. The heap', '@heap'], ['2. The full process', '@full'], ['3. The limit of the container', '@limit']].map(function (q, i) { return t.cell(80 + i * 380, 486, 360, 68, q[0], { on: 3, now: ['3' + q[1]], wait: q[1] }, ['blue', 'ok', 'bad'][i]); }).join('');
     return { s: s, dy: 14 };
   };
