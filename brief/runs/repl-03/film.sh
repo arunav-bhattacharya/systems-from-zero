@@ -75,13 +75,4 @@ say "10b both in the main database: one log"
 P main -q -c "CREATE TABLE refunds (id bigint PRIMARY KEY GENERATED ALWAYS AS IDENTITY (START 301), payment bigint NOT NULL, amount int NOT NULL, at timestamptz NOT NULL DEFAULT clock_timestamp())"; sleep 3.5
 N=$(P main -Atq -c "INSERT INTO payments (card, amount) VALUES (58, 20) RETURNING id"); sleep 1; P main -q -c "INSERT INTO refunds (payment, amount) VALUES ($N, 20)"
 for i in 1 2 3 4 5 6 7 8 9 10; do P copy_a -At -F ', ' -c "SELECT (SELECT count(*) FROM payments WHERE id = $N) || ' payment', (SELECT count(*) FROM refunds WHERE payment = $N) || ' refund'"; sleep .4; done; delay copy_a 0
-say "11 who else paid two times? the same card and the same sum within two minutes, near the time when the copy was behind"
-P main <<'SQL'
-INSERT INTO payments (id, card, amount, at) VALUES (8101, 88, 20, '2026-12-14 17:05:12+00'), (8102, 88, 20, '2026-12-14 17:06:02+00'), (8103, 91, 30, '2026-12-14 17:05:11+00'), (8104, 91, 10, '2026-12-14 17:05:40+00'), (8105, 95, 25, '2026-12-14 17:05:30+00');
-SELECT a.card, a.amount, a.id AS one, b.id AS two, b.at - a.at AS apart
-FROM payments a
-JOIN payments b ON b.card = a.card AND b.amount = a.amount
-  AND b.at > a.at AND b.at <= a.at + interval '2 minutes'
-WHERE a.at BETWEEN '2026-12-14 17:05:00+00' AND '2026-12-14 17:06:00+00'
-ORDER BY a.at;
-SQL
+# part 11 of film.log comes from checks.sh: the payments of that evening, in a schema of their own

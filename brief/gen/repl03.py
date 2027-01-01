@@ -112,7 +112,7 @@ copy -c "SELECT pg_last_wal_receive_lsn() AS received,
 sleep 4; look
 """)},
  "report": {"title": "A clock that is wrong, and a report that holds the payments", "minutes": 4,
-  "steps": ["`delay 0` takes the delay away. `age` is the question with the trap. Between the two answers, nobody pays.", "Then a report of 20 seconds runs on the copy. The `&` starts it beside the next commands, and `wait` waits for its end.", "On the main database, 1,000 rows change, and `VACUUM` removes their old versions. Then Ivo pays.", "Guess: in which second does the copy show his payment? The limit of this copy is 5 seconds. And what happens to the report?"],
+  "steps": ["`delay 0` takes the delay away. `age` is the question with the trap. Between the two answers, nobody pays.", "Then a report of 20 seconds runs on the copy. The `&` starts it beside the next commands, and `wait` waits for its end. Your terminal can also print a line with `[1]`: this is the report in the background.", "On the main database, 1,000 rows change, and `VACUUM` removes their old versions. Then Ivo pays.", "Guess: in which second does the copy show his payment? The limit of this copy is 5 seconds. And what happens to the report?"],
   "code": sh("""
 delay 0
 age() {
@@ -207,13 +207,13 @@ anomaly "prefix 60"
   "code": sh("""
 main <<'SQL'
 INSERT INTO payments (card, amount, at) VALUES
+  (91, 30, '2026-12-14 17:05:02+00'),
+  (91, 10, '2026-12-14 17:05:05+00'),
+  (95, 25, '2026-12-14 17:05:08+00'),
   (7, 50, '2026-12-14 17:05:10+00'),
   (7, 50, '2026-12-14 17:05:50+00'),
-  (88, 20, '2026-12-14 17:05:12+00'),
-  (88, 20, '2026-12-14 17:06:02+00'),
-  (91, 30, '2026-12-14 17:05:11+00'),
-  (91, 10, '2026-12-14 17:05:40+00'),
-  (95, 25, '2026-12-14 17:05:30+00');
+  (88, 20, '2026-12-14 17:05:55+00'),
+  (88, 20, '2026-12-14 17:06:45+00');
 UPDATE cards SET balance = 100 WHERE id = 7;
 SELECT a.card, a.amount, b.at - a.at AS apart
 FROM payments a
@@ -300,11 +300,11 @@ L = {
  "sections": sections(FIGS, TRIES, REFS, RUN["text"]),
  "analogy": ANALOGY,
  "in_your_world": "You meet this in each service with read replicas: a managed PostgreSQL with a read address, a MongoDB secondary, a replica of Redis. Look for the place in your code that chooses the database for a question. Does it know who has just saved something?\n\nThen look at the harm. Is there a page where an old value lets a person pay, order or delete two times? Begin with this page.",
- "mistake": "The usual mistake is a fixed time: read from the main database for one minute after each change, and then from a copy. All tests pass, because a copy in a test is some milliseconds behind. Then one long report holds the copy for longer than a minute, and people see old values again. Compare positions, and not clocks.",
+ "mistake": "The usual mistake is a fixed time: read from the main database for one minute after each change, and then from a copy. All tests pass, because a copy in a test is some milliseconds behind. Then somebody switches the limit for reports off, and one long report holds the copy for longer than a minute. People see old values again. Compare positions, and not clocks.",
  "compare": {
   "title": "Five ways to show the own change",
   "head": ["Way", "Right?", "Price"],
-  "rows": [["Read from the main database", "always", "its time is missing for payments"],
+  "rows": [["Read from the main database", "always", "less time for payments"],
            ["One minute on the main database", "only if the copy is quicker", "work for nothing on most days"],
            ["The payment waits (`remote_apply`)", "on the named copies", "a slow copy slows each payment"],
            ["Token with a limit", "always", "one value for each person, and a short wait"],
@@ -314,7 +314,7 @@ L = {
  "worked": {
   "title": "One look with a token, in numbers",
   "steps": [
-   {"say": "The lab plays with a clock of its own. The leader is the main database, and `r1` is a copy that is 300 ms behind. At 1,000 ms, a person asks for a refund. It gets position 2, and this is the token.", "lang": "text",
+   {"say": "These are the numbers of a test of the lab (`ReadYourWritesTest`), which plays with a clock of its own. The leader is the main database, and `r1` is a copy that is 300 ms behind. At 1,000 ms, a person asks for a refund. It gets position 2, and this is the token.", "lang": "text",
     "code": "token            = 2\nr1 at 1,010 ms   = position 0"},
    {"say": "At 1,010 ms, the person looks. Copy `r1` is below the token. It gets to position 2 at 1,300 ms, so the wait is 290 ms. With a limit of 100 ms, this is too long.", "lang": "text",
     "code": "1,300 - 1,010 = 290 ms\n290 > 100     : ask the leader"},

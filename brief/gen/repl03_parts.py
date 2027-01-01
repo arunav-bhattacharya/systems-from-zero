@@ -47,15 +47,13 @@ Do this only in a test: on a copy that your pages read, each balance gets three 
 
 Three questions show where each database is:
 
-| Where | Question | Meaning | In the film |
-|---|---|---|---|
-| main | `pg_current_wal_insert_lsn()` | the end of the log | `0/16742E90` |
-| copy | `pg_last_wal_receive_lsn()` | the end of the log that it received | `0/16742E90` |
-| copy | `pg_last_wal_replay_lsn()` | the changes that are made | `0/16742E68` |
+1. On main, `pg_current_wal_insert_lsn()` gives the end of the log. In the film: `0/16742E90`.
+2. On the copy, `pg_last_wal_receive_lsn()` gives the end of the log that it received. In the film: `0/16742E90`.
+3. On the copy, `pg_last_wal_replay_lsn()` says how far the changes are made. In the film: `0/16742E68`.
 
 LSN means log sequence number: the position in the log, counted in bytes and written in two parts. A larger one is later. With the type `pg_lsn`, PostgreSQL compares two of them, and it can subtract them: here, 40 bytes are missing. This is the entry of the `COMMIT`.
 
-A query sees only changes that are made. So copy A has the full log in the second line, and the balance is still 0.
+A query sees only changes that are made. So the second answer says that copy A has the full log, and the balance is still 0.
 
 Why `insert`, and not `pg_current_wal_lsn()`? That one gives the part of the log that is already written out. After a normal `COMMIT`, both were equal. With `synchronous_commit = off`, the written part ended before the payment, 192 bytes too early. The end of the log is right in both cases. Ask for it after the `COMMIT`.
 
@@ -93,7 +91,7 @@ It gives the age of the last transaction on the copy. When nobody pays, it grows
 
 Next action: run the box, and watch the balance wait for a report."""
 
-P3 = """Three simple ideas make the page right. Look at the price of each one before you take it.
+P3 = """Here are three simple ideas. Look at the price of each one before you take it.
 
 The first idea: read from the main database. It is always right. Here is what the main database saved in one second, with one processor:
 
@@ -115,15 +113,19 @@ The second idea: read from the main database for one minute after a change. This
 
 On a normal day, the copy is ready after milliseconds. Then the main database works for the rest of the minute for nothing.
 
-The third idea: the payment waits for the copy. You name the copy in `synchronous_standby_names`, and choose how long a `COMMIT` waits:
+The third idea: the payment waits for the copy. You name the copy in `synchronous_standby_names`, and choose with `synchronous_commit` how long a `COMMIT` waits:
 
-| `synchronous_commit` | "Saved" means | Middle time |
+| Value | "Saved" means | Middle time |
 |---|---|---|
 | `on`, with no copy named | on the disk of main | SMAIN ms |
 | `on`, with copy A named | also on the disk of copy A | SON ms |
 | `remote_apply` | copy A also shows it | SAPPLY ms |
 
-With `remote_apply`, each payment depends on the copy. Beside a report of 20 seconds, one payment took WAITEDX s. With the copy switched off, it waited until somebody stopped it. And it helps only for the named copies. If a page can read from two copies, write `2 (copy_a, copy_b)`.
+With `remote_apply`, each payment depends on the copy. Beside a report of 20 seconds, one payment took WAITEDX s. With the copy switched off, it waited until somebody stopped it.
+
+Be careful: the payment was already saved on the main database. A stop ends only the wait. Do not send the payment again.
+
+`remote_apply` helps only for the named copies. If a page can read from two copies, write `2 (copy_a, copy_b)`.
 
 `on` with a named copy has another use: a payment is safe when the main database breaks. But it does not promise that a page on the copy shows it.
 
@@ -175,7 +177,7 @@ A program did this with real payments, and looked at once after each one:
 |---|---|---|---|
 PAGEROWS
 
-So only the person who has just paid asks the main database, and only if the copy is behind.
+So the main database gets a question only from people whose copy is below their token. When a copy is behind for long, these can be many. Watch this number.
 
 The 200 ms are a choice: much longer than a normal copy needs, and short for a person. Without a limit, a page waits as long as the copy is behind.
 
@@ -188,9 +190,11 @@ WAIT FOR LSN '0/16742E90' WITH (
   TIMEOUT '200ms', NO_THROW);
 ```
 
-It answers `success`, `timeout` or `not in recovery`. The last one means: this database is not a copy. `TIMEOUT` is the limit. `NO_THROW` gives the answer `timeout` as a text, and not as an error. Send it as a command of its own, before the query. Your program still has to look at the answer, and go to the main database after `timeout`.
+It answers `success`, `timeout` or `not in recovery`. The last one means: this database is not a copy, or it has just become the main database. `TIMEOUT` is the limit. Without it, the command waits for ever. `NO_THROW` gives the answer `timeout` as a text, and not as an error.
 
-Where does the token live? In the session of the person on your server, so that a phone and a laptop share it. In MySQL, `WAIT_FOR_EXECUTED_GTID_SET` waits for a set of transactions. In MongoDB, sessions with causal consistency carry such a value for you.
+Send it as a command of its own, before the query. After each answer that is not `success`, ask the main database.
+
+Where does the token live? In the app, as in the film, or in the session on your server. Then a phone and a laptop share it. In MySQL, `WAIT_FOR_EXECUTED_GTID_SET` waits for a set of transactions. In MongoDB, sessions with causal consistency carry such a value for you.
 
 Next action: build the wait on the copy, and try it with and without the delay."""
 
@@ -209,7 +213,7 @@ The money comes and goes, and nobody changed anything between the looks.
 
 The cure has two rules:
 
-1. Each answer brings the position of the copy that gave it. Ask for the position after you read the rows. Then it is never lower than what the person saw.
+1. Each answer brings the position of the copy that gave it. Ask for the position after you read the rows. Then it is never lower than what the person saw. If the main database gave the answer, take its `pg_current_wal_insert_lsn()`, also after the rows. In a test, somebody paid between the two questions: the position from before was too low for the balance that was read.
 2. The app keeps the highest token, from a payment or from a look. No copy below it may answer.
 
 One value keeps two promises:
@@ -233,8 +237,8 @@ A rider pays 20 dollars, and one second later a program gives the money back. Ci
 
 | Seconds after the payment | Payment | Refund |
 |---|---|---|
-| about 1.5 | not there | 20 dollars |
-| about 5 | 20 dollars | 20 dollars |
+| 1.5 | not there | 20 dollars |
+| 4.8 | 20 dollars | 20 dollars |
 
 An effect stands there without its cause. With both tables in one database, the same look gave only these three answers, in this order:
 
@@ -249,13 +253,13 @@ A copy always has the first part of the log with no hole in it. This is a consis
 The edges of this rule:
 
 - It is a promise about one log, and not about one company. Large companies split their rows over many databases, and each has its own log. So let the number of the card choose the database. Then all entries of one card are in one log.
-- It is a promise about one copy. If a page reads the payments from copy A and the refunds from copy B, it can still see only the refund. The token of the last part helps here too.
-- Two queries see two moments. If a page first asks for the payments and then for the refunds, a new payment with its refund can arrive between them. Ask in one query, or put both queries into one transaction with `REPEATABLE READ`.
+- It is a promise about one copy. If a page reads the payments from copy A and the refunds from copy B, it can still see only the refund. A token alone does not help: both copies can be at the token, and B further than A. So read both from the same copy.
+- Two queries see two moments. If a page first asks for the payments and then for the refunds, a new payment with its refund can arrive between them. In the test, this gave 0 payments and 1 refund on one copy. So ask in one query, or put both into one transaction with `REPEATABLE READ`. Then both queries see the same moment.
 - A token counts for one log. A page that reads from two main databases needs two tokens.
 
 Kafka has the same rule: it keeps the order inside one partition. So events of one payment get the same key.
 
-In the box, a payment has two events, "authorized" and "captured". First, each kind of event has its own log, and then each payment stays in one log. 201 looks are counted.
+In the box, a payment has two events, "authorized" and "captured". First, each kind of event has its own log, and then each payment stays in one log. The demo looks 201 times. One look can show many payments with this fault, so the sum can be larger than 201.
 
 Next action: guess the count for two equal copies, and run the box."""
 
@@ -268,7 +272,7 @@ The search uses what we know about the harm: the same card and the same amount i
 | Card | Amount | Payments | Apart |
 |---|---|---|---|
 | 7 | 50 | 9001, 9002 | 40 s |
-| 88 | 20 | 8101, 8102 | 50 s |
+| 88 | 20 | 9003, 9004 | 50 s |
 
 This is a list of questions, and not a list of faults. Somebody can want two payments. So ask each person first. Then write the refund as a new row, and leave the old payments as they are. The primary key on `payment` lets each payment go back only once.
 

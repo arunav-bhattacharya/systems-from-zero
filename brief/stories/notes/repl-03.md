@@ -29,17 +29,21 @@ The words are ready. The film is not drawn, and no voice is recorded.
 - Step 8 to 10: `film.log`, part 4. In step 9, main answers 50 and copy A 0, then 50. In step 10: 0/16742E90 and 0/16742E68. Mark the last two signs.
 - Step 11: `film.log`, parts 6 and 6b: 1.1, 11.2, both positions 0/167430D8, heartbeat 1.0 and 4.0.
 - Step 12 and 13: `extra.log`, parts 1, 2, 3 and 3b. "Clean up" is the command VACUUM. Write this word small at the broom.
+- Step 19: here copy B is the slow one. In steps 8 to 18, it was copy A.
 - Step 15: `extra.log`, part 4. Show a small card "limit: off" beside the report.
 - Step 16: 2 ms and 3 ms are the middle values of part 6. The payment beside the report: 19.7 s. The two settings are `synchronous_standby_names = 'copy_a'` and `synchronous_commit = remote_apply`.
 - Step 18: `page.log`. The code is `page()` of `Page.java`, shorter. The card of PostgreSQL 19 needs the words "from its documentation".
 - Step 19: `film.log`, part 9. Step 21: part 10. Step 22: part 10b.
 - Step 21: the two small logs must look like two logs: two colours of paper.
-- Step 23: `film.log`, part 11.
+- Step 23: `checks.log`, part 11. The refund is a row in the table refunds (payment 9002, 50), and the two payments stay.
 - Typed commands: step 2 the SELECT, step 8 the delay, step 9 the look, step 10 the position. All others appear.
 - LSN, WAL and the names with an underscore are never spoken.
 
+## Check of the words
+Fresh reader: 30 findings, 30 repaired (1 January 2027).
+
 ## Measured
-On the Mac (Apple M2 Max), PostgreSQL 18.7 in Docker, one processor and 700 MB for each database, 1 January 2027. Scripts and logs are in `brief/runs/repl-03/`: `up.sh`, then `film.sh`, `extra.sh`, `Page.java`; `down.sh` takes all away.
+On the Mac (Apple M2 Max), PostgreSQL 18.7 in Docker, one processor and 700 MB for each database, 1 January 2027. Scripts and logs are in `brief/runs/repl-03/`: `up.sh`, then `film.sh`, `extra.sh`, `Page.java`, and `checks.sh` on a fresh set; `down.sh` takes all away.
 
 | Fact | Log |
 |---|---|
@@ -49,7 +53,12 @@ On the Mac (Apple M2 Max), PostgreSQL 18.7 in Docker, one processor and 700 MB f
 | `synchronous_commit = off`: the written position is 192 bytes before the end of the log. Normal: equal | `film.log`, 7 |
 | Two copies: 50, 0, 50, 0 | `film.log`, 9 |
 | Two logs: refund with no payment. One log: never | `film.log`, 10, 10b |
-| The search finds the cards 7 and 88 | `film.log`, 11 |
+| The search finds the cards 7 and 88; the refund is a row in refunds | `checks.log`, 11 |
+| Payments from copy A and refunds from copy B, both at the token: only the refund | `checks.log`, 1 |
+| Two queries on one copy: READ COMMITTED 0 payments and 1 refund, REPEATABLE READ 0 and 0 | `checks.log`, 2 |
+| Main answers: the position from before the read is too low when somebody pays in between | `checks.log`, 3 |
+| Two main databases: 1.5 s after the payment only the refund, 4.8 s both | `checks.log`, 4 |
+| `ALTER SYSTEM RESET ALL` on a copy empties `primary_conninfo`, and a new payment does not come | `checks.log`, 12 |
 | Quiet: middle 5.7 ms, longest 15 ms of 400 payments | `extra.log`, 1 |
 | 2,000,000 rows in one UPDATE: longest 291, 1,652 and 2,036 ms | `extra.log`, 2 |
 | Report of 60 s: longest 30.2 s on copy A, 11 ms on copy B, and the report ends with an error. Report of 6 s: 3.6 s | `extra.log`, 3, 3b |

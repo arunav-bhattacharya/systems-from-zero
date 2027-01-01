@@ -3,14 +3,14 @@ from fig2 import bars, compare, figure, sequence
 
 
 def gap(wide):
-    return sequence("Sequence with three parties. Ivo pays 50 dollars. The main database writes the payment at position 41 into its log and answers: saved. Ivo opens the page of his card, and the question goes to copy A, which has the changes up to position 38. The answer is 0 dollars. Only then entry 41 is made on copy A.",
+    return sequence("Sequence with three parties. Ivo pays 50 dollars. The main database writes the payment at position 41 into its log and answers: saved. Ivo opens the page of his card, and the question goes to copy A, which has the changes up to position 38. The answer is 0 dollars. Only then, copy A makes the changes 39, 40 and 41. Their entries were already in its log.",
         [(("Ivo", "Ivo"), "sky"), (("Main database", "Main"), "lilac"), (("Copy A", "Copy A"), "mint")],
         [("call", 0, 1, ("pay 50 dollars", "pay 50")), ("note", 1, ("log: position 41", "log: 41"), "stone"), ("reply", 1, 0, ("saved", "saved")),
          ("call", 0, 2, ("my balance?", "my balance?")), ("note", 2, ("done up to 38", "up to 38"), "stone"), ("reply*", 2, 0, ("0 dollars", "0 dollars")),
-         ("call", 1, 2, ("39, 40 and 41", "39 to 41"))], wide=wide)
+         ("note", 2, ("makes 39, 40 and 41", "makes 41"), "stone")], wide=wide)
 
 
-GAP = figure("Ivo looks before his payment is on the copy", "One payment and one look, from the top to the bottom.", gap(True), gap(False), "The positions are the small numbers of the film. Real ones are in the next part.")
+GAP = figure("Ivo looks before his payment is on the copy", "One payment and one look, from the top to the bottom.", gap(True), gap(False), "Copy A already has the entries 39 to 41, but it makes the changes later. The positions are the small numbers of the film.")
 
 
 def side(copy):

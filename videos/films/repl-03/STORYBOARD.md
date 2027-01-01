@@ -14,7 +14,7 @@
 
 ## Where the comparison stops
 
-1. In the series, a new episode comes each evening. In a database, the next change can come after a millisecond, and the copy has it mostly after some milliseconds.
+1. In the series, a new episode comes after days. In a database, the next change can come after a millisecond, and the copy has it mostly after some milliseconds.
 2. The positions 38 to 41, 51 and 52 are small numbers for the head. A real position counts the bytes of the log and looks like 0/16742E90. One payment makes more than one entry; the token is the end of the log after its COMMIT.
 3. All numbers of the tests are from PostgreSQL 18.7 in Docker on a Mac, with one processor and 700 MB of memory for each database. Your numbers are different.
 4. Twenty pages for each payment is an example. The test of step 3 has 8 clients that pay and 16 that read without a pause, so the main database is full.
@@ -36,30 +36,30 @@
 | 3 | Why Cityline has copies |  | 35 s |
 | 4 | The log, and a position in it |  | 42 s |
 | 5 | Paid, before the copy has it |  | 34 s |
-| 6 | You have seen episode six |  | 36 s |
+| 6 | You have seen episode six |  | 35 s |
 | 7 | One sentence helps |  | 30 s |
 | 8 | Three seconds behind, on purpose |  | 29 s |
 | 9 | Pay, look, zero |  | 26 s |
-| 10 | What a real position looks like |  | 31 s |
-| 11 | The clock that runs when nobody pays |  | 36 s |
-| 12 | Behind a large change |  | 31 s |
-| 13 | Behind a long report |  | 48 s |
-| 14 | First idea: ask the main database |  | 26 s |
-| 15 | Second idea: one minute |  | 29 s |
-| 16 | Third idea: the payment waits |  | 29 s |
+| 10 | What a real position looks like |  | 28 s |
+| 11 | The clock that runs when nobody pays |  | 40 s |
+| 12 | Behind a large change |  | 26 s |
+| 13 | Behind a long report |  | 50 s |
+| 14 | First idea: ask the main database |  | 24 s |
+| 15 | Second idea: one minute |  | 30 s |
+| 16 | Third idea: the payment waits |  | 25 s |
 | 17 | The position goes with Ivo |  | 36 s |
-| 18 | Wait, but not for ever |  | 47 s |
-| 19 | The balance comes and goes |  | 32 s |
+| 18 | Wait, but not for ever |  | 48 s |
+| 19 | The balance comes and goes |  | 35 s |
 | 20 | Never below what you saw |  | 35 s |
-| 21 | A refund with no payment |  | 41 s |
+| 21 | A refund with no payment |  | 37 s |
 | 22 | One log for what belongs together |  | 42 s |
-| 23 | Give the money back |  | 48 s |
+| 23 | Give the money back |  | 49 s |
 | 24 | All parts in one picture |  | 25 s |
-| 25 | When an old value is fine |  | 24 s |
-| 26 | Dos and don’ts |  | 37 s |
-| 27 | Ivo on the platform again |  | 29 s |
+| 25 | When an old value is fine |  | 19 s |
+| 26 | Dos and don’ts |  | 32 s |
+| 27 | Ivo on the platform again |  | 31 s |
 
-Total: about 15:25.
+Total: about 15:09.
 
 ### 1. 50 dollars, and the page says zero
 
@@ -121,11 +121,11 @@ Total: about 15:25.
 
 ### 6. You have seen episode six
 
-**Picture:** A living room in the evening, a television: “Episode 6”. On the sofa a young woman; a man in a hat falls off a bridge on the screen. The next evening, the living room of her friend: the television there has a list with five episodes, and 6 is missing. On the screen the same man in the hat opens a door and smiles. She points at the screen, and a question mark stands over her head.
+**Picture:** A living room in the evening, a television: “Episode 6”. On the sofa a young woman; a man in a hat falls off a bridge on the screen. Later that evening, the living room of her friend: the television there has a list with five episodes, and 6 is missing. On the screen the same man in the hat opens a door and smiles. She points at the screen, and a question mark stands over her head.
 
 1. Think of a series with a new episode each evening. At home, you watch episode six.
 2. The man with the hat falls off a bridge, and he is dead.
-3. The next evening, you are at the home of a friend. This television has only five episodes yet.
+3. Later that evening, you visit a friend. This television has only five episodes yet.
 4. You press play, and the dead man opens a door and smiles. For you, the story went back.
 5. Is the television broken? No. All that it shows is right, up to episode five.
 6. You go home, and the man is dead again. Your television and the one of your friend do not agree.
@@ -157,8 +157,8 @@ Total: about 15:25.
 1. In the main database, she pays fifty dollars for card seven. The new balance is fifty.
 2. One second later, she asks copy A for the same balance. Zero.
 3. Three seconds later, copy A says fifty.
-4. So this was the evening of Ivo. His copy was three seconds behind, and he looked after one second.
-5. No program reported an error. This is the first surprise: your own change is not there.
+4. So this is what Ivo saw. His copy was some seconds behind, and he looked too early.
+5. No program showed an error. This is the first surprise: your own change is not there.
 
 ### 10. What a real position looks like
 
@@ -169,29 +169,29 @@ Total: about 15:25.
 3. It counts the bytes of the log, so it only grows.
 4. The main database gives the end of its log, just after the payment.
 5. Copy A gives the position up to which it has made the changes. Its value is smaller.
-6. Smaller means: something is missing here. In our story, we stay with forty-one and thirty-eight.
+6. Smaller means: something is missing here.
 
 ### 11. The clock that runs when nobody pays
 
-**Picture:** The console “copy A” without the setting: SELECT now() - pg_last_xact_replay_timestamp(); one second after a payment: 1.1 seconds. An empty street, nobody pays, a clock turns. Ten seconds later the same question: 11.2 seconds, red. Below, the two real positions of main and copy A: both 0/167430D8, a green equals sign. Then a small program with a clock writes the time into one row of main, each second; the row goes through the log to copy A, and there its age stands: 1.0 s, and with the three seconds: 4.0 s.
+**Picture:** The console “copy A” without the setting: SELECT now() - pg_last_xact_replay_timestamp(); one second after a payment: 1.1 seconds. An empty street, nobody pays, a clock turns. Ten seconds later the same question: 11.2 seconds, red. Below, the two real positions of main and copy A: both 0/167430D8, a green equals sign. Then a small program with a clock writes the time into one row of main, each second; the row goes through the log to copy A, and there its age stands. On a quick copy: 1.0 s, with a small label “the row was one second old”. On the copy with the three seconds: 4.0 s = 3 + 1, with the same label.
 
 1. How many seconds is a copy behind? Many teams ask the copy for the age of its last change.
 2. Rosa tries it, now with no extra wait. One second after a payment, the answer is one second.
 3. Then nobody pays for ten seconds. She asks again: eleven seconds.
 4. Is the copy eleven seconds behind? No. Both positions are equal, so nothing is missing.
 5. Better: a small program writes the time into one row of the main database, each second.
-6. This row comes to the copy through the log. Its age there tells you how far the copy is behind.
+6. This row comes to the copy through the log, like each change.
+7. Its age there shows how far the copy is behind. It can be one second too high, but not more.
 
 ### 12. Behind a large change
 
 **Picture:** Two bars of a test. First, quiet: 400 small dots, payments, go from main to copy A; a stopwatch: 6 ms for the middle one. Then a command on main: UPDATE cards SET balance = balance; 2,000,000 rows. In the log, a long grey block of entries; a small blue entry “payment” stands behind it. Copy A has one worker who takes one entry after the other. The stopwatch for the blue one: 2 seconds, red. The real lines: longest 291 ms, 1,652 ms, 2,036 ms.
 
-1. How far is a real copy behind, with no extra wait? Rosa measures it.
-2. In a quiet time, half of the payments are on the copy after about six milliseconds.
-3. Then she changes all two million cards with one command.
-4. Now each payment stands in the log between many other entries.
-5. The copy makes one change after the other. So a payment waits until all before it are done.
-6. In the slowest of three tests, one payment came only after two seconds.
+1. In a quiet time, half of the payments are on a real copy after about six milliseconds.
+2. Then Rosa changes all two million cards with one command.
+3. Now each payment stands in the log between many other entries.
+4. The copy makes one change after the other. So a payment waits until all before it are done.
+5. In the slowest of three tests, one payment came only after two seconds.
 
 ### 13. Behind a long report
 
@@ -201,30 +201,29 @@ Total: about 15:25.
 2. A report reads many rows, and it wants to see them as they were at its start.
 3. When a row changes, PostgreSQL keeps the old version for a while, and cleans it up later.
 4. This clean-up also comes to the copy in the log. But the report there still needs the old rows.
-5. So the copy waits with the clean-up, and with all payments behind it.
+5. So the copy waits with the clean-up, and with all payments that come after it in the log.
 6. With a report of six seconds, one payment came after more than three seconds, like the one of Ivo.
 7. With a longer one, it waits for thirty seconds. Then it stops the report with an error.
-8. So nobody promises how far a copy is behind: some milliseconds, or half a minute.
+8. So nobody promises how far a copy is behind: some milliseconds, half a minute, or more.
 
 ### 14. First idea: ask the main database
 
 **Picture:** The card of Ivo’s page with a switch for its question: it goes to main now, and the answer is 50, green. Then the numbers of step 3 again, now as two bars: payments in a second, 4,659 alone, and 462 with the readers. One after the other, more pages move over to main: “my card”, “my trips”, “my tickets”, and the bar of the payments gets shorter. The two copies stand there with nothing to do.
 
 1. How can the page be right? The first idea: this page always reads from the main database.
-2. No change is missing there, so the answer is right.
-3. But in the test with many readers, it saved far fewer payments.
-4. For one page, this is fine. But people can change something on nearly each page.
-5. Then all of them read from the main database, and the copies have nothing to do.
+2. There, it is right. But in the test with many readers, this database saved far fewer payments.
+3. For one page, this is fine. But people can change something on nearly each page.
+4. Then all of them read from the main database, and the copies have nothing to do.
 
 ### 15. Second idea: one minute
 
-**Picture:** A clock of 60 seconds beside the page. For 60 s the question goes to main, then it goes to copy A. Two rows of a time line. Row one, a normal day: the copy had the payment after 6 ms; the rest of the minute is grey: “main works for nothing”. Row two, a report of 80 s with no limit for the wait: at 61 s, the page asks copy A. The real line: second 61: main 50, copy A 0, red.
+**Picture:** A clock of 60 seconds beside the page. For 60 s the question goes to main, then it goes to copy A. A time line with a report of 80 s on copy A, and a small card “limit: off” beside it: at 61 s, the page asks copy A. The real line: second 61: main 50, copy A 0, red.
 
 1. The second idea: one minute on the main database after a payment, and then a copy again.
 2. But why one minute? Somebody guessed it, and a clock does not know where the copy is.
-3. Rosa switches the limit of thirty seconds off, and starts a report of eighty seconds on copy A.
-4. After sixty-one seconds, the page asks copy A, and the balance is still zero.
-5. And on a normal day, one minute is far too long.
+3. Some teams switch the limit of thirty seconds off, because their long reports must come to an end.
+4. Rosa does the same in her test, and starts a report of eighty seconds on copy A.
+5. After sixty-one seconds, the page asks copy A, and the balance is still zero.
 
 ### 16. Third idea: the payment waits
 
@@ -233,9 +232,8 @@ Total: about 15:25.
 1. The third idea: the app says paid only when the copy shows the payment.
 2. PostgreSQL can do this, with two settings.
 3. In a quiet time, it takes three milliseconds and not two.
-4. But beside a report of twenty seconds on the copy, one payment waited until its end.
+4. But beside a report of twenty seconds on the copy, one payment waited until the report ended.
 5. And when the computer of the copy is off? Then no payment ends, until somebody helps.
-6. So each payment depends on a copy now. Cityline does not want this.
 
 ### 17. The position goes with Ivo
 
@@ -259,7 +257,7 @@ Total: about 15:25.
 4. After that, the program reads from the main database. So the balance is right each time.
 5. Why two hundred? A normal copy is ready much sooner, and for a person, this wait is short.
 6. Copy A is three seconds behind. Rosa pays one thousand times, and looks at once each time.
-7. With no token, all one thousand balances are old. With the token, not one.
+7. With no token, all balances are old. With the token, none is: the main database answered each one.
 8. Since version nineteen, PostgreSQL has its own command for this wait, with a limit.
 
 ### 19. The balance comes and goes
@@ -270,8 +268,9 @@ Total: about 15:25.
 2. The wife of Ivo sees the same card in her own app. She opens the page: fifty dollars.
 3. She opens it again: zero. Once more: fifty.
 4. The load balancer gave her first look to copy A, and the second one to copy B.
-5. Copy A was at forty-one, and copy B only at thirty-eight. So for her, time went back.
-6. It is the evening with the two televisions. She has no token, because she paid nothing.
+5. This time, copy B is the slow one. Copy A is at forty-one, and copy B only at thirty-eight.
+6. So for her, time went back.
+7. It is the evening with the two televisions. She has no token, because she paid nothing.
 
 ### 20. Never below what you saw
 
@@ -290,11 +289,10 @@ Total: about 15:25.
 
 1. The third surprise is for the help desk. A rider loads twenty dollars on a card that is blocked.
 2. One second later, a program gives the money back. This is a refund.
-3. Cityline keeps payments in one database and refunds in another one. Each has its own copy.
+3. Cityline keeps payments and refunds in two main databases. Each has its own log and its own copy.
 4. The copy of the payments is three seconds behind, and the other one is quick.
 5. So the page shows a refund of twenty dollars. But the payment for it is not there.
-6. With one log, this cannot happen. The payment stands first, so each copy makes it first.
-7. But two databases have two logs, and no log knows how far the other one is.
+6. On one copy of one log, this cannot happen. The copy makes the payment first, and then the refund.
 
 ### 22. One log for what belongs together
 
@@ -310,7 +308,7 @@ Total: about 15:25.
 
 ### 23. Give the money back
 
-**Picture:** The row of Ivo: two payments of 50, balance 100. A key on each payment: “key a”, “key b”, both different, so both pass. Then the console “main database” with the real query and its two rows: card 7, 50, 9001, 9002, 00:00:40 and card 88, 20, 8101, 8102, 00:00:50. Two mails go out: “We saw two payments. Do you want one back?” with two buttons, yes and no. Ivo taps yes. In the payments of card 7 comes a new row: refund 50; the two old rows stay. Balance: 50, green.
+**Picture:** The row of Ivo: two payments of 50, balance 100. A key on each payment: “key a”, “key b”, both different, so both pass. Then the console “main database” with the real query and its two rows: card 7, 50, 9001, 9002, 00:00:40 and card 88, 20, 9003, 9004, 00:00:50. Two mails go out: “We saw two payments. Do you want one back?” with two buttons, yes and no. Ivo taps yes. In the table refunds comes a new row: payment 9002, 50. The two rows in the table payments stay. Balance: 50, green.
 
 1. Now the page is right. But Ivo still has fifty dollars too much on his card.
 2. An idempotency key is a name for one tap. If a phone sends this tap two times, it counts once.
@@ -319,7 +317,7 @@ Total: about 15:25.
 5. Rosa searches for the same card and the same amount two times in two minutes, in that evening.
 6. She finds two cards. But maybe one person wanted to pay two times.
 7. So no program takes a payment away. Cityline asks: do you want one of them back?
-8. Ivo says yes. His refund is a new row, and the old payments stay.
+8. Ivo says yes. His refund is a new row in the table of the refunds. Both payments stay.
 
 ### 24. All parts in one picture
 
@@ -336,26 +334,24 @@ Total: about 15:25.
 **Picture:** Two columns. Left, green: a list of stations, the page of prices, a report of last month; a small label “2 s old: fine”. Right: “my card after I paid”, “free seats”, with a ticket 41 on them. Then the simplest way: the payment from step 9 with its answer “balance: 50”; this 50 goes straight to the phone, with no second question, green. A second page of the app is open beside it and still has a question mark.
 
 1. You do not need a token on each page. A list of stations may be two seconds old.
-2. A report of last month may be old too, because nobody has just changed it.
-3. Or show the balance that the payment brought as its answer. This is the simplest cure.
-4. But it helps only on this one page. For the next look, you need the token.
+2. Or show the balance that the payment brought as its answer. This is the simplest cure.
+3. But it helps only on this one page. For the next look, you need the token.
 
 ### 26. Dos and don’ts
 
-**Picture:** Two cards: Do and Do not, with three rows each.
+**Picture:** Two cards: Do with three rows, and Do not with two rows.
 
 1. Do send the position with each look, because a clock does not know how far a copy is.
 2. Do put an end to each wait, because a copy can be behind for a long time.
 3. Do put a payment and its refund into one log, because a copy keeps the order of one log only.
 4. Do not test with one database only, because then you never see the gap.
-5. Do not run long reports on a copy that your pages read, because the payments wait behind them.
-6. Do not say that people made a mistake, because your page showed them an old value.
+5. Do not run long reports on a copy that your pages read, because the payments must wait for them.
 
 ### 27. Ivo on the platform again
 
-**Picture:** The platform of step 1. Ivo taps: “Paid: 50 dollars”; the small ticket 41 lies in the corner of the screen. He opens “My card”. The right station clock shows 38, turns to 41, the ticket gets green. The screen: “Balance: 50 dollars”, green. The train comes, and he gets in. Below, small, the result of the program of step 18: token: 0 old balances. Your turn: an app with three buttons “Save”, and behind each one the next page with a question: main or copy?
+**Picture:** The platform of step 1. First the old page: “Balance: 0 dollars”, after some weeks of trips. Ivo taps: “Paid: 50 dollars”; the small ticket 41 lies in the corner of the screen. He opens “My card”. The right station clock shows 38, turns to 41, the ticket gets green. The screen: “Balance: 50 dollars”, green. The train comes, and he gets in. Below, small, the result of the program of step 18: token: 0 old balances. Your turn: an app with three buttons “Save”, and behind each one the next page with a question: main or copy?
 
-1. Some weeks later, Ivo stands on the platform again. He loads fifty dollars. Paid.
+1. Some weeks later, the card of Ivo is empty again. He loads fifty dollars on the platform. Paid.
 2. He opens the page of his card. The copy is behind, so the page waits for a moment.
 3. Then it says fifty dollars. He puts the phone away, and his train comes.
 4. Now it is your turn. List the pages that people open right after they save something.
