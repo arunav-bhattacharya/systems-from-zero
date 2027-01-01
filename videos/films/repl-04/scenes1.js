@@ -46,6 +46,7 @@
     var s = '', X = 282, Y = 316, z = 1.05, FW = 232, FR = [['', {}], ['new flowers', { flower: 1 }], ['a book', { book: 1 }], ['the cat comes', { cat: 1, book: 1 }], ['broken', { broken: 1, cat: 1, book: 1 }]], i, y = 478;
     s += part(t.room(X, Y, z) + t.inRoom(X, Y, z, t.shelfAlbum()), KE({ on: 0 })) + part(t.inMirror(X, Y, z, cat('cb4', 1) + bits(1)), KE({ on: 0 })) + part(t.inRoom(X, Y, z, cat('ca4') + bits()), KE({ on: 0 }));
     s += part(t.inRoom(X, Y, z, PRO.K.WallCam(0, 0)), { on: 3, now: [], cls: 'keep', wait: '@camera' });
+    s += part(t.inRoom(X, Y, z, '<path d="' + t.mirD + '" fill="none" stroke="#3F7BD8" stroke-width="3.400" stroke-linejoin="round"/>'), { on: 1, off: 2, now: [], cls: 'keep', wait: '@mirror' });
     s += t.cell(520, 104, 330, 46, 'the mirror = the copy', O(1, '@copy', 0, ['1@copy']), 'blue') + t.cell(870, 104, 330, 46, 'it follows each change', O(1, '@follows', '1@mistake'), '') + t.cell(870, 104, 330, 46, 'also a mistake', O(1, '@mistake', 0, ['1@mistake']), 'bad');
     s += t.cell(520, 166, 330, 46, 'the photo = the backup', O(2, '@backup', 0, ['2@backup']), 'blue') + t.cell(870, 166, 330, 46, 'all files, at one moment', O(2, '@files', 0, ['2@moment']), '');
     s += t.cell(520, 228, 330, 46, 'the film = the stored log', O(4, '@stored', 0, ['4@stored']), 'blue') + t.cell(870, 228, 330, 46, 'from the photo until now', O(3, '@until', 0, ['3@until']), '');
@@ -73,10 +74,10 @@
     s += t.db('copy', O(3, '@second', '4@it', ['3@second']), 'off', 'empty computer', 'rack') + t.db('copy', O(4, '@it', 0, ['6@copy']), '', 'the new computer', 'rack');
     for (i = 0; i < 4; i++) { F.add(4, L(4, '@takes', i * 420), t.flG(-20, -24, 40, 48, 'ok'), 'M' + (440 + i * 62) + ',188 C620,120 800,120 ' + (896 + i * 62) + ',188', 760); s += part(t.flG(870 + i * 62, 158, 50, 60, 'ok') + '<path class="own" d="M' + (880 + i * 62) + ',182 h26 M' + (880 + i * 62) + ',194 h18" stroke="#79AF8E" stroke-width="3" stroke-linecap="round"/>', KP(O(4, L(4, '@takes', 840 + i * 420)))); }
     s += t.way('pay', O(3, '@so'), '#3F8F5F'); [0, 1].forEach(function (i) { F.add(4, L(4, '@goes', i * 500), t.qd('ok'), 'M262,184 H380', 460); });
-    s += t.ter(80, 276, 1120, 1, 'the new computer', [[PG, O(3, '@one'), 0, 0, 'ty5', L(3, '@one', 60), 42]], O(3, '@second', 0, ['3@command']), 34);
+    s += t.ter(80, 276, 1120, 1, 'the new computer', [[PG, O(3, '@one'), 0, 0, 'ty5', L(3, '@one', 240), 42]], O(3, '@one', 0, ['3@command']), 34);
     s += t.two(80, 396, 360, 84, '-h main', 'take the files from main', O(4, 0, 0, ['4@files']), 'blue', [23, 21]) + t.two(460, 396, 360, 84, '-D $PGDATA', 'put them into this folder', O(4, '@over', 0, ['4@over']), 'blue', [23, 21]);
     s += t.sheet(840, 396, 360, 84, O(5, '@test', 0, ['5@three'])) + part(k.known('stopwatch', 882, 438, 46) + text(916, 423, 'a test: 1.5 GB', S22()) , KP(O(5, '@gigabytes'))) + t.tx(916, 465, '3 seconds', O(5, '@three'), { s: 'font-size:26px;font-weight:700;fill:#1F5F40' });
-    s += t.sheet(80, 500, 1120, 136, O(6, 0, 0, ['6@file'])) + t.tx(104, 536, 'In the new folder', O(6, 0), B) + t.fl(104, 554, 56, 64, '', O(6, '@empty'), 'blue') + t.tx(176, 582, 'standby.signal', O(6, '@empty'), { c: 'mono', s: 'font-size:22px;font-weight:600' }) + t.tx(176, 612, 'an empty file', O(6, '@empty'), t.k20) + t.cell(420, 562, 220, 50, 'you are a copy', O(6, '@says', 0, ['6@copy']), 'blue');
+    s += t.sheet(80, 500, 1120, 136, O(6, 0, 0, ['6@file'])) + t.tx(104, 536, 'In the new folder, made by -R', O(6, 0), B) + t.fl(104, 554, 56, 64, '', O(6, '@empty'), 'blue') + t.tx(176, 582, 'standby.signal', O(6, '@empty'), { c: 'mono', s: 'font-size:22px;font-weight:600' }) + t.tx(176, 612, 'an empty file', O(6, '@empty'), t.k20) + t.cell(420, 562, 220, 50, 'you are a copy', O(6, '@says', 0, ['6@copy']), 'blue');
     s += part('<rect class="own" x="664" y="562" width="512" height="50" rx="8" fill="#15171A"/><text class="mono" x="680" y="594" style="font-size:20px;fill:#E9EBEE">primary_conninfo = \'... <tspan fill="#E9CF5E">host=main</tspan> ...\'</text>', KP(O(6, '@name')));
     return k.typed(F.out({ s: s, dy: 0 }, 6), 6);
   };
@@ -86,16 +87,16 @@
     s += [0, 1, 2].map(function (i) { return t.cm(112 + i * 70, 180, .78, 'ok', O(1, L(1, '@changes', i * 160), 0, i ? [] : ['1@changes'])); }).join('') + t.way('pay', O(1, '@come'), '#8794AE') + t.db('main', O(0, 0, 0, ['2@database'])) + t.db('copy', O(0, 0, 0, ['3@copy', '5@copy']));
     for (i = 0; i < 5; i++) s += part(t.flG(408 + i * 50, 160, 38, 44, ''), KP(O(1, '@files', 2))) + part(t.flG(868 + i * 50, 160, 38, 44, ''), KP(O(1, '@files', 2)));
     s += t.tx(672, 190, 'the files', O(1, '@files', 2), t.k20);
-    s += t.strip('main', O(2, '@log', 0, ['2@log'])) + t.e('main', 0, 'pay', 'q', O(2, '@log')) + t.e('main', 1, 'pay', 'q', O(2, '@grows')) + t.e('main', 2, 'pay', 'q', O(2, '@end', 0, ['2@end']));
+    s += t.strip('main', O(2, '@log', 0, ['2@log'])) + t.e('main', 0, 'pay', 'q', O(2, '@log')) + t.e('main', 1, 'pay', 'q', O(2, '@end', 0, ['2@end']));
     s += t.strip('copy', O(3, '@gets')) + t.way('log', O(3, '@gets', 0)) + t.lbl(824, 166, 'log', O(3, '@gets'));
-    [0, 1].forEach(function (i) { F.add(3, L(3, '@gets', i * 260), t.entG(42, 'pay', 'q'), 'M700,184 H' + (t.exy('copy', i)[0]), 420); s += t.e('copy', i, 'pay', 'q', O(3, L(3, '@gets', 500 + i * 260))); });
+    [0, 1].forEach(function (i) { F.add(3, L(3, '@gets', i * 260), t.entG(42, 'pay', 'q'), 'M560,184 H' + (t.exy('copy', i)[0]), 420); s += t.e('copy', i, 'pay', 'q', O(3, L(3, '@gets', 500 + i * 260))); });
     s += t.cell(80, y, 550, 46, 'a list on the disk: it grows at its end', O(2, '@list', 0, ['2@list']), 'blue') + t.cell(650, y, 550, 46, 'the same changes, in the same order', O(3, '@same', 0, ['3@order']), 'blue');
     // the test
     s += t.ter(80, 356, 550, 4, 'main database, a test', [[t.sql('INSERT INTO shops'), O(4, 0)], [t.sql("  VALUES (40001, 'Flower shop');"), O(4, 0, 0, ['4@adds'])], ['INSERT 0 1', O(4, '@shop')], [t.sql('DELETE FROM bank_accounts;'), O(6, 0, 0, ['6@delete'])]], O(4, 0), 28);
     s += t.ter(650, 356, 550, 4, 'copy, a test', [[' 40001 | ' + t.green('Flower shop'), O(4, '@copy#1', 0, ['4@copy'])], [t.sql('DELETE FROM shops WHERE id = 40001;'), O(5, '@refuses')], [t.red('ERROR:  cannot execute DELETE in a'), O(5, '@all')], [t.red('read-only transaction'), O(5, '@all')]], O(4, 0), 28);
-    s += t.e('main', 3, '+ shop', 'blue', O(4, '@adds'), 2); F.add(4, L(4, '@two', 0), t.entG(88, '+ shop', 'blue'), 'M660,184 H' + t.exy('copy', 2, 2)[0], 420); s += t.e('copy', 2, '+ shop', 'blue', O(4, '@copy'), 2);
+    s += t.e('main', 2, '+ shop', 'blue', O(4, '@adds'), 2); F.add(4, L(4, '@two', 0), t.entG(88, '+ shop', 'blue'), 'M600,184 H' + t.exy('copy', 2, 2)[0], 420); s += t.e('copy', 2, '+ shop', 'blue', O(4, '@copy'), 2);
     s += t.two(80, 548, 265, 84, 'a new shop', '2 ms later', O(4, '@two', 0, ['4@two']), 'blue', [22, 25]) + t.cell(650, 548, 550, 84, 'only from the log: all others are refused', O(5, '@only', 0, ['5@only']), 'blue', { s: 'font-size:23px;font-weight:650;fill:#22304F' });
-    s += t.e('main', 5, 'DELETE', 'bad', O(6, '@delete', 0, ['6@delete']), 2); F.add(6, L(6, '@goes', 0), t.entG(88, 'DELETE', 'bad'), 'M740,184 H' + t.exy('copy', 4, 2)[0], 480); s += t.e('copy', 4, 'DELETE', 'bad', O(6, L(6, '@goes', 500)), 2);
+    s += t.e('main', 4, 'DELETE', 'bad', O(6, '@delete', 0, ['6@delete']), 2); F.add(6, L(6, '@goes', 0), t.entG(88, 'DELETE', 'bad'), 'M690,184 H' + t.exy('copy', 4, 2)[0], 480); s += t.e('copy', 4, 'DELETE', 'bad', O(6, L(6, '@goes', 500)), 2);
     s += t.acc('main', '40,000', O(5, 0, '6@delete'), 'ok') + t.acc('copy', '40,000', O(5, 0, '6@gone'), 'ok') + t.acc('main', '0', O(6, '@delete'), 'bad') + t.acc('copy', '0', O(6, '@gone'), 'bad') + t.two(365, 548, 265, 84, '40,000 deletes', '16 ms later: 0 rows', O(6, '@sixteen', 0, ['6@sixteen']), 'bad', [22, 25]);
     return F.out({ s: s, dy: 0 }, 6);
   };

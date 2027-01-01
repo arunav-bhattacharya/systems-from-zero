@@ -27,6 +27,8 @@
   K.WallCam = function (x, y) { var a = Q(x, y, -U, 30, 86), q = Q(x, y, -U + 14, 30, 80); return '<path d="M' + n(a[0]) + ',' + n(a[1]) + ' L' + n(q[0]) + ',' + n(q[1]) + '" stroke="#6E7F9E" stroke-width="3.400" stroke-linecap="round"/>' + box(q[0] + 2, q[1] + 4, -9, 12, -6, 6, 0, 11, { t: '#F1F4F9', l: '#C9D3E3', r: '#95A4BE' }, { R: 3 }) + '<ellipse cx="' + n(q[0] + 14) + '" cy="' + n(q[1] + 6.5) + '" rx="4" ry="5" fill="#33456B" stroke="#22304F" stroke-width="1"/><circle cx="' + n(q[0] + 15) + '" cy="' + n(q[1] + 5.5) + '" r="1.600" fill="#8FB4E8"/><circle cx="' + n(q[0] + 1) + '" cy="' + n(q[1] - 7) + '" r="2.300" fill="#C4473A" stroke="#8E2F25" stroke-width=".7"/>'; };
   t.camAt = function () { var q = Q(0, 0, -U + 14, 30, 80); return q; };
   t.room = function (x, y, z, o) { return k.draw('MirrorRoom', x, y, z, o); };
+  // the edge of the mirror, in the units of the room
+  t.mirD = 'M' + [[M.u0 - 5, M.z0 - 3], [M.u1 + 5, M.z0 - 3], [M.u1 + 5, M.z1 + 5], [M.u0 - 5, M.z1 + 5]].map(function (q) { var a = Q(0, 0, q[0], V, q[1]); return n(a[0]) + ',' + n(a[1]); }).join(' L') + ' Z';
   // the album on the shelf, in the units of the room
   t.shelfAlbum = function () { return '<g transform="' + P.onU(0, 0, V, H) + '">' + r(-86, 17, 26, 27, '#4C628C', { s: 1, rx: 1.5 }) + r(-82, 21, 18, 12, '#F6F8FC', { rx: 1 }) + '<path d="M-80,37 h14" stroke="#DCE7FA" stroke-width="1.800" stroke-linecap="round"/></g>'; };
   var CN = 0;
