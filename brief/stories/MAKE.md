@@ -1,0 +1,55 @@
+# How to make one lesson of "Systems from zero"
+
+The recipe for the writer, the drawer and the checker. It comes from the recipe of the course DevOps from zero and from two lessons of this course: `txn-07` (complete, approved) and `sql-03` (words). When two texts do not agree: the owner, then `handoff/rules/OWNER-PROMPT.md`, then this file, then `brief/FILM.md`.
+
+## The first rule: from first principles
+
+The reader can write a small program. The reader does not know what a lock, a page on a disk, a port or a log is, until this course has built it up. English is a second language.
+
+1. Before the script, write the list of all technical words, signs and tools of the story, also the small ones.
+2. `CONCEPTS.md` says which lesson builds up a concept. From an earlier lesson: one sentence of reminder at the first use. New here: a step of its own, before the story uses it.
+3. Build it up in this order: the need, the smallest example with real input and output, one change, the name, the rule and its edge.
+4. Each "must" and "better" has its "because".
+5. One word has one meaning in the film. In sql-03, "guest" was a person at the party and also a payment with no customer. A fresh reader got lost there.
+
+## The writer (cloud)
+
+| No. | Work | File | Check |
+|---|---|---|---|
+| 1 | Run each command of the film and the page, in the order of the story. Save script and output | `brief/runs/<id>/` | The log has each number of the texts |
+| 2 | The script: 16 to 32 steps, 4 to 9 sentences, 1,400 to 3,400 words | `brief/gen/<id without ->_film.py`, `videos/films/<id>/story.json`, `commands.txt` | `cv.py videos/films/<id> text`: 0 to check |
+| 3 | The page: 6 to 8 parts, each with its steps of the film, with no gap | `brief/gen/<id without ->.py`, `..._parts.py`, `content/lessons/<id>.json` | `site/validate.py content/lessons/<id>.json` |
+| 4 | Run all boxes of the page in one console, as a reader does | `brief/runs/<id>/boxes.py`, `boxes.log` | The log agrees with "You should see" |
+| 5 | The words of the lesson diagram: one step for each part, 2 to 5 sentences | `brief/gen/<id without ->_stage.py` | The same validator |
+| 6 | The notes | `notes/<id>.md` | At least 8 rows in `## Concepts` |
+| 7 | The tests of the lab | `brief/runs/<id>/tests.log` | All pass with the solution |
+| 8 | One fresh reader: first as a beginner, then as an engineer with the logs beside the text | - | Each finding `A` is repaired |
+| 9 | The gate | - | `tools/ready.py <id> words` (needs Chrome) |
+
+Rules for the texts:
+- One sentence of a film: 20 words and 98 characters at most, active, no short forms, no em dash. No week, day or lesson number.
+- The page does not tell the story again. It has commands, exact numbers, tables, exceptions and sources. Old labs, quizzes and figures stay if they are right.
+- Say the meaning and the real work apart: "first the join, then the filter" is the meaning of SQL. PostgreSQL can work in another order.
+- A test with small tables does not prove what happened in the shop. Say what the person looked at.
+- A count in a table or a sentence comes from the rows that this lesson shows, and not from an older version of the page.
+- A number that is only an example stands in `limits`.
+
+## The voice (Mac)
+
+`handoff/MAC.md`, job 1. Only after "words ready" in `handoff/QUEUE.md`.
+
+## The drawer (a computer with Chrome)
+
+1. Read `STORYBOARD.md`, `commands.txt`, the notes, and the story in `g*.json` (`picture`, `cure`, `wrong`).
+2. Read the model: all files of `videos/films/txn-07/`.
+3. Draw step by step, and look at each picture: `cv.py videos/films/<id> look N`. Bind each movement to a word (`'@word'`).
+4. The picture shows what the voice says, at its word. Nothing is there before it is told.
+5. Red with a cross marks a problem, green with a tick marks a cure, blue marks the explained thing.
+6. Terminals show the real output of the log. At most 4 commands are typed letter by letter.
+7. `signs`, `slides`, `check`, `empty`, `scan`, then `tools/ready.py <id> scenes`.
+
+Shared files in `videos/films/` that each film loads (`cv.json`): `brands.js`, `known-data.js`, `cast.js`. Their head comments say what is in them. `tools/share.py` moves a file of one film to this place and adds it to this list.
+
+## The checker
+
+A helper who did not make the lesson. Read the script, then look at each slide with its sentence. Two questions: can it happen like this tomorrow, and does a beginner understand each word? Report only faults, with the place and the new text. The render starts after this check, and not before.

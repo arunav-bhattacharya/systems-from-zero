@@ -34,7 +34,7 @@ def diagram_voice(i):
 def private():
     """A pattern for the private words of this computer: the home folder and the name in the mail of git. They come from the settings, so they do not stand in a tool. A public name such as NAME-something (the address of the repository) passes."""
     import subprocess
-    mail = subprocess.run(["git", "config", "user.email"], cwd=ROOT, capture_output=True, text=True).stdout.strip(); me = re.sub(r"^\d+\+", "", mail.split("@")[0]); words = {pathlib.Path.home().name, *([me] if len(me) > 3 else [])}
+    mail = subprocess.run(["git", "config", "user.email"], cwd=ROOT, capture_output=True, text=True).stdout.strip(); me = re.sub(r"^\d+\+", "", mail.split("@")[0]); words = {*({pathlib.Path.home().name} - {"root"}), *([me] if len(me) > 3 else [])}
     return re.compile(r"/Users/[a-z]\w*|\b(?:" + "|".join(sorted(map(re.escape, words))) + r")\b(?!-)" + (f"|{re.escape(mail)}" if mail else "") + r"|[\w.+-]+@(?:gmail|icloud|outlook|yahoo|hotmail)\.com", re.I)
 
 
