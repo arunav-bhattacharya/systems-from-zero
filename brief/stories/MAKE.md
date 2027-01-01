@@ -64,12 +64,22 @@ For the writer:
 - Words with two meanings: "statement" (bank or SQL), "the right leaf" (correct or the side), "index entry" and "row".
 - Printed plans are copied from the log, line by line. A number with no log gets a log, a source, or goes out.
 
+- The last advice ("do this today") is the cure of this problem, and not of a trap on the way (cache-06: random seconds do not help one busy copy).
+- A repair of the program is not the end: who repairs the data that is already lost, and who takes the switch out (enc-03)?
+- A new word gets its meaning in the voice at the moment when it comes. "This way is called ..." alone is not enough.
+- One word for one thing in the full film: "line" was a queue and an entry of a list; "record", "document" and "row" were one thing.
+- Each option of a command in a box has its sentence (`-At`, `\\timing on`).
+
 For the drawer:
 - No green tick on a line that is the problem (a plan line "Seq Scan" with the one found row).
 - A marked thing stands at the place of its value: 4.2 million of 10 million is at 42% of a sorted row.
 - A way goes only to a page that a visible sign names.
 - No plate, sign or label over a face. Things that move go around each other in a bow.
 - What the voice cuts away gets grey at this word, and not one sentence later.
+- Each way goes through the one who does the work: the page goes from the database to the server, and then into the cache (cache-06).
+- What ends in the voice goes away in the picture in the same moment: a lock, an entry of a list, a copy, a note.
+- A console says what it is: a test on a laptop, a copy of the database, or the real one.
+- A block of dots says how many people one dot is.
 - The last step shows the screen of the opening again, now with the cure.
 
 For the voice: read each line of the hearing test that is a technical word. Spoken forms in the key `say`: `"OFFSET": "offset"`, `"mmap": "M map"`, `"Seq Scan": "seek scan"`, `"ticket-b": "ticket B"`.
