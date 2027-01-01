@@ -1,6 +1,6 @@
 # Promises of memory: storyboard
 
-**Claim:** The kernel promises more memory than it has. When the promise cannot be kept, it ends the largest program with no warning, and only the number 137 stays.
+**Claim:** The kernel promises more memory than a program can get. When a promise cannot be kept, it ends the largest program with no warning, and only the number 137 stays.
 
 **The idea:** A night job is gone at two o'clock, and its log stops in the middle of a line. The airline with 110 tickets for 100 seats shows one time, in steps 3 and 4, a promise, a gate, and somebody who must stay. Then the film takes the number 137 apart and builds the promise: addresses, pages, fork with copy-on-write, a file in memory, overcommit. In a small container the promise cannot be kept, and the largest program must leave. At the end, Zoe calculates the night: 1,095 MB in a container of 1,024.
 
@@ -25,8 +25,8 @@
 
 | Step | Title | View | About |
 |---|---|---|---|
-| 1 | The number 137 |  | 40 s |
-| 2 | A line with no end |  | 27 s |
+| 1 | The number 137 |  | 42 s |
+| 2 | A line with no end |  | 28 s |
 | 3 | More tickets than seats |  | 19 s |
 | 4 | One day, all of them come |  | 22 s |
 | 5 | Take the number apart |  | 34 s |
@@ -41,15 +41,15 @@
 | 14 | Who must leave? |  | 30 s |
 | 15 | Two limits of a Java program |  | 37 s |
 | 16 | The graph is calm |  | 29 s |
-| 17 | Calculate the night |  | 30 s |
+| 17 | Calculate the night |  | 31 s |
 | 18 | The lost lines |  | 29 s |
 | 19 | Enough room |  | 24 s |
 | 20 | From yes to 137 |  | 25 s |
 | 21 | When is this right? |  | 26 s |
-| 22 | Dos and don’ts |  | 36 s |
+| 22 | Dos and don’ts |  | 37 s |
 | 23 | Two o’clock again, and your turn |  | 18 s |
 
-Total: about 10:54.
+Total: about 10:58.
 
 ### 1. The number 137
 
@@ -58,8 +58,8 @@ Total: about 10:54.
 1. It is night, and Zoe is at home. At two, a job makes a poster of all photos of today.
 2. But then the job is gone. No poster is there, and no error.
 3. The log stops in the middle of a line. The only trace is a number: one hundred and thirty-seven.
-4. The computer promised more memory than it had.
-5. Then the memory was full, and the largest program had to leave, with no warning.
+4. The job got a promise of more memory than it was allowed to use.
+5. Then its limit was full, and the largest program had to leave, with no warning.
 6. The topic is promises of memory: how a computer makes them, and how it breaks them.
 7. In this video, you read this number, and you say who must leave when the memory is full.
 
@@ -69,8 +69,9 @@ Total: about 10:54.
 
 1. Zoe is a developer at Snapbook, a shop for photo books. She looks at the last line of the log.
 2. Each line has the number of a photo. In the last one, this number is missing.
-3. When Java has too little memory, it writes an error with the line of code. This log has no error.
-4. In the test, all is well. But it has ten photos, and the night has two thousand four hundred.
+3. When its place for objects is full, Java writes an error with the line of code.
+4. This log has no error.
+5. In the test, all is well. But it has ten photos, and the night has two thousand four hundred.
 
 ### 3. More tickets than seats
 
@@ -165,7 +166,7 @@ Total: about 10:54.
 
 **Picture:** A container with a limit of 256 MB. promise asks for 4 GB: yes. It touches 64, 128, 192. Then: Killed. Status 137.
 
-1. The poster job has a container of its own. With no limit, it can take the memory of all others.
+1. The poster job has a container of its own. With no limit, it can use up the whole computer.
 2. So a container gets a limit. Zoe tests a small one: two hundred and fifty-six megabytes.
 3. A program in it asks for four gigabytes. The answer is yes, because a promise is cheap.
 4. It touches pages: sixty-four, one hundred and twenty-eight, one hundred and ninety-two megabytes.
@@ -178,7 +179,7 @@ Total: about 10:54.
 1. Why does the program get no error?
 2. When it asked for the memory, all was well, and the answer was yes.
 3. Later, it only writes a number into a page. To such a line of code, nobody can say no.
-4. But the limit is full, and a page is needed now. First, the kernel takes back pages with no use.
+4. The limit is full, and a page is needed now. First, the kernel takes back pages of unchanged files.
 5. If this is not enough, it must end a program. This part of the kernel is called the OOM killer.
 
 ### 14. Who must leave?
@@ -207,17 +208,17 @@ Total: about 10:54.
 **Picture:** The graph of the heap: 111, 181, 312, 325, 449 of 773. Calm. Then the second line: the full process: 244, 433, 551, 759, 879. The line of the limit at 1,024.
 
 1. The poster has a container with one thousand and twenty-four megabytes. The heap may take most.
-2. The graph of the heap is calm. At photo two thousand, four hundred and forty-nine are in use.
+2. The graph of its heap is calm. At photo two thousand, four hundred and forty-nine are in use.
 3. But the library for the poster takes its memory outside the heap, and the graph does not show it.
 4. The full process has eight hundred and seventy-nine megabytes at the same photo.
 5. Before the last photo, the container is full, and the kernel ends the job.
 
 ### 17. Calculate the night
 
-**Picture:** A bar from three parts: 544 photos in the heap, 300 poster outside the heap, 251 Java itself and free room. Sum 1,095. The line of the limit: 1,024.
+**Picture:** A bar from three parts: 544 heap in use (photos and old data), 300 poster outside the heap, 251 Java itself and free room. Sum 1,095. The line of the limit: 1,024.
 
 1. How much does the whole night need? Zoe gives the job a larger container, and measures it.
-2. The photos in the heap take five hundred and forty-four megabytes.
+2. The heap uses five hundred and forty-four megabytes: the photos, and old data.
 3. The poster outside the heap takes three hundred.
 4. Java itself, and the free room of its heap, take two hundred and fifty-one.
 5. Together, this is one thousand and ninety-five. The limit was one thousand and twenty-four.
@@ -267,8 +268,8 @@ Total: about 10:54.
 
 1. Do look at the exit status, because the log of the program cannot tell you.
 2. Do measure the full process with the real work of the night, because the heap is only a part.
-3. Do make the container larger than the heap, because Java needs memory outside it too.
-4. Do not answer with a larger heap, because then the container can be full even earlier.
+3. Do make the container larger than the full process, because the next night can have more photos.
+4. Do not answer a kill with a larger heap, because then the container can be full even earlier.
 5. Do not test only with ten photos, because a small test never comes near the limit.
 6. And do not trust a yes to a request for memory, because it is only a promise.
 

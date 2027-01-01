@@ -55,7 +55,7 @@ A write has two forms:
 - Shared: the write changes the file, and each program that maps it sees the change.
 - Private: the first write copies the page, as after `fork`. The file does not change.
 
-The difference is important when memory is short. The kernel can drop a page of a file that nobody changed, and read it again later. A page of the heap has no file. Without swap, a place on the disk for such pages, the kernel cannot take it back.
+Pages of a file and pages of the heap also differ when memory is short. The kernel can drop a page of a file that nobody changed, and read it again later. A page of the heap has no file. Without swap, a place on the disk for such pages, the kernel cannot take it back.
 
 Next action: run the box, and say which letter is in the file at the end."""
 
@@ -119,7 +119,7 @@ The night with 2,400 photos, in a large container:
 
 | Part | Memory | Who shows it |
 |---|---|---|
-| Photos in the heap | 544 MB | The graph of the heap |
+| Heap in use: 469 MB of photos, and old data | 544 MB | The graph of the heap |
 | Poster, outside the heap | 300 MB | Only the full process |
 | Java itself, and free room of the heap | 251 MB | Only the full process |
 | Sum | 1,095 MB | `VmRSS` in `/proc/self/status` |

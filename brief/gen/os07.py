@@ -67,7 +67,7 @@ job 256m java -Xmx1g $D/Hog.java
 """),
   "expect": "```text\nException in thread \"main\" java.lang.OutOfMemoryError: Java heap space\n\n1 false\nholding 128 MB\nholding 160 MB\n\n137 true\n```\n\nThe important lines. In the first run, the box can show only the end of the error, with lines that start with `at`."},
  "cure": {"title": "Measure the night, and give it room", "minutes": 5,
-  "steps": ["With `watch`, the job prints its memory in place of the log.", "Run the box, and compare the two last numbers of each line.", "Look at a container of your own with the last line. Use its name."],
+  "steps": ["With `watch`, the job prints its memory in place of the log.", "Run the box, and compare `heap in use` with `full process` in each line.", "Look at a container of your own with the last line. Use its name."],
   "code": sh("terminal", """
 job 1g java -Xmx800m $D/Poster.java 2400 watch
 job 1536m java -Xmx800m $D/Poster.java 2400 watch
@@ -95,7 +95,7 @@ L = {
  "terminal": {"dir": "labs"},
  "minutes": 65,
  "lead": "A night job is gone with no error. Its log stops in the middle of a line, and only the number 137 is left. The kernel promised more memory than the container had.",
- "goal": "By the end, you can read the status 137, and explain how `fork` copies 512 MB in some milliseconds. You can also say who must leave when the memory is full, and calculate the memory of a container.",
+ "goal": "By the end, you can read the status 137, and explain why `fork` needs only some milliseconds for a program with 512 MB. You can also say who must leave when the memory is full, and calculate the memory of a container.",
  "before": [
   {"id": "os-02", "idea": "`fork` copies a process, and a status over 128 means that a signal ended it. 9 is `KILL`."},
   {"id": "os-06", "idea": "A request for memory gives addresses. The kernel gives a page of 4 KB at the first touch."}
@@ -156,7 +156,7 @@ L = {
   "minutes": 4,
   "prompt": "Close the lesson. A parent with 512 MB forks. The child writes to one page in four. Write `Shared`, `Private` and `Pss` of the child, and the RAM that the two use together. Then write what decides which process the OOM killer chooses.",
   "answer": {"lang": "text",
-             "src": "after fork:    child Shared 512 MB, Private 0,      Pss 256 MB\nafter writes:  child Shared 384 MB, Private 128 MB, Pss 384/2 + 128 = 320 MB\nparent:        Shared 384 MB, Private 128 MB, Pss 320 MB\ntogether:      384 + 128 + 128 = 640 MB = 320 + 320 (add PSS, not RSS: 513 + 513)\n\nOOM victim: the highest badness = memory in RAM and swap, as a share of the limit,\n            plus oom_score_adj (-1000 to 1000); -1000 is never chosen"}
+             "src": "after fork:    child Shared 512 MB, Private 0,      Pss 256 MB\nafter writes:  child Shared 384 MB, Private 128 MB, Pss 384/2 + 128 = 320 MB\nparent:        Shared 384 MB, Private 128 MB, Pss 320 MB\ntogether:      384 + 128 + 128 = 640 MB = 320 + 320 (add PSS, not RSS: 513 + 513)\n\nOOM victim: the highest score = memory in RAM and swap, as a share of the limit,\n            plus oom_score_adj (-1000 to 1000); -1000 is never chosen"}
  },
  "recap": [
   "A request for memory is only a promise. A real page comes at the first touch.",
@@ -166,7 +166,7 @@ L = {
   "The heap is only a part of a Java program. So make the container larger than the full process with the real work."
  ],
  "quiz": [
-  {"q": "A shell runs a command with `fork` and then `exec`. The parent is a Java program with 2 GB of touched memory in 4 KB pages. What does that `fork` cost with copy-on-write?",
+  {"q": "A Java program with 2 GB of touched memory in 4 KB pages starts a command with `fork` and then `exec`. What does that `fork` cost with copy-on-write?",
    "options": ["A 2 GB copy, which `exec` then drops", "A page table for 2 GB, and few page copies",
                "Nothing, because the child shares the page table", "Half of 2 GB, because only the heap is copied"],
    "answer": 1, "from": "os-02",
@@ -181,14 +181,14 @@ L = {
                "The write fails, because the mapping is private", "The file changes, and other mappers see it at once"],
    "answer": 1,
    "why": "A private mapping is copy-on-write. The first write to a page copies it into an anonymous page of the process, and the file stays as it was. In `MapFile`, the private write `P` never reached the file."},
-  {"q": "A container with a 2 GB limit runs a JVM with `-Xmx1800m`. After hours, it exits with 137, and the log ends in the middle of a request with no exception. What happened?",
+  {"q": "A container with a 2 GB limit runs a JVM with `-Xmx1800m`. After hours, it exits with 137, and the log has no exception. `docker inspect` shows `OOMKilled` `true`. What happened?",
    "options": ["An `OutOfMemoryError` was thrown, and its log line was lost", "The JVM crashed in its own native code",
                "The kernel killed the JVM when its RSS reached 2 GB", "The orchestrator stopped it for a health check"],
    "answer": 2,
    "why": "137 is `SIGKILL`. The heap can grow to 1,800 MB, and the JVM also needs memory outside the heap. So the total RSS reached the limit first. `memory.events` of the cgroup shows the `oom_kill`. In the lab box, `-Xmx1g` in 256 MB gave the same result."},
-  {"q": "In one container, a JVM with 1.2 GB in RAM and a 50 MB script share a 1.5 GB limit. The script asks for 300 MB more, and reclaim fails. Both have `oom_score_adj` 0. Which process dies?",
-   "options": ["The JVM: it has by far the highest badness", "The script: it asked for the memory",
-               "Both, because the whole group is over its limit", "Neither: the request fails with ENOMEM"],
+  {"q": "In one container, a JVM with 1.2 GB in RAM and a 50 MB script share a 1.5 GB limit. The script asks for 300 MB more, and the kernel cannot take back enough pages. Both have `oom_score_adj` 0. Which process dies?",
+   "options": ["The JVM: it has by far the highest score", "The script: it asked for the memory",
+               "Both, because the whole group is over its limit", "Neither: the request gets a no"],
    "answer": 0,
    "why": "The OOM killer chooses by memory, not by the last request. The JVM holds far more of the allowed memory, so its score is the highest. Under overcommit, the request of the script returns an address, and the failure comes later, in a page fault."}
  ],
@@ -204,7 +204,7 @@ L = {
  ],
  "explain_back": {
   "prompt": "A teammate says: \"Our service died with exit code 137, so raise `-Xmx`.\" Explain what 137 means, why a larger heap makes it worse, and what you check.",
-  "answer": "137 is 128 plus 9: a `SIGKILL`. In a container, that is the OOM killer, which acted because the RSS of the process passed the cgroup limit. The heap is only part of the JVM, so a larger `-Xmx` lets the heap push the total over the limit sooner. I check `oom_kill` in `memory.events`, then the RSS under load, and I keep the heap well under the limit."
+  "answer": "137 is 128 plus 9: a `SIGKILL`. If `OOMKilled` is `true`, the OOM killer sent it, because the RSS of the process passed the cgroup limit. The heap is only part of the JVM, so a larger `-Xmx` lets the heap push the total over the limit sooner. I check `oom_kill` in `memory.events`, then the RSS under load, and I keep the heap well under the limit."
  },
  "deeper": {
   "minutes": 8,
