@@ -7,7 +7,7 @@ A database server is a computer that keeps tables and answers questions. Fernpay
 
 | What | Needed | One server |
 |---|---|---|
-| Disk for one year | 20 TB | 8 TB |
+| Disk for one year | 20 TB | 20 TB, full |
 | Payments in the busiest second | 20,000 | 8,000 |
 
 So Alice put three months on each of four servers. After four days, she looked at two graphs:
@@ -84,7 +84,7 @@ P2 = """A split by date is a split by range: each server has all values from her
 
 Alice had good reasons for it:
 
-- Each month had a table of its own already, as the documentation of PostgreSQL shows it for large tables. She only moved these tables.
+- Each month had a table of its own already, as the documentation of PostgreSQL shows it for large tables. She only moved these tables. The rule for the invoice worked only inside one of them, and it is the same now.
 - All payments of 3 March are on server 1. One server answers.
 - An old month goes away as a full table. In a test, `DROP TABLE` for 169,864 payments took DROPMS ms, and `DELETE` of the same rows DELMS ms. Be careful: both delete the payments for ever.
 
@@ -125,9 +125,9 @@ Then divide by 4, and take what is left. Programmers write `hash % 4`, and say "
 
 The twelve cards go to the servers as 4, 2, 3, 3. For the 10,000 payments from 6001 on, it is 2,532, 2,452, 2,479 and 2,537.
 
-Is the payment number alone enough? `number % 4` gives exactly 2,500 each, if no number is missing. But if a program counts in steps of four, as 6004, 6008, 6012, all 10,000 go to server 1. With the hash, it was 2,495, 2,483, 2,546 and 2,476.
+Is the payment number alone enough? `number % 4` gives exactly 2,500 each, if no number is missing. But with the numbers 6004, 6008, 6012, all 10,000 go to server 1. With the hash, each server got 2,476 to 2,546.
 
-Use a hash that is the same in each program, on each computer and after each new start. Be careful in Java and Kotlin: a hash there can be negative, and then `%` gives a negative number. `Math.floorMod(hash, 4)` is right.
+Use a hash that is the same in each program and after each new start. In Java and Kotlin, a hash can be negative, and then `%` gives a negative number. `Math.floorMod(hash, 4)` is right.
 
 Now the price:
 
@@ -137,9 +137,9 @@ Now the price:
 | The same invoice two times | payment 6013 goes to server 4 and 6014 to server 1. Both say `INSERT 0 1` |
 | A server with the number 5 | 7,947 of 10,000 payments need another place |
 
-The rule against a double payment is `UNIQUE (shop_id, invoice)`. Each server checks it only in its own rows. A rule over all servers does not exist in four normal databases.
+The rule against a double payment is `UNIQUE (shop_id, invoice)`. Each server checks it only in its own rows. A rule over all servers does not exist in four normal databases. By date, there is a small gap too: one tap just before midnight on 30 September and one after it go to two servers. With a table for each month, this gap comes each month.
 
-The last line is the topic of the lesson "Rebalancing and request routing". How to ask all servers well is the topic of "Secondary indexes across shards: local and global".
+More about the fifth server is in the lesson "Rebalancing and request routing".
 
 Next action: run the box, and pay one invoice two times."""
 
@@ -196,18 +196,28 @@ The list is a table with two columns, `shop_id` and `server`. This is how Alice 
 2. Sort the shops, the largest one first.
 3. Give each shop to the server with the least work until now.
 
-The program keeps the list in its memory, because it needs it for each payment. All programs must have the same list. A new shop gets its entry when it opens its account.
+The list lives in one small database, with a copy and a backup, because without the list nobody finds a shop. Each program keeps it in its memory. Two dangers:
 
-The list has one more good side. You can move one shop, and no other one. With `hash % 4`, you cannot.
+- A shop has no entry. Stop with an error, and do not guess a server. A new shop gets its entry when it opens its account.
+- One program has an old list. It saves at the wrong server, and there, the check of the invoice finds nothing. So all programs must change at the same moment.
 
-Who decides about a server of its own? A person, with two numbers: the work of the largest shop, and the limit of one server. This was the sale of shop 42 in the test, with 18,000 payments in each second. The table shows one of three runs:
+When does a shop need a server of its own? Compare its payments with the limit of one server. This was the sale of shop 42 in the test, with 18,000 payments in each second. The table shows one of three runs:
 
 | Shop 42 lives | Work of its server | The small shops of server 1 wait |
 |---|---|---|
 | on server 1, with others | 100 of 100 | SHARED ms |
 | alone on server 5 | OWNBUSY of 100 | OWNWAIT ms |
 
-Some companies give such a customer a full set of programs and databases. This is a cell. A fault in one cell then stops only the customers in it. AWS counts it like this: with 10 equal cells, 90 of 100 requests feel nothing.
+The entry in the list is the last step, and not the first one:
+
+1. Copy all payments of shop 42 to server 5.
+2. Stop the payments of this shop for some seconds.
+3. Copy what came in meanwhile, and compare both sides.
+4. Change the entry, and let the shop pay again.
+
+If you change the entry first, the program does not find the old payments. Shopify moves its shops in this order too, with a short stop at the end. This move was not a part of the test.
+
+Some companies give such a customer all programs and databases alone. This is a cell. AWS counts it like this: if one of 10 cells fails, 90 of 100 requests feel nothing.
 
 If one shop needs more than a full server, a list does not help: cut the shop itself. This is in the lesson "Partitioning: consistent hashing and hot keys".
 
@@ -216,16 +226,20 @@ Next action: run the box, and compare the two lists of numbers."""
 P6 = """A new rule works at once for new payments. The old payments must move, and until then, they are at the old place.
 
 1. Make new tables on the four servers, and the list.
-2. Send each new payment to the server of its shop. The queue at server 4 is gone from now on.
-3. For each question about a shop, ask the new place and the old one. Look at both for an invoice too.
+2. Let each question and each invoice check look at both places, the new and the old one. If not, somebody can pay an invoice of March again.
+3. Only then, save each new payment at the server of its shop. Now the queue at server 4 ends. All programs must change at the same moment. One that still saves by date sends the two taps of a customer to two servers.
 4. Move the old payments of one shop after the other, when the servers have time.
-5. Compare the number of payments and the sum of the amounts for each shop. Only then, stop to ask the old place.
+5. Compare each shop: the number of payments, the sum, and the server. Only then, leave the old place.
+
+Look at the disks first: during the move, the rows are there two times. At Fernpay, this is 5 TB old and 5 TB new on each disk of 20 TB.
+
+Equal totals do not prove that each row is at the right place. So the box also counts the rows on a wrong server. In real life, compare each row too, for example with a hash of all its values.
 
 When all shops are ready, delete the old tables. Be careful: this cannot be taken back, so make a backup first.
 
-In the test, 2,000,000 payments moved in MOVES seconds. Then both sides were equal: 2,000,000 payments and MOVESUM dollars. Each of the 1,000 shops had the same sum too.
+In the test, 2,000,000 payments moved in MOVES seconds. Then both sides were equal: 2,000,000 payments and MOVESUM dollars. Each shop had the same sum too.
 
-That was the easy case, because nobody paid during the move. In real life, somebody gives money back in the second in which the row moves. Notion wrote each change also into a list of changes, made them at the new place again, and compared both sides before the switch. Their copy of the old data needed about three days. The lesson "Rebalancing and request routing" shows how this goes.
+That was the easy case, because nobody paid during the move. In real life, a row can change while it moves. Notion wrote each change also into a list, and made it at the new place again. The copy of their old data needed about three days. The lesson "Rebalancing and request routing" shows how this goes.
 
 Now look at all parts together. This is the way of one payment of shop 42:
 
@@ -237,9 +251,9 @@ Now look at all parts together. This is the way of one payment of shop 42:
 
 The question of the bank takes another way. The program asks all four at the same time, waits for the last one, and adds up.
 
-A split does not replace the copies. With four servers, it is more likely that one of them breaks. Then one quarter of the shops cannot pay, until its copy takes over.
+A split does not replace the copies. If one server breaks, about one quarter of the payments stop, until its copy takes over.
 
-Next action: run the box. It moves 200,000 payments, compares, and then empties the old table of the lab."""
+Next action: run the box. It moves 200,003 payments, compares all, and then empties the old table of the lab."""
 
 P7 = """Split only when the largest server that you can get is too small. Until then, three simpler things help.
 
@@ -251,17 +265,17 @@ The first one is a larger server. This is one server with 2,000,000 payments in 
 | 2 | P2A and P2B |
 | 4 | P4A and P4B |
 
-Do not take these numbers for your app. The disk here is quick, and the payment is simple. At Fernpay, each payment changes ten rows, so its server saves fewer. Measure your own.
+Do not take these numbers for your app. The disk here is quick, and the payment is one simple row. At Fernpay, each payment changes ten rows, so there, one server was too small. Measure your own.
 
 The next one is a table for each month, in one database. PostgreSQL calls this partitioning:
 
 - The program sees one table. PostgreSQL finds the month by itself, so a question about 3 March reads only the table of March.
 - An old month goes away with one command.
-- There is a limit: a `UNIQUE` rule must contain the date. So `UNIQUE (shop_id, invoice)` is not possible there.
+- There is a limit: a `UNIQUE` rule over the full table must contain the date. So `UNIQUE (shop_id, invoice)` works only inside each month. The same invoice in September and in October passes. The program must look into the other months too.
 
 The documentation gives a rule for the size: it helps when the table is larger than the memory of the server.
 
-The last one is files. One month had MONTHDB in the table with its indexes, and MONTHFILE MB as a packed file. You can still read it for the tax office, but no longer with a quick question.
+The last one is files. One month had MONTHDB in the table with its indexes, and MONTHFILE MB as a packed file. You can still read it for the tax office, but no longer with a quick question. Before you delete the month from the database, read the file back into an empty table and count. And ask how many years the law in your country wants you to keep payments.
 
 If you do split, this is the order:
 

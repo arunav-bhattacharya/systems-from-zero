@@ -74,7 +74,7 @@ fun hashShard(key: String, shards: Int) =
 TRIES = {
  "start": {"title": "Four servers that do not know each other", "minutes": 4,
   "steps": ["Open a terminal in the `labs` folder. Docker must be on. Keep this terminal for all boxes, and use these commands only here.",
-            "`up -d --wait` starts four servers in the background, and waits until all are ready. At the first start, each one makes its empty tables and the payments of the test.",
+            "`-f` names the file that describes the servers. `up -d --wait` starts them in the background, and waits until all are ready. At the first start, each one makes its empty tables and the payments of the test.",
             "`TRUNCATE` empties the table `by_date` of this lab, so that you can run the box again. Never use it on a real table.",
             "Then one payment goes to server 1, and one goes to server 4. Guess what server 1 knows about payment 6001."],
   "code": sh(r"""
@@ -115,9 +115,10 @@ on $N -At -c "SELECT count(*) FROM by_date"
 """)},
  "date": {"title": "A green test, and then the payments of today", "minutes": 4,
   "steps": ["`test_year` has 200,000 payments of a full year, and `test_today` has 10,000 payments of 5 October. They are the same on each server.",
+            "`extract(quarter FROM paid_at)` gives the quarter of the year, 1 to 4. This is the same as (month - 1) / 3 + 1.",
             "`fill` plays the program: from a test table, each server takes only its own payments. `$1` is the table, `$2` the rule for the server, and `$3` the test table.",
             "`count` prints the number of payments on each server: `$1` is the table, and `$2` the condition. A payment number above 300,000 is from today.",
-            "Guess the four counts for the year, and the four counts for today."],
+            "Guess the four counts for the year, and the four counts for today. If you run this box again, you get an error for duplicate keys. Then begin again with box 1, which empties the table."],
   "code": sh(r"""
 fill() {
   for n in 1 2 3 4; do
@@ -169,7 +170,7 @@ done
   "steps": ["`TRUNCATE` empties the table `by_shop` of this lab. Then the year and today go to the servers, by the hash of the shop.",
             "`count` asks all four servers for shop 42. Guess the four numbers.",
             "Then the two payments for invoice 1007 come again. An error is right here.",
-            "At the end, the question of the bank goes to all four servers. `paste` and `bc` add up the four answers."],
+            "At the end, the question of the bank goes to all four servers. `tee /dev/stderr` shows the four answers and also sends them on, and `paste` and `bc` add them up."],
   "code": sh(r"""
 for n in 1 2 3 4; do
   on $n -q -c "TRUNCATE by_shop"
@@ -191,8 +192,8 @@ done | tee /dev/stderr | paste -s -d + - | bc
 """)},
  "list": {"title": "A list makes the work equal", "minutes": 5,
   "steps": ["First count the payments of today by the hash of the shop. Look at server 1.",
-            "`DROP TABLE IF EXISTS` deletes an old list of this lab. The block `DO` goes through the shops, the largest first, and gives each one to the server with the least work.",
-            "`COPY ... TO STDOUT` writes the list into a file, and each server reads it from there.",
+            "`DROP TABLE IF EXISTS` deletes an old list of this lab, and gives no error if there is none. The block `DO` goes through the shops, the largest first, and gives each one to the server with the least work.",
+            "`mktemp` makes an empty file for the list. `COPY ... TO STDOUT` writes the list into it, and each server reads it from there.",
             "`TRUNCATE` empties the table `by_list`. Guess the four counts with the list."],
   "code": sh(r"""
 echo "by the hash of the shop"
@@ -237,12 +238,12 @@ fill by_list "(SELECT server FROM shop_list l
 count by_list "id > 300000"
 """)},
  "move": {"title": "Move the old payments, and compare", "minutes": 4,
-  "steps": ["New payments are at the right place already. Now each server sends its old payments to the server of their shop. `|` gives the rows of one server directly to the next one.",
-            "`total` prints the number and the sum of the old payments of all four servers.",
-            "Guess both lines before you run the box.",
-            "`TRUNCATE` empties `by_date` only if both lines are equal. In real life, make a backup before this step."],
+  "steps": ["The 10,000 payments of today are at the right place already, from box 6. Now each server sends its old payments to the server of their shop. `|` gives the rows of one server directly to the next one.",
+            "`total` prints the number and the sum of all payments on the four servers. `-F ' '` puts a space between two values, and `awk` adds them up.",
+            "The line `WRONG` counts the payments that are not on the server of their shop. Guess all three lines before you run the box.",
+            "`TRUNCATE` empties `by_date` only if both totals are equal and nothing is at a wrong place. In real life, make a backup before this step. To run this box again, begin with the boxes 1, 3 and 6."],
   "code": sh(r"""
-OLD="id BETWEEN 10001 AND 210000"
+OLD="id < 300000"
 for from in 1 2 3 4; do
   for to in 1 2 3 4; do
     on $from -c "COPY (SELECT p.* FROM by_date p
@@ -254,13 +255,19 @@ done
 total() {
   for n in 1 2 3 4; do
     on $n -At -F ' ' -c "SELECT count(*), sum(amount)
-      FROM $1 WHERE $OLD"
+      FROM $1"
   done | awk '{ n += $1; s += $2 }
     END { print n " payments, " s " dollars" }'
 }
 BEFORE=$(total by_date); echo "old: $BEFORE"
 AFTER=$(total by_list); echo "new: $AFTER"
-if [ "$BEFORE" = "$AFTER" ]; then
+WRONG=$(for n in 1 2 3 4; do
+  on $n -At -c "SELECT count(*) FROM by_list
+    JOIN shop_list USING (shop_id)
+    WHERE server <> $n"
+done | awk '{ n += $1 } END { print n }')
+echo "at a wrong place: $WRONG"
+if [ "$BEFORE $WRONG" = "$AFTER 0" ]; then
   for n in 1 2 3 4; do
     on $n -q -c "TRUNCATE by_date"
   done
@@ -268,7 +275,8 @@ if [ "$BEFORE" = "$AFTER" ]; then
 fi
 """)},
  "month": {"title": "A table for each month, in one server", "minutes": 4,
-  "steps": ["This box needs only server 1. `PARTITION BY RANGE` makes one table that has a table for each month inside. `\\gexec` runs each line that the `SELECT` before it prints.",
+  "steps": ["This box needs only server 1. `DROP TABLE IF EXISTS` deletes the table `months` of an earlier run.",
+            "`PARTITION BY RANGE` makes one table that has a table for each month inside. `\\gexec` runs each line that the `SELECT` before it prints.",
             "`EXPLAIN` shows the plan of a question and does not run it. Guess how many months PostgreSQL reads for 3 March.",
             "`DROP TABLE` deletes the month of October 2025 for ever, and `\\timing on` prints the time. Then the rule for the invoice gives an error, and this is right.",
             "The last line, `down -v`, stops the four servers of this lab and deletes them with all their data."],
@@ -304,7 +312,7 @@ AFTER = {
  "hash": "The four counts are nearly equal. But both payments of invoice 1007 are saved: server 4 and server 1 each see only one of them.",
  "shop": "Only server 1 has payments of shop 42. It saves payment 6013, and refuses 6014. For the bank, all four servers must answer, and the last line is the sum.",
  "list": "By the hash, server 1 has the most payments, because shop 42 lives there. With the list, all four are nearly equal. Shop 5 goes to server 4, because shop 4 is the smallest of the first four.",
- "move": "The number and the sum are equal, so all old payments are at their new places.",
+ "move": "The number and the sum are equal, and no payment is at a wrong place. The 210,003 payments are 200,000 of the year, 10,000 of today, and three of the boxes 1 and 2. So each row that `TRUNCATE` deletes was compared before.",
  "month": "The plan names only one month. The month of October goes away with one command. The rule for the invoice is not possible, because it does not contain `paid_at`. Your time is different.",
 }
 if (RUNS / "boxes.log").exists():      # the real output of each box, in the order of the page

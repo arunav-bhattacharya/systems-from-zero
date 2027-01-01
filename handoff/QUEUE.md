@@ -19,4 +19,4 @@ Change only the row of your lesson, and only the column of your side. A date, or
 | enc-03 | 2027-01-01 | 2027-01-01, a second voice for step 16 | 2027-01-01, record closed with the real times | 2027-01-01, looked at, second copy on Mac 2, on the preview | no: the owner looks first |
 | repl-03 | 2027-01-01 | 2027-01-01, a second voice for steps 1, 13, 23 and 27 | 2027-01-01, record closed with the real times | 2027-01-01, looked at, second copy on Mac 2, on the preview | no: the owner looks first |
 | repl-04 | 2027-01-01, 31 points of a fresh reader repaired | 2027-01-01, 14:51, each sentence heard | 2027-01-01, 32 findings repaired, record closed | 2027-01-01, looked at, second copy on Mac 2, on the preview | no: the owner looks first |
-| shard-01 | written, a fresh reader found 23 points, repairs in work | no | no | no | no |
+| shard-01 | 2027-01-01, 24 points repaired, READY words | no | no | no | no |

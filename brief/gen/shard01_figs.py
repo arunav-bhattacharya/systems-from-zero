@@ -4,19 +4,19 @@ from fig2 import bars, compare, figure, flow, sequence
 A = [("server 1", 0, "0", "stone"), ("server 2", 0, "0", "stone"), ("server 3", 0, "0", "stone"), ("server 4", 100, "100", "peach")]
 LA = "Bar chart of 100 new payments: server 1, server 2 and server 3 get 0, and server 4 gets 100."
 ALL = figure("Of 100 new payments, 100 go to one server", "The split by date, with payments of 5 October.", bars(A, 100, LA, 3, ref=(25, "equal: 25")), bars(A, 100, LA, 3, wide=False, ref=(25, "equal: 25")),
-             "From part 3 of `load.log`: 15,000 payments come in each second, and server 4 saves about 6,400.")
+             "From part 3 of `load.log`: 15,000 payments come in each second, and server 4 saves 6,400 to 6,800 in three runs.")
 
 
 def copies(s, x, y):
     for i, t in enumerate(["server 1", "copy"]):
         cx = x + 10 + i * 160
-        s.card(cx, y, 140, 34, t, "lilac"); s.card(cx, y + 44, 140, 36, "20 TB", "peach"); s.card(cx, y + 90, 140, 36, "20,000 / s", "peach")
+        s.card(cx, y, 140, 34, t, "acc" if i == 1 else "lilac"); s.card(cx, y + 44, 140, 36, "20 TB", "peach"); s.card(cx, y + 90, 140, 36, "20,000 / s", "peach")
 
 
 def cut(s, x, y):
     for i in range(4):
         cx = x + 2 + i * 80
-        s.card(cx, y, 74, 34, str(i + 1), "lilac"); s.card(cx, y + 44, 74, 36, "5 TB", "acc" if i == 0 else "mint"); s.card(cx, y + 90, 74, 36, "5,000", "mint")
+        s.card(cx, y, 74, 34, str(i + 1), "lilac"); s.card(cx, y + 44, 74, 36, "5 TB", "mint"); s.card(cx, y + 90, 74, 36, "5,000", "mint")
 
 
 LC = "Two versions. A server and its copy: each one has 20 terabytes and takes 20,000 payments in a second. The payments cut over four servers: each one has 5 terabytes and takes 5,000 payments in a second."
@@ -46,8 +46,8 @@ OP = [("hash of the shop: most", 30.5, "30.5", "peach"), ("hash of the shop: lea
 LO = "Bar chart of 100 new payments. By the hash of the shop, one server gets 30.5 and another one 19.8. With the list, the servers get 24.8 to 25.2."
 LIST = figure("The list makes the work equal", "Of 100 new payments: the server with the most, and the one with the least.", bars(O, 31, LO, 0), bars(OP, 31, LO, 0, wide=False), "From part 3 of `load.log`. The largest shop makes 13.4 of 100 payments.")
 
-M = [("1 new ones first", "each new payment: by the list", "acc"), (("2 move", "2 move the old ones"), "shop after shop", "peach"), (("3 compare", "3 compare"), "count, and sums", "stone"), (("4 delete", "4 delete the old tables"), "only when all is equal", "stone")]
-MW = [("1 new payments", "by the list", "acc"), ("2 old payments", "move by shop", "peach"), ("3 compare", "count and sums", "stone"), ("4 delete", "only if equal", "stone")]
-LM = "Four steps of the move: new payments go to the new places, old payments move shop after shop, then count and sums are compared, and at the end the old tables are deleted."
-MOVE = figure("Delete only at the end", "The order of the move.", flow(LM, MW), flow(LM, M, wide=False), "The traps of a move while people pay are in the lesson about rebalancing.")
+M = [("1 look at both places", "save at the new one", "acc"), (("2 move", "2 move the old ones"), "shop after shop", "peach"), (("3 compare", "3 compare"), "count, and sums", "stone"), (("4 delete", "4 delete the old tables"), "only when all is equal", "stone")]
+MW = [("1 look at both", "save at new place", "acc"), ("2 old payments", "move by shop", "peach"), ("3 compare", "count and sums", "stone"), ("4 delete", "only if equal", "stone")]
+LM = "Four steps of the move: the program looks for the invoice of a new payment at both places, and saves it at the new one, old payments move shop after shop, then count and sums are compared, and at the end the old tables are deleted."
+MOVE = figure("Delete only at the end", "The order of the move.", flow(LM, MW), flow(LM, M, wide=False), "Step 1: look for the invoice at both places, and save at the new one. The traps of a move while people pay are in the lesson about rebalancing.")
 

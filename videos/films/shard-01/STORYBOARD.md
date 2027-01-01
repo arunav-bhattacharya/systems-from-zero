@@ -15,7 +15,7 @@
 
 1. The day at the school ends. New payments come for ever, and with a range by date, they always come at the same end.
 2. In step 26, one server with four processors saved 27,746 payments in a second. There, a payment is one new row on a quick disk. At Fernpay, each payment changes ten rows, for example the balance of the shop and the list of its invoices.
-3. Fernpay, its twenty terabytes, the twenty thousand payments in a second, the ten rows for each payment, the eight thousand of one server and the disk of eight terabytes are an example. In the test, 2,000,000 payments with their indexes need about 180 bytes each. So twenty terabytes are about one hundred billion payments.
+3. Fernpay, its twenty terabytes, the twenty thousand payments in a second, the ten rows for each payment, the eight thousand of one server and the disk of twenty terabytes are an example. Each of the four servers has such a disk too. So in step 23, it has space for the old and the new tables. In the test, 2,000,000 payments with their indexes need about 180 bytes each. So twenty terabytes are about one hundred billion payments.
 4. Would a real team do this? Yes: a table for each month is a normal advice for large tables, and the step to three months on each server is small. The same mistake comes with each value that grows: a payment number in ranges, or an identifier that begins with the time.
 5. Fernpay keeps one year. On the first of October, server four had October to December of the year before. Four days of new payments are about one hundredth of a year, so the disks still look equal.
 6. All tests ran with PostgreSQL 18.7 in Docker on one Mac, with 0.7 of a processor for each server, 1,000 shops and 2,000,000 payments. The network between them costs nearly nothing. The proportion is the one of the story: 15,000 payments come in, and one server saves about 6,000.
@@ -24,11 +24,11 @@
 9. The servers have the numbers 1 to 4. So the program adds one to what is left after the division.
 10. With a fifth server and a division by five, 7,947 of 10,000 payments get another server. The video about moving data shows better ways. With the list, only the shops move that you choose.
 11. On the test data, four servers together are sometimes quicker than one, because each has less to read. The price is the work of four servers for one question, and the wait for the slowest one.
-12. The old database had a table for each month. Such a database checks the invoice only inside one month. Two taps come in the same month, so the rule worked for them.
+12. The old database had a table for each month. Such a database checks the invoice only inside one month. Two taps nearly always come in the same month, so the rule worked for them.
 13. In step 16, the two payments have different numbers, because the app gives each tap a new one. A better app sends the same number again, but then, a program must still check it.
 14. In step 23, the test moved all payments while nobody paid. Payments that change during the move are the hard part, and they were not tested.
-15. The list must be equal in all programs. How a change of it comes to all of them is a part of the video about moving data.
-16. The sale in step 22 is a test: 18,000 payments come in each second, and 5,000 of them are from shop 42.
+15. The list must be equal in all programs, and the database with the list needs a copy and a backup. In a program with an old list, the invoice check looks at the wrong server too. How a change of it comes to all of them is a part of the video about moving data.
+16. The sale in step 22 is a test: 18,000 payments come in each second, and 5,000 of them are from shop 42. Without the sale, it makes 2,000 in this test. At Fernpay, 13.4 percent of 20,000 are about 2,700. In the test, server five was empty at the start, and no old payments were moved.
 17. All names, amounts, numbers and the company are invented.
 
 ## Steps
@@ -36,35 +36,35 @@
 | Step | Title | View | About |
 |---|---|---|---|
 | 1 | One server has all the work |  | 29 s |
-| 2 | Equal disks, unequal work |  | 35 s |
+| 2 | Equal disks, unequal work |  | 31 s |
 | 3 | Why split at all? |  | 29 s |
-| 4 | Does a copy help? |  | 27 s |
-| 5 | Cut the rows |  | 31 s |
+| 4 | Does a copy help? |  | 29 s |
+| 5 | Cut the rows |  | 32 s |
 | 6 | Four desks |  | 36 s |
 | 7 | All families from A to C |  | 33 s |
 | 8 | Who knows the server? |  | 34 s |
 | 9 | Why the date? |  | 32 s |
 | 10 | Twelve cards |  | 34 s |
 | 11 | Why the test was green |  | 32 s |
-| 12 | A number from a text |  | 26 s |
+| 12 | A number from a text |  | 27 s |
 | 13 | Divide by four, and look at what is left |  | 34 s |
-| 14 | The same twelve cards |  | 33 s |
+| 14 | The same twelve cards |  | 31 s |
 | 15 | One question, four servers |  | 34 s |
-| 16 | Paid two times |  | 32 s |
-| 17 | The ten questions of the app |  | 31 s |
-| 18 | By shop |  | 33 s |
+| 16 | Paid two times |  | 31 s |
+| 17 | The ten questions of the app |  | 30 s |
+| 18 | By shop |  | 29 s |
 | 19 | What is hard after each split |  | 34 s |
-| 20 | One very large shop |  | 32 s |
-| 21 | A list of the shops |  | 38 s |
-| 22 | A server of its own |  | 40 s |
-| 23 | The old payments must move |  | 37 s |
-| 24 | Three ways and ten questions |  | 28 s |
-| 25 | All parts in one picture |  | 26 s |
-| 26 | When you do not split |  | 30 s |
+| 20 | One very large shop |  | 27 s |
+| 21 | A list of the shops |  | 44 s |
+| 22 | A server of its own |  | 36 s |
+| 23 | The old payments must move |  | 40 s |
+| 24 | Three ways and ten questions |  | 25 s |
+| 25 | All parts in one picture |  | 25 s |
+| 26 | When you do not split |  | 42 s |
 | 27 | Dos and don’ts |  | 37 s |
-| 28 | The same graph, now equal |  | 32 s |
+| 28 | The same graph, now equal |  | 29 s |
 
-Total: about 15:07.
+Total: about 15:03.
 
 ### 1. One server has all the work
 
@@ -79,32 +79,31 @@ Total: about 15:07.
 
 ### 2. Equal disks, unequal work
 
-**Picture:** The name card of Alice, “Fernpay, card payments for shops”. A card machine; a payment becomes one row in a small table: 6001, shop 12, 50 dollars, 5 October. Then four equal computers with the PostgreSQL logo, 1 to 4. The screen of Alice, first graph, “disks, in terabytes”: 5, 5, 5, 5, green. A second graph comes beside it, “of 100 new payments”: 0, 0, 0, 100, the last bar red. Server 4 gets hot; the servers 1 to 3 get small moons. At the last sentence, a calendar page falls on the second graph and hides it: “nobody looked”.
+**Picture:** The name card of Alice, “Fernpay, card payments for shops”. A card machine; a payment becomes one row in a small table: 6001, shop 12, 50 dollars, 5 October. Then four equal computers with the PostgreSQL logo, 1 to 4. The screen of Alice, first graph, “disks, in terabytes”: 5, 5, 5, 5, green. A second graph comes beside it, “of 100 new payments”: 0, 0, 0, 100, the last bar red; server 4 gets hot, and the servers 1 to 3 get small moons. At the last sentence, a calendar page falls on the second graph and hides it: “nobody looked”.
 
 1. Alice works at Fernpay, a company that takes card payments for shops.
 2. Each payment is one row in a table. A database server is a computer that keeps such tables.
 3. Alice has four of them. She opens the graph of the disks: five terabytes on each. Perfect.
 4. Then she opens the graph of the new payments.
 5. Of one hundred new payments, one hundred go to server four.
-6. Server four is at its limit, and the three others sleep.
-7. For four days, nobody looked at this graph, because the full disk was the problem before.
+6. For four days, nobody looked at this graph, because the full disk was the problem before.
 
 ### 3. Why split at all?
 
-**Picture:** A calendar page: “September”. One single server. First a disk as a glass: 8 TB fit, and 20 TB of payments stand beside it; the glass is too small, red. Then a clock: 12:00, and a gate at the server: 20,000 small green payments come in each second, each one changes ten small rows, 8,000 go through, and a queue grows in front of the gate, red. Two cards stay: “20 TB, and 8 fit”, “20,000, and 8,000 go through”.
+**Picture:** A calendar page: “September”. One single server. First a disk as a glass of 20 TB: the payments of a year fill it up to the edge, “20 of 20 TB”, and the next one does not fit, red. Then a clock: 12:00, and a gate at the server: 20,000 small green payments come in each second, each one changes ten small rows, 8,000 go through, and a queue grows in front of the gate, red. Two cards stay: “20 of 20 TB: full”, “20,000, and 8,000 go through”.
 
 1. Why did she split at all? In September, Fernpay had one server, and it had two limits.
-2. The first one is the disk. The payments of one year need twenty terabytes, and the disk has eight.
+2. The first one is the disk. The payments of one year need twenty terabytes, and now it is full.
 3. The other one is the work. At noon, twenty thousand payments come in each second.
 4. Each payment changes ten rows. So this server saves eight thousand in a second, and not more.
 5. So the others wait, and the queue gets longer and longer.
 
 ### 4. Does a copy help?
 
-**Picture:** The server of step 3, and a second one beside it with the sign “copy”. All rows come over: 20 TB beside 20 TB, two full glasses, both too small, red. Then the gate: a payment goes into the server, and the same payment goes on to the copy; both counters run with the same numbers: 20,000 and 20,000. The real lines of the test, two consoles “server 1” and “copy of server 1”: new_payments, 45368 and 45368. Last, blue question cards go to the copy, a green tick; green payment cards, a red cross.
+**Picture:** The server of step 3, and a second one beside it with the sign “copy”. All rows come over: 20 of 20 TB beside 20 of 20 TB, two full glasses, red. Then the gate: a payment goes into the server, and the same payment goes on to the copy; both counters run with the same numbers: 20,000 and 20,000. The real lines of the test, two consoles “server 1” and “copy of server 1”: new_payments, 45368 and 45368. Last, blue question cards go to the copy, a green tick; green payment cards, a red cross.
 
 1. Does a copy help? A copy is another server with the same rows.
-2. The same rows need the same space: twenty terabytes again.
+2. The same rows need the same space, so the disk of a copy is full too.
 3. And a copy follows each change, so it must save all new payments too.
 4. In a test, Alice counts on both sides. The copy saved the same number as the first server.
 5. So copies help when many people ask questions. They do not help with too many new rows.
@@ -114,9 +113,9 @@ Total: about 15:07.
 **Picture:** The table of payments as a long sheet, and a pair of scissors cuts between the rows, never through a row. The four pieces go to four servers; one single row lights up: it is on server 3, and on no other. Then the sums: 20 TB : 4 = 5 TB; 20,000 : 4 = 5,000, each with a green tick, and a small yellow card “if it is equal”. The name “shard” at a piece. Last, one payment row with five values: payment, shop, invoice, amount, date; a magnifying glass goes from one value to the next, with a question mark and the name “shard key”.
 
 1. So Alice must cut the rows. Each payment goes to one server, and only to this one.
-2. Twenty terabytes on four servers are five for each. This fits on a disk.
-3. Twenty thousand payments on four servers are five thousand for each. This fits too.
-4. But it fits only if each server really gets the same.
+2. Twenty terabytes on four servers are five for each. Now each disk has much space.
+3. Twenty thousand payments on four servers are five thousand for each. One server can save them.
+4. But this is true only if each server really gets the same.
 5. The rows of one server are called a shard.
 6. Which row goes where? One value of the row decides it. This value is called the shard key.
 
@@ -137,7 +136,7 @@ Total: about 15:07.
 
 1. Then the head teacher needs all families from A to C.
 2. With the letters, this is easy. All of them stand at desk one.
-3. With the telephone numbers, they can stand at each desk. So somebody must ask all four.
+3. With the telephone numbers, they can stand at any desk. So somebody must ask all four.
 4. One way makes the queues equal. The other one makes this question easy.
 5. A family is a payment, a desk is a server, and the letter or the digits are the shard key.
 6. One thing is different. This day at school ends, but new payments come for ever.
@@ -193,7 +192,7 @@ Total: about 15:07.
 
 1. So the shard key must not grow with the time. Alice tries the payment number.
 2. But this number grows too: 6001, 6002, 6003. So she mixes it first.
-3. A hash function takes a text, and makes a number from it.
+3. A hash function takes a text, here the digits 6001, and makes a number from it.
 4. Here, 6001 gives 59,928. The next payment, 6002, gives 19,201.
 5. But the same text gives the same number each time. So the program finds the payment again.
 
@@ -216,8 +215,7 @@ Total: about 15:07.
 2. With so few cards, this is not quite equal. With ten thousand, each server gets about one quarter.
 3. In the load test with payments of today, each server has work now, and no queue grows.
 4. Why not divide the payment number itself? This works only when all numbers are used.
-5. If a program counts in steps of four, each number leaves zero, and all go to server one.
-6. The hash does not care about such steps.
+5. If all numbers come in steps of four, the same is left each time. So all go to one server.
 
 ### 15. One question, four servers
 
@@ -236,7 +234,7 @@ Total: about 15:07.
 
 1. A split by hash also breaks a rule.
 2. At Fernpay, each invoice of a shop can be paid only one time. The database checks this.
-3. Now a customer taps two times. Two payments come in, both for the same invoice of shop 42.
+3. Now a customer taps two times. Two payments come in, with two numbers, for the same invoice.
 4. The hash sends one of them to server four, and the other one to server one.
 5. Each server looks at its own rows, finds no such invoice, and says: saved.
 6. The customer pays two times, and no server shows an error.
@@ -246,9 +244,9 @@ Total: about 15:07.
 **Picture:** A sheet of paper, and Alice writes. Ten short lines come, one after the other, and in nine of them the word “shop” gets blue: save a payment of a shop; its payments of one day; its sum of March; one of its payments; give money back; was this invoice paid?; its 20 largest payments; its full year; the money that it gave back; and the last one: all shops, 3 March, for the bank. A counter: 9 and 1. Beside the last line a moon: “one time each night”.
 
 1. The date was wrong, and the payment number was wrong too. What is right?
-2. Alice closes the graphs. She writes down what the app asks each day.
-3. How much did this shop earn in March? Was this invoice of the shop paid already?
-4. Which were its largest payments? Save a payment, and give money back.
+2. Alice writes down what the app asks. How much did this shop earn in March?
+3. Was this invoice of the shop paid already? Which were its largest payments?
+4. It also saves payments, and gives money back.
 5. She finds ten questions. Nine of them name one shop.
 6. Only the last one does not. The bank needs all payments of one day, one time each night.
 
@@ -258,10 +256,9 @@ Total: about 15:07.
 
 1. So the shop becomes the shard key. Again, only one line of the program changes.
 2. The hash of shop 42 ends with twenty-four. Divided by four, zero is left. Plus one: server one.
-3. Each payment of this shop goes there, today and next year.
-4. The twelve cards go to the four servers again: three, two, three, and four.
-5. All nine questions about a shop need only one server now.
-6. And the two taps of the customer? Both come to one server now, and it refuses the later one.
+3. The twelve cards go to the four servers again: three, two, three, and four.
+4. All nine questions about a shop need only one server now.
+5. And the two taps of the customer? Both come to one server now, and it refuses the later one.
 
 ### 19. What is hard after each split
 
@@ -282,58 +279,58 @@ Total: about 15:07.
 2. Server two gets only twenty. Why?
 3. The hash gives each server about two hundred and fifty shops. But shops are not equal.
 4. In this test, the largest one is shop 42. It alone makes thirteen of one hundred payments.
-5. And all of them go to one server, because this is what Alice wants.
-6. So a hash makes the number of the shops equal, and not their work.
+5. So a hash makes the number of the shops equal, and not their work.
 
 ### 21. A list of the shops
 
-**Picture:** A sheet with two columns, “shop” and “server”. The shops stand in a row, the largest first: 42, 2, 3, 4, 5. Above the four servers, four bars. At each word a shop goes to the lowest bar: 42 to server 1, 2 to server 2, 3 to server 3, 4 to server 4, 5 to server 4 too; the sheet gets an entry for each one. Then the small ones come quickly, and all bars reach the same height: 25.0, 25.0, 25.0, 25.0; below them 243, 252, 253, 252 shops. The program has the sheet beside it now, and the line: return list.get(shop);. At the last sentence, a fifth server comes, grey: on the left, with the hash, 7,947 of 10,000 small payments fly to another server, red; on the right, with the list, one shop moves over, green.
+**Picture:** A sheet with two columns, “shop” and “server”. The shops stand in a row, the largest first: 42, 2, 3, 4, 5. Above the four servers, four bars. At each word a shop goes to the lowest bar: 42 to server 1, 2 to server 2, 3 to server 3, 4 to server 4, 5 to server 4 too; the sheet gets an entry for each one. Then the small ones come quickly, and all bars reach the same height: 25.0, 25.0, 25.0, 25.0; below them 243, 252, 253, 252 shops. The sheet lies in one small database, and two programs each get a copy of it; one old copy says “42, server 3”, and a payment goes to the wrong server, red; then its copy is equal again, green. Each program has the sheet beside it now, and the line: return list.get(shop);. At the last sentence, a fifth server comes, grey: on the left, with the hash, 7,947 of 10,000 small payments fly to another server, red; on the right, with the list, one shop moves over, green.
 
 1. So Alice does not let the hash decide. She makes a list: which shop lives on which server?
 2. She begins with the largest shop. Shop 42 goes to server one.
 3. The next three go to the servers two, three and four.
 4. From then on, each shop goes to the server with the least work.
 5. In the end, each server has one quarter of the payments.
-6. The list is a small table with one entry for each shop. The program keeps it in its memory.
-7. With a hash, a fifth server moves eight of ten payments. With the list, only the shops you choose.
+6. The list is a small table in one database. Each program keeps a copy of it in its memory.
+7. All copies must be equal. With an old list, a payment goes to the wrong server.
+8. With a hash, a fifth server moves eight of ten payments. With the list, only the shops you choose.
 
 ### 22. A server of its own
 
-**Picture:** A poster in the window of shop 42: “Sale, 27 November”. Its bar grows from 2,000 to 5,000 payments in a second. In the test, server 1 gets red; the small shops beside shop 42 wait: 662, 650 and 583 ms in three tests. Then a fifth server comes; in the list the entry “42, server 1” turns into “42, server 5”; the large shop moves over; the small shops: 2.1 ms, green; server 5: 83 percent busy, green. A frame around server 5 and a copy of the app: the name “cell”. Last, a shop that is larger than a server, and a pair of scissors: “another video”.
+**Picture:** A poster in the window of shop 42: “Sale, 27 November”. The console “test on a laptop”: its bar grows from 2,000 to 5,000 payments in a second. In the test, server 1 gets red; the small shops beside shop 42 wait: 662, 650 and 583 ms in three tests. Then a fifth server comes, still empty; the old payments of shop 42 go over, and a green tick says that both sides are equal; only then, in the list, the entry “42, server 1” turns into “42, server 5”; the small shops: 2.1 ms, green; server 5: 83 percent busy, green. Last, a shop that is larger than a server, and a pair of scissors: “another video”.
 
-1. In November, shop 42 has a sale: five thousand payments in a second, and not two thousand.
-2. In a test, server one is at its limit. The small shops on it wait more than half a second.
-3. So the large shop needs a server of its own. In the list, one entry changes: shop 42, server five.
-4. Now a payment of the small shops takes two milliseconds again, and the sale runs too.
-5. Some teams give a large customer all of it alone, also the programs. This is called a cell.
+1. In November, shop 42 plans a sale: more than two times its normal payments.
+2. In a test of this sale, server one is at its limit. Its small shops wait over half a second.
+3. So the large shop needs a server of its own.
+4. First, all old payments of the shop go there too. Then one entry changes: shop 42, server five.
+5. Now a payment of the small shops takes two milliseconds again, and the sale runs too.
 6. And a shop that is too large for a full server? It must be cut itself. This is another video.
 
 ### 23. The old payments must move
 
-**Picture:** The real servers, still by date. Two moments on a time line. First “tonight”: new payments go through the list to all four; the queue at server 4 goes away. Then a small worker takes the old payments of one shop after the other, and brings them to the server of the shop. A question about shop 15 goes to both places, old and new. Then the console “test”: by_date 2000000 payments, 100968838 dollars; by_list 2000000 payments, 100968838 dollars; all 1000 shops are equal, green. Only then the old tables get grey.
+**Picture:** The real servers, still by date. Two moments on a time line. First “tonight”: a new payment comes; the program looks with a magnifying glass for its invoice at the old place, server 1 to 4 by date: not there, green; only then it goes through the list to the server of its shop. Then many go this way, and the queue at server 4 goes away. Then a small worker takes the old payments of one shop after the other, and brings them to the server of the shop. A question about shop 15 goes to both places, old and new. Then the console “test”: by_date 2000000 payments, 100968838 dollars; by_list 2000000 payments, 100968838 dollars; all 1000 shops are equal, green. Only then the old tables get grey. On each real server, a glass shows the old and the new tables side by side, “5 TB and 5 TB, of 20”.
 
 1. But the real payments still lie by date. Who brings them to their new places?
-2. First, each new payment goes to the server of its shop. So the queue at server four ends at once.
-3. Then a program moves the old payments, shop after shop, in the quiet hours.
-4. Until a shop is ready, each question about it must look at the old place too.
-5. In a test, Alice counts before and after: two million payments, and the same sum for each shop.
-6. Only then, she deletes the old tables. A full move has more traps, and another video shows them.
+2. First, the program checks each invoice at the old place. Then it saves at the server of the shop.
+3. Now the queue at server four ends at once.
+4. Then a program moves the old payments, shop after shop, in the quiet hours.
+5. Until a shop is ready, each question and each invoice check must look at the old place too.
+6. In a test, Alice counts before and after: two million payments, and the same sum for each shop.
+7. Only then, she deletes the old tables. A full move has more traps, and another video shows them.
 
 ### 24. Three ways and ten questions
 
 **Picture:** One table with three rows and three columns. Head: “shard key”, “new payments”, “questions for one server”. Row “date”: all to one, red; 4 of 10. Row “hash of the payment number”: equal, green; 3 of 10, red. Row “shop, with the list”: equal, green; 9 of 10, green. Each cell comes at its word. Last, the sheet with the ten questions slides beside the table, and its blue word “shop” points at the last row.
 
-1. Here are the three ways again.
-2. By date, four of the ten questions need one server. But all new payments go to the same one.
-3. By the hash of the payment number, the work is equal. But only three questions need one server.
-4. By shop, nine questions need one server, and with the list, the work is equal too.
-5. For another app, another way can be better. Your questions decide, and not the servers.
+1. By date, four of the ten questions need one server. But all new payments go to the same one.
+2. By the hash of the payment number, the work is equal. But only three questions need one server.
+3. By shop, nine questions need one server, and with the list, the work is equal too.
+4. For another app, another way can be better. Your questions decide, and not the servers.
 
 ### 25. All parts in one picture
 
 **Picture:** One map: on the left a card machine of shop 42; in the middle the program with the list; on the right the servers 1 to 4 in a column, server 5 below them with a dashed line, and a small copy behind each server. Each way lights up at its word: payment to the program; a look into the list: 42, server 1; the payment to server 1; its rule “one shop, one invoice”; the question of the bank to all four, and four answers back; the copies behind the servers.
 
-1. Now all parts in one picture. A payment of shop 42 comes to the program.
+1. A payment of shop 42 comes to the program.
 2. The program looks into its list, and finds server one.
 3. Only server one saves the payment, and it checks the invoice.
 4. The question of the bank goes to all servers, and the program adds up the answers.
@@ -341,13 +338,15 @@ Total: about 15:07.
 
 ### 26. When you do not split
 
-**Picture:** A stair with four steps, each one lights up at its word: 1 “a larger server”: the console “test on a laptop, one server”: 4 processors, 27,746 payments in a second, with a small label “one row for each payment”; 2 “a table for each month, in one database”; 3 “old months in files”: two blocks, “in the table: 29 MB” and “in a packed file: 2.2 MB”; 4 “split”, small and far up. At the first sentence a small counter of a normal shop app: “20 in a second”.
+**Picture:** A stair with four steps, each one lights up at its word: 1 “a larger server”: the console “test on a laptop, one server”: 4 processors, 27,746 payments in a second, with a small label “one row for each payment”; 2 “a table for each month, in one database”, with the invoice 1007 in September and again in October, yellow; 3 “old months in files”: two blocks, “in the table: 29 MB” and “in a packed file: 2.2 MB”; 4 “split”, small and far up. At the first sentence a small counter of a normal shop app: “20 in a second”.
 
-1. Most apps never need a split. In a test, one larger server saved 27,000 payments in a second.
-2. So first, take a larger server. It is one computer, and all questions stay easy.
-3. Then give each month its own table, in the same database. Old months go away with one command.
-4. Or put old months into files. In the test, a file needs less than one tenth of the space.
-5. Split only when the largest server that you can get is too small.
+1. Most apps never need a split. In a test, one larger server saved 27,000 simple rows in a second.
+2. At Fernpay, each payment changes ten rows, so there, one server was too small.
+3. So first, take a larger server. It is one computer, and all questions stay easy.
+4. Then give each month its own table, in the same database. Old months go away with one command.
+5. But then, the database checks an invoice only inside one month. So the program must check more.
+6. Or put old months into files. In the test, a file needs less than one tenth of the space.
+7. Split only when the largest server that you can get is too small.
 
 ### 27. Dos and don’ts
 
@@ -362,10 +361,10 @@ Total: about 15:07.
 
 ### 28. The same graph, now equal
 
-**Picture:** The desk of step 1, Alice calm now. Her screen shows the same four small graphs, “new payments”: 25, 25, 25, 25, green. A clock: 12:00, and no queue. Behind the scene again: the pipe with four arms, and four tanks that rise together. A fifth server with a sign “shop 42, from November”. Your turn: a white sheet with ten empty lines, and a question mark at the first column.
+**Picture:** The desk of step 1, Alice calm now. Her screen shows the same four small graphs, “new payments”: 25, 25, 25, 25, green. A clock: 12:00, and no queue. Behind the scene again: the pipe with four arms, and four tanks that rise together. Your turn: a white sheet with ten empty lines, and a question mark at the first column.
 
 1. Some weeks later, Alice opens the same graph. Each server gets twenty-five of one hundred.
-2. It is noon, and nobody waits. For the sale of shop 42, server five is ready.
+2. It is noon, and nobody waits.
 3. Now it is your turn. Take your busiest table, and write down the ten questions of your app.
 4. Which value do most of them name? This is your best idea for a shard key.
 5. Then ask one more thing: where do all rows of today go?

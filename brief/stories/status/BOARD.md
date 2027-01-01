@@ -2,7 +2,7 @@
 
 Words = script of the film, page, diagram, notes. Scenes = the pictures of the film. Check = a fresh checker looked at all of it. This file is made by `tools/board.py`.
 
-**Ready of 158: words 15, scenes 15, check 14.** The voices and the films: `python3 tools/filmq.py status`.
+**Ready of 158: words 16, scenes 15, check 15.** The voices and the films: `python3 tools/filmq.py status`.
 
 | Lesson | Words | Scenes | Check | Open |
 |---|---|---|---|---|
@@ -102,7 +102,7 @@ Words = script of the film, page, diagram, notes. Scenes = the pictures of the f
 | repl-07 Leaderless replication: quorums, hinted handoff and read repair |  |  |  |  |
 | repl-08 Concurrent writes: last write wins, version vectors and CRDTs |  |  |  |  |
 | **Partitioning** | | | | |
-| shard-01 Splitting data: key ranges, hashes and tenants | in work |  |  |  |
+| shard-01 Splitting data: key ranges, hashes and tenants | ready | in work | ready | 3 to run later (notes) |
 | shard-02 Partitioning: consistent hashing and hot keys |  |  |  |  |
 | shard-03 Rebalancing and request routing |  |  |  |  |
 | shard-04 Secondary indexes across shards: local and global |  |  |  |  |

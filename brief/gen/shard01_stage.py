@@ -12,10 +12,10 @@ STAGE = {
     "alt": "An isometric floor with the program in the middle and four database servers around it. The servers 1 and 2 stand behind it, on the left and on the right. The servers 3 and 4 stand in front of it. In the last step, there are only Alice, the program and one server.",
     "legend": [["a question", "req"], ["a payment", "write"], ["an answer", "msg"], ["too much work", "heavy"]],
     "view": {"wide": [-337, -176, 700, 410], "phone": [-170, -160, 340, 342]},
-    "slots": {"two": {"wide": [182, -142], "phone": [88, -138]}, "one": {"wide": [-182, -142], "phone": [-88, -114]}, "mid": {"wide": [0, 70], "phone": [0, -86]},
+    "slots": {"two": {"wide": [182, -142], "phone": [88, -138]}, "one": {"wide": [-182, -142], "phone": [-88, -138]}, "mid": {"wide": [0, 70], "phone": [0, -86]},
               "three": {"wide": [-182, 208], "phone": [-88, 152]}, "four": {"wide": [182, 208], "phone": [88, 152]}},
     "things": {
-        "s1": {"kind": "Cylinder", "at": [-13, 0], "phone": [-8, 0], "name": "Server 1", "tag": "over"},
+        "s1": {"kind": "Cylinder", "at": [-13, 0], "phone": [-8, 1], "name": "Server 1", "tag": "over"},
         "alice": {"kind": "Person", "at": [-13, 0], "phone": [-8, 0], "name": "Alice",
                   "opts": {"role": "engineer", "shirt": "plum", "face": "right", "hold": "laptop", "skin": "light", "hair": "#7A4A33", "bun": True, "scale": 1.25}},
         "s2": {"kind": "Cylinder", "at": [0, 13], "phone": [-1, 8], "name": "Server 2", "tag": "over"},
@@ -30,7 +30,7 @@ STAGE = {
         {"part": 0, "title": "One server has all the work", "show": ALL,
          "beats": [
              {"say": "Alice split the payments over four servers, three months for each. All four disks are equal.", "mark": ["prog"], "notes": notes(("5 TB", "sand"), ("5 TB", "sand"), ("5 TB", "sand"), ("5 TB", "sand"))},
-             {"say": "But all new payments go to server four. The three others do nothing.", "mark": ["s4"], "dim": ["s1", "s2", "s3"], "move": [[L4, "heavy", 0], [L4, "heavy", 250], [L4, "heavy", 500]], "notes": [["four", "100 of 100", "danger"]]},
+             {"say": "But all new payments go to server four. The three others do nothing.", "mark": ["s4"], "move": [[L4, "heavy", 0], [L4, "heavy", 250], [L4, "heavy", 500]], "notes": notes(("0 of 100", "sand"), ("0 of 100", "sand"), ("0 of 100", "sand"), ("100 of 100", "danger"))},
          ]},
         {"part": 1, "title": "Cut the rows", "show": ALL,
          "beats": [
@@ -42,7 +42,7 @@ STAGE = {
          "beats": [
              {"say": "All payments of the third of March? The program asks only server one.", "mark": ["s1"], "move": [[L1, "req", 0], [L1, "msg", 800, "back"]], "notes": [["one", "3 March", "mint"]]},
              {"say": "But people pay today. All twelve cards of today go to server four.", "mark": ["s4"], "move": [[L4, "heavy", 0], [L4, "heavy", 300]], "notes": [["four", "12 of 12", "danger"]]},
-             {"say": "The test had the payments of a full year, so each server had work. This hid the fault.", "mark": ["prog"], "move": four("write"), "notes": [["mid", "a full year", "sand"]]},
+             {"say": "The test had the payments of a full year, so each server had work. This hid the fault.", "mark": ["prog"], "move": four("write"), "notes": [["mid", "a full year", "sand"]] + notes(("1 quarter", "sand"), ("1 quarter", "sand"), ("1 quarter", "sand"), ("1 quarter", "sand"))},
          ]},
         {"part": 3, "title": "Split by hash", "show": ALL,
          "beats": [
@@ -64,8 +64,8 @@ STAGE = {
          ]},
         {"part": 6, "title": "Bring the old payments home", "show": ALL,
          "beats": [
-             {"say": "First, each new payment goes to the server of its shop. The queue at server four ends at once.", "mark": ["s4"], "move": four("write"), "notes": [["four", "no queue", "mint"]]},
-             {"say": "Then the old payments move, shop after shop. Until then, a question looks at both places.", "mark": ["prog"], "move": [[L4, "write", 0, "back"], [L1, "write", 800]], "notes": [["mid", "old and new", "sand"]]},
+             {"say": "First, the program looks for the invoice at the old place too. Then it saves the payment at the server of its shop.", "mark": ["prog"], "move": [[L4, "req", 0], [L4, "msg", 600, "back"], [L1, "write", 1300]], "notes": [["mid", "look at both", "sand"]]},
+             {"say": "Now the queue at server four ends. Then the old payments move, shop after shop.", "mark": ["prog"], "move": [[L4, "write", 0, "back"], [L1, "write", 800]], "notes": [["mid", "old and new", "sand"], ["four", "no queue", "mint"]]},
              {"say": "Count and compare. Delete the old tables only when all is equal.", "mark": ["prog"], "notes": [["mid", "all equal", "mint"]]},
          ]},
         {"part": 7, "title": "When you do not split", "show": ["alice", "prog", "only"],

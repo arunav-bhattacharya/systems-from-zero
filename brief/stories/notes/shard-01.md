@@ -6,7 +6,7 @@ The words are ready. The film is not drawn, and no voice is recorded.
 ## What changed against the story
 - Why a clever team splits by date: each month had a table of its own already, and the documentation of PostgreSQL shows this for large tables. Alice only moves the tables. The split went live on 1 October, so the fault is there from the first day.
 - The opening speaks of the share of the new payments (0, 0, 0, 100), and not of "100 percent busy". The cure of the picture, 25 each, is the same value.
-- The limits have a reason now: 20 TB for a year, and a disk of 8 TB. 20,000 payments come in, and 8,000 go through, because each payment changes ten rows. Measured: one server with four processors saves 27,000 simple payments in a second, so a smaller reason is not honest.
+- The limits have a reason now: 20 TB for a year, and a disk of 20 TB that is full. 20,000 payments come in, and 8,000 go through, because each payment changes ten rows. Measured: one server with four processors saves 27,000 simple payments in a second, so a smaller reason is not honest.
 - Twelve cards of today and four of 3 March, and not twenty. Their hash numbers are real. By hash: 4, 2, 3, 3 (the story had 5, 6, 4, 5).
 - The story had `hash(pay-20000) = 4,711`, an invented number. Now: the first two bytes of MD5, 6001 gives 59,928.
 - The servers have the numbers 1 to 4, so the program adds one to what is left after the division.
@@ -28,13 +28,14 @@ The words are ready. The film is not drawn, and no voice is recorded.
 - Each console has its name in the head: "test on a laptop", "server 1, a test", "server 4, a test". The graphs of steps 2 and 28 are the real servers.
 - Step 2: the disks are the story. Step 4: `one.log`, 1. Step 9: `one.log`, 3. Step 11: `load.log`, 2. Step 14: `cards.log`, 2 and 3, and `load.log`, 3. Step 15: `ask.log`, 2. Step 16 and 18: `cards.log`, 5. Step 20: `load.log`, 3. Step 21: `move.log`, 1. Step 22: `load.log`, 4. Step 23: `move.log`, 3. Step 26: `one.log`, 2 and 4.
 - Step 20: the numbers of the shops on each server, 239, 255, 254, 252, are counted from the hash.
+- Step 22: the old payments of shop 42 go to server 5 before its entry changes. Step 23: the look at the old place comes before the saving at the new one.
 - Steps 21 and 22: the list exists only from step 21 on. Server 5 exists only from step 22 on. In step 25, its line is dashed.
 - Step 23: the real servers are still by date until here. Before it, the ways by hash and by shop are only tests and cards.
 - Typed commands: the two `INSERT` of step 16, and `DROP TABLE` of step 9. All others appear.
 - MD5, mod, UUID and names with an underscore are never spoken.
 
 ## Check of the words
-The writer read the script as a beginner and as an engineer. A fresh reader did not read it yet.
+The writer read the script as a beginner and as an engineer. Then a fresh reader: 23 findings, all repaired (1 January 2027).
 
 ## Measured
 On the Mac (Apple M2 Max), PostgreSQL 18.7 in Docker, 0.7 of a processor and 700 MB for each server, 1,000 shops, 2,000,000 payments, 1 January 2027. Scripts and logs are in `brief/runs/shard-01/`: `up.sh` starts and fills the servers, `down.sh` takes all away. `Load.java` and `Ask.java` are the program.
@@ -62,7 +63,7 @@ On the Mac (Apple M2 Max), PostgreSQL 18.7 in Docker, 0.7 of a processor and 700
 
 Calculated: 20 TB : 4 = 5 TB; 20,000 : 4 = 5,000; the divisions of the hash; 4 x 20 = 80 payments; 20 TB : 200 bytes = 100 billion payments; 12.5, 1.56 and 12.8 in the quiz.
 
-Examples: Fernpay, 20 TB, 8 TB, 20,000 and 8,000 payments, ten rows for each payment, all shops, amounts and dates.
+Examples: Fernpay, 20 TB, 20,000 and 8,000 payments, ten rows for each payment, all shops, amounts and dates.
 
 ## From documentation, not measured
 | Fact | Source |
@@ -70,11 +71,11 @@ Examples: Fernpay, 20 TB, 8 TB, 20,000 and 8,000 payments, ten rows for each pay
 | A table for each month, its use, and the limit for UNIQUE | [PostgreSQL 18, partitioning](https://www.postgresql.org/docs/18/ddl-partitioning.html) |
 | A shard key that always increases sends all new rows to the range with MaxKey | [MongoDB](https://www.mongodb.com/docs/manual/core/sharding-choose-a-shard-key/) |
 | The program chooses the server; 480 shards on 32 databases; the list of changes; three days for the copy | [Notion](https://www.notion.com/blog/sharding-postgres-at-notion) |
-| Shops are moved between databases, and their number alone is not a good measure. Read only in the result of a search, and not on the page itself | [Shopify](https://shopify.engineering/mysql-database-shard-balancing-terabyte-scale) |
+| Shops are moved between databases, and their number alone is not a good measure. A shop is copied first, stops for a short time, and then its entry changes; the table of the places is in a database of its own | [Shopify](https://shopify.engineering/mysql-database-shard-balancing-terabyte-scale) |
 | Cells: 10 cells, 90 percent of the requests feel nothing | [AWS](https://docs.aws.amazon.com/wellarchitected/latest/reliability-pillar/rel_fault_isolation_use_bulkhead.html) |
 
 ## To run
-- Payments that change during the move, and a change of the list while programs run.
+- The move of shop 42 to server 5, and payments that change during a move, and a change of the list while programs run.
 - Servers on real computers with a network between them, a proxy, Citus and MongoDB.
 - The voice of the film and of the diagram. The page has the sound of the older diagram with 4 steps, and the new one has 8.
 
@@ -101,6 +102,6 @@ Examples: Fernpay, 20 TB, 8 TB, 20,000 and 8,000 payments, ten rows for each pay
 | hard after each split | new, named for txn-07 and shard-04 | 19 | 5 |
 | equal number is not equal work (skew) | new | 20 | 6 |
 | list: shop to server | new | 21 | 6 |
-| large customer alone (cell) | new | 22 | 6 |
+| large customer alone (cell) | new; the word "cell" is only on the page | 22 | 6 |
 | move of the old rows | new, the full topic is in shard-03 | 23 | 7 |
 | a table for each month (partitioning) | new here in short | 9, 26 | 8 |
