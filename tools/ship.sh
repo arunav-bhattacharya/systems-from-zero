@@ -5,6 +5,7 @@
 # Release:   SFZ_RELEASE=yes tools/ship.sh "Films of the track txn" txn-07
 # Dry run:   tools/ship.sh --dry "x" txn-07      all the checks, and no commit, no push, no upload, no deploy. The build goes to build/dry-web/
 # It refuses the branch main: main holds the old site. It stops before anything leaves this Mac when a film that is live is missing here, because each deploy replaces all files of the site (tools/livefilms.py).
+# SFZ_REF=<commit>: build from this older commit (newer pages wait for a yes). Then web/ in git must already be this build, and nothing is committed: if a file in web/ is different, it stops before the deploy.
 # Commit your site/ and content/ changes first: the build reads the commit, not the working tree.
 # The films with chapters (web/video/film) and the tracks (web/scores/*.mp3) are not in git (.gitignore). They go directly to Cloudflare, large films in pieces (tools/filmcut.py). Their copies: tools/filmstore.py.
 # MP4s on the release (DEPLOY.md), only the older videos:
@@ -41,6 +42,10 @@ python3 tools/serve.py "$WEB" $SHIP_PORT > /dev/null 2>&1 & W=$!; UP=$(mktemp -d
 if [ -n "${IDS[0]:-}" ]; then echo "== the pages here"; node tools/pagefig.cjs "${IDS[0]}" build/pagefig '.fig2, figure.fig'; node tools/pagecheck.cjs "http://127.0.0.1:$SHIP_PORT" "${IDS[@]}" || exit 1; fi
 if [ -n "$DRY" ]; then echo "DRY RUN: all checks are good. Nothing was committed, pushed, uploaded or deployed (branch $BRANCH, $(git status --short site content | wc -l | tr -d ' ') files in site/ and content/ are not committed, so they are not in this build)"; exit 0; fi
 
+if [ -n "${SFZ_REF:-}" ]; then
+  git diff --quiet "$SFZ_REF" -- site/worker.js site/filmjoin.js wrangler.jsonc || { echo "STOP: the worker is not the one of $SFZ_REF"; exit 1; }
+  [ -z "$(git status --short web)" ] || { echo "STOP: web/ is not the build of $SFZ_REF:"; git status --short web | head; exit 1; }
+fi
 git add web/index.html web/search.json web/lessons web/fonts web/_headers web/.assetsignore
 for d in web/stage web/film web/scores; do [ -d "$d" ] && git add "$d"; done      # .gitignore keeps the mp3 of web/scores and all of web/video/film out
 git -c user.email="${GIT_EMAIL:-arunav-bhattacharya@users.noreply.github.com}" commit -q -m "Build the site: $M

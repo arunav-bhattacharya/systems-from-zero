@@ -4,11 +4,12 @@
 # The media are not in git: the build reads the posters and captions in the working tree (web/video/), and it
 # counts a concept video only when its four files are there (web/video/story/<id>.mp4, .jpg, .vtt, .json).
 # The films with chapters (web/video/film/) come in through a link, because site/build.py looks for them beside its own web/ folder. The build writes there only the pictures of the chapters (film/<id>/part-N.jpg).
+# SFZ_REF=<commit> builds from an older commit: a release of one lesson, while newer pages wait for the yes of the owner.
 # The MP4s in web/video/ are never written: they are the masters.
 set -eo pipefail
 PY=${SITE_PY:-/Library/Frameworks/Python.framework/Versions/3.14/bin/python3}   # a Python with markdown and pygments
 R=$(git -C "$(dirname "$0")" rev-parse --show-toplevel); T="$R/build/clean"; OUT="$R/web"; [ "${1:-}" = --dry ] && OUT="$R/build/dry-web"
-rm -rf "${T:?}"; mkdir -p "$T"; cd "$R"; git archive HEAD -- . ':(exclude)web/video' | tar -x -C "$T"
+rm -rf "${T:?}"; mkdir -p "$T"; cd "$R"; git archive "${SFZ_REF:-HEAD}" -- . ':(exclude)web/video' | tar -x -C "$T"
 mkdir -p "$T/web/video" "$R/web/video/film"; ln -s "$R/web/video/film" "$T/web/video/film"
 # git archive gives each file the time of the commit. build.py makes the pictures of the chapters again when a lesson is newer than they are, so a lesson that did not change keeps its real time (else: 8 pictures for each of 158 films, at each build)
 for f in content/lessons/*.json; do cmp -s "$f" "$T/$f" && touch -r "$f" "$T/$f"; done
