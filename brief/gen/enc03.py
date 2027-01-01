@@ -1,451 +1,346 @@
-"""Lesson enc-03, format 2 (see brief/LESSON2.md). Run: python3 brief/gen/enc03.py
+"""Lesson enc-03, the page of the film "The telephone number that goes away" (brief/FILM.md). Run: python3 brief/gen/enc03.py
 
-The running example: the payout program of the payments company, its table `payouts` (amount in euros) and the
-settings documents of the shops. Each number and each output in the text comes from a run on the test Mac (Apple M2
-Max, JDK 25.0.5, PostgreSQL 18.7 in labs/env/postgres.yml) or from a source that the text names. See
-brief/retrofit/enc-03.md.
+The running example is the one of the film: the row of Edith at Fernpay. The lab uses the payouts of the course (labs/flow).
+Each output is from a run with PostgreSQL 18.7 in Docker on a Mac (Apple M2 Max), 1 January 2027 (brief/runs/enc-03), or from arithmetic, or from
+a source that the text names. EXPECT comes from the log of the boxes (brief/runs/enc-03/boxes.log).
 """
-import json, pathlib, sys
+import json, pathlib, re, sys
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "brief/gen"))
-from fig2 import Svg, bars, sequence, flow, compare, figure
+import enc03_figs as F
+from enc03_parts import ANALOGY, sections
+from enc03_stage import STAGE
 
-lab = "labs/flow/src"
-read = lambda p: (ROOT / p).read_text()
-demo = lambda main: f"./gradlew -q :flow:demo -Pmain={main}"
-
-
-def kt(path, main=None):
-    c = {"lang": "kotlin", "title": path.rsplit("/", 1)[1], "src": read(path), "file": path}
-    if main:
-        c["run"] = demo(main)
-    return c
-
-
-def psql(title, src):
-    return {"lang": "postgresql", "title": title, "src": src.strip() + "\n"}
-
-
-ROLLOUT_DEMO = f"{lab}/demo/kotlin/sfz/enc/l03/demo/RolloutDemo.kt"
-FIELDLOSS_SOLUTION = f"{lab}/solution/kotlin/sfz/enc/l03/FieldLoss.kt"
-PG_ALTER = "https://www.postgresql.org/docs/18/sql-altertable.html"
+LAB = "labs/flow/src"
+PG = "https://www.postgresql.org/docs/18/"
 SEC = "https://www.sec.gov/files/litigation/admin/2013/34-70694.pdf"
 STRIPE = "https://stripe.com/blog/online-migrations"
-PSQL = "docker compose -f env/postgres.yml exec db psql -U sfz"
+JACKSON = "https://github.com/FasterXML/jackson/blob/main/jackson3/MIGRATING_TO_JACKSON_3.md"
+PARALLEL = "https://martinfowler.com/bliki/ParallelChange.html"
+TOGGLE = "https://martinfowler.com/articles/feature-toggles.html"
+RUNS = ROOT / "brief/runs/enc-03"
 
-# ------------------------------------------------------------------ part 1
-S0 = """Plan each change of a schema for two versions of your code at once, over rows that are older than both. A rolling upgrade runs v1 and v2 together, and the rows stay in the shape that wrote them.
 
-The payout program keeps one row in `payouts` for each payment to a shop. Some rows are from last night, and some are years old. A release replaces the code in minutes, but it does not touch these rows. Each row keeps its shape until something writes it again.
+def sh(src):
+    return {"lang": "bash", "title": "terminal", "src": src.strip() + "\n"}
 
-So new code reads rows that old code wrote. That is backward compatibility, from the lesson on schemas that evolve. In a database it is always necessary, because old data is always there.
 
-Old code also reads rows that new code wrote. Say the payout program runs as six instances behind a load balancer. A rolling upgrade starts one v2 instance, waits for its health check, and stops one v1 instance. It does this six times. During those minutes, v2 writes a row, and v1 can read it one second later. That is forward compatibility.
-
-A canary release, a nightly batch job on an old version, and a rollback make the overlap longer. A rollback is an upgrade in the other direction.
-
-PostgreSQL helps with one kind of change. The PostgreSQL 18 documentation says that `ADD COLUMN` with a non-volatile default stores the default in the table metadata, with no rewrite. A volatile default, such as `clock_timestamp()`, rewrites the table and its indexes.
-
-On the test Mac, PostgreSQL 18.7 showed the difference on a table of 1,000,000 rows (56 MB):
-
-1. `ADD COLUMN currency text NOT NULL DEFAULT 'EUR'` took 0.4 to 0.6 ms, and the file number of the table stayed the same.
-2. `ADD COLUMN created_at ... DEFAULT clock_timestamp()` took 525 to 534 ms, and the table moved to a new file of 65 MB.
-
-The times are from three runs, and they change with the load of the computer. The database cannot change what a value means, for example euros into cents. That needs the steps of the parts below.
-
-Next action: run the box, and write the two file numbers before and after each `ALTER`."""
-
-SEQ0 = sequence(
-    "Sequence of a rolling upgrade: the load balancer sends a save of payout 7 to a v2 instance, which writes the row "
-    "in its new shape to payouts. One second later the load balancer sends a read of payout 7 to a v1 instance that "
-    "still runs. It reads the row that v2 wrote.",
-    [(("Load balancer", "Balancer"), "stone"), ("v2", "mint"), ("v1", "sky"), ("payouts", "lilac")],
-    [("call", 0, 1, ("save payout 7", "save 7")),
-     ("call", 1, 3, ("row in the v2 shape", "v2 row")),
-     ("call", 0, 2, ("read payout 7, 1 s later", "read 7")),
-     ("call", 2, 3, ("select", "select")),
-     ("reply*", 3, 2, ("a row of v2", "v2 row")),
-     ("note", 2, ("v1 must cope with it", "v1 must cope"), "stone")], wide=True)
-SEQ0P = sequence(
-    "Sequence of a rolling upgrade: the load balancer sends a save of payout 7 to a v2 instance, which writes the row "
-    "in its new shape to payouts. One second later the load balancer sends a read of payout 7 to a v1 instance that "
-    "still runs. It reads the row that v2 wrote.",
-    [(("Load balancer", "Balancer"), "stone"), ("v2", "mint"), ("v1", "sky"), ("payouts", "lilac")],
-    [("call", 0, 1, ("save payout 7", "save 7")),
-     ("call", 1, 3, ("row in the v2 shape", "v2 row")),
-     ("call", 0, 2, ("read payout 7, 1 s later", "read 7")),
-     ("call", 2, 3, ("select", "select")),
-     ("reply*", 3, 2, ("a row of v2", "v2 row")),
-     ("note", 2, ("v1 must cope with it", "v1 must cope"), "stone")], wide=False)
-FIG0 = figure(
-    "During a rolling upgrade, v1 reads a row that v2 wrote one second before",
-    "One payout, two requests, two versions of the code, from the top to the bottom.",
-    SEQ0, SEQ0P,
-    "Six instances are replaced one at a time, so this order occurs for minutes in each release.")
-
-TRY0 = psql("psql, database sfz", """
-CREATE TABLE payouts AS
-  SELECT g AS id, 'merchant-' || (g % 50) AS merchant, (g * 7 / 100.0)::numeric(12,2) AS amount
-  FROM generate_series(1, 1000000) g;
-SELECT pg_relation_filenode('payouts') AS file, pg_size_pretty(pg_relation_size('payouts')) AS size;
+TRIES = {
+ "start": {"title": "Make the customers, and lose a number", "minutes": 4,
+  "steps": ["Open a terminal in the `labs` folder. Docker must be on. Keep this terminal for all boxes.", "The box makes 500,000 customers. Each second one has a phone number. It deletes an older table with the name `customers` in this test database.",
+            "`SaveDemo old` is the old program. Guess its last output, and then run the box. For Kotlin, write `SaveDemoKt`."],
+  "code": sh("""
+docker compose -f env/postgres.yml up -d --wait
+q() {
+  docker compose -f env/postgres.yml exec -T db \\
+    psql -U sfz "$@"
+}
+q -q <<'SQL'
+SET client_min_messages = warning;
+DROP TABLE IF EXISTS customers, switches;
+CREATE TABLE customers (
+  id bigint PRIMARY KEY, name text NOT NULL,
+  settings jsonb NOT NULL);
+INSERT INTO customers
+SELECT g, 'Customer ' || g,
+  CASE g % 2 WHEN 1
+    THEN '{"lang": "en", "text": "normal"}'::jsonb
+    ELSE jsonb_build_object(
+      'lang', 'en', 'text', 'normal', 'phone',
+      '01632 960' || lpad((g % 1000)::text, 3, '0'))
+  END
+FROM generate_series(1, 500000) g;
+SQL
+save() {
+  ./gradlew -q :flow:demo -Pargs="$1" \\
+    -Pmain=sfz.enc.l03.demo.SaveDemo
+}
+save "old"
+""")},
+ "copies": {"title": "Update six copies, one after the other", "minutes": 2,
+  "steps": ["`CopiesDemo` plays with 10,000 phone numbers in memory. Each change goes to one of six copies by chance.", "Calculate the numbers for 3 of 6 first: 1/2, 1/4 and 1/32 stay.", "Run the box. Which row is the most dangerous one?"],
+  "code": sh("""
+./gradlew -q :flow:demo \\
+  -Pmain=sfz.enc.l03.demo.CopiesDemo
+""")},
+ "field": {"title": "Three ways to save, and two at one moment", "minutes": 4,
+  "steps": ["`field` is the command for one field, and `keep` is the tree. Guess what stays.", "With `two`, two programs read at the same moment: one sets the letters to large, and the other one sets the language to French.", "The last command shows the trap with `NULL`. `\\pset null` makes an empty value visible."],
+  "code": sh("""
+save "field"
+save "keep"
+save "keep two"
+save "field two"
+q <<'SQL'
+\\pset null '(null)'
+SELECT jsonb_set(settings, '{text}', NULL) AS result
+FROM customers WHERE id = 42;
+SQL
+""")},
+ "add": {"title": "Three changes of the form", "minutes": 3,
+  "steps": ["The file number tells you if PostgreSQL wrote a new file for the table.", "Guess: which of the three commands writes the full table again?", "The last query shows the empty place of three customers."],
+  "code": sh("""
+q <<'SQL'
+\\set file 'SELECT pg_relation_filenode(\\'customers\\');'
+\\pset tuples_only on
+:file
 \\timing on
-ALTER TABLE payouts ADD COLUMN currency text NOT NULL DEFAULT 'EUR';
+ALTER TABLE customers ADD COLUMN phone text;
 \\timing off
-SELECT pg_relation_filenode('payouts') AS file;
+:file
 \\timing on
-ALTER TABLE payouts ADD COLUMN created_at timestamptz NOT NULL DEFAULT clock_timestamp();
+ALTER TABLE customers ADD COLUMN seen timestamptz
+  DEFAULT clock_timestamp();
+ALTER TABLE customers DROP COLUMN seen;
 \\timing off
-SELECT pg_relation_filenode('payouts') AS file, pg_size_pretty(pg_relation_size('payouts')) AS size;
-""")
+:file
+\\pset tuples_only off
+SELECT id, settings->>'phone' AS in_settings, phone
+FROM customers WHERE id IN (42, 43, 44) ORDER BY id;
+SQL
+""")},
+ "line": {"title": "Three connections, one line", "minutes": 4,
+  "steps": ["`report` is a transaction of eight seconds. The `&` starts it beside the next commands, and `wait` waits for all of them. Your terminal also shows numbers of these jobs.", "First, `ALTER` comes at second 1 and the reader at second 2. Guess both times.",
+            "Then the same with a limit. What happens to `ALTER`, and how long does the reader wait?"],
+  "code": sh("""
+report() {
+  q -q -c "BEGIN; SELECT count(*) FROM customers;
+    SELECT pg_sleep(8); COMMIT" > /dev/null
+}
+change() {
+  q -c "SET lock_timeout = '$1'" -c '\\timing on' \\
+    -c "ALTER TABLE customers ADD COLUMN note text"
+}
+reader() {
+  q -At -c '\\timing on' \\
+    -c "SELECT 'the reader' FROM customers WHERE id = 42"
+}
+report &
+sleep 1; change 0 &
+sleep 1; reader
+wait
+q -c "ALTER TABLE customers DROP COLUMN note"
+report &
+sleep 1; change 2s &
+sleep 1; reader
+wait
+""")},
+ "fill": {"title": "Write both, fill, count", "minutes": 4,
+  "steps": ["Customer 43 adds a number, and the new program writes both places.", "Guess the first count. Half of the customers have a number, and one of them is in both places.", "The loop has 100 parts. After its first run, an old copy saves a number for customer 44. What is the count now?", "The second run finds only what is different."],
+  "code": sh("""
+different() {
+  q -At -c "SELECT count(*) || ' rows are different'
+    FROM customers
+    WHERE phone IS DISTINCT FROM settings->>'phone'"
+}
+fill() {
+  q -c '\\timing on' -f - <<'SQL'
+DO $$ BEGIN
+  FOR part IN 0..99 LOOP
+    UPDATE customers SET phone = settings->>'phone'
+    WHERE id > part * 5000
+      AND id <= (part + 1) * 5000
+      AND phone IS DISTINCT FROM settings->>'phone';
+    COMMIT;
+    PERFORM pg_sleep(0.1);
+  END LOOP;
+END $$;
+SQL
+}
+q <<'SQL'
+UPDATE customers
+SET settings = jsonb_set(
+      settings, '{phone}', '"01632 960777"'),
+    phone = '01632 960777'
+WHERE id = 43;
+SQL
+different
+fill
+different
+q <<'SQL'
+UPDATE customers SET settings = jsonb_set(
+  settings, '{phone}', '"01632 960666"')
+WHERE id = 44;
+SQL
+different
+fill
+different
+""")},
+ "switch": {"title": "On, off, and away", "minutes": 4,
+  "steps": ["`SwitchDemo` starts six copies that look at one row every five seconds. Guess the time of the last copy.", "Then customer 43 gets a new number, only in the column. What does the switch show after \"off\"?", "The loop takes the field out of each document. The last lines delete the tables and stop PostgreSQL."],
+  "code": sh("""
+./gradlew -q :flow:demo \\
+  -Pmain=sfz.enc.l03.demo.SwitchDemo
+q <<'SQL'
+UPDATE customers SET phone = '01632 960888' WHERE id = 43;
+SELECT settings->>'phone' AS off, phone AS on
+FROM customers WHERE id = 43;
+DO $$ BEGIN
+  FOR part IN 0..99 LOOP
+    UPDATE customers SET settings = settings - 'phone'
+    WHERE id > part * 5000
+      AND id <= (part + 1) * 5000
+      AND settings ? 'phone';
+    COMMIT;
+    PERFORM pg_sleep(0.1);
+  END LOOP;
+END $$;
+SELECT id, settings, phone
+FROM customers WHERE id IN (42, 43) ORDER BY id;
+DROP TABLE customers, switches;
+SQL
+docker compose -f env/postgres.yml down
+""")},
+}
+AFTER = {
+ "start": "The program read two fields, so it writes only two.",
+ "copies": "The first row is the worst one: five of six copies are old. But also with one old copy, each new change takes some numbers. Only the last row is safe.",
+ "field": "With `two`, the tree keeps the phone and loses the large letters. One command for each field keeps all three. The last result is `(null)`, and not a document.",
+ "add": "The first `ALTER` keeps the file. The second one writes a new file, because each row gets its own time. `DROP COLUMN` is an entry again. Your file numbers and times are different.",
+ "line": "`lock_timeout = 0` means: no limit. Then `ALTER` waits for seven seconds, and the reader for six. With a limit of two seconds, `ALTER` stops with an error, and the reader waits for about one second. The order of the outputs can change, and your times can be a bit shorter, because each `q` needs about 0.1 s to start.",
+ "fill": "The first count is 250,000. After the loop it is 0. The late save of the old copy makes one row different, and its column is not empty. The second loop repairs it, because it looks for differences, and not for empty places.",
+ "switch": "All copies see the change in about five seconds or less. The old place has 960777, and the new one 960888: this is why \"off\" is not safe any more. At the end, the numbers are only in the column.",
+}
+if (RUNS / "boxes.log").exists():      # the real output of each box, in the order of the page
+    boxes = re.split(r"== box \d+\n", (RUNS / "boxes.log").read_text())[1:]
+    for (k, t), out in zip(TRIES.items(), boxes): t["expect"] = "```text\n" + out.strip("\n") + "\n```\n\n" + AFTER[k]
+else:
+    for k, t in TRIES.items(): t["expect"] = AFTER[k]
 
-# ------------------------------------------------------------------ part 2
-S1 = """Change only the fields that your code owns. Old code that reads a whole record into its class and writes it back deletes each field that it does not know.
+D = lambda t, u: {"title": t, "url": u, "kind": "docs"}
+R = lambda t, u: {"title": t, "url": u, "kind": "read"}
+REFS = {
+ "json": [D("PostgreSQL 18: JSON types", PG + "datatype-json.html"), D("Jackson 3: what changed, unknown fields", JACKSON)],
+ "set": [D("PostgreSQL 18: JSON functions, jsonb_set", PG + "functions-json.html")],
+ "alter": [D("PostgreSQL 18: ALTER TABLE, Notes", PG + "sql-altertable.html"), R("Parallel change, by Danilo Sato", PARALLEL)],
+ "lock": [D("PostgreSQL 18: Explicit locking", PG + "explicit-locking.html"), D("PostgreSQL 18: lock_timeout", PG + "runtime-config-client.html#GUC-LOCK-TIMEOUT")],
+ "update": [R("Stripe: Online migrations at scale", STRIPE), D("PostgreSQL 18: IS DISTINCT FROM", PG + "functions-comparison.html")],
+ "flag": [R("The order of the SEC on Knight Capital", SEC), R("Feature toggles, by Pete Hodgson", TOGGLE)],
+}
+FIGS = {"lost": F.LOST, "gone": F.GONE, "field": F.FIELD, "five": F.FIVE, "line": F.LINE, "fill": F.FILL, "knight": F.KNIGHT}
 
-Each shop has a settings document, stored as JSON in a `jsonb` column. Version 2 adds `preferredLanguage` and a screen to set it. Version 1 changes the status of a shop like this:
-
-```kotlin
-data class CustomerV1(val id: Int, val name: String, val status: String)
-
-fun dataClassTouch(stored: String, status: String): String =
-    mapper.writeValueAsString(mapper.readValue<CustomerV1>(stored).copy(status = status))
-```
-
-The class has no field for the language. In the lesson on encodings, plain Jackson failed on an unknown field. The mapper of `RolloutDemo` turns that check off, so the read passes, the language goes nowhere, and the write leaves it out. Nothing logs it.
-
-How much is lost? A shop sets its language on v2. Then it gets 5 status updates, each on a random instance. The language stays only if all 5 updates go to v2. With a share p of v2, that is p to the power of 5.
-
-`RolloutDemo` runs this for 1,000 shops. On the test Mac, it lost 41.2% of the languages at 90% v2, and 96.5% at 50%. The formula gives 41.0% and 96.9%. Two runs gave the same numbers, because the demo uses a fixed seed.
-
-The fix is to change one field and keep the rest. Read the document as a tree, set `status`, and write the tree:
-
-```kotlin
-fun treeTouch(stored: String, status: String): String =
-    mapper.writeValueAsString((mapper.readTree(stored) as ObjectNode).put("status", status))
-```
-
-With the tree code, the demo lost 0.0% at each share. In SQL, `jsonb_set(doc, '{status}', '"active"')` changes one key in the database, and the code never holds the full document.
-
-Protobuf does this for you: protobuf-java keeps unknown fields and writes them back, as the lesson on schemas that evolve showed. A cache of whole v1 objects, and a consumer that reads a message and sends it on, lose new fields in the same way.
-
-Next action: run the box, and compare the loss at 90% with 1 - 0.9^5."""
-
-LOSS = [("10% on v2", 100.0, "100.0%", "stone"), ("50% on v2", 96.5, "96.5%", "stone"),
-        ("90% on v2", 41.2, "41.2%", "stone"), ("99% on v2", 4.9, "4.9%", "stone"),
-        ("100% on v2", 0.0, "0.0%", "mint")]
-L1 = ("Bar chart of the languages lost with the data-class code of v1, by the share of v2 in the fleet: 10% loses "
-      "100.0%, 50% loses 96.5%, 90% loses 41.2%, 99% loses 4.9%, 100% loses 0.0%. The tree code loses 0.0% at each share.")
-FIG1 = figure(
-    "At 90% of the fleet on v2, the old code still erases 41% of the new settings",
-    "Share of the 1,000 languages lost after 5 status updates, by the share of instances on v2.",
-    bars(LOSS, 100, L1, 2), bars(LOSS, 100, L1, 2, wide=False),
-    "`RolloutDemo` on the test Mac, two runs with the same seed and the same result. The tree code of v1 lost 0.0% "
-    "at each share.")
-
-# ------------------------------------------------------------------ part 3
-S2 = """Give a new meaning a new name. Knight Capital gave an old flag a new meaning while one server of eight still had the old code. The firm lost more than $460 million in about 45 minutes.
-
-The SEC described the events in its order of 2013 (Release 34-70694):
-
-1. Knight sent orders to the exchanges with a program called SMARS, on eight servers. New code for the Retail Liquidity Program (RLP) reused a flag that once switched on old code, Power Peg.
-2. Knight stopped using Power Peg in 2003, but its code stayed in SMARS. In 2005 Knight moved the function that counted the filled shares, and it did not test Power Peg again.
-3. From July 27, 2012, Knight installed the RLP code in stages. A technician did not copy it to one of the eight servers, and no second person checked.
-4. On August 1, orders came with the flag set. Seven servers ran RLP. The eighth server ran Power Peg, and it sent child orders without end.
-
-For 212 orders, SMARS made 4 million executions in 154 stocks, for more than 397 million shares. In one try to fix it, Knight removed the new code from the seven good servers. Then those servers ran Power Peg too. Before the market opened, 97 automatic emails said "Power Peg disabled". They were not alerts, and staff did not read them. The SEC fine was $12 million.
-
-Three points carry over to your code. A staged install is a fleet of mixed versions: one server of eight was a rollout that nobody knew about. A reused flag is a reused Protobuf field number. And old code that can still run is a reader that you must stay compatible with.
-
-A database has the same trap. On the test Mac, this changed a column from euros to cents in place:
-
-```sql
-ALTER TABLE refunds ALTER COLUMN amount TYPE bigint USING (amount * 100)::bigint;
-```
-
-Then a v1 instance inserted 40.00, as it always does. PostgreSQL stored 40, which now means 40 cents. No statement failed.
-
-Next action: run the box, and guess the two amounts before you read them."""
-
-
-def server(old):
-    def draw(s, x, y):
-        s.card(x + 40, y + 4, 240, 46, "an order with the flag", "peach", sub="the same bits on each server")
-        s.line(x + 160, y + 54, x + 160, y + 78, "ln", True)
-        s.card(x + 40, y + 84, 240, 46, "the eighth server" if old else "seven servers", "sky",
-               sub="old code: Power Peg" if old else "new code: RLP")
-        s.line(x + 160, y + 134, x + 160, y + 158, "ln", True)
-        if old:
-            s.card(x + 20, y + 164, 280, 46, "child orders without end", "acc", sub="no error")
-        else:
-            s.card(x + 20, y + 164, 280, 46, "the order is handled", "mint", sub="as planned")
-    return draw
-
-
-L2 = ("Two versions of one order. An order with the reused flag goes to the seven servers with the new RLP code, which "
-      "handle it. The same order goes to the eighth server, which still has the old Power Peg code and sends child "
-      "orders without end.")
-V2 = [("Seven servers with the new code", server(False)), ("One server with the old code", server(True))]
-FIG2 = figure(
-    "One reused flag meant RLP to seven servers and Power Peg to the eighth",
-    "The same order on two versions of SMARS. A card is an order, a server or a result.",
-    compare(L2, 214, *V2), compare(L2, 214, *V2, wide=False),
-    "From the SEC order, Release 34-70694, paragraphs 15 and 16. Not measured: a source only.")
-
-TRY2 = psql("psql, database sfz", """
-CREATE TABLE refunds (id bigint PRIMARY KEY, amount numeric(12,2) NOT NULL);
-INSERT INTO refunds VALUES (1, 40.00);
--- the migration of v2: the same column now holds cents
-ALTER TABLE refunds ALTER COLUMN amount TYPE bigint USING (amount * 100)::bigint;
--- a v1 instance that still runs inserts 40.00 euros
-INSERT INTO refunds VALUES (2, 40.00);
-SELECT * FROM refunds ORDER BY id;
-""")
-
-# ------------------------------------------------------------------ part 4 (the video "expand-contract" sits here)
-S3 = """Change a column in steps, and make each step work with the version before it and the version after it. The method is expand and contract, also called parallel change.
-
-The `amount` column of `payouts` holds euros as `numeric(12,2)`. You want `amount_minor`, a `bigint` of cents. One migration that renames and converts the column breaks each v1 instance that still runs. On the test Mac, a v1 insert after the rename failed with `column "amount" of relation ... does not exist`, SQLSTATE 42703. To stop the program first costs downtime, and the downtime grows with the table. Stripe wrote that at one second for each object, one hundred million objects take more than three years.
-
-Expand and contract has these steps for `payouts`:
-
-1. Expand: `ALTER TABLE payouts ADD COLUMN amount_minor bigint`. The column has no default, so it changes only the metadata. v1 inserts do not name it, so they keep working.
-2. Deploy v2. It writes the two columns in one statement and still reads `amount`.
-3. Backfill, after the last v1 instance stops: copy `round(amount * 100)` where `amount_minor` is NULL or different, in small batches.
-4. Deploy v3, which reads `amount_minor`. For a time it also reads `amount`, and it counts each difference: a shadow read.
-5. Let `amount` be NULL, require `amount_minor`, and deploy v4, which writes only `amount_minor`.
-
-Last, contract: when no running version names `amount`, drop it.
-
-Why wait for v1 to stop before the backfill? A v1 instance can change `amount` on a row that v2 wrote, and it leaves `amount_minor` as it was. So the backfill also fixes rows that are different, not only empty ones. The lab test shows the stale rows of an early backfill, and the shadow read finds them.
-
-Stripe described the same method in 2017 for its Subscriptions objects. Its four steps: dual writing, change all read paths, change all write paths, remove old data. It compared old and new reads with GitHub's Scientist library.
-
-In step 5, PostgreSQL 18 can add the NOT NULL rule as `NOT VALID`, and check the old rows later with `VALIDATE CONSTRAINT`. The documentation says that `VALIDATE` takes a `SHARE UPDATE EXCLUSIVE` lock, so reads and writes go on.
-
-Ship each contract step one release after the code stops using the old column, so that a rollback still works.
-
-Next action: run the lab test `ExpandContractTest`, and read which test runs the backfill too early."""
-
-STEPS3 = [(("Expand", "1 Expand"), ("new column", "add amount_minor, empty"), "lilac"),
-          (("Dual write", "2 Dual write"), ("both columns", "v2 writes both columns"), "mint"),
-          (("Backfill", "3 Backfill"), ("once v1 ends", "copy in batches, after v1 stops"), "acc"),
-          (("Switch", "4 and 5 Switch"), ("new column", "v3 reads new, v4 writes new"), "mint"),
-          (("Contract", "Last: contract"), ("drop amount", "drop amount, one release later"), "lilac")]
-L3 = ("Flow of the column change: expand adds amount_minor, v2 writes both columns, the backfill copies the old values "
-      "after the last v1 instance stops, v3 and v4 switch reads and writes to amount_minor, and contract drops amount.")
-FIG3 = figure(
-    "The backfill waits for the last v1 instance, because v1 still changes the old column",
-    "The steps of the column change, from left to right. Each step runs with the versions on both sides of it.",
-    flow(L3, STEPS3), flow(L3, STEPS3, wide=False),
-    "The order that `ExpandContractTest` checks with 400 requests on two versions for each rollout.")
-
-# ------------------------------------------------------------------ part 5
-S4 = """Set `lock_timeout` before each `ALTER TABLE` on a busy table. An `ALTER` that takes 1 ms can still stop each read, because it waits for its lock and each new query waits behind it.
-
-The PostgreSQL 18 documentation says that `ALTER TABLE` takes an `ACCESS EXCLUSIVE` lock unless it notes another lock. Even the fast `ADD COLUMN` of the first part takes it, for less than 1 ms. A transaction that holds a lock on the table makes it wait.
-
-The box shows the queue with three sessions on the table of 1,000,000 rows:
-
-1. Session A opens a transaction, reads `payouts`, and stays in the transaction for 8 seconds.
-2. Session B runs `ADD COLUMN amount_minor bigint` one second later. It waits for A.
-3. Session C runs `SELECT amount FROM payouts WHERE id = 42` one second after B. It waits for B, not only for A.
-
-On the test Mac, `pg_stat_activity` showed B and C with the wait type `Lock`. In three runs, the `ALTER` took 7.00 to 7.02 seconds, and the `SELECT` took 6.01 to 6.06 seconds. Both waited until A ended. Without A, the same kind of `ALTER` took less than 1 ms.
-
-A plain read waits behind the `ALTER` because PostgreSQL gives locks in order. The read needs only a weak lock, and A holds only a weak lock too. But B asked first for the strong lock.
-
-With `SET lock_timeout = '2s'`, the `ALTER` failed after 2.00 seconds with `canceling statement due to lock timeout`, in each of the three runs. The reads behind it went on. The migration can then retry later.
-
-The method has a cost. A change that was one file is now several releases and a backfill that can run for hours. The team must know what each version touches. The database does not enforce the order.
-
-Next action: run the box in three terminals, and read the `wait` column while B and C hang."""
-
-SEQ4 = lambda wide: sequence(
-    "Sequence of three sessions on payouts: session A reads in an open transaction. Session B asks for the ACCESS "
-    "EXCLUSIVE lock for ALTER TABLE and waits. Session C asks to read and waits behind B. A commits at 8 seconds. "
-    "Then B runs, and C reads after it.",
-    [(("Session A", "A"), "sky"), (("B: ALTER", "B"), "peach"), (("C: SELECT", "C"), "sky"),
-     ("payouts", "lilac")],
-    [("call", 0, 3, ("BEGIN; SELECT count(*)", "read")),
-     ("call", 1, 3, ("ADD COLUMN, waits", "ALTER waits")),
-     ("call*", 2, 3, ("SELECT, waits behind B", "waits behind B")),
-     ("call", 0, 3, ("COMMIT, at 8 s", "COMMIT, 8 s")),
-     ("reply", 3, 1, ("ALTER done, 7.0 s", "7.0 s")),
-     ("reply", 3, 2, ("row 42, 6.0 s", "6.0 s"))], wide=wide)
-FIG4 = figure(
-    "A read that needs no strong lock still waits behind an ALTER that waits",
-    "Three sessions on one table, from the top to the bottom, with the measured times.",
-    SEQ4(True), SEQ4(False),
-    "The box on the test Mac, PostgreSQL 18.7, three runs: ALTER 7.00 to 7.02 s, SELECT 6.01 to 6.06 s.")
-
-TRY4_A = "BEGIN; SELECT count(*) FROM payouts; SELECT pg_sleep(8); COMMIT;"
-TRY4 = psql("three psql sessions, then a fourth", f"""
--- A, in terminal 1:
-{TRY4_A}
--- B, in terminal 2, within 8 seconds:
-\\timing on
-ALTER TABLE payouts ADD COLUMN amount_minor bigint;
--- C, in terminal 3, while B waits:
-\\timing on
-SELECT amount FROM payouts WHERE id = 42;
--- in terminal 4, while B and C wait:
-SELECT pid, state, wait_event_type AS wait, left(query, 50) AS query
-FROM pg_stat_activity
-WHERE datname = 'sfz' AND pid <> pg_backend_pid()
-ORDER BY backend_start;
-""")
-
-# ------------------------------------------------------------------ the record
 L = {
  "id": "enc-03",
  "format": 2,
  "title": "Data outlives code: rolling upgrades and migrations",
- "minutes": 55,
- "goal": "Change a table and a document under two running versions of your code with no lost field, no error and no blocked read.",
+ "film": "enc-03",
+ "terminal": {"dir": "labs"},
+ "minutes": 70,
+ "lead": "An app saves a phone number, and the next day it is gone. No program reports an error. An old program wrote the record back without a field that it does not know.",
+ "goal": "By the end, you can let an old and a new program write the same data with no loss. You can move data to a new place in five steps, each with a way back. You can also add a column to a busy table with a short, limited wait.",
  "before": [
-  {"id": "enc-02", "idea": "Forward compatible means old code reads new data, and protobuf-java keeps a field that it does not know."},
-  {"id": "sql-10", "idea": "Flyway runs the SQL files of a migration in the order of their version numbers."}
+  {"id": "enc-02", "idea": "Forward compatible means that an old program can read new data. Backward compatible means that a new program can read old data."},
+  {"id": "sql-09", "idea": "A `jsonb` column keeps a document with named fields, and PostgreSQL can read and change one field."},
+  {"id": "os-05", "idea": "A lock lets one program work, and the others wait until it is free."}
  ],
  "warmup": {
-  "q": "A shop sets a new setting on v2. Then 5 status updates go to random instances, and 90% of the fleet runs v2. The v1 code reads the full document into its class and writes it back. What share of the new settings is lost?",
-  "options": ["About 10%", "About 41%", "About 90%", "None, because v2 wrote it"],
-  "answer": 1,
-  "why": "The setting stays only if all 5 updates go to v2: 0.9^5 is about 59%. `RolloutDemo` lost 41.2% of 1,000 settings on the test Mac."
+  "q": "Six copies of a program change one after the other. Now three are new and three are old. An old copy deletes a new field each time it saves. Each customer makes two changes, and each change goes to a random copy. What share of the new fields is gone?",
+  "options": ["A quarter", "A half", "Three quarters", "None, because the new copies wrote the field"],
+  "answer": 2,
+  "why": "The field stays only if a new copy gets both changes: 1/2 x 1/2 = 1/4. So three quarters are gone. The demo with 10,000 customers lost 74.7%."
  },
- "sections": [
-  {"h": "Data outlives code, and an update runs two versions at once", "body": S0, "figure": FIG0,
-   "refs": [{"title": "PostgreSQL 18: ALTER TABLE, Notes", "url": PG_ALTER, "kind": "docs"}],
-   "try": {"title": "Add a column to a million rows, two times", "minutes": 5,
-    "steps": ["From the `labs` folder, start PostgreSQL 18: `docker compose -f env/postgres.yml up -d --wait`.",
-              f"Open psql: `{PSQL}`.",
-              "Guess if the `clock_timestamp()` default changes the file number. Then run the box.",
-              "Keep the table: the boxes of parts 3 and 5 use it."],
-    "code": TRY0,
-    "expect": "```text\n file  | size\n-------+-------\n 17602 | 56 MB\nTime: 0.642 ms\n 17602\nTime: 525.429 ms\n 17611 | 65 MB\n```\n\nOne run on the test Mac. Your file numbers are different. The constant default kept the file. The volatile default wrote a new file of 65 MB. Three runs gave 0.4 to 0.6 ms and 525 to 534 ms."}},
-  {"h": "Old code that saves a record back deletes what it does not know", "body": S1, "figure": FIG1,
-   "try": {"title": "Measure the loss against the rollout share", "minutes": 3,
-    "steps": ["Read `RolloutDemo.kt`: 1,000 shops, a language on v2, then 5 updates on random instances.",
-              "Write the loss of the data-class code at 50%, 90% and 99% of v2.",
-              "Run the demo from the `labs` folder with the command of the box."],
-    "code": kt(ROLLOUT_DEMO, "sfz.enc.l03.demo.RolloutDemoKt"),
-    "expect": "```text\nv2 share   lost, data class   lost, tree   1 - p^5\n     10%              100.0%          0.0%    100.0%\n     50%               96.5%          0.0%     96.9%\n     90%               41.2%          0.0%     41.0%\n     99%                4.9%          0.0%      4.9%\n    100%                0.0%          0.0%      0.0%\n```\n\nThe data-class code follows 1 - p^5. The tree code lost nothing."}},
-  {"h": "Knight Capital: one server on old code, one flag with a new meaning", "body": S2, "figure": FIG2,
-   "refs": [{"title": "SEC order on Knight Capital Americas LLC (Release 34-70694)", "url": SEC, "kind": "read"}],
-   "try": {"title": "Change the meaning of a column in place, then let v1 write", "minutes": 2,
-    "steps": ["In the psql prompt of part 1, read the box. The `ALTER` is the migration of v2.",
-              "Write the two amounts that you expect.",
-              "Run the box."],
-    "code": TRY2,
-    "expect": "```text\n id | amount\n----+--------\n  1 |   4000\n  2 |     40\n```\n\nThe two refunds were 40 euros. Row 2 now reads as 40 cents, and each statement passed."}},
-  {"h": "Change the schema in phases: expand, migrate, contract", "body": S3, "figure": FIG3,
-   "refs": [{"title": "Stripe: Online migrations at scale", "url": STRIPE, "kind": "read"},
-            {"title": "PostgreSQL 18: ALTER TABLE", "url": PG_ALTER, "kind": "docs"}]},
-  {"h": "An instant ALTER can still stop each read", "body": S4, "figure": FIG4,
-   "refs": [{"title": "PostgreSQL 18: ALTER TABLE, lock levels", "url": PG_ALTER, "kind": "docs"}],
-   "try": {"title": "Watch an instant ALTER block a read", "minutes": 5,
-    "steps": [f"Open four terminals in the `labs` folder, and run `{PSQL}` in each one.",
-              "Run A in terminal 1, then B in terminal 2, then C in terminal 3, within 8 seconds.",
-              "In terminal 4, run the last query while B and C hang.",
-              "Then run `SET lock_timeout = '2s';` and `ALTER TABLE payouts ADD COLUMN fee_minor bigint;` in B while A runs again."],
-    "code": TRY4,
-    "expect": "```text\n pid | state  |  wait   |                       query\n-----+--------+---------+----------------------------------------------------\n 273 | active | Timeout | SELECT pg_sleep(8);\n 282 | active | Lock    | ALTER TABLE payouts ADD COLUMN amount_minor bigint\n 297 | active | Lock    | SELECT amount FROM payouts WHERE id = 42;\n```\n\nB printed `Time: 7017.145 ms` and C printed `Time: 6060.156 ms`: both waited for A. With the timeout, B printed `ERROR:  canceling statement due to lock timeout` after 2002 ms. When you are done, run `DROP TABLE payouts, refunds;` and `docker compose -f env/postgres.yml down`."}}
- ],
- "analogy": "A town replaces an old bridge. It does not blow up the old bridge on a Monday and hope that each driver reads the news. It builds the new bridge next to it and moves the traffic lane by lane. It takes the old bridge down when nobody uses it. The old bridge is the column `amount`, the new one is `amount_minor`, and the drivers are the instances, some with an old map. The picture breaks on the values: a bridge carries cars and keeps none, but a column holds values, so the backfill must copy them across.",
- "in_your_world": "You meet this in each release of a service with more than one instance, and in each Flyway or Liquibase migration. Before a migration ships, ask which running version reads or writes each column that it changes. Search for code that reads a full JSON document into a class and writes it back. Set `lock_timeout` in each migration on a busy table, and ship each drop one release after the code stops using the column.",
- "mistake": "The usual mistake is to put the contract step in the same release as the code that stops using the column. Flyway runs `DROP COLUMN amount` when the first v4 instance starts, while the other instances still run v3 and write `amount`. Each of their writes fails with SQLSTATE 42703 until the rollout ends, and a rollback to v3 is no longer possible. Ship the drop one release later.",
+ "sections": sections(FIGS, TRIES, REFS),
+ "analogy": ANALOGY,
+ "in_your_world": "Each service with more than one copy has an old and a new program side by side in each release. So ask two questions before a release. What does the old program do with the new data, also when it writes? And what happens if we take the old program again tomorrow?\n\nSearch for code that loads a full record into a class and saves the full class. Look at each `ALTER TABLE` in your migrations: does it have a `lock_timeout`? And look at your list of switches: who takes the old ones out?",
+ "mistake": "The usual mistake is a test with only the new program. In the test environment, all copies change at once, so nobody sees what an old one does with the new field. Start one old copy and one new copy on the same database. Save with the new one, then with the old one, and then look at the row. Do this for the way back too.",
  "worked": {
-  "title": "Write the payouts migration as Flyway files",
+  "title": "The five steps for a column with amounts",
   "steps": [
-   {"say": "Release 2 ships the expand migration with the code that writes the two columns. `SET LOCAL` limits the timeout to the transaction of the migration, so a long transaction on `payouts` makes the migration fail and retry.", "lang": "sql",
-    "code": "-- V3__payouts_expand.sql\nSET LOCAL lock_timeout = '5s';\nALTER TABLE payouts ADD COLUMN amount_minor bigint;"},
-   {"say": "The backfill is a job, not a migration. Each batch is its own transaction, and its `WHERE` finds the rows that are still wrong, so a restart goes on where it stopped.", "lang": "sql",
-    "code": "UPDATE payouts SET amount_minor = round(amount * 100)::bigint\nWHERE id IN (SELECT id FROM payouts\n             WHERE amount_minor IS DISTINCT FROM round(amount * 100)::bigint\n             ORDER BY id LIMIT 5000);"},
-   {"say": "Release 4 switches the writes. The NOT NULL rule goes in as `NOT VALID`, and a second file validates the old rows under the weaker lock.", "lang": "sql",
-    "code": "-- V5__payouts_switch_writes.sql\nSET LOCAL lock_timeout = '5s';\nALTER TABLE payouts ALTER COLUMN amount DROP NOT NULL;\nALTER TABLE payouts ADD CONSTRAINT payouts_amount_minor_not_null NOT NULL amount_minor NOT VALID;\n\n-- V6__payouts_validate.sql\nALTER TABLE payouts VALIDATE CONSTRAINT payouts_amount_minor_not_null;"},
-   {"say": "Release 5, one release after v4 is on each instance, contracts. On the test Mac, each `ALTER` and the `UPDATE` of these steps ran on PostgreSQL 18.7 with no error.", "lang": "sql",
-    "code": "-- V7__payouts_contract.sql\nSET LOCAL lock_timeout = '5s';\nALTER TABLE payouts DROP COLUMN amount;"}
+   {"say": "The lab moves `amount` (euros, 40.00) to `amount_minor` (cents, 4000). Step 1 is a small migration. `SET LOCAL` limits the wait only in this transaction. If it fails, the release stops, and you try again.", "lang": "sql",
+    "code": "BEGIN;\nSET LOCAL lock_timeout = '2s';\nALTER TABLE payouts\n  ADD COLUMN amount_minor bigint;\nCOMMIT;"},
+   {"say": "Step 2 is a release that writes both columns. Step 3 fills the old rows in parts, after the last old copy is gone. This is a job of its own, and not a part of the migration. Run it again until it changes 0 rows.", "lang": "sql",
+    "code": "UPDATE payouts\nSET amount_minor =\n  round(amount * 100)::bigint\nWHERE id IN (\n  SELECT id FROM payouts\n  WHERE amount_minor IS DISTINCT FROM\n        round(amount * 100)::bigint\n  ORDER BY id LIMIT 5000);"},
+   {"say": "Step 4 reads the new column behind a switch. For some days, the program also reads the old one and counts each difference. This is called a shadow read.", "lang": "", "code": ""},
+   {"say": "Before a program can write only the new column, the old one must allow an empty value. The new one gets its rule in two steps: first for new rows, and then for the old ones with a weaker lock.", "lang": "sql",
+    "code": "ALTER TABLE payouts\n  ALTER COLUMN amount DROP NOT NULL;\nALTER TABLE payouts\n  ADD CONSTRAINT amount_minor_there\n  NOT NULL amount_minor NOT VALID;\nALTER TABLE payouts\n  VALIDATE CONSTRAINT amount_minor_there;"},
+   {"say": "Step 5 comes one release after the last program that names `amount`. Set the limit again, because this `ALTER` needs the table alone too.", "lang": "sql",
+    "code": "BEGIN;\nSET LOCAL lock_timeout = '2s';\nALTER TABLE payouts\n  DROP COLUMN amount;\nCOMMIT;"}
   ]
  },
  "lab": {
-  "title": "Measure field loss in a rolling upgrade, then migrate a live table with expand and contract",
+  "title": "Measure the lost fields, then move a live table with expand and contract",
   "minutes": 15,
   "needs": ["Docker"],
-  "files": [f"{lab}/main/kotlin/sfz/enc/l03/FieldLoss.kt", f"{lab}/main/kotlin/sfz/enc/l03/Payouts.kt"],
+  "files": [f"{LAB}/main/kotlin/sfz/enc/l03/FieldLoss.kt", f"{LAB}/main/kotlin/sfz/enc/l03/Payouts.kt"],
   "run": "./gradlew :flow:test --tests 'sfz.enc.l03.*'",
   "steps": [
-   "Run the tests from the `labs` folder. On the test Mac, all 12 failed. Testcontainers starts `postgres:18`.",
-   "In `FieldLoss.kt`, write `PreservingCodec`: read an `ObjectNode`, put the status, and write it back.",
-   "Write `RollingUpgrade.lossRate`. The six tests of `FieldLossTest` then pass, also the `1 - p^5` curve.",
-   "In `Payouts.kt`, write `Migration.expand`, `PayoutsV2.save`, `Migration.backfillBatch` and `Migration.contract`.",
-   "Run the tests until all 12 pass. `ExpandContractTest` runs each rollout as 400 requests on two versions."
+   "Run the tests from the `labs` folder. Before your work, all 12 fail. In the lab, `v1` is the old program, and `v2` to `v4` are newer ones.",
+   "In `FieldLoss.kt`, write `PreservingCodec`: read a tree, put the status, and write the tree back.",
+   "Write `RollingUpgrade.lossRate`. Then the six tests of `FieldLossTest` pass. With a share p of new copies and 5 changes, the loss is 1 - p^5.",
+   "In `Payouts.kt`, write `Migration.expand`, `PayoutsV2.save`, `Migration.backfillBatch` and `Migration.contract`. A backfill is the filling of the old rows.",
+   "Run all 12 tests. `ExpandContractTest` sends requests to two programs in each step."
   ],
   "hints": [
-   "`mapper.readTree(stored) as ObjectNode` gives a tree that you can change, and `put(\"status\", newStatus)` returns the same node.",
-   "Make the `Random` calls in the same order in each run, or the seed does not repeat.",
-   "The backfill also fixes wrong rows: `amount_minor IS DISTINCT FROM round(amount * 100)::bigint` is true for NULL and for wrong values."
+   "`mapper.readTree(stored) as ObjectNode` gives a tree that you can change. `put(\"status\", newStatus)` returns the same tree.",
+   "Call `Random` in the same order in each run. If not, the same seed gives other numbers.",
+   "The filling also repairs wrong rows: `amount_minor IS DISTINCT FROM round(amount * 100)::bigint` is true for an empty place and for an old value."
   ],
   "done_when": "All 12 tests in `FieldLossTest` and `ExpandContractTest` pass."
  },
  "drill": {
-  "title": "Write the preserving update from memory",
+  "title": "Keep what you do not know, from memory",
   "minutes": 3,
-  "prompt": "Close the lab. Write `touch(stored: String, newStatus: String): String` so that it changes only `status` and keeps each other field of the JSON. Then check: does your code name the class `CustomerV1` anywhere?",
-  "answer": kt(FIELDLOSS_SOLUTION)
+  "prompt": "Close the lab. Write `keep(stored, field, value)`: it changes one field of a JSON text and keeps all others. Then check: does your code name a class with a fixed list of fields?",
+  "answer": {"lang": "java", "src": "String keep(String stored, String field, String value)\n        throws JsonProcessingException {\n    // all fields, also unknown ones\n    ObjectNode s = (ObjectNode) json.readTree(stored);\n    s.put(field, value);\n    return json.writeValueAsString(s);\n}\n",
+             "alt": {"lang": "kotlin", "src": "fun keep(stored: String, field: String, value: String): String {\n    // all fields, also unknown ones\n    val s = mapper.readTree(stored) as ObjectNode\n    return mapper.writeValueAsString(s.put(field, value))\n}\n"}}
  },
  "recap": [
-  "Rows keep the shape that wrote them, and a rolling upgrade runs two versions over them, so each change needs backward and forward compatibility.",
-  "Old code that reads a full record into its class and writes it back erases new fields, so change only the fields that you own.",
-  "A reused flag or a column with a new meaning gives old code the old meaning with no error, as at Knight Capital.",
-  "Expand, dual write, backfill, switch and contract change a column with each step safe for the versions next to it.",
-  "Each `ALTER TABLE` takes a strong lock that queues behind open transactions and blocks reads, so set `lock_timeout` and retry."
+  "In each release, old and new programs write the same data, for minutes or for days.",
+  "An old program that writes a full record back deletes each field that it does not know. Change only your own field, or keep the unknown ones in a tree.",
+  "Expand and contract: add the new place, write both, fill, read the new one, and take the old one away last.",
+  "Fill in parts of 5,000 rows, and count the rows that are different, not only the empty ones.",
+  "An `ALTER TABLE` that waits stops all readers behind it. So set `lock_timeout`, and try again.",
+  "A switch brings you back in seconds, as long as both places are written. Take old switches out, and give a new meaning a new name."
  ],
  "quiz": [
-  {"q": "A v2 instance writes the setting `preferredLanguage`. A v1 instance then reads the document into a data class with unknown fields ignored, changes the status and writes it. What is in the database?",
-   "options": ["The document with the new status and the language", "An error, because v1 does not know the field", "The document with the new status and no language", "The old document, because v1 fails"],
+  {"q": "The new program saves the field `phone`. Then an old program reads the document into a class without this field, ignores unknown fields, changes the letters, and writes the class back. What is in the database?",
+   "options": ["The new letters and the phone", "The old document, because the old program stops with an error", "The new letters and no phone", "The phone, but the old letters"],
    "answer": 2,
-   "why": "The class has no place for the language, so the write leaves it out, with no error. `RolloutDemo` lost 41.2% of the languages at 90% v2. A tree update keeps them."},
-  {"q": "Why must the backfill of `amount_minor` wait until the last v1 instance stops?",
-   "options": ["v1 cannot read a table with a new column", "v1 can change `amount` and leave `amount_minor` with the old value", "The backfill needs an exclusive lock that v1 holds", "v2 cannot write while the backfill runs"],
+   "why": "The class has no place for the phone, so the program cannot write it back. No error comes. With `jsonb_set` or a tree, the phone stays."},
+  {"q": "A new column is filled from the old one while one old copy still runs. Then you count the empty places, and the answer is 0. What can still be wrong?",
+   "options": ["Nothing: each row has a value", "Some rows can have an old value, because the old copy wrote only the old place", "The old copy cannot read the table any more", "The new column has each value two times"],
    "answer": 1,
-   "why": "v1 knows only `amount`. A row that v2 wrote with the two columns can change in v1, and its `amount_minor` is then stale. The lab test shows these stale rows and the shadow read that finds them."},
-  {"q": "A migration runs `ALTER TABLE payouts ADD COLUMN note text`, which takes less than 1 ms alone. A report holds a transaction open on `payouts`. What occurs to new reads of `payouts`?",
-   "options": ["They run, because a read needs no strong lock", "They wait behind the ALTER, which waits for the report", "They fail with a lock timeout at once", "They read the table without the new column"],
+   "why": "An old copy knows only the old place. A row that it changes after the filling has two different values, and the new one is not empty. So count with `IS DISTINCT FROM`, and fill after the last old copy is gone."},
+  {"q": "A report has a table open for 30 seconds. At second 5, you send `ALTER TABLE ... ADD COLUMN`, with `lock_timeout = '3s'`. A reader comes at second 6. How long does this reader wait?",
+   "options": ["Not at all, because a reader fits with the report", "About 2 seconds", "About 24 seconds", "Until you try the `ALTER` again"],
    "answer": 1,
-   "why": "The ALTER waits for its ACCESS EXCLUSIVE lock, and PostgreSQL gives locks in order, so each new read waits behind it. On the test Mac a `SELECT` waited 6.0 seconds. Set `lock_timeout`."},
-  {"q": "What did the eighth server of Knight Capital have in common with a reused Protobuf field number?",
-   "options": ["It used a different wire format", "Old code read the same bits with the old meaning, and no error came", "The server rejected the new orders", "The flag was too large for the old code"],
+   "why": "The reader stands behind the `ALTER`. At second 8, the `ALTER` gives up, and the reader goes in: 8 - 6 = 2 seconds. Without the limit, it waits until the report ends: 24 seconds."},
+  {"q": "All copies write only the new place since yesterday. Today, you see a fault and set the switch back to the old place. What do people see?",
+   "options": ["All is as before, because the old place is still there", "An error for each customer", "Old values for each customer who changed something since yesterday", "The new values, because the switch does nothing"],
+   "answer": 2,
+   "why": "The old place is there, but nobody writes it since yesterday. So the switch is a quick way back only as long as both places are written."},
+  {"q": "The lesson on schemas that evolve showed that the Java library of Protobuf keeps unknown fields. An old program reads a record with a new field, changes another field, and writes it with this library. What happens to the new field?",
+   "options": ["It is gone, as with the small class", "It stays, because the library writes the unknown field back", "The program stops with an error", "It gets the value 0"],
    "answer": 1,
-   "why": "The flag once switched on Power Peg. The new code gave it the meaning RLP, but the eighth server still ran Power Peg. The SEC order says that it sent child orders without end."},
-  {"q": "The lesson on schemas that evolve showed that protobuf-java keeps unknown fields. Which v1 update of a v2 Protobuf record keeps the new field?",
-   "options": ["Only an update that names each field", "A parse, a change and a write with the normal parser", "No update, because Protobuf drops new fields", "Only an update through `DiscardUnknownFieldsParser`"],
-   "answer": 1,
-   "why": "The normal parser keeps field 6 as an unknown field and writes it back: the v2 reader read 87. `DiscardUnknownFieldsParser` dropped it and gave 0. A JSON data class acts like the discarding parser.",
+   "why": "The normal parser keeps an unknown field with its number, and writes it back. It works like the tree of this lesson. A parser that drops unknown fields works like the small class.",
    "from": "enc-02"}
  ],
  "terms": [
-  {"term": "Rolling upgrade", "plain": "An upgrade that replaces instances one at a time, so two versions run together for a time."},
-  {"term": "Mixed-version fleet", "plain": "Instances of different versions that run at the same time over the same data."},
-  {"term": "Expand and contract", "plain": "A change of a schema in steps: add the new shape, move readers and writers, then remove the old shape."},
-  {"term": "Backfill", "plain": "A job that copies old values into the new shape, in small batches."},
-  {"term": "Shadow read", "plain": "A read of the old and the new place that counts each difference before the new place is trusted."},
-  {"term": "lock_timeout", "plain": "A PostgreSQL setting: a statement that waits longer than this for a lock fails."}
+  {"term": "Release", "plain": "A team puts a new program into use."},
+  {"term": "Rolling update", "plain": "The copies of a program change one after the other. In this time, old and new ones run side by side."},
+  {"term": "Rollback", "plain": "The team takes the old program again."},
+  {"term": "Expand and contract", "plain": "Add the new place, let both work, and take the old one away last. Also called parallel change."},
+  {"term": "Backfill", "plain": "To fill the new place for the old rows, in small parts."},
+  {"term": "Feature flag", "plain": "A switch outside the program. It says which of two ways the program takes."},
+  {"term": "lock_timeout", "plain": "A setting of PostgreSQL. A command that waits longer for a lock stops with an error."},
+  {"term": "Shadow read", "plain": "The program reads both places, uses one, and counts each difference."}
  ],
  "explain_back": {
-  "prompt": "A teammate wants to ship one migration that renames `amount` to `amount_minor` and multiplies it by 100, with the release that uses the new name. Explain what breaks, and what you do.",
-  "answer": "During the rollout, the old instances still write and read `amount`. After the rename, each of their statements fails with SQLSTATE 42703 until the rollout ends, and a rollback breaks too. I expand first with a new column, let v2 write the two columns, backfill after the last v1 stops, switch reads and writes, and drop `amount` one release later. Each migration sets `lock_timeout`."
+  "prompt": "A colleague wants to give the column `amount` the new name `amount_minor` and multiply it by 100, in the same release as the new program. Explain what goes wrong, and your way.",
+  "answer": "In the release, old and new copies run side by side. After the new name, each old copy that uses `amount` gets an error. If the name stays and only the meaning changes, it is worse: an old copy saves 40, and now this means 40 cents. And a way back is not possible. I add a second column. A new program writes both. When the last old copy is gone, I fill the old rows in parts and count the different ones. Then the program reads the new column behind a switch. When nobody uses the old column, I delete it. Each `ALTER` gets a `lock_timeout`."
  },
  "deeper": {
-  "minutes": 10,
-  "body": "The Stripe post describes how Stripe found the records to move and compared millions of reads with Scientist before it trusted the new path.\n\nThe PostgreSQL 18 page on `ALTER TABLE` lists the lock of each subcommand. A few subcommands take a weaker lock than `ACCESS EXCLUSIVE`, for example `VALIDATE CONSTRAINT`.\n\nThe SEC order on Knight Capital also lists the controls that the firm did not have. It had no written procedure for a second check of a deployment, and none for an incident."
+  "minutes": 6,
+  "body": "Stripe moved hundreds of millions of objects in this way, and wrote about it in 2017. Its four steps are: write both places, read the new one, write only the new one, and remove the old data. It compared old and new reads for a time before it trusted the new ones.\n\nSometimes an old program uses `INSERT INTO customers VALUES (...)` with no names of columns. In PostgreSQL, it still works with a new column at the end, because missing values get the default. A `SELECT *` is less safe: a program that counts on the number or the order of the columns can stop. So name the columns.\n\nA tool for migrations can run the files when the first new copy starts. Then an `ALTER TABLE ... DROP COLUMN` of this release runs while all other copies are still old. This is why the last step needs a release of its own.\n\nThe order of the SEC on Knight Capital has more causes than the switch. In 2005, the company moved the part of the program that counted the filled shares, and did not test Power Peg again. Before the market opened, a system sent 97 emails with the text \"Power Peg disabled\", and nobody acted on them. In the morning, the staff took the new program away from the seven good servers, and this made it worse."
  },
  "sources": [
-  {"title": "SEC order on Knight Capital Americas LLC (Release 34-70694)", "url": SEC},
+  {"title": "SEC: order on Knight Capital Americas LLC, release 34-70694", "url": SEC},
   {"title": "Stripe: Online migrations at scale", "url": STRIPE},
-  {"title": "PostgreSQL 18: ALTER TABLE", "url": PG_ALTER}
+  {"title": "PostgreSQL 18: ALTER TABLE", "url": PG + "sql-altertable.html"},
+  {"title": "PostgreSQL 18: Explicit locking", "url": PG + "explicit-locking.html"},
+  {"title": "Parallel change, by Danilo Sato", "url": PARALLEL}
  ]
 }
-# the stage: the lesson in five steps, at the top of the page (brief/gen/enc03_stage.py)
-from enc03_stage import STAGE
 L["stage"] = STAGE
 dest = ROOT / "content/lessons/enc-03.json"
 dest.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
-print(dest)
+print(dest.relative_to(ROOT))
