@@ -4,13 +4,15 @@
    t.paper(x, y, list)      a paper from the front, 250 x 160: the page of the book or a photocopy; list as in t.seq, value = ok | bad | pen | gone. t.flame(x, y, z) = a small fire */
 (function () {
   var k = KIT, t = k.tl, P = PRO, K = P.K, Q = P.Q, n = P.n, box = P.box, r = P.r, onU = P.onU, part = k.part, text = k.text, KP = k.work.KP, C = t.C, SM = t.SM;
+  // o.empty: the pages are gone, only the wooden stand is left
   K.BirthBook = function (x, y, o) {
-    o = o || {}; var W = { t: '#E3D2B8', l: '#CDB592', r: '#BC9F78' }, pg = { t: '#FFFFFF', l: '#E6E1D6', r: '#D8D1C3' }, c = Q(0, 0, 0, 0, 33), i, b, l = '', w = '', s = P.shadow(0, 0, -88, 88, -60, 60) + box(0, 0, -88, 88, -60, 60, 0, 9, W) + box(0, 0, -71, 71, -47, 47, 9, 13, { t: '#7C5468', l: '#63414F', r: '#533543' }) + box(0, 0, -67, -1, -43, 43, 13, 33, pg) + box(0, 0, 1, 67, -43, 43, 13, 33, pg);
+    o = o || {}; var W = { t: '#E3D2B8', l: '#CDB592', r: '#BC9F78' }, pg = { t: '#FFFFFF', l: '#E6E1D6', r: '#D8D1C3' }, c = Q(0, 0, 0, 0, 33), i, b, l = '', w = '', s = P.shadow(0, 0, -88, 88, -60, 60) + box(0, 0, -88, 88, -60, 60, 0, 9, W); if (o.empty) return '<g transform="translate(' + n(x) + ' ' + n(y) + ') scale(' + (o.s || 1) + ')">' + s + '</g>';
+    s += box(0, 0, -71, 71, -47, 47, 9, 13, { t: '#7C5468', l: '#63414F', r: '#533543' }) + box(0, 0, -67, -1, -43, 43, 13, 33, pg) + box(0, 0, 1, 67, -43, 43, 13, 33, pg);
     for (i = 0; i < 7; i++) { b = n(-31 + i * 10); l += 'M-60,' + n(b + 2.6) + ' H-8 M8,' + n(b + 2.6) + ' H60 '; w += 'M-58,' + b + ' h' + (20 + (i * 7) % 13) + ' M-30,' + b + ' h' + (10 + (i * 5) % 9) + ' M10,' + b + ' h' + (18 + (i * 5) % 14) + ' M40,' + b + ' h' + (9 + (i * 7) % 8) + ' '; }
     return '<g transform="translate(' + n(x) + ' ' + n(y) + ') scale(' + (o.s || 1) + ')">' + s + '<g transform="matrix(1 .5 -1 .5 ' + n(c[0]) + ' ' + n(c[1]) + ')"><path d="' + l + '" stroke="#C9D3E6" stroke-width=".8"/><path d="' + w + '" stroke="#6E86AB" stroke-width="2.200" stroke-linecap="round"/><path d="M0,-43 V43" stroke="#C9C0B0" stroke-width="1.200"/></g></g>';
   };
   K.TownSchool = function (x, y) {
-    var S1 = { t: '#EFECE6', l: '#DAD6CE', r: '#C9C4BB' }, WL = { t: '#F6EFE4', l: '#EFE4D3', r: '#DCCDB6' }, s = P.shadow(x, y, -60, 60, -34, 30), f = '', i;
+    var S1 = { t: '#EFECE6', l: '#DAD6CE', r: '#C9C4BB' }, WL = { t: '#8E9F66', l: '#EFE4D3', r: '#DCCDB6' }, s = P.shadow(x, y, -60, 60, -34, 30), f = '', i;
     s += box(x, y, -60, 60, -34, 30, 0, 4, S1) + box(x, y, -54, 54, -24, 26, 4, 62, WL);
     [-46, -24, 12, 34].forEach(function (u) { [8, 34].forEach(function (v) { f += r(u, v, 14, 16, '#CFDDEE', { s: 1, w: .8 }) + '<path d="M' + (u + 7) + ',' + v + ' v16" stroke="#fff" stroke-width="1.200"/>'; }); });
     f += r(-8, 32, 17, 26, '#3A4F7E', { s: 1 }) + '<path d="M.5,32 V58" stroke="#C9D3E6" stroke-width="1"/>' + r(-9, 9, 19, 14, '#fff', { s: 1, w: .8 }) + '<path d="M.5,12.500 V16.500 H4" stroke="#33456B" stroke-width="1.400" fill="none"/>';

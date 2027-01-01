@@ -34,7 +34,7 @@
     // one second, and the eight blocks of one second each
     s += t.tx(80, 458, 'the time: 1 s', O(3, '@each'), SZ(23)) + part('<rect class="own" x="' + (X - 5) + '" y="425" width="' + (w - 2) + '" height="56" rx="10" fill="none" stroke="#33456B" stroke-width="3.400"/>', KP(t.now0(O(3, '@each'))));
     for (i = 0; i < 8; i++) s += t.cell(X + i * w, 430, w - 12, 46, '1 s', O(3, L(3, '@eight', i * 70)), i ? 'bad' : 'ok', SZ(22, i ? 'bad' : 'ok'));
-    s += t.sheet(80, 500, 1120, 138, O(4, '@after')) + t.tx(104, 544, 'after one minute', O(4, '@after'), SZ(24)) + [['8 minutes of work', '@eight', ''], ['1 minute is done', '@work', 'ok'], ['7 minutes behind', '@seven', 'bad']].map(function (q, i) { return t.cell(104 + i * 364, 564, 340, 56, q[0], O(4, q[1]), q[2], SZ(25, q[2])); }).join('') + t.tx(456, 601, '−', O(4, '@work'), SM(26)) + t.tx(820, 601, '=', O(4, '@seven'), SM(26));
+    s += t.sheet(80, 500, 1120, 138, O(4, '@after')) + t.tx(104, 544, 'after one minute', O(4, '@after'), SZ(24)) + [['8 minutes of work', '@eight', ''], ['1 minute is done', '@work', 'ok'], ['7 minutes behind', '@seven', 'bad']].map(function (q, i) { return t.cell(104 + i * 376, 564, 320, 56, q[0], O(4, q[1]), q[2], SZ(25, q[2])); }).join('') + t.tx(452, 601, '−', O(4, '@work'), SM(28)) + t.tx(828, 601, '=', O(4, '@seven'), SM(28));
     return { s: s, dy: 0 };
   };
 
@@ -53,7 +53,7 @@
     s += t.IXR.map(function (r, i) { return t.ixr(i + 1, r[0], r[1], O(ix[i][0], ix[i][1], 0, i === 3 ? ['6@looks'] : [])); }).join('');
     // the way: from the question to the index, and from there in one jump to the line
     s += t.sheet(80, 436, 560, 202, O(5, '@each')) + t.tx(108, 482, 'index', O(5, '@index'), SZ(32, 'blue')) + t.tx(108, 524, 'each key, with the position of its line', O(5, '@each'), SZ(23)) + t.cell(108, 552, 504, 60, 'pay-4?', O(6, 0, '6@looks'), 'late', SZ(25, 'late')).replace(/#FBF3D9/g, '#E6EAF1').replace(/#D6BC6A/g, '#A3AEC2').replace(/#6B5417/g, '#22304F') + t.cell(108, 552, 504, 60, 'pay-4: 43. One line to read', O(6, '@looks'), 'blue', SZ(25, 'blue'));
-    s += t.arrow('M376,392 C560,420 900,400 ' + (X(43) + 130) + ',222', X(43) + 132, 212, 'u', O(6, '@jumps'), '#2F62C4') + p('<rect class="own" x="' + (X(43) - 2) + '" y="' + (Y - 3) + '" width="' + (15 * cw + 4) + '" height="46" rx="5" fill="none" stroke="#2F62C4" stroke-width="4"/>', O(6, '@forty'));
+    s += t.arrow('M376,392 C600,424 ' + (X(43) - 2) + ',400 ' + (X(43) - 2) + ',226', X(43) - 2, 216, 'u', O(6, '@jumps'), '#2F62C4') + p('<rect class="own" x="' + (X(43) - 2) + '" y="' + (Y - 3) + '" width="' + (15 * cw + 4) + '" height="46" rx="5" fill="none" stroke="#2F62C4" stroke-width="4"/>', O(6, '@forty'));
     s += t.ed(660, 436, 540, 'a map in the code', [['index["pay-4"]', O(7, '@give', 0, ['7@key'])], ['  // 43', O(7, '@position', 0, ['7@position'])]], O(7, 0), 40);
     return { s: s, dy: 0 };
   };
@@ -61,9 +61,9 @@
   S[11] = function () {
     var s = '';
     k.dir = t.LA; s += t.ter(80, 104, 1120, 3, t.NL + ', shortened', [[DEMO, O(0, 0)], ['index:   ' + t.green('109 ms') + ', 21 MB', O(1, '@tenth', 0, ['1@tenth']), 0, 1], ['look up 10,000: ' + t.green('9 ms'), O(2, '@thousand', 0, ['2@thousand']), 0, 2]], O(0, 0), 28);
-    s += t.sheet(80, 272, 1120, 186, O(1, 0)) + t.tx(104, 312, 'In one millisecond', O(1, 0), SZ(23));
-    s += t.cell(104, 334, 400, 56, '', O(1, 0), '') + part('<rect class="own" x="104" y="334" width="10" height="56" rx="3" fill="#4F7FCB"/>', KP(O(1, 0))) + t.tx(134, 370, 'scan: 1/40 of one question', O(1, 0), SZ(23)) + t.tx(104, 432, 'index: 1,000 questions', O(2, '@thousand'), SZ(23, 'blue'));
-    s += t.dots(560, 292, 50, 20, 12.5, 7.4, 2.7, '#B4C3DC', O(2, '@thousand', 0)) + t.dots(560, 292, 50, 4, 12.5, 7.4, 2.9, '#2F62C4', O(2, '@two')) + t.tx(354, 432, '200 in a busy second', O(2, '@two'), SZ(21, 'blue'));
+    s += t.sheet(80, 272, 1120, 186, O(2, 0)) + t.tx(104, 312, 'In one millisecond', O(2, 0), SZ(23));
+    s += t.cell(104, 334, 440, 56, '', O(2, '@thousand'), '') + part('<rect class="own" x="104" y="334" width="10" height="56" rx="3" fill="#4F7FCB"/>', KP(O(2, '@thousand'))) + t.tx(134, 370, 'scan: not even one question', O(2, '@thousand'), SZ(23)) + t.tx(104, 432, 'index: 1,000 questions', O(2, '@thousand'), SZ(23, 'blue'));
+    s += t.dots(622, 292, 50, 20, 11.1, 7.4, 2.7, '#B4C3DC', O(2, '@thousand', 0)) + t.dots(622, 292, 50, 4, 11.1, 7.4, 2.9, '#2F62C4', O(2, '@two')) + t.tx(354, 432, '200 in a busy second', O(2, '@two'), SZ(21, 'blue'));
     s += t.sheet(80, 476, 1120, 162, O(3, 0)) + [['the file', 26, '@file', '@twenty', ''], ['the index', 21, '@index#2', '@twenty#2', 'blue']].map(function (q, i) { var y = 496 + i * 66; return t.tx(104, y + 35, q[0], O(3, i ? '@twenty#2' : 0), SZ(24)) + t.cell(230, y, q[1] * 33, 54, q[1] + ' million characters', O(3, q[3]), i ? 'blue' : 'q', SZ(24, i ? 'blue' : 'q')); }).join('');
     return { s: s, dy: 0 };
   };
@@ -71,9 +71,9 @@
   S[12] = function () {
     var s = '', nr = function (x, y, n, o) { return p('<circle class="own" cx="' + x + '" cy="' + y + '" r="16" fill="#1E4F53"/><text class="own" x="' + x + '" y="' + (y + 7.400) + '" text-anchor="middle" style="font-size:21px;font-weight:700;fill:#fff">' + n + '</text>', o); };
     s += t.pay(O(0, 0, 0, ['1@payment'])) + t.now1([[1, '@new', 'a payment', 'pay'], [2, 0, 'pay-5 adam 70', 'pay']]) + t.file(O(0, 0, 0, ['1@line', '3@file'])) + t.lns(1, 4, O(0, 0)) + t.index(O(0, 0, 0, ['1@key', '3@index']), t.IXR);
-    s += t.aw(O(1, '@line')) + nr(398, 192, 1, O(1, '@line')) + nr(344, 218, 2, O(1, '@key')) + t.does([[1, '@two', 'two writes'], [2, '@stops', null]]);
-    s += t.ln(5, t.LN[5], O(2, '@what', 0, ['3@file', '3@five#2'])) + p(t.GOOD(F.x + F.w - 32, t.RY(5) + 17, 13), O(2, '@what', 3)) + t.off('pay', 'stops here', O(2, '@stops')) + p(t.BAD(344, 218, 16), O(2, '@between'));
-    k.dir = t.FP; s += t.ter(80, 436, 770, 3, t.NL, [['$ grep -w pay-5 index.txt', O(3, '@asks')], ['$ grep -w pay-5 payments.txt', O(3, '@reads'), 0, 1], ['pay-5 adam 70', O(3, '@there', 0, ['3@there']), 0, 2]], O(2, '@nina'), 32);
+    s += t.aw(O(1, '@line')) + nr(398, 192, 1, O(1, '@line')) + t.does([[1, '@two', 'two writes'], [2, '@stops', null]]);
+    s += t.ln(5, t.LN[5], O(2, '@what', 0, ['3@file', '3@five#2'])) + p(t.GOOD(F.x + F.w - 32, t.RY(5) + 17, 13), O(2, '@what', 3)) + t.off('pay', 'stops here', O(2, '@stops')) + nr(321, 217, 2, O(1, '@key')) + t.arrow('M353,202 V244', 353, 251, 'd', O(1, '@key', '2@between'), '#4B8F93') + p('<path class="own" d="M353,202 V222" stroke="#C4674F" stroke-width="4" stroke-linecap="round"/>' + t.BAD(353, 234, 12), O(2, '@between'));
+    k.dir = t.FP; s += t.ter(80, 436, 770, 3, t.NL, [['$ grep -w pay-5 index.txt', O(2, '@nina')], ['$ grep -w pay-5 payments.txt', O(3, '@reads'), 0, 1], ['pay-5 adam 70', O(3, '@there', 0, ['3@there']), 0, 2]], O(2, '@nina'), 32);
     s += t.cell(600, 487, 228, 30, 'no line comes', O(3, '@no'), 'bad', SZ(20.5, 'bad'));
     s += part(t.hl(896, 158, 304, 254) + '<rect class="sheet" x="896" y="158" width="304" height="254" rx="14"/>' + text(1048, 196, 'pay-5', SM(25)), KP(t.now0(O(3, 0)))) + t.cell(916, 218, 264, 56, 'index: no', O(3, '@no'), 'bad', SZ(24, 'bad')) + t.cell(916, 336, 264, 56, 'file: yes', O(3, '@there'), 'ok', SZ(24, 'ok'));
     var ne = function (x, y, o) { return p('<circle class="own" cx="' + x + '" cy="' + y + '" r="20" fill="#B24A31"/><path class="own" d="M' + (x - 9) + ',' + (y - 5) + ' h18 m-18,10 h18 M' + (x + 6) + ',' + (y - 11) + ' l-12,22" stroke="#fff" stroke-width="2.800" stroke-linecap="round"/>', o); };
@@ -90,7 +90,7 @@
     s += t.sheet(80, 436, 1120, 130, O(2, '@adds', 4)) + [['500', '@five', '', 104], ['+ 20', '@twenty', '', 376], ['− 40', '@minus', '', 648], ['= 480', '@forty', 'ok', 920]].map(function (q) { return t.cell(q[3], 462, 256, 78, q[0], O(2, q[1], 4), q[2], SZ(34, q[2])); }).join('');
     s += t.mark(M, [[1, '@read', 1], [1, '@lines', 2], [1, '@day', 3], [1, '@shops', 4], [2, 0, 1, 200], [2, '@twenty', 2], [2, '@minus', 4], [3, 0, 0]]);
     s += t.index(O(3, '@index', 5, ['3@index']), t.IXR) + part(t.box(80, 180, 290, 60, 'bad', 10) + text(225, 218, 'keys, but no shops', SM(23, 'bad')) + t.BAD(370, 182, 14), KP(t.now0(O(3, '@not#2', 5))));
-    s += t.ter(80, 436, 560, 2, t.NL + ', shortened', [['sum:     adam 480, ' + t.red('43 ms'), O(4, '@forty', 0, ['4@forty'])], ['kept, 10,000 times: ' + t.green('0.3 ms'), O(5, '@reads', 0, ['5@reads']), 0, 1]], O(4, 0), 32);
+    s += t.ter(80, 436, 560, 2, t.NS, [['sum:     adam 480, ' + t.red('43 ms'), O(4, '@forty', 0, ['4@forty'])], ['kept, 10,000 times: ' + t.green('0.3 ms'), O(5, '@reads', 0, ['5@reads']), 0, 1]], O(4, '@forty'), 32);
     s += t.sheet(670, 436, 530, 202, O(4, '@twenty')) + p(t.W200(694, 454), O(4, '@twenty')) + t.tx(696, 620, '20,000 shops ask. One phone is 100 shops', O(4, '@shops'), SZ(21));
     s += t.note([[0, 0, 'no sum is kept', 'off'], [5, '@keeps', 'adam 480', 'pg', ['5@keeps', '5@next', '6@answer']]]) + part(t.hl(590, 104, 304, 42) + t.box(590, 104, 304, 42, 'blue', 21) + text(742, 133, 'cache: an answer you keep', SM(22.5, 'blue')), KP(t.now0(O(6, '@cache', 0, ['6@cache']))));
     return t.end(s, 6, [M.go]);

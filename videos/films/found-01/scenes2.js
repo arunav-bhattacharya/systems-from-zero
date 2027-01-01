@@ -5,21 +5,22 @@
     var s = '', F = t.flights('s3'), M = t.movers('s3m'), X = [90, 505, 920], Y = 470, fly = function (b, w, i, d, ok) { F.add(b, L(b, '@' + w, d || 0), t.miniG(ok), i ? 'M735,350 C800,420 880,430 ' + (X[2] + 60) + ',500' : 'M735,350 C640,430 460,430 ' + (X[0] + 210) + ',500', 800); return t.land(w, d, 800); };
     // the town office: a counter with the book, a clerk, a copier
     s += part(k.under(640, 312, 134, 78, 1.06) + k.draw('CityOffice', 640, 312, 1.06), KP(O(0, 0, 0, ['1@town', '5@town']))) + part(k.draw('Figure', 590, 312, 1.1, { who: 'Helen', pose: 'stand' }), KP(O(0, 0)));
-    s += part(k.halo(620, 340, 100, 50) + k.draw('BirthBook', 620, 356, .86), KP(O(1, '@original', 0, ['1@book', '5@book']))) + part(k.halo(762, 340, 50, 26) + k.draw('ShopCopier', 762, 356, 1.15, { sheet: 1 }), KP(O(2, '@photocopy', 0, ['5@photocopy'])));
-    s += part(k.label(790, 124, 'Town office'), { on: 0, cls: 'keep' }) + t.lbl(540, 262, 'clerk', O(5, '@they'));
+    s += part(k.halo(620, 340, 100, 50) + k.draw('BirthBook', 620, 356, .86), KP(O(1, '@original', '7@gone', ['1@book', '5@book']))) + part(k.draw('BirthBook', 620, 356, .86, { empty: 1 }), KP(t.now0(O(7, '@gone')))) + part(k.halo(762, 340, 50, 26) + k.draw('ShopCopier', 762, 356, 1.15, { sheet: 1 }), KP(O(2, '@photocopy', 0, ['5@photocopy'])));
+    s += part(k.label(790, 124, 'Town office'), { on: 0, cls: 'keep' }) + part(k.label(508, 206, 'Clerk', [577, 258]), { on: 0, cls: 'keep' });
     s += part(k.halo(225, 300, 120, 60) + k.draw('TownSchool', 225, 320, 1.5), KP(O(2, '@school', 0, ['2@school']))) + part(k.label(225, 142, 'School'), { on: 2, cls: 'keep', wait: '@school' });
     s += part(k.halo(1055, 300, 110, 56) + k.draw('BankHouse', 1055, 320, 1.5), KP(O(2, '@bank', 0, ['2@bank', '3@bank']))) + part(k.label(1055, 142, 'Bank'), { on: 2, cls: 'keep', wait: '@bank' });
     // the three papers, from the front
     var q1 = fly(2, 'photocopy', 0, 0), q2 = fly(2, 'one', 1, 0), q5 = fly(5, 'photocopy', 1, 0, 1), q6 = fly(6, 'photocopies', 0, 0, 1); fly(6, 'photocopies', 1, 0, 1); var q7 = fly(7, 'no', 0, 0, 1);
-    s += t.paper(X[1], Y, [[1, '@book', 'ok'], [6, '@wrong', 'bad'], [6, '@correct', 'ok'], [7, '@gone', 'gone']], 1);
+    s += t.paper(X[1], Y, [[1, '@book', 'ok'], [6, '@wrong', 'bad'], [6, '@correct+250', 'ok'], [7, '@gone', 'gone']], 1);
     s += t.paper(X[0], Y, [[2, q1, 'ok'], [6, '@wrong', 'bad'], [6, q6, 'ok'], [7, '@lost', 'gone'], [7, q7, 'ok']]);
     s += t.paper(X[2], Y, [[2, q2, 'ok'], [3, '@wrong', 'bad'], [4, '@looks', 'pen'], [5, q5, 'ok'], [6, '@wrong', 'bad'], [6, q6, 'ok']]);
     s += p(t.GOOD(X[2] + 270, Y, 16), O(5, q5, 6)) + p(t.GOOD(X[2] + 270, Y, 16) + t.GOOD(X[0] + 270, Y, 16), O(6, q6, 7)) + p(t.GOOD(X[0] + 270, Y, 16), O(7, q7));
     s += t.tx(1055, 454, 'How do you repair it?', O(3, '@how', 4), SM(23)) + M.add(t.penG(0, 0, .8), [[4, '@pen', 1142, 566], [4, '@then', 1071, 550, 300], [4, '@looks', 1142, 566, 400], [5, 0, 1142, 566, 100, 0]]) + part(t.hl(920, 404, 270, 46) + t.box(920, 404, 270, 46, 'bad', 10) + text(1055, 435, 'only your word', SM(23, 'bad')) + t.BAD(1190, 406, 15), KP(t.now0(O(4, '@only', 5))));
-    s += p(t.BAD(X[2] + 270, Y, 16), O(3, '@wrong', '4@looks')) + p(t.BAD(X[1] + 275, Y, 16), O(6, '@wrong', '6@correct')) + p(t.BAD(X[1] + 270, Y, 16), O(7, '@gone'));
+    s += p(t.BAD(X[2] + 270, Y, 16), O(3, '@wrong', '4@looks')) + p(t.BAD(X[1] + 275, Y, 16), O(6, '@wrong', '6@correct+250')) + p(t.BAD(X[1] + 270, Y, 16), O(7, '@gone'));
+    s += M.add(t.penG(0, 0, .8), [[6, '@then', X[1] + 222, 566], [6, '@correct', X[1] + 151, 550, 250], [6, '@first', X[1] + 222, 566, 300], [6, '@photocopies', X[1] + 222, 566, 200, 0]]);
     // you go from the bank to the town office
     s += M.add('<g class="obj">' + PRO.draw('Figure', 0, 0, 1.15, { who: 'Emma', pose: 'walk', flip: 1 }) + '</g>' + text(0, 26, 'you', SM(21)), [[5, '@you', 935, 408], [5, '@go', 858, 424, 900], [6, 0, 858, 424, 200, 0]]);
-    s += p(t.flame(620, 322, 1.35), O(7, '@burns'));
+    s += p(t.flame(652, 372, 1.2), O(7, '@burns', '7@gone'));
     return t.end(s, 7, [M.go], F);
   };
 

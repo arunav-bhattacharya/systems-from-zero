@@ -10,7 +10,6 @@ KIT.cues = {"2": [[1, "missing", "bad", "40 dollars are missing", 1], [5, "write
  "13": [[4, "milliseconds", "bad", "sum:     adam 480", 0], [5, "line", "good", "reads no line", 0]],
  "14": [[1, "nothing", "bad", "knows nothing", 1]],
  "15": [[1, "off", "bad", "off: new version", 0], [6, "missed", "bad", "sees no error", 0]],
- "16": [[5, "only", "bad", "the sum: only 480", 0]],
  "17": [[5, "backup", "good", "backup", 0]],
  "18": [[5, "lost", "bad", "the cause", 1]],
  "19": [[1, "right", "good", "$480", 0], [4, "eighty", "good", "adam 480", 1], [6, "repairs", "good", "all other shops", 1]],
