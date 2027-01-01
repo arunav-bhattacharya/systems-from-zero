@@ -22,7 +22,6 @@ The times of the join methods (17,242 ms and 110.7 ms) are from an older run on 
 - Joined tables, `ON` before `WHERE`: https://www.postgresql.org/docs/18/queries-table-expressions.html
 
 ## To run
-- The pictures of the page, of the figures and of the diagram: they need Google Chrome (`tools/ready.py sql-03 words`).
 - The voice of the diagram: the page has the sound of the older diagram with 4 steps, and the new one has 7.
 
 ## Changed against the plan

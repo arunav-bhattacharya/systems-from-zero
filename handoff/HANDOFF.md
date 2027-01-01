@@ -6,17 +6,17 @@ Read in this order: this file, `rules/OWNER-PROMPT.md`, `SKILLS.md`, `../brief/F
 ## Progress in the cloud (newest state, read this first)
 
 - Set up on 31 December 2026 in a Linux container (x86_64, Ubuntu 24.04, Python 3.13): the clone, `make-engine.sh`, `times.sh`, `plancheck.py` ("0 hints") and `storycheck.py` run.
-- **The film check does not run there:** the network of the container blocks `dl.google.com`, so Google Chrome cannot be installed. Each step with Chrome (`check look slides empty scan signs`, `figshot.cjs`, `onepage.cjs`) is open until the owner allows that host. The stories do not need it.
+- Google Chrome 159 runs in the cloud since 31 December 2026: the owner allowed `dl.google.com`. The film check of `txn-07` prints "0 too late" there.
 - The private repository `iso-objects` cannot be opened from there.
 - Stories written, checked and pushed: 157 of 157 (g01 to g26).
 - **STOP 2 is over.** The owner, 31 December 2026, to "Do you say yes to the 157 stories and the 25 core lessons?": "Yes to both".
 - Next: the words of the core lessons, in the order of `CONCEPTS.md`, one lesson at a time. `sql-03` was the first, because it needs only PostgreSQL. Next: found-02.
-- `sql-03` "Joins": script, page, diagram words, notes and logs are ready. Lab tests: 6 of 6 pass. A fresh reader checked it, 20 findings repaired. Open: the checks with Chrome (`ready.py sql-03 words`: full page, figures, diagram on wide and phone). After them, the voice on the Mac can start.
+- `sql-03` "Joins": script, page, diagram words, notes and logs are ready. Lab tests: 6 of 6 pass. A fresh reader checked it, 20 findings repaired. `ready.py sql-03 words` says READY. The voice on the Mac can start. The cloud draws at the same time, with estimated word times.
 - Maven Central often answers 429 (too many requests) in the cloud. Run Gradle with `--max-workers=1`, and try again after a minute.
 - `brief/stories/MAKE.md` is written (item 7).
 - On a Mac now: the release of `txn-07` (`QUEUE.md`, `MAC.md` job 2, step 4).
 - Tested: four fresh helpers read all stories (two for cause and numbers, two as beginners), about 150 repairs. Each concept is new in one lesson only. `brief/stories/CONCEPTS.md` has the concept list, the 25 core lessons (approved) and the lessons for an interactive diagram (proposal).
-- Not done: no command of a story was run, no number was measured. The film check of txn-07 did not run in the cloud (no Chrome there).
+- Not done: no command of a story was run, no number was measured.
 - Open for the owner (do not start these eight before the answer): split of eight films with two subjects (found-01, found-03, found-06, sql-10, store-08, shard-07, batch-09, derive-06), seven gaps (field `missing`).
 
 ## 0. Who does what

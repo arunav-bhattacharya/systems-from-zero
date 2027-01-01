@@ -54,6 +54,8 @@ So count the partners before you run a join, and add them up. This rule finds mo
 
 Two or more joins work in the same way, one after the other. Each `JOIN ... ON` takes the rows that are ready, and looks for their partner in the next table.
 
+The figure takes real rows of the course database, with other names: one card, its four payments, and the shops that got the money.
+
 In the box, `customers c` gives the table the short name `c`. So `c.name` is the column `name` of `customers`.
 
 Next action: write the two counts of the box on paper, and then run it."""
@@ -74,6 +76,8 @@ This is the order of the meaning. PostgreSQL can work in another order, if the a
 So use this rule: a condition on the second table of a `LEFT JOIN` goes into `ON`. A condition on the first table stays in `WHERE`, because there you want to remove rows.
 
 One condition on the second table belongs in `WHERE`: the search for the empty places. `WHERE p.id IS NULL` keeps only the rows with no partner. Test a column that is never NULL in a real row, such as the primary key. With `amount IS NULL`, a real payment with no amount looks like a missing payment.
+
+The figure shows the same rule on the course database, with eight merchants and a condition on June.
 
 `RIGHT JOIN` keeps each row of the second table, and `FULL JOIN` keeps the rows of both. On the small tables, `FULL JOIN` gave 7 rows: the five pairs, Lena, and payment 6.
 
@@ -134,6 +138,8 @@ Three ways to write the same question, and what each one did with payment 6:
 | `NOT EXISTS (...)` | 2 | Yes |
 
 With 10,000 customers, the same query gave 400 names at first, and 0 after one payment with no account. So a test with old data stays green.
+
+The figure follows one customer of the course database, Kofi, who has no account.
 
 `IN` with no `NOT` does not have this trap in a `WHERE`. One true test is enough there, and an unknown one cannot take the row away.
 
@@ -217,5 +223,5 @@ def sections(figs, tries, refs):
         {"h": "What the database does", "q": "How does the database find the pairs so quickly?", "next": "Which question do you take for your own list?",
          "steps": [21, 22], "still": "21.96", "body": P5, "figure": figs["times"], "refs": refs["plan"], "try": tries["plan"], "box": "world"},
         {"h": "When to use which", "q": "Which question do you take for your own list?", "next": "Repair three queries that look right",
-         "steps": [23, 25], "still": "24.96", "body": P6, "no_figure": "Questions with an answer and rules with a reason are tables.", "try": tries["own"], "box": "mistake"},
+         "steps": [23, 25], "still": "24.96", "body": P6, "no_figure": "Questions with an answer and rules with a reason are tables.", "try": tries["own"], "box": "mistake", "terminal": {"dir": "my-project"}},
     ]

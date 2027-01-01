@@ -9,7 +9,7 @@ STAGE = {
     "alt": "An isometric floor with the shop database in the middle. Zoe stands behind it on the left, and the list that she gets lies behind it on the right. In front lie the two tables: customers on the left, and payments on the right.",
     "legend": [["a question", "req"], ["rows that are read", "back"], ["rows of the answer", "msg"]],
     "view": {"wide": [-350, -176, 700, 410], "phone": [-170, -150, 340, 332]},
-    "slots": {"list": {"wide": [182, -142], "phone": [100, -114]}, "mid": {"wide": [0, 70], "phone": [0, -86]},
+    "slots": {"list": {"wide": [182, -142], "phone": [88, -114]}, "mid": {"wide": [0, 70], "phone": [0, -86]},
               "left": {"wide": [-182, 208], "phone": [-88, 152]}, "right": {"wide": [182, 208], "phone": [88, 152]}},
     "things": {
         "zoe": {"kind": "Person", "at": [-13, 0], "phone": [-7, 0], "name": "Zoe",
@@ -33,7 +33,7 @@ STAGE = {
          "beats": [
              {"say": "For a join, the database holds each customer beside each payment.", "mark": ["cu", "pa"], "move": [[DC, "back", 0, "back"], [DP, "back", 300, "back"]], "notes": [["mid", "4 x 6 = 24 pairs", "sand"]]},
              {"say": "It keeps a pair only if the two customer numbers are the same.", "mark": ["db"], "notes": [["mid", "same number: 5 pairs", "mint"]]},
-             {"say": "Each pair is one row of the answer, so Farid comes three times.", "mark": ["list"], "set": {"list": {"rows": 5}}, "move": [[DL, "msg", 0]], "notes": [["list", "5 rows, 3 x Farid", "plain"]]},
+             {"say": "Each pair is one row of the answer, so Farid comes three times.", "mark": ["list"], "set": {"list": {"rows": 5}}, "move": [[DL, "msg", 0]], "notes": [["list", "3 x Farid", "plain"]]},
          ]},
         {"part": 2, "title": "Keep the row with no partner", "show": ["zoe", "list", "db", "cu", "pa"],
          "beats": [
@@ -65,7 +65,7 @@ STAGE = {
          "callout": ["insight", "Rule", "Ask first what one row of your answer is."],
          "beats": [
              {"say": "One row is a payment with a name: take a join.", "mark": ["pa"], "set": {"list": {"rows": 5}}, "notes": [["list", "JOIN: 5 rows", "plain"]]},
-             {"say": "One row is a customer, with or without payments: take a left join.", "mark": ["cu"], "set": {"list": {"rows": 6}}, "notes": [["list", "LEFT JOIN: 6 rows", "plain"]]},
+             {"say": "One row is a customer, with or without payments: take a left join.", "mark": ["cu"], "set": {"list": {"rows": 6}}, "notes": [["list", "LEFT JOIN: 6", "plain"]]},
              {"say": "One row is a customer with no payment: take `NOT EXISTS`, and the letter goes out.", "voice": "One row is a customer with no payment: take not exists, and the letter goes out.", "mark": ["list"], "set": {"list": {"rows": 2}}, "notes": [["list", "Ben, Lena", "mint"]]},
          ]},
     ],
