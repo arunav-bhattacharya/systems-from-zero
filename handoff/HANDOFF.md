@@ -45,6 +45,8 @@ The state of each step is in `QUEUE.md`. The eight finished films are on the pre
 
 **The order of the work (the owner, 1 January 2027: "Try doing the chapters in course order going forward"):** from now on, the lessons in the order of `content/course.json`, each one that has no new film yet. So: found-01, found-03, found-04, found-05, found-06, net-02, net-03 and so on. Two or three are in work side by side, as neighbours in this order. The list of core films below is no longer the order; msg-01, stream-02 and derive-03 come at their place in the course.
 
+**New title of found-01 (1 January 2027):** "What a data system is: the record and its copies", because decision A moved "two kinds of work" to store-11. It stands in `content/course.json`, `content/tracks/found.json` and the lesson. `tools/relref.sh` puts back only the lesson and its diagram: if a release comes before found-01 is finished, put the title back in these two files too, or the check stops the build.
+
 **The tracker of the owner:** a private page, made by `tools/board.py` and `tools/tracker.py` from git, the lanes and the live site; tasks, order, open questions and diary stand in `brief/stories/status/now.json`. Update and publish it each time that a film is ready or released.
 
 **Then the next core films, in this order (two side by side):** msg-01, stream-02, derive-03.
