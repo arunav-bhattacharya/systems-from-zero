@@ -21,7 +21,7 @@ KIT.cues = {"2": [[5, "dollars", "bad", "one taxi, and two times 40 dollars", 1]
  "21": [[1, "screen", "bad", "“No network” sounds like: not paid", 1], [1, "payment", "good", "“We check your payment” is true", 1], [2, "later", "good", "no button to pay", 1], [7, "cash", "good", "he keeps it", 1]],
  "22": [[5, "table", "good", "after the crash, the open row", 1], [6, "payment", "good", "so nobody forgets it", 1]],
  "23": [[5, "way", "bad", "only ask: the first one can still come", 1], [6, "one", "good", "cancel: the late one is refused", 1]],
- "24": [[5, "time", "good", "one time", 1]],
+ "24": [[5, "time", "good", "the money moves", 1]],
  "25": [[4, "ask", "good", "“two coffees!”", 1], [6, "back", "good", "UPDATE 0", 1]],
  "26": [[3, "address#2", "good", "no key", 1], [4, "counts", "bad", "again counts two times", 1]],
  "28": [[4, "payment", "good", "today: taxi 88, one payment, 40", 1], [6, "fault", "bad", "no key", 1], [6, "video", "bad", "a new key for each try", 1]]};

@@ -14,7 +14,7 @@
   };
   var panel = function (B, T) {
     var d = T.d, x = B.x + 2, w = B.w - 6, hx = x + 92, hw = w - 196, ry = B.y + 452, hh = 200, s = '', mx = hx + hw / 2;
-    s += T.top('h1', '', 'A car went in') + T.top('h2', '', 'It came through', '#17233F') + T.top('h3', '', 'The same number', OK);
+    s += T.top('h1', '', 'His request went in') + T.top('h2', '', 'His request arrived', '#17233F') + T.top('h3', '', 'One number, paid one time', OK);
     s += T.svg(tl.roadG(x, ry, w));
     s += T.g('c0', T.svg(tl.carG(x + 42, ry, .9, 'blue'))) + T.g('q0', T.row(mx - 60, B.y + 108, 130, '?', 128, { b: 2, c: '#B24A31', w: 120, al: 'center' }));
     s += T.svg(tl.hillG(hx, ry, hw, hh));
