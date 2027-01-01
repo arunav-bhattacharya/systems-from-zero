@@ -12,3 +12,4 @@ Change only the row of your lesson, and only the column of your side. A date, or
 | os-02 | 2026-12-31 | no: can start now | no: drawn and checked on 2026-12-31 with estimated word times (`ready.py os-02 scenes`: READY). Left after the real times: `time`, `check empty scan`, slides, `record` | no | no |
 | os-07 | 2026-12-31 | no: can start now | no: drawn and checked on 2026-12-31 with estimated word times (`ready.py os-07 scenes`: READY). Left after the real times: `time`, `check empty scan`, slides, `record` | no | no |
 | sql-08 | 2026-12-31 | no: can start now | no: drawn and checked on 2026-12-31 with estimated word times (`ready.py sql-08 scenes`: READY). Left after the real times: `time`, `check empty scan`, slides, `record` | no | no |
+| sql-09 | 2026-12-31 | no: can start now | no: not drawn. Start with `brief/stories/notes/sql-09.md`, "For the drawer" | no | no |

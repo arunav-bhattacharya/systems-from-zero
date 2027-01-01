@@ -51,3 +51,7 @@ Nothing is left.
 | ON CONFLICT DO NOTHING | new | 11, 12, 13 | 4 |
 | DO UPDATE, only forward | new | 14, 15 | 5 |
 | MERGE | new | 16 to 18 | 6 |
+| primary key | known from sql-02 | 11 | 4 |
+| transaction (only one sentence, the lesson txn-01 builds it up) | reminder | 12 | 3, 4 |
+
+A fresh reader found 12 points in the words, and all are repaired.

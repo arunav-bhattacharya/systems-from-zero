@@ -43,7 +43,7 @@ SELECT count(*) FROM messages_loose WHERE uid = 77;
 """),
   "expect": "```text\n count \n-------\n     0\n\nINSERT 0 1\n count \n-------\n     1\n```\n\nIf the message comes again now, the check sees one row and stops. With one worker, the check is good."},
  "doc": {"title": "Open a document, and find 500 of a million", "minutes": 5,
-  "steps": ["The first query shows the two arrows, and the trap with text.", "The next query has no index. Then the box makes one, and asks again.", "Compare the last `Buffers` line of both plans."],
+  "steps": ["The first query shows the two arrows, and the trap with text.", "The next query has no index. Then the box makes one, and asks again.", "Compare the first `Buffers` line of both plans."],
   "code": psql("""
 SELECT body -> 'risk' AS a_part, body -> 'risk' ->> 'score' AS a_text, '91' > '100' AS as_text, 91 > 100 AS as_number
 FROM inbox WHERE id = 10;
@@ -65,7 +65,7 @@ SELECT count(*), sum((body ->> 'amount')::int) AS paid FROM messages_loose;
 """),
   "expect": "```text\n count | paid \n-------+------\n     2 |  900\n```\n\nBoth looks gave 0, and both writes worked. No line gave an error."},
  "one": {"title": "The same with a unique rule", "minutes": 5,
-  "steps": ["The first three lines need only A. The second `INSERT` fails, and the third one gives zero rows.", "For the last five lines, use A and B as the numbers say. Line 3 waits until you type line 4."],
+  "steps": ["The first four lines need only A. The second `INSERT` fails, the third one gives zero rows, and `TRUNCATE` makes the table empty.", "For the last five lines, use A and B as the numbers say. Line 3 waits until you type line 4."],
   "code": psql(f"""
 INSERT INTO messages VALUES (77, {M});
 INSERT INTO messages VALUES (77, {M});
@@ -88,7 +88,7 @@ SELECT * FROM payments;
 """),
   "expect": "```text\nINSERT 0 1\nINSERT 0 1\nINSERT 0 0\n uid | status | amount \n-----+--------+--------\n  77 | paid   |    450\n```\n\nThe late message changes nothing."},
  "merge": {"title": "Make the totals right", "minutes": 4,
-  "steps": ["Look at both tables first. Say for each shop what must happen.", "Run the `MERGE`, and compare its answer with your list.", "The last lines remove the database."],
+  "steps": ["Look at both tables first. Say for each shop what must happen.", "Run the `MERGE`, and compare its answer with your list.", "Close console B with `\\q`. Then run the last two lines, which remove the database."],
   "code": psql("""
 SELECT shop, sum(amount) AS total FROM sales GROUP BY shop ORDER BY shop;
 SELECT * FROM totals ORDER BY shop;
@@ -100,7 +100,7 @@ RETURNING merge_action(), t.shop, t.total;
 \\c course
 DROP DATABASE messages;
 """),
-  "expect": "```text\n merge_action |     shop     | total \n--------------+--------------+-------\n UPDATE       | Blue Cafe    |  1350\n DELETE       | Old Shop     |   300\n INSERT       | Corner Bikes |  7000\n(3 rows)\n\nMERGE 3\n```\n\nThe rows can come in another order. Book Corner is not in the list, because its total was right. Close the console B before the last line, or PostgreSQL cannot drop the database."},
+  "expect": "```text\n merge_action |     shop     | total \n--------------+--------------+-------\n UPDATE       | Blue Cafe    |  1350\n DELETE       | Old Shop     |   300\n INSERT       | Corner Bikes |  7000\n(3 rows)\n\nMERGE 3\n```\n\nThe rows can come in another order. Book Corner is not in the list, because its total was right."},
 }
 REFS = {
  "insert": [{"title": "PostgreSQL 18: INSERT (ON CONFLICT)", "url": PG + "sql-insert.html", "kind": "docs"}],
@@ -131,8 +131,8 @@ L = {
  },
  "sections": sections(FIGS, TRIES, REFS),
  "analogy": ANALOGY,
- "in_your_world": "You meet this in each program that receives messages or calls: payments, orders, mails. In Spring Data, it looks like `findById` and then `save`. Search for this pair. Then look at the table: is a unique rule there? Stripe sends each event with an id, and it can send an event more than one time. Use such an id as your unique number.",
- "mistake": "The usual mistake is a check in the program: first `SELECT`, and then `INSERT` if nothing was there. All tests are green, because a test sends one message after the other. With two workers, the answer of the look can be old when the write comes. Make the number unique in the table, and write with `ON CONFLICT DO NOTHING`. Then read the number of rows.",
+ "in_your_world": "You meet this in each program that receives messages or calls: payments, orders, mails. In Spring Data, it looks like `findById` and then `save`. Search for this pair, and look for a unique rule in the table. Stripe sends each event with an id, and it can send an event more than one time. Use such an id to stop copies. For news about one payment, use the number of the payment.",
+ "mistake": "The usual mistake is a check in the program: first `SELECT`, and then `INSERT` if nothing was there. All tests are green, because a test sends one message after the other. With two workers, the answer of the look can be old when the write comes. Make the number unique in the table, and write with `ON CONFLICT (uid) DO NOTHING`. Then read the number of rows.",
  "compare": {
   "title": "The same message from two workers",
   "a": {"label": "Look, then write: two rows", "lang": "postgresql", "title": "no unique rule",
@@ -150,7 +150,7 @@ L = {
     "code": "CREATE TABLE messages (uid int PRIMARY KEY, body jsonb NOT NULL);"},
    {"say": "Write in one step. No `SELECT` comes before it.", "lang": "postgresql",
     "code": "INSERT INTO messages VALUES (77, '{\"uid\": 77, \"amount\": 450}')\nON CONFLICT (uid) DO NOTHING;"},
-   {"say": "Read the number of rows in the program. Do the work only for a new message, and answer the sender in both cases.", "lang": "text",
+   {"say": "Read the number of rows in the program. Do the work only for a new message, in the same transaction as the `INSERT`. Answer the sender in both cases.", "lang": "text",
     "code": "INSERT 0 1  ->  new: book the payment, answer \"ok\"\nINSERT 0 0  ->  a copy: only answer \"ok\""}
   ]
  },
@@ -164,8 +164,8 @@ L = {
   "run": "./gradlew :sql:test --tests 'sfz.sql.l09.*'",
   "steps": [
    "Run the tests from the `labs` folder. On the test Mac, 7 of the 8 tests failed. The test that passed sends one message two times, one after the other.",
-   "Fix `risky_payments.sql`: compare the score as a number, and find the rule `velocity` with containment.",
-   "Rewrite `ingest_payment.sql` as one `INSERT ... ON CONFLICT` with the forward-only guard. One test runs it in two sessions at the same moment.",
+   "Fix `risky_payments.sql`: compare the score as a number, and find the rule `velocity` with `@>`.",
+   "Rewrite `ingest_payment.sql` as one `INSERT ... ON CONFLICT` with the `WHERE` condition that lets a status go only forward. One test runs it in two sessions at the same moment.",
    "Fix `settle_month.sql`: change only the March rows that are wrong, missing or gone, and no other month.",
    "Run the tests until all 8 pass. Each exercise has a second test that adds rows first, such as a rule named `velocity_hourly`."
   ],
@@ -185,7 +185,7 @@ L = {
  "recap": [
   "A look before a write can be old when the write comes. Two workers can pass the same check.",
   "Make the number of the sender unique in the table, because only the database sees all workers.",
-  "`ON CONFLICT DO NOTHING` inserts or does nothing in one step. Zero rows mean that the message was here before.",
+  "`ON CONFLICT (uid) DO NOTHING` inserts or does nothing in one step. Zero rows mean that the message was here before.",
   "`DO UPDATE` with a condition lets a status go only forward, also when messages come in the wrong order.",
   "`jsonb` stores a document as it is, and a GIN index finds it with `@>`. `MERGE` is for one job that works alone."
  ],
@@ -205,7 +205,7 @@ L = {
                "B inserts a second row, because A did not commit", "B fails with a duplicate key error after A's COMMIT"],
    "answer": 0,
    "why": "B finds A's uncommitted entry in the unique index, so it waits for A. In our run, it waited one second. After the COMMIT, B took the DO NOTHING branch: `INSERT 0 0`. If A rolls back, B inserts the row. The duplicate key error is the result of a plain INSERT."},
-  {"q": "A nightly MERGE syncs the March totals with `WHEN NOT MATCHED BY SOURCE THEN DELETE` and no other condition. The table holds January, February and March. What does it delete?",
+  {"q": "The source of a nightly MERGE has only the March payments. The MERGE has `WHEN NOT MATCHED BY SOURCE THEN DELETE` and no other condition. The table holds January, February and March. What does it delete?",
    "options": ["The March rows with no March payments only", "Nothing, because NOT MATCHED BY SOURCE needs a condition on the month before it runs at all",
                "Each January and February row, and the March rows with no March payments", "The rows of shops with no payments at all"],
    "answer": 2,

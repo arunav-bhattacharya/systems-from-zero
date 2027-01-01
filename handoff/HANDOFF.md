@@ -3,18 +3,42 @@
 State of 31 December 2026, for a Claude in the cloud that sees only GitHub. Branch: `handoff/systems-from-zero`. It is `redo/film-sample` plus this folder.
 Read in this order: this file, `rules/OWNER-PROMPT.md`, `SKILLS.md`, `../brief/FILM.md`, `../brief/stories/BRIEF.md`.
 
-## Progress in the cloud (newest state, read this first)
+## START HERE: state at the pause of the cloud, 31 December 2026, evening
+
+**Only one side works on this branch at a time.** The owner has paused the cloud (Duet) and gives the work to Claude Code on the Mac. The cloud does not touch the branch until the owner says so. While the Mac works alone, it does both columns of the table in section 0: also the words, the drawings and the checks.
+
+| Lesson | Words | Pictures | Voice, times, record, render, release |
+|---|---|---|---|
+| txn-07 | ready | ready | rendered. Left: the release (`MAC.md`, job 2, step 4). The owner approved it and the list |
+| sql-03, found-02, net-01, net-12, os-02, os-07, sql-08 | ready | ready, with estimated word times | all left |
+| sql-09 | ready | **not drawn: this is the next step** | all left |
+
+**Next step: draw `sql-09`** (21 steps, pair `daniel-phone`, developer Max). Read `brief/stories/MAKE.md` ("The drawer"), `brief/stories/notes/sql-09.md` and `videos/films/sql-09/STORYBOARD.md`. Copy the way of `videos/films/sql-08/`: `parts.js` (helpers), `scenes0.js` (opening) to `scenes3.js`, `signs.txt`. `parts-cues.js` is made by `cv.py signs`.
+
+**Then the next core films, one at a time, in this order:** store-04, store-07, cache-06, enc-03, repl-03, repl-04, shard-01, txn-01, txn-02, dist-01, dist-05, msg-01, stream-02, derive-03.
+**Do not start before the owner answers:** found-01, found-03, found-06, sql-10, store-08, shard-07, batch-09, derive-06 (split into two films or not?), and the seven gaps (short boxes or new lessons?).
+
+What we learned with eight films:
+- Show a card only when its text comes: `ready.py <id> scenes` stops when a card is empty for about 8 seconds.
+- After a change of the script or of a trigger word: write `(function(){})();` into `parts-cues.js`, then `cv.py videos/films/<id> build signs build`.
+- The diagram of the page knows only the objects of `site/film/stage/`. Another name is not drawn, and no error comes.
+- `site/validate.py` reports "stage voice" or "stage: audio" until the Mac has made the new voice. This is the only error that may stay.
+- Numbers on the screen must agree with `brief/runs/<id>/`. Bars that are compared have one true scale. Red and green come only when the voice says it.
+- A fresh reader for the words and a fresh checker for the slides found 12 to 18 points in each lesson. Do not leave them out.
+
+## Progress in the cloud, with details for each lesson
 
 - Set up on 31 December 2026 in a Linux container (x86_64, Ubuntu 24.04, Python 3.13): the clone, `make-engine.sh`, `times.sh`, `plancheck.py` ("0 hints") and `storycheck.py` run.
 - Google Chrome 159 runs in the cloud since 31 December 2026: the owner allowed `dl.google.com`. The film check of `txn-07` prints "0 too late" there.
 - The private repository `iso-objects` cannot be opened from there.
 - Stories written, checked and pushed: 157 of 157 (g01 to g26).
 - **STOP 2 is over.** The owner, 31 December 2026, to "Do you say yes to the 157 stories and the 25 core lessons?": "Yes to both".
-- Next: the words of the core lessons, in the order of `CONCEPTS.md`, one lesson at a time. `sql-03` was the first, because it needs only PostgreSQL. Then found-02, net-01, net-12, os-02, os-07 and sql-08. Next: sql-09.
+- Next: the words of the core lessons, in the order of `CONCEPTS.md`, one lesson at a time. `sql-03` was the first, because it needs only PostgreSQL. Then found-02, net-01, net-12, os-02, os-07 sql-08 and sql-09 (words only).
 - `net-12` "Load balancers and time limits": script (23 steps), page with 7 parts, diagram words, notes and logs are ready. All page commands run (`labs/env/net/morning.sh`). Lab tests: 17 of 17. Fresh reader: 11 findings, all repaired. All 23 scenes are drawn, with 50 signs. A fresh helper looked at each slide: 12 points, all repaired. `ready.py net-12 scenes` says READY.
 - `os-02` "Processes and signals": script (24 steps), page with 7 parts, diagram words, notes and logs are ready. New lab files: `Snapbook.java`, `labs/env/os/start.sh` and `start-exec.sh`. Lab tests: 10 of 10. Fresh reader: 14 findings, all repaired. All 24 scenes are drawn, with 52 signs. A fresh helper looked at each slide: 14 points, all repaired. `ready.py os-02 scenes` says READY. Left: the voice and the times.
 - `os-07` "Promises of memory": script (23 steps), page with 7 parts, diagram words, notes and logs are ready. New lab file: `Poster.java`; `promise.c` has a third argument. Lab tests: 9 of 9. Fresh reader: 12 findings, all repaired. All 23 scenes are drawn, with 57 signs. A fresh helper looked at each slide: 14 points, 13 repaired. `ready.py os-07 scenes` says READY. Left: the voice and the times.
 - `sql-08` "Pages of a long list": script (22 steps), page with 7 parts, diagram words, notes and logs are ready. New data file: `labs/env/postgres/lists.sql`. Lab tests: 6 of 6. Fresh reader: 12 findings, all repaired. All 22 scenes are drawn, with 49 signs. A fresh helper looked at each slide: 12 points, 11 repaired. `ready.py sql-08 scenes` says READY. Left: the voice and the times.
+- `sql-09` "One safe step in the database": script (21 steps), page with 6 parts, diagram words, notes and logs are ready. New data file: `labs/env/postgres/messages.sql`. Lab tests: 8 of 8. Fresh reader: 12 findings, all repaired. No scene is drawn yet.
 - `net-01` "The network": script (22 steps), page with 7 parts, diagram words, notes and logs are ready. All page commands run (`labs/env/net/cityline.sh`, a small network in Docker). Lab tests: 12 of 12. Fresh reader: 16 findings, all repaired. All 22 scenes are drawn, with 52 signs. A fresh helper looked at each slide: 15 points, all repaired. `ready.py net-01 scenes` says READY. Next: the voice on the Mac.
 - `found-02` "Latency": script (23 steps), page with 7 parts, diagram words, notes and logs are ready. Lab tests: 19 of 19. Fresh reader: 18 findings, all repaired. All 23 scenes are drawn, with 47 signs. A fresh helper looked at each slide: 14 points, all repaired. `ready.py found-02 scenes` says READY. Next: the voice on the Mac.
 - `sql-03` "Joins": script, page, diagram words, notes and logs are ready. Lab tests: 6 of 6 pass. A fresh reader checked it, 20 findings repaired. `ready.py sql-03 words` says READY. All 25 scenes are drawn, with 49 signs. A second fresh helper looked at each slide: 14 points, 13 repaired, and one left as it is (step 20 shows the 400 of NOT EXISTS on a card and not in the console). `ready.py sql-03 scenes` says READY. Next: the voice on the Mac (`MAC.md`, job 1). Then the cloud checks the pictures with the real times and writes the record.
@@ -65,7 +89,8 @@ The course is finished when all 158 lessons have this form live, the core lesson
 | Lessons in the form before it (page, diagram with voice, older videos) | 158 of 158, live since 21 December 2026 |
 | Older videos | 140 lesson videos and 144 story videos, live. They stay |
 | Plan of all stories | 158 of 158 lines: `brief/stories/plan.tsv`. `plancheck.py` prints 0 hints |
-| Full stories | 0 of 157 |
+| Full stories | 157 of 157, approved |
+| New films after the sample | 7 with words and pictures, 1 with words. None has a voice yet |
 | Tools | 49 files in `tools/`, most of them copied from DevOps from zero and changed for this course. Tested on `txn-07`. The release was tested only with `--dry` |
 
 Preview of the sample: https://sample-systems-from-zero.ai-arunav.workers.dev/#txn-07
@@ -179,8 +204,9 @@ Ask the owner about: money, Higgsfield credits, a new host or Worker, downloads 
 
 | Question | State | Suggested answer |
 |---|---|---|
-| The sample "Two-phase commit" | Answered: yes on 31 December 2026. It is not live, because a release waits for the yes to the list too | Release it after STOP 2, as the first lesson |
-| The list of all stories (STOP 2) | Not ready to ask: 157 stories are not written | – |
+| The sample "Two-phase commit" | Answered: yes on 31 December 2026. The yes to the list came too. It is not live yet | Release it now from the Mac, as the first lesson |
+| The list of all stories (STOP 2) | Answered: yes on 31 December 2026 | – |
+| Split eight long films? Seven gaps: short boxes or new lessons? | Asked, not answered | Split them, because each one has two subjects. Boxes for the gaps |
 | 67 finished pictures for 158 lessons, so each one comes two or three times, at least 20 lessons apart | Not asked yet. Ask at STOP 2 | Yes, with no new pictures and no credits |
 | Which lessons are the 20 to 25 core lessons? | Comes out of the stories (key `core`). Ask at STOP 2 | The proposal of item 4 |
 | May the copies of the skills stay in this public repository? | Asked on 31 December 2026 | Yes while the move runs, then take `handoff/skills/` out. Do not make the repository private: the live site gets the older videos from its public release `videos` |

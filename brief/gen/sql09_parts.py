@@ -41,7 +41,7 @@ Without an index, PostgreSQL opens each document. A GIN index works as the index
 
 | 1,000,000 documents, 500 with the mark | Blocks of 8 KB | Time |
 |---|---|---|
-| No index | 13,794 | 53 to 58 ms |
+| No index | 13,794 | 58 ms |
 | GIN index | 507 | 1.8 ms |
 
 The index has a price: 68 MB beside a table of 108 MB, and work for each new row. It also helps only with its own operators, such as `@>`. The condition `body ->> 'repeat' = 'true'` reads all documents, also when the index is there.
@@ -62,6 +62,8 @@ In our run, both workers took the message 77:
 Both decisions were right when they were made. But the answer of a look is a picture of the past. This fault is called a race condition.
 
 The pause in our workers is long, so that you can see the gap. In a real program, it has some milliseconds. Then the fault comes one time in many thousands, and no test finds it.
+
+A transaction is a group of statements between `BEGIN` and `COMMIT`. Other workers see its rows only after `COMMIT`, and `ROLLBACK` takes them back.
 
 Some cures do not work:
 
@@ -85,17 +87,17 @@ ON CONFLICT (uid) DO NOTHING;
 | `INSERT` | `ERROR: duplicate key value violates unique constraint` |
 | `INSERT ... ON CONFLICT DO NOTHING` | `INSERT 0 0` |
 
-The last number is the number of new rows. With 1, this message is new, so do the work. With 0, it was here before, so only answer the sender.
+The last number is the number of new rows. With 1, this message is new, so book the payment in the same transaction. Then a crash removes both, and the next copy does the work. With 0, it was here before, so only answer the sender.
 
 What happens when both come at the same moment? The unique index has the place for 77. The first worker takes it, and its transaction is still open. The second worker finds the place, and it waits. After the `COMMIT` of the first one, it gets 0 rows. In our run, it waited one second.
 
 If the first one ends with `ROLLBACK`, the place is free again, and the second one inserts the row. So no message is lost.
 
-`ON CONFLICT` needs a unique rule for its column. Without one, PostgreSQL gives an error.
+Always write the column: `(uid)`. Then PostgreSQL gives an error if the unique rule is missing. Without the column, no error comes, and the copy goes in.
 
 Next action: run both workers of the box, and look at the time of the second answer."""
 
-P4 = """When the second message has news, use `DO UPDATE`, with a condition that lets a status go only forward.
+P4 = """When the second message has news, use `DO UPDATE`, with a condition that lets a status go only forward. In the table `payments`, `uid` is the number of the payment, so all news about one payment has the same `uid`.
 
 ```sql
 INSERT INTO payments AS p VALUES (77, 'paid', 450)

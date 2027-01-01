@@ -34,9 +34,9 @@
 | 9 | Two workers |  | 22 s |
 | 10 | The gap |  | 19 s |
 | 11 | One line for each number |  | 26 s |
-| 12 | Insert, or do nothing |  | 21 s |
+| 12 | Insert, or do nothing |  | 27 s |
 | 13 | Two workers again |  | 23 s |
-| 14 | News for the same payment |  | 22 s |
+| 14 | News for the same payment |  | 27 s |
 | 15 | Only forward |  | 22 s |
 | 16 | One job, three changes |  | 26 s |
 | 17 | Not for two at once |  | 20 s |
@@ -45,7 +45,7 @@
 | 20 | Dos and don’ts |  | 35 s |
 | 21 | One coffee, and your turn |  | 17 s |
 
-Total: about 8:08.
+Total: about 8:21.
 
 ### 1. One coffee, two payments
 
@@ -90,7 +90,7 @@ Total: about 8:08.
 
 **Picture:** A message in JSON: uid 77, amount 450, and one month later a new part: risk with score 91. A table with fixed columns needs a change each time. A column of the type jsonb takes the message as it is.
 
-1. First, look at such a message. It is a document: names with values, such as amount, four fifty.
+1. Look at such a message. It is a document: names with values, such as amount, four hundred fifty.
 2. The amount is in cents. Next month, the company adds a new part, the risk of the payment.
 3. A table with fixed columns needs a change for each new part.
 4. So Max stores the document as it is, in one column. In PostgreSQL, its type is jsonb.
@@ -156,7 +156,8 @@ Total: about 8:08.
 1. PostgreSQL has better words for this: on conflict, do nothing.
 2. Max sends the same message again. No error comes. The answer says: zero rows.
 3. With zero rows, the program knows: this message was here before. It can say thank you, and stop.
-4. Look and write are one step now, and no gap is between them.
+4. With one row, it saves the number and the payment together: both, or none of them.
+5. Look and write are one step now, and no gap is between them.
 
 ### 13. Two workers again
 
@@ -169,12 +170,13 @@ Total: about 8:08.
 
 ### 14. News for the same payment
 
-**Picture:** Two messages for 77: open, then paid. INSERT ... ON CONFLICT DO UPDATE. The row goes from open to paid.
+**Picture:** Two messages for 77: open, then paid. INSERT ... ON CONFLICT (uid) DO UPDATE. The row goes from open to paid.
 
-1. Sometimes, the second message is no copy. It has news: first a payment is open, and then paid.
-2. Then do nothing is wrong, because the news gets lost.
-3. So Max writes: on conflict, do update. A new number is inserted, and a known one is changed.
-4. People call this an upsert: update and insert in one step.
+1. Now a new case. Here, seventy-seven is the number of the payment, and two messages have it.
+2. The second message is no copy. It has news: first a payment is open, and then paid.
+3. Then do nothing is wrong, because the news gets lost.
+4. So Max writes: on conflict, do update. A new number is inserted, and a known one is changed.
+5. People call this an upsert: update and insert in one step.
 
 ### 15. Only forward
 
@@ -227,7 +229,7 @@ Total: about 8:08.
 
 1. Do give each message a number from the sender, because then you know a copy.
 2. Do make this number unique in the table, because only the database sees all workers.
-3. Do look at the number of changed rows, because zero says that the message was here before.
+3. Do look at the number of changed rows, because zero means a copy, or a message that came too late.
 4. Do not look first and then write, because another worker can write between the two.
 5. Do not let a late message turn a status back, because messages can come in the wrong order.
 6. And do not compare numbers as text, because nine is larger than seventy there.
