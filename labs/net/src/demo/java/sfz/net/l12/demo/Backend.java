@@ -24,6 +24,10 @@ public class Backend {
         String name = args.length > 1 ? args[1] : "backend";
         long delayMs = args.length > 2 ? Long.parseLong(args[2]) : 0;
         HttpServer server = HttpServer.create(new InetSocketAddress(port), 100);
+        server.createContext("/health", ex -> {                 // the question of a load balancer: no work, no log
+            ex.sendResponseHeaders(200, -1);
+            ex.close();
+        });
         server.createContext("/", ex -> {
             ex.getRequestBody().readAllBytes();
             String from = ex.getRemoteAddress().getAddress().getHostAddress() + ":" + ex.getRemoteAddress().getPort();

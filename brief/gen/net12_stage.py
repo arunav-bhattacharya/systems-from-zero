@@ -1,186 +1,72 @@
-"""The stage of lesson net-12: the lesson in four steps, at the top of the page (see brief/LESSON2.md, "The stage").
+"""The stage of lesson net-12: the map of the page. One step for each part, with the name of the part, and one move for each beat.
+The things are those of the film (videos/films/net-12): the app, the balancer in the middle, the two ticket servers, and Emma.
+The places are those of txn-07, whose stage was checked: one thing in the middle and one on each side."""
 
-brief/gen/net12.py reads STAGE and writes it as the key "stage" of the record.
-
-The seven lines of the story:
-1. The place: the coffee counter of your café (the counter of the lesson "Faults, failures and the people who run
-   systems"), now with two baristas behind a host who takes each order.
-2. The people: Ivy, a regular customer (your payments app, the client); Omar, the host at the counter (the load
-   balancer); Leo, a barista (a backend), with a second barista beside him.
-3. The stake: each morning, the first order of the day fails, and nobody knows why.
-4. The search: one order from near: Ivy to Omar, Omar to Leo, two hand-overs (two connections), and the clocks of
-   each wait.
-5. The first fix: one timeout and a reorder. A coffee that trickles in passes both 1-second clocks (10.2 s), and
-   1,000 customers who reorder at the same moments leave 600 with no coffee.
-6. The turn: a deadline on the whole order, random waits (jitter) and reorders at one layer within a budget, and an
-   open line that Ivy closes before Omar forgets it (a 4-second pool against a 5-second balancer).
-7. The return: the next morning, the first order goes through. In your code: is the idle timeout of your pool below
-   the one of your balancer?
-
-The picture follows the owner's rule for analogies (brief/LESSON2.md, rule 7): the coffee counter is the course picture
-for a server, its queue, a timeout and a retry (found-03), and a reorder is a retry. Omar and Leo keep their names from
-that lesson; the bucket is the budget and the alarm clock is the timeout, as there. Each number of the stage is a
-number of the lesson text.
-
-Layout: a place is [u, v]. Node (u, v) mirrors node (-v, -u). Omar, the budget and the clock are on the centre line.
-Leo (back left) and the second barista (back right) are a mirror pair, with links to Omar along v = 0 and u = 0. Ivy
-(front right) and the crowd of customers (front left) are the second mirror pair, with links to Omar on the same lines.
-"""
-
-IO, CO, OL, O2 = "io", "co", "ol", "o2"   # Ivy-Omar, crowd-Omar, Omar-Leo, Omar-second barista
-
-ALL = ["omar", "leo", "b2", "ivy", "crowd", "clock", "bucket"]
+AB, BA, BB = "ab", "ba", "bb"
+ALL = ["app", "ta", "bal", "emma", "tb"]
+GO_A = [[AB, "req", 0], [BA, "req", 600], [BA, "back", 1300, "back"], [AB, "back", 1900, "back"]]
+GO_B = [[AB, "req", 0], [BB, "req", 600], [BB, "back", 1300, "back"], [AB, "back", 1900, "back"]]
 
 STAGE = {
-    "labels": ["Which code?", "What occurs?", "What can go wrong?"],
-    "alt": "An isometric coffee counter. Omar, the host, stands at a desk in the middle. Behind him, Leo and a second "
-           "barista stand at two counters, on the left and on the right. In front, Ivy waits on the right and a crowd "
-           "of customers on the left. A bucket stands behind Omar, and an alarm clock in front of him.",
-    "legend": [["an order", "req"], ["a coffee", "back"], ["a reorder: a retry", "kill"],
-               ["a coffee that trickles in", "slow"], ["a reset", "empty"]],
-    "view": {"wide": [-350, -196, 700, 392], "phone": [-170, -236, 340, 496]},
-    "slots": {
-        "top": {"wide": [0, -176], "phone": [0, -216]},
-        "left": {"wide": [-240, 150], "phone": [0, 186]},
-        "right": {"wide": [240, 150], "phone": [0, 217]},
-    },
+    "labels": ["", "", ""],
+    "alt": "An isometric floor with a load balancer in the middle. The app stands behind it on the left, and the server ticket-a behind it on the right. In front stands Emma on the left, and the server ticket-b on the right.",
+    "legend": [["a request", "req"], ["an answer", "back"], ["a reset", "kill"]],
+    "view": {"wide": [-350, -176, 700, 410], "phone": [-160, -150, 340, 332]},
+    "slots": {"ta": {"wide": [182, -142], "phone": [88, -114]}, "app": {"wide": [-182, -142], "phone": [-88, -114]}, "mid": {"wide": [0, 70], "phone": [0, -86]},
+              "left": {"wide": [-182, 208], "phone": [-88, 152]}, "right": {"wide": [182, 208], "phone": [88, 152]}},
     "things": {
-        "omar": {"kind": "ServiceDesk", "at": [0, 0], "phone": [0, 0], "name": "Omar, the host",
-                 "opts": {"sign": "orders", "skin": "medium", "hair": "#2b211c", "shirt": "blue"}},
-        "bucket": {"kind": "Bucket", "at": [-6, 6], "phone": [-5, 5], "name": "Retry budget", "tag": "over",
-                   "opts": {"fill": 0.6}},
-        "leo": {"kind": "ServiceDesk", "at": [-10, 0], "phone": [-7, 0], "name": "Leo", "tag": "over",
-                "opts": {"sign": "coffee", "skin": "light", "hair": "#6b4a2e", "shirt": "green"}},
-        "b2": {"kind": "ServiceDesk", "at": [0, 10], "phone": [0, 7], "name": "Barista 2", "tag": "over",
-               "opts": {"sign": "coffee", "skin": "deep", "hair": "#1f1a17", "shirt": "orange"}},
-        "ivy": {"kind": "Person", "at": [10, 0], "phone": [7, 0], "name": "Ivy, your app",
-                "opts": {"role": "person", "shirt": "orange", "face": "left", "hold": "none", "skin": "deep",
-                         "hair": "#1f1a17", "bun": True}},
-        "crowd": {"kind": "Crowd", "at": [0, -10], "phone": [0, -7], "name": "Customers",
-                  "opts": {"people": 3, "face": "right"}},
-        "clock": {"kind": "AlarmClock", "at": [6, -6], "phone": [7, -7], "name": "Timeout"},
+        "app": {"kind": "Server", "at": [-13, 0], "phone": [-7, 0], "name": "App"},
+        "ta": {"kind": "Server", "at": [0, 13], "phone": [0, 7], "name": "ticket-a"},
+        "bal": {"kind": "Globe", "at": [0, 0], "phone": [0, 0], "name": "Balancer", "tag": "over"},
+        "emma": {"kind": "Person", "at": [0, -13], "phone": [0, -7], "name": "Emma",
+                 "opts": {"role": "engineer", "shirt": "teal", "face": "right", "hold": "laptop", "skin": "light", "hair": "#6B4A35", "scale": 1.25}},
+        "tb": {"kind": "Server", "at": [13, 0], "phone": [7, 0], "name": "ticket-b"},
     },
-    "links": {
-        IO: ["ivy", "omar", {"heads": "both"}],
-        CO: ["crowd", "omar", {"heads": "both"}],
-        OL: ["omar", "leo", {"heads": "both"}],
-        O2: ["omar", "b2", {"heads": "both"}],
-    },
+    "links": {AB: ["app", "bal", {"heads": "both"}], BA: ["bal", "ta", {"heads": "both"}], BB: ["bal", "tb", {"heads": "both"}]},
     "steps": [
-        {   # chapter 1, part 1: one address, two hand-overs
-            "part": 0,
-            "title": "Leo sees Omar, not Ivy: each order rides two hand-overs",
-            "chips": ["An L4 or an L7 balancer in front", "Backends log 10.10.2.2, never 10.10.1.10",
-                      "`X-Forwarded-For` can be forged"],
-            "show": ALL,
-            "links": {CO: "hide"},
-            "beats": [
-                {"say": "Each morning, Ivy's first order at your coffee shop fails, and nobody knows why.",
-                 "mark": ["ivy"],
-                 "notes": [["top", "Ivy: your payments app", "sand"]]},
-                {"say": "Omar hands each order to one of two baristas. In the code, he is a load balancer.",
-                 "mark": ["omar"], "move": [[IO, "req", 0, "back"], [OL, "req", 800]],
-                 "notes": [["top", "Omar: one address for two baristas", "sand"]]},
-                {"say": "So each order rides two hand-overs. Leo logs each order from 10.10.2.2, the address of Omar.",
-                 "voice": "So each order rides two hand-overs. Leo logs each order from the address of Omar, never from Ivy.",
-                 "mark": ["leo"], "move": [[OL, "back", 0, "back"], [IO, "back", 800]],
-                 "notes": [["left", "the backend logs 10.10.2.2", "plain"]]},
-                {"say": "Only an L7 balancer reads each order, so only it adds Ivy's address in `X-Forwarded-For`.",
-                 "voice": "Only a layer seven balancer reads each order, so only it adds Ivy's address in a forwarded header.",
-                 "mark": ["omar"],
-                 "notes": [["right", "X-Forwarded-For: 10.10.1.10", "plain"]]},
-                {"say": "A customer can forge that line, so trust only your own proxies. And how long does Ivy wait?",
-                 "mark": ["ivy"],
-                 "notes": [["right", "a forged 203.0.113.7 came first", "danger"]]},
-            ],
-        },
-        {   # chapter 2, part 2: one timeout is not enough
-            "part": 1,
-            "title": "A coffee that trickles in passes two 1 s clocks and takes 10.2 s",
-            "chips": ["`connectTimeout` and `timeout`, 1 s each", "Headers, then 1 byte each 500 ms: 10.2 s",
-                      "The request timeout stops at the headers"],
-            "callout": ["tip", "Rule", "Give each wait its own limit, and the whole call a deadline."],
-            "show": ALL,
-            "links": {CO: "hide"},
-            "beats": [
-                {"say": "Ivy sets two clocks of 1 second: to reach the counter, and to see her cup.",
-                 "voice": "Ivy sets two clocks of one second: to reach the counter, and to see her cup.",
-                 "mark": ["clock"],
-                 "notes": [["top", "connect and request timeouts: 1 s each", "plain"]]},
-                {"say": "No answer, or a barista who waits 3 seconds: the clock stops her after 1.0 second.",
-                 "voice": "No answer, or a barista who waits three seconds: the clock stops her after one second.",
-                 "mark": ["clock"], "set": {"clock": {"ringing": True}},
-                 "notes": [["left", "no answer: 1.0 s; a 3 s wait: 1.0 s", "plain"]]},
-                {"say": "Then Leo shows the cup and pours one drop each 500 ms. No clock rings, and it takes 10.2 seconds.",
-                 "voice": "Then Leo shows the cup and pours one drop each half second. No clock rings, and it takes ten seconds.",
-                 "mark": ["leo"], "move": [[OL, "slow", 0, "back"], [IO, "slow", 1400]],
-                 "notes": [["left", "a trickling body: 10.2 s, then 200", "danger"]]},
-                {"say": "In the code, the request timeout stops at the headers. A whole-call deadline stopped it at 2.0 seconds.",
-                 "voice": "In the code, the request timeout stops at the headers. A whole-call deadline stopped it at two seconds.",
-                 "mark": ["clock"], "set": {"clock": {"ringing": True}},
-                 "notes": [["right", "orTimeout(2, SECONDS): 2.0 s", "mint"]]},
-                {"say": "So pass on the time that is left. And when a clock rings, Ivy orders again.",
-                 "mark": ["ivy"]},
-            ],
-        },
-        {   # chapter 3, part 3: retries, safe and spread out
-            "part": 2,
-            "title": "1,000 customers reorder together, and only 400 get coffee",
-            "chips": ["Backoff with full jitter, at one layer", "No jitter: 400 of 1,000, 5,400 requests",
-                      "3 layers of 3 tries make 27 requests"],
-            "callout": ["next", "Rule", "Retry only a safe request, after a random wait, at one layer."],
-            "show": ALL,
-            "set": {"crowd": {"people": 8}},
-            "beats": [
-                {"say": "Ivy cannot tell if her first order was made. An idempotency key makes a second POST safe.",
-                 "voice": "Ivy cannot tell if her first order was made. An idempotency key makes a second post safe.",
-                 "mark": ["ivy"],
-                 "notes": [["top", "retry a POST only with an idempotency key", "plain"]]},
-                {"say": "Now picture 1,000 customers whose orders failed at once. Leo then serves 100 in each 10 ms.",
-                 "voice": "Now picture a thousand customers whose orders failed at once. Leo then serves a hundred in each ten milliseconds.",
-                 "mark": ["crowd"], "links": {CO: "solid"},
-                 "notes": [["left", "1,000 clients, 100 answers each 10 ms", "plain"]]},
-                {"say": "Each customer waits 100, 200, 400, then 800 ms, like all the others. Only 400 got coffee, with 5,400 orders.",
-                 "voice": "Each customer waits the same doubling times as all the others. Only four hundred got coffee, with five thousand four hundred orders.",
-                 "mark": ["crowd"], "move": [[CO, "kill", 0], [CO, "kill", 150], [CO, "kill", 300]],
-                 "notes": [["left", "no jitter: 400 of 1,000 served", "danger"]]},
-                {"say": "With random waits, all 1,000 got coffee by 1,128 ms. That is jitter.",
-                 "voice": "With random waits, all thousand got coffee in about one second. That is jitter.",
-                 "mark": ["crowd"], "move": [[CO, "kill", 0], [CO, "back", 900, "back"]],
-                 "notes": [["left", "full jitter: 1,000 of 1,000, 4,194 orders", "mint"]]},
-                {"say": "Three layers of 3 tries make 27 orders. Then, after a quiet hour, an order fails.",
-                 "voice": "Three layers of three tries make twenty-seven orders. Then, after a quiet hour, an order fails.",
-                 "mark": ["bucket"],
-                 "notes": [["top", "a retry budget: below 10% of requests", "sand"]]},
-            ],
-        },
-        {   # chapter 4, part 4: the idle line; back to the first scene
-            "part": 3,
-            "title": "Omar forgets the quiet line at 5 s, so the order at 9 s fails",
-            "chips": ["The pool idle timeout and the balancer timer", "POST at 9 s: `Connection reset`",
-                      "It fails after a quiet time, never under load"],
-            "show": ALL,
-            "links": {CO: "hide"},
-            "beats": [
-                {"say": "Ivy keeps her line to Omar open between orders. In the code, that is a pooled connection.",
-                 "mark": ["ivy"], "move": [[IO, "req", 0, "back"], [IO, "back", 900]],
-                 "notes": [["top", "the JDK pool keeps a line 30 s", "plain"]]},
-                {"say": "But Omar forgets a quiet line after 5 seconds. Ivy orders at 0, 2 and 9 seconds.",
-                 "voice": "But Omar forgets a quiet line after five seconds. Ivy orders at zero, two and nine seconds.",
-                 "mark": ["omar"],
-                 "notes": [["right", "the balancer forgets after 5 s", "plain"]]},
-                {"say": "At 9 seconds, her POST meets `Connection reset`, and Leo never sees it.",
-                 "voice": "At nine seconds, her post meets a connection reset, and Leo never sees it.",
-                 "mark": ["ivy"], "move": [[IO, "req", 0, "back"], [IO, "empty", 700]],
-                 "notes": [["left", "POST at 9 s: Connection reset", "danger"]]},
-                {"say": "The JDK sends a GET again. With a 4-second pool, Ivy closes the line first, and the POST returns 200.",
-                 "voice": "The J D K sends a get again. With a four-second pool, Ivy closes the line first, and the post works.",
-                 "mark": ["ivy"], "move": [[IO, "req", 0, "back"], [OL, "req", 700], [OL, "back", 1400, "back"], [IO, "back", 2100]],
-                 "notes": [["left", "POST with a 4 s pool: 200", "mint"]]},
-                {"say": "Next morning, the first order goes through. Is the idle timeout of your pool below your balancer?",
-                 "mark": ["omar"],
-                 "notes": [["top", "pool < balancer < backend", "mint"]]},
-            ],
-        },
+        {"part": 0, "title": "Thirty mornings", "show": ALL,
+         "beats": [
+             {"say": "Each morning, the first ticket fails with a reset.", "mark": ["app"], "move": [[AB, "req", 0], [AB, "kill", 900, "back"]], "notes": [["mid", "Connection reset", "danger"]]},
+             {"say": "The second try works, and then each ticket of the day.", "mark": ["ta"], "move": GO_A, "notes": [["ta", "200", "mint"]]},
+             {"say": "So Emma looks for something that happens only after a quiet time.", "mark": ["emma"], "notes": [["left", "30 mornings, 30 errors", "sand"]]},
+         ]},
+        {"part": 1, "title": "One address, two servers", "show": ALL,
+         "beats": [
+             {"say": "The app knows one address, and the balancer gives the first request to ticket-a.", "mark": ["bal", "ta"], "move": GO_A, "notes": [["mid", "10.10.1.2", "sand"]]},
+             {"say": "The next request goes to ticket-b.", "mark": ["bal", "tb"], "move": GO_B, "notes": [["right", "its turn", "plain"]]},
+             {"say": "If ticket-b gives no answer to two health checks, it is out of the list.", "mark": ["tb"], "move": [[BB, "req", 0], [BB, "req", 900]], "notes": [["right", "out of the list", "danger"]]},
+         ]},
+        {"part": 2, "title": "Connections or requests", "show": ALL,
+         "beats": [
+             {"say": "A layer four balancer chooses one server for the life of a connection.", "mark": ["ta"], "move": [[AB, "req", 0], [BA, "req", 500], [AB, "req", 700], [BA, "req", 1200]], "notes": [["ta", "a, a, a, a", "sand"]]},
+             {"say": "A layer seven balancer chooses for each request.", "mark": ["ta", "tb"], "move": [[AB, "req", 0], [BA, "req", 500], [AB, "req", 700], [BB, "req", 1200]], "notes": [["mid", "a, b, a, b", "mint"]]},
+             {"say": "Both servers see the balancer as the caller, so the real address goes into a header.", "mark": ["bal"], "notes": [["right", "X-Forwarded-For", "plain"]]},
+         ]},
+        {"part": 3, "title": "The quiet night", "show": ALL,
+         "callout": ["warn", "Rule", "A quiet connection can be dead, and nobody tells you."],
+         "beats": [
+             {"say": "After the last ticket, the pool keeps the connection open.", "mark": ["app"], "notes": [["app", "pool: open", "mint"]]},
+             {"say": "After three hundred and fifty quiet seconds, the balancer forgets it.", "mark": ["bal"], "notes": [["app", "pool: open", "mint"], ["mid", "350 s: forgotten", "danger"]]},
+             {"say": "In the morning, the first ticket goes out on this connection, and a reset comes back.", "mark": ["app", "bal"], "move": [[AB, "req", 0], [AB, "kill", 900, "back"]], "notes": [["mid", "reset", "danger"]]},
+         ]},
+        {"part": 4, "title": "Close first, and try again safely", "show": ALL,
+         "callout": ["insight", "Rule", "The side that sends the next request closes first."],
+         "beats": [
+             {"say": "Emma sets the clock of the pool below the clock of the balancer.", "mark": ["emma", "app"], "notes": [["app", "pool: 300 s", "mint"], ["mid", "balancer: 350 s", "sand"]]},
+             {"say": "So the pool closes the connection itself, and the first ticket gets a new one.", "mark": ["app", "ta"], "move": GO_A, "notes": [["ta", "200", "mint"]]},
+             {"say": "And each purchase has a number, so a second try sells nothing two times.", "mark": ["tb"], "move": GO_B, "notes": [["right", "purchase 7001", "mint"]]},
+         ]},
+        {"part": 5, "title": "A limit for each wait", "show": ALL,
+         "beats": [
+             {"say": "One call waits for a connection, and then for an answer.", "mark": ["app"], "move": [[AB, "req", 0]], "notes": [["app", "1 s and 1 s", "sand"]]},
+             {"say": "An answer in small pieces passes both limits, and it needs ten seconds.", "mark": ["ta"], "move": [[BA, "back", 0, "back"], [BA, "back", 600, "back"], [BA, "back", 1200, "back"]], "notes": [["ta", "10 s", "danger"]]},
+             {"say": "Only a limit for the full call stops it.", "mark": ["app"], "notes": [["app", "deadline: 2 s", "mint"]]},
+         ]},
+        {"part": 6, "title": "All clocks on one line", "show": ALL,
+         "beats": [
+             {"say": "The pool of the app has the shortest clock for a quiet connection.", "mark": ["app"], "notes": [["app", "300 s", "mint"]]},
+             {"say": "The balancer waits a little longer.", "mark": ["bal"], "notes": [["app", "300 s", "mint"], ["mid", "350 s", "sand"]]},
+             {"say": "The servers wait the longest, so nobody sends into a dead connection.", "mark": ["ta", "tb"], "notes": [["app", "300 s", "mint"], ["mid", "350 s", "sand"], ["right", "400 s", "sand"]]},
+         ]},
     ],
 }

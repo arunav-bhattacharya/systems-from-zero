@@ -11,9 +11,14 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -29,6 +34,9 @@ import java.util.concurrent.atomic.AtomicLong;
  *       Reads each HTTP request, adds X-Forwarded-For with the client's address, and sends it to a
  *       backend over the balancer's own pooled connections.
  *
+ * With -Dhealth=5 it asks each backend GET /health every 5 seconds. After two bad answers in a row, the
+ * backend is out of the list, and after one good answer it is in the list again.
+ *
  * Backends are host:port, for example 127.0.0.1:8081,127.0.0.1:8082.
  * In the lab box: java /labs/net/src/demo/java/sfz/net/l12/demo/Lb.java l4 8080 127.0.0.1:8081 5 &
  */
@@ -41,12 +49,41 @@ public class Lb {
         String mode = args[0];
         int port = Integer.parseInt(args[1]);
         backends = List.of(args[2].split(","));
+        int health = Integer.getInteger("health", 0);
+        if (health > 0) Thread.ofVirtual().start(() -> check(health));
         if (mode.equals("l4")) l4(port, args.length > 3 ? Integer.parseInt(args[3]) : 0);
         else l7(port);
     }
 
     static String pick() {
-        return backends.get(Math.floorMod(NEXT.getAndIncrement(), backends.size()));     // round robin
+        List<String> list = backends.stream().filter(b -> !OUT.contains(b)).toList();
+        if (list.isEmpty()) list = backends;                                             // all are bad: try them all
+        return list.get(Math.floorMod(NEXT.getAndIncrement(), list.size()));             // round robin
+    }
+
+    // ---------------------------------------------------------------- health check: "are you well?"
+    static final Set<String> OUT = ConcurrentHashMap.newKeySet();
+
+    static void check(int seconds) {
+        HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(1)).build();
+        Map<String, Integer> bad = new HashMap<>();
+        while (true) {
+            for (String b : backends) {
+                boolean good;
+                try {
+                    good = http.send(HttpRequest.newBuilder(URI.create("http://" + b + "/health")).timeout(Duration.ofSeconds(1)).build(),
+                            HttpResponse.BodyHandlers.discarding()).statusCode() == 200;
+                } catch (Exception e) {
+                    good = false;
+                }
+                int n = good ? 0 : bad.getOrDefault(b, 0) + 1;
+                bad.put(b, n);
+                if (n > 0 && n <= 2) log("health check " + b + ": no answer, " + n + " of 2" + (n == 2 ? ", out of the list" : ""));
+                if (n == 2) OUT.add(b);
+                if (good && OUT.remove(b)) log("health check " + b + ": answer 200, in the list again");
+            }
+            sleep(seconds * 1000L);
+        }
     }
 
     static void log(String s) {
@@ -75,7 +112,12 @@ public class Lb {
             AtomicLong last = new AtomicLong(System.nanoTime());
             Object state = new Object();
             boolean[] forgotten = {false};
-            Thread.ofVirtual().start(() -> pump(backend, client, last, () -> false));
+            Thread.ofVirtual().start(() -> {
+                if (pump(backend, client, last, () -> false)) return;
+                synchronized (state) {
+                    if (!forgotten[0]) close(client);                                // the backend died: tell the client
+                }
+            });
             if (idleSeconds > 0) {
                 Thread.ofVirtual().start(() -> {
                     while (!client.isClosed()) {
@@ -112,20 +154,22 @@ public class Lb {
 
     interface Check { boolean refuse(); }
 
-    static void pump(Socket from, Socket to, AtomicLong last, Check refuse) {
+    /** True: the end came in the normal way. */
+    static boolean pump(Socket from, Socket to, AtomicLong last, Check refuse) {
         byte[] buf = new byte[16 * 1024];
         try {
             InputStream in = from.getInputStream();
             OutputStream out = to.getOutputStream();
             for (int n = in.read(buf); n >= 0; n = in.read(buf)) {
-                if (refuse.refuse()) return;
+                if (refuse.refuse()) return true;
                 last.set(System.nanoTime());
                 out.write(buf, 0, n);
                 out.flush();
             }
             to.shutdownOutput();                                                     // pass the FIN on
+            return true;
         } catch (IOException e) {
-            // one side went away
+            return false;                                                            // one side went away
         }
     }
 
