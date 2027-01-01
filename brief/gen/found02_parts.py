@@ -175,7 +175,7 @@ def sections(figs, tries, refs):
          "steps": [8, 10], "still": "9.96", "body": P2, "figure": figs["queue"], "try": tries["queue"]},
         {"h": "p50 and p99", "q": "Which number belongs on the dashboard?", "next": "What if the app has ten servers?",
          "steps": [11, 12], "still": "12.96", "body": P3, "no_figure": "Three numbers and their questions are a table. The film shows the sorted payments.", "refs": refs["dynamo"], "try": tries["pct"]},
-        {"h": "Add counts, not percentiles", "q": "What if the app has ten servers?", "next": "Can a speed test miss a slow moment?",
+        {"h": "Add counts, not percentiles", "aside": {"title": "How does a real service count?", "body": "A small library in the service counts each request into the boxes of a histogram. In Java, this can be Micrometer. A second program, for example Prometheus, collects the counts again and again, for example each 15 seconds. A dashboard such as Grafana draws p50 and p99 from them."}, "q": "What if the app has ten servers?", "next": "Can a speed test miss a slow moment?",
          "steps": [13, 14], "still": "14.96", "body": P4, "figure": figs["pods"], "try": tries["pods"], "box": "mistake"},
         {"h": "A speed test that lies", "q": "Can a speed test miss a slow moment?", "next": "What if one page needs a hundred answers?",
          "steps": [15, 17], "still": "16.96", "body": P5, "figure": figs["omission"], "refs": refs["wrk2"], "try": tries["lying"]},
