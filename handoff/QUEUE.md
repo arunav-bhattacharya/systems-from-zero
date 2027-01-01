@@ -8,7 +8,7 @@ Change only the row of your lesson, and only the column of your side. A date, or
 | sql-03 | 2026-12-31 | 2026-12-31 | 2026-12-31, record closed with the real times | 2026-12-31, looked at, second copy on Mac 2 | no: the owner looks first |
 | found-02 | 2026-12-31 | 2026-12-31 | 2026-12-31, record closed with the real times | 2026-12-31, looked at, second copy on Mac 2 | no: the owner looks first |
 | net-01 | 2026-12-31 | 2026-12-31 | 2026-12-31, record closed with the real times | 2026-12-31, looked at, second copy on Mac 2 | no: the owner looks first |
-| net-12 | 2026-12-31 | 2026-12-31, a second voice for steps 5 to 9 | 2026-12-31, record closed again | in work, second render | no: the owner looks first |
+| net-12 | 2026-12-31 | 2026-12-31, a second voice for steps 5 to 9 | 2026-12-31, record closed again | 2026-12-31, second render, looked at, second copy on Mac 2 | no: the owner looks first |
 | os-02 | 2026-12-31 | 2026-12-31 | 2026-12-31, record closed with the real times | 2026-12-31, looked at, second copy on Mac 2 | no: the owner looks first |
 | os-07 | 2026-12-31 | 2026-12-31 | 2026-12-31, record closed with the real times | 2026-12-31, looked at, second copy on Mac 2 | no: the owner looks first |
 | sql-08 | 2026-12-31 | 2026-12-31 | 2026-12-31, record closed with the real times | in work | no: the owner looks first |
