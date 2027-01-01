@@ -210,7 +210,7 @@ Made by a script from g01.json to g26.json. 896 concepts, and each one is new in
 - `derive-05` Trust, but verify: audits, checksums and silent corruption: compare line by line (reconciliation); number of a text (hash, SHA-256); tree of numbers (Merkle tree); chain of numbers (hash chain); number kept outside
 - `derive-06` Doing the right thing: bias, privacy, consent and the law: way of a delete for each copy; throw the key away (crypto-shredding); collect less; measure the faults for each group; a person who can change it
 
-## Core lessons (proposal, the owner decides)
+## Core lessons (approved by the owner on 31 December 2026)
 
 `found-01`, `found-02`, `found-03`, `net-01`, `net-12`, `os-02`, `os-07`, `sql-03`, `sql-08`, `sql-09`, `sql-10`, `store-04`, `store-07`, `cache-06`, `enc-03`, `repl-03`, `repl-04`, `shard-01`, `txn-01`, `txn-02`, `dist-01`, `dist-05`, `msg-01`, `stream-02`, `derive-03`
 

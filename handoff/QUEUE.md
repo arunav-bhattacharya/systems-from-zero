@@ -4,4 +4,4 @@ Change only the row of your lesson, and only the column of your side. A date, or
 
 | Lesson | Cloud: words ready | Mac: voice, times | Cloud: drawn and checked | Mac: rendered | Mac: live |
 |---|---|---|---|---|---|
-| txn-07 | 2026-12-30 | 2026-12-30 | 2026-12-30 | 2026-12-30 | no: waits for STOP 2 |
+| txn-07 | 2026-12-30 | 2026-12-30 | 2026-12-30 | 2026-12-30 | no: ready for the release. The owner said yes to the list on 2026-12-31 |

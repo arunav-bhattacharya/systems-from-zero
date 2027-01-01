@@ -9,10 +9,12 @@ Read in this order: this file, `rules/OWNER-PROMPT.md`, `SKILLS.md`, `../brief/F
 - **The film check does not run there:** the network of the container blocks `dl.google.com`, so Google Chrome cannot be installed. Each step with Chrome (`check look slides empty scan signs`, `figshot.cjs`, `onepage.cjs`) is open until the owner allows that host. The stories do not need it.
 - The private repository `iso-objects` cannot be opened from there.
 - Stories written, checked and pushed: 157 of 157 (g01 to g26).
-- Next: WAIT for the owner's yes to the story list. No film, no voice, no lesson page before it.
-- Tested: four fresh helpers read all stories (two for cause and numbers, two as beginners), about 150 repairs. Each concept is new in one lesson only. `brief/stories/CONCEPTS.md` has the concept list, the 25 core lessons (proposal) and the lessons for an interactive diagram (proposal).
+- **STOP 2 is over.** The owner, 31 December 2026, to "Do you say yes to the 157 stories and the 25 core lessons?": "Yes to both".
+- Next: the words of the core lessons, in the order of `CONCEPTS.md`, one lesson at a time. First found-02.
+- On a Mac now: the release of `txn-07` (`QUEUE.md`, `MAC.md` job 2, step 4).
+- Tested: four fresh helpers read all stories (two for cause and numbers, two as beginners), about 150 repairs. Each concept is new in one lesson only. `brief/stories/CONCEPTS.md` has the concept list, the 25 core lessons (approved) and the lessons for an interactive diagram (proposal).
 - Not done: no command of a story was run, no number was measured. The film check of txn-07 did not run in the cloud (no Chrome there).
-- Open for the owner: yes to the list, the 25 core lessons, split of eight films with two subjects (found-01, found-03, found-06, sql-10, store-08, shard-07, batch-09, derive-06), seven gaps (field `missing`).
+- Open for the owner (do not start these eight before the answer): split of eight films with two subjects (found-01, found-03, found-06, sql-10, store-08, shard-07, batch-09, derive-06), seven gaps (field `missing`).
 
 ## 0. Who does what
 
