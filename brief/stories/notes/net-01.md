@@ -60,3 +60,6 @@ In the cloud: Linux x86_64, Docker, 31 December 2026. `labs/env/net/cityline.sh`
 - A fresh helper looked at all slides: 15 points, all repaired (order of the barriers, the filter of tcpdump, one lost packet, code that connects when the page opens).
 - Ivo is `cu21` (place `cu8-platform`), Tom is the developer, the shop in the telephone story is `cu17`.
 - After a change of the word of a sign, or of a sentence with a sign: make `parts-cues.js` empty with `(function(){})();`, then run `cv.py <film> signs`. If not, the page stops while it loads, with no error text. A command in a terminal must not have the letter `&`: the colours of commands do not find it.
+
+## Check
+2026-12-31, on the Mac: all slides again with the real word times. The record is closed.
