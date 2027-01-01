@@ -1,55 +1,66 @@
 package sfz.found.l01.demo
 
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption.APPEND
+
 /**
- * One log, three derived views. The views are kept up to date as events arrive, then one of them
- * misses an update, and finally all of them are thrown away and rebuilt from the log.
+ * The record (one file) and one copy of it (the sum of Adam on the page "Sales today").
+ * The message of the refund is lost. First a person types the right sum, and then the page is built again from the record.
  */
-private data class Event(val id: String, val merchant: String, val day: String, val kind: String, val cents: Long)
+private val record = Files.createTempFile("payments", ".txt")
 
-private val log = mutableListOf<Event>()                              // the system of record
-private val index = HashMap<String, String>()                         // payment id -> latest status
-private val daily = HashMap<Pair<String, String>, Long>()             // (merchant, day) -> net cents
-private val balanceCache = HashMap<String, Long>()                    // merchant -> all-time balance
+private fun write(line: String) { Files.writeString(record, line + "\n", APPEND) }
+private fun dollars(line: String): Int = line.split(' ').let { (_, shop, d) -> if (shop == "adam") d.toInt() else 0 }
+private fun truth(): Int = Files.readAllLines(record).sumOf(::dollars)
 
-private fun balanceFromLog(merchant: String): Long =                 // the slow path: read everything
-    log.filter { it.merchant == merchant }.sumOf { if (it.kind == "CAPTURED") it.cents else if (it.kind == "REFUNDED") -it.cents else 0 }
-
-private fun balance(merchant: String) = balanceCache.getOrPut(merchant) { balanceFromLog(merchant) }
-
-private fun applyToViews(e: Event, tellCache: Boolean = true) {
-    index[e.id] = e.kind
-    val delta = when (e.kind) { "CAPTURED" -> e.cents; "REFUNDED" -> -e.cents; else -> 0 }
-    if (delta != 0L) daily.merge(e.merchant to e.day, delta, Long::plus)
-    if (tellCache) balanceCache.remove(e.merchant)
+/** The sum, and how far it is: it has all lines up to line [upTo]. */
+private class Page(var sum: Int = 0, var upTo: Int = 0) {
+    /** Reads the lines after [upTo], and adds each one. At most [most] lines. */
+    fun read(most: Int = Int.MAX_VALUE, tell: Boolean = false) {
+        for (line in Files.readAllLines(record).drop(upTo).take(most)) {
+            sum += dollars(line); upTo++
+            if (tell) println("$upTo %-14s sum $sum".format(line))
+        }
+    }
 }
 
-private fun record(e: Event, tellCache: Boolean = true) {
-    log += e                       // 1. the log first
-    applyToViews(e, tellCache)     // 2. then every derived view
-}
-
-private fun show(title: String) {
-    println("-- $title")
-    println("   index:  pay-1=${index["pay-1"]} pay-2=${index["pay-2"]} pay-3=${index["pay-3"]}")
-    println("   daily:  m-cafe 03-02=${daily["m-cafe" to "2026-03-02"] ?: 0} m-cafe 03-03=${daily["m-cafe" to "2026-03-03"] ?: 0} m-books 03-02=${daily["m-books" to "2026-03-02"] ?: 0}")
-    println("   cache:  m-cafe balance=${balance("m-cafe")}   (log says ${balanceFromLog("m-cafe")})")
-}
+private fun show(what: String, sum: Int) = println("%-10s %4d %4d%s".format(what, sum, truth(), if (sum == truth()) "" else " WRONG"))
+private fun title(text: String) { println("-- $text"); println("%-10s %4s %4s".format("", "page", "file")) }
 
 fun main() {
-    record(Event("pay-1", "m-cafe", "2026-03-02", "AUTHORIZED", 4000))
-    record(Event("pay-2", "m-books", "2026-03-02", "AUTHORIZED", 1250))
-    record(Event("pay-1", "m-cafe", "2026-03-02", "CAPTURED", 4000))
-    record(Event("pay-2", "m-books", "2026-03-02", "CAPTURED", 1250))
-    record(Event("pay-3", "m-cafe", "2026-03-02", "AUTHORIZED", 900))
-    record(Event("pay-3", "m-cafe", "2026-03-02", "CAPTURED", 900))
-    show("live views after ${log.size} events")
+    listOf("pay-1 adam 500", "pay-2 adam 20", "pay-3 rosa 20", "pay-4 adam -40").forEach(::write)
 
-    // a refund arrives, but the message that should clear the cache is lost
-    record(Event("pay-1", "m-cafe", "2026-03-03", "REFUNDED", 4000), tellCache = false)
-    show("after a refund the cache never heard about")
+    title("1. a person types the sum")
+    var typed = 520                                       // the message of pay-4 is lost
+    show("pay-4 lost", typed)
+    typed = 480
+    show("typed 480", typed)
+    write("pay-5 adam 70")                                // and the message of pay-5 is lost too
+    show("pay-5 lost", typed)
 
-    // drop every derived view and rebuild it from the log
-    index.clear(); daily.clear(); balanceCache.clear()
-    log.forEach { applyToViews(it) }
-    show("all views dropped and rebuilt from ${log.size} log records")
+    title("2. read all lines again")
+    Files.write(record, Files.readAllLines(record).take(4))   // the day of Adam again, with four lines
+    val new = Page()
+    new.read(tell = true)
+    show("new sum", new.sum)
+
+    title("3. pay-5 in the middle")
+    // the page adds messages, and the new sum reads lines: pay-5 counts two times
+    val mixed = Page(); mixed.read(most = 2)
+    write("pay-5 adam 70"); mixed.sum += 70               // the message
+    mixed.read()                                          // and its line
+    show("msg + line", mixed.sum)
+    // the new sum only reads lines, and notes how far it is
+    Files.write(record, Files.readAllLines(record).take(4))
+    val good = Page(); good.read(most = 2)
+    write("pay-5 adam 70")
+    good.read()
+    show("only lines", good.sum)
+
+    title("4. the next lost message")
+    write("pay-6 adam 30")
+    show("pay-6 lost", good.sum)
+    good.read(tell = true)                                // one minute later, it looks by itself
+    show("next look", good.sum)
+    Files.delete(record)
 }

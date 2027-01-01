@@ -4,7 +4,7 @@ Made by a script from g01.json to g26.json. 890 concepts, and each one is new in
 
 ## Foundations
 
-- `found-01` What a data system is: records, derived data and two kinds of work: record; key; durable; scan; index; cache; system of record; derived data; rebuild by replay
+- `found-01` What a data system is: the record and its copies: record; key; durable; scan; index; cache; system of record; derived data; rebuild by replay
 - `found-02` Latency, percentiles and the tail: request and response; response time; queue; utilization; percentile; histogram; load test; coordinated omission; tail latency amplification; hedged request
 - `found-03` Faults, failures and the people who run systems: fault and failure; redundancy; single point of failure; timeout; retry; goodput; retry storm (metastable failure); exponential backoff and jitter; retry budget; blameless review
 - `found-04` Describing load: the home timeline: load parameter; peak and average; followers and follows; home timeline; fan-out on read; fan-out on write; celebrity problem; hybrid with a threshold

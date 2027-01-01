@@ -7,7 +7,7 @@ Words = script of the film, page, diagram, notes. Scenes = the pictures of the f
 | Lesson | Words | Scenes | Check | Open |
 |---|---|---|---|---|
 | **What data systems are for** | | | | |
-| found-01 What a data system is: records, derived data and two kinds of work | in work |  |  |  |
+| found-01 What a data system is: the record and its copies | in work |  |  |  |
 | found-02 Latency, percentiles and the tail | ready | ready | ready | 1 to run later (notes) |
 | found-03 Faults, failures and the people who run systems |  |  |  |  |
 | found-04 Describing load: the home timeline |  |  |  |  |
