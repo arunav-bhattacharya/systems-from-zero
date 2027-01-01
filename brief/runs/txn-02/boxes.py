@@ -12,4 +12,4 @@ for kind, old, port, mem in (("postgres", '"5432:5432"', "127.0.0.1:55462:5432",
 p = subprocess.run([sh, *(["-f"] if sh == "zsh" else []), str(T / "boxes.sh")], cwd=R, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env={**os.environ, "SFZ_GREENLEAF_URL": "jdbc:postgresql://localhost:55462/greenleaf"})
 log = "\n".join(l.rstrip() for l in p.stdout.splitlines() if not re.search(r"^ *(\S+ )?(Container|Network|Volume|Image) ", l))
 assert log.rstrip().endswith("== end of the boxes"), log[-2000:]
-(R / f"brief/runs/txn-02/boxes{'' if sh == 'zsh' else '-' + sh}.log").write_text(log.rstrip().removesuffix("== end of the boxes").rstrip() + "\n"); print(log)
+(R / f"brief/runs/txn-02/boxes{'' if sh == 'zsh' else '-' + sh}.log").write_text(log.rstrip() + "\n"); print(log)

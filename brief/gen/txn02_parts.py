@@ -3,7 +3,9 @@ numbers. The film tells the story, the stage is the map, and these texts are the
 
 P0 = """Two programs read the same number, each one calculates, and each one writes the full result. Then one of the two changes is lost, and no error comes.
 
-In the database of Greenleaf, each kind of plant is a row of the table `plants`. The column `n` says how many are left. This is what happened to the rose:
+Greenleaf is an app for plant shops. Oskar is a gardener and uses it in his shop. Mila helps him, and sells on the telephone. Olivia is a developer of the app.
+
+In its database, each kind of plant is a row of the table `plants`. The column `n` says how many are left. This is what happened to the rose:
 
 | Time | Who | What | `n` |
 |---|---|---|---|
@@ -117,7 +119,7 @@ WHERE id = 7;
 COMMIT;
 ```
 
-`FOR UPDATE` locks the row at the `SELECT`, in the same way as an `UPDATE`. The first sale reads 10: 3 x 9 = 27 dollars. The second one waits, reads 7, and takes 2 x 10 = 20 dollars.
+`FOR UPDATE` locks the row at the `SELECT`. Another sale of this plant waits, as with an `UPDATE`. The first sale reads 10: 3 x 9 = 27 dollars. The second one waits, reads 7, and takes 2 x 10 = 20 dollars.
 
 | Who | Waits? |
 |---|---|
@@ -141,7 +143,13 @@ If somebody changed the row, its version is not 1 any more, and the answer is `U
 2. Show the person both numbers: "You saw 10. Now it is 7."
 3. Save the new decision with the new version.
 
-This works only if each change makes the version higher, also each sale. And do not write again with no question. The program does not know what the person means.
+And do not write again with no question. After a count by hand, only the person can decide.
+
+This works only if each change makes the version higher, also each sale. So a live service needs this order:
+
+1. Add the column, with 1 in each row. Old programs still work.
+2. All programs make it higher with each change.
+3. Only then, the pages check it.
 
 Next action: run both ways, and look for the zero."""
 
@@ -170,7 +178,9 @@ Now the load: 1,000 sales, 20 programs, each with 2 ms between read and write. F
 
 With no cure, 20 programs read the same number, and one write stays. So 19 of 20 are lost.
 
-On one busy row, a refused sale often needs many tries, and one needed 85. With a limit of five tries, such a sale fails. With 200 plants, the sales rarely meet, and all ways need less than a second.
+Why is `n = n - 1` so quick? Its lock starts after the work of the program. With `FOR UPDATE`, the lock stays during this work, so the sales stand in a line.
+
+In this test, a refused sale begins again with no limit, and one needed 85 tries. With at most five tries, 400 to 423 of 1,000 sales were not done. So on one busy row, take one of the first two ways. With 200 plants, the sales rarely meet, and all were done, also with five tries.
 
 | Question | Way | What waits | Your program must |
 |---|---|---|---|
@@ -191,9 +201,9 @@ A job is a row in a table: here one bill that goes out by mail. A worker is a pr
 | `FOR UPDATE` | 6.1 | 6, but one works and the others wait |
 | `FOR UPDATE SKIP LOCKED` | 2.0 | 6 |
 
-`SKIP LOCKED` jumps over each row that another transaction holds. So each worker takes the next free job. Use it only for such a list. A sum with `SKIP LOCKED` has rows missing, and nobody tells you.
+`SKIP LOCKED` jumps over each row that another transaction holds. So each worker takes the next free job. Use it only for such a list. A report that reads its rows with `SKIP LOCKED` has rows missing, and nobody tells you. In the test, such a sum was 10 and not 20.
 
-If a worker dies, its connection ends, and its transaction too. The lock is free, the job is still open, and the next worker takes it.
+If a worker dies, its connection ends, and its transaction too. The lock is free, the job is still open, and the next worker takes it. This is quick if only the program dies. If its full computer dies, PostgreSQL does not see it at once, and the lock can stay for hours. The setting `tcp_keepalives_idle` makes this time shorter.
 
 For a long job, do not hold the transaction open. It stops the clean-up of old rows in the full database. In the test, 10,000 old rows stayed until the `COMMIT`. So write a time into the row, and commit at once:
 
@@ -211,11 +221,13 @@ WHERE id = (
 RETURNING id;
 ```
 
-If the worker dies, the time goes by, and another worker takes the job. Take a time that is longer than a normal job.
+If the worker dies, the time goes by, and another worker takes the job. Take a time that is longer than a normal job. And give a worker a new name at each start. With its old name, it can finish a job that is not its own any more.
+
+In a live service, change all workers first. An old worker does not look at `taken_until`, and takes the job too.
 
 Now a job can run two times, because a slow worker looks like a dead one. This is also true for the short way: a worker can die after the mail, and before its `COMMIT`. So two more things:
 
-- Give the mail service a key, for example `bill 1`. It sends one mail for each key. The lesson "Rate limiting and idempotency keys" builds such a key.
+- Give the mail service a key, for example `bill 1`. Then it sends one mail for each key. Not each service knows keys, so ask first. If it does not, a second mail is possible. The lesson "Rate limiting and idempotency keys" builds such a key.
 - Mark the job only if it is still yours: `WHERE id = 1 AND worker = 'A'`. With `UPDATE 0`, another worker has it.
 
 Next action: run the three ways, and then kill a worker."""
@@ -263,27 +275,27 @@ You need no cure in these cases:
 - Only one program writes the value, and it does one thing at a time.
 - The new value does not come from the old one, for example "last watered: 9:00".
 
-And a counter of views? One lost view harms nobody. But `views = views + 1` costs nothing more: in three tests, it took 0.6 to 1.0 s, and the way with the loss took 0.8 to 1.0 s. So take it also there.
+And a counter of views? One lost view harms nobody. But `views = views + 1` was not slower in three tests. So take it also there.
 
-Another design has no number. Each sale is a row, and the app adds them up:
+Another design has no number. The app adds up what came in, and takes away each sale:
 
-| | One number | Add up the sales |
+| | One number | Add up the rows |
 |---|---|---|
 | A lost change | possible | not possible |
-| Read it, 10 sales | 0.03 ms | 0.04 ms |
+| Read it, 10 sales | 0.03 ms | 0.05 ms |
 | Read it, 100,000 sales | 0.03 ms | 6 ms |
 | "Not below zero" | one condition | a rule over many rows |
 
 For the last line, see "Write skew and phantoms: when there is no row to lock". Greenleaf keeps both: the sales are the truth, and the number is a quick copy.
 
-With the sales, Olivia finds each wrong number: what came in, minus what was sold. In the test with ten days of the old program, 101 of 200 plants were wrong.
+With the sales, Olivia finds each wrong number: what came in, minus what was sold. This is right only if each sale saves its row and its number in one transaction. In the test with ten days of the old program, 101 of 200 plants were wrong.
 
 The order of the repair:
 
 1. Stop the fault first. All programs that change the number use a cure.
 2. Look at the list of wrong plants, and save it.
-3. Add the difference, and do not write the full number. For the rose: 5 - 8 = -3, so `n = n - 3`. A sale in the same moment counts too.
-4. Count the real plants. A broken pot is in no table.
+3. Add the difference, and do not write the full number. For the rose: 5 - 8 = -3, so `n = n - 3`. A sale in the same moment counts too. In a busy shop, repair each plant in a transaction of its own, so no lock stays long.
+4. Count the real plants. Each difference is a row too, for example "broken: 1", in the same transaction as the number. If only the number changes, the next repair takes the count away.
 
 In the test, a sale came in the middle. The difference gave 4, and 4 was right. The full number gave 5: the new sale was lost.
 

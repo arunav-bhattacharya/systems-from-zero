@@ -17,20 +17,20 @@
 
 1. Ben sees that Anna holds the paper. A program sees nothing: it must ask for the lock. And with the third way, Ben can look and then write too late. In the database, look and write are one command.
 2. Greenleaf, Oskar, Mila, the prices and all amounts are an example. The form of the fault is real: a page loads a number, a person works, and the page sends the full new number.
-3. In step 1, the shop takes orders in the app too. This program sees eight, and says yes to six. The customer took the five plants that were there.
+3. In step 1, the app sees eight, and says yes to six. Nobody types this sale, because only five plants stand there. So the row still says eight in steps 2 and 27.
 4. In step 4, one sale each twenty minutes and a page that is open for two minutes are an example. One of ten is the quick calculation. The test played ten days with sales by chance: for the plants with 270 to 330 sales in ten days, 180 of 2,033 sales had another save between their own look and their own save. That is 8.9 of 100. In a program, this time is some milliseconds, so the fault is rare there, but it does not go away.
 5. In step 5, each command is a transaction of its own, so nobody waits. In step 8, both consoles begin a transaction, so the wait is visible. The result is the same: eight.
 6. In step 9, an old page can stay in use, because the server uses only the three. If your page sends only the full number, the server cannot repair it: change the page too, and refuse the old one.
 7. Step 10 is true for Read Committed. After the wait, PostgreSQL also looks at the WHERE again, as step 11 shows.
 8. In step 11, the table also has the rule CHECK (n >= 0). It is a good second safety, but it gives an error, and the condition gives a clear zero.
 9. In step 12, such a small price rule also fits into SQL. It stands for a rule that is long, or that needs other data.
-10. In step 18, each program works for two milliseconds between look and write. The numbers are from three tests on one Mac with PostgreSQL 18.7 and two processors. A sale that was refused waits for some random milliseconds, and begins again until it is done. One sale needed 85 tries. With a limit of five tries, such a sale fails. So on one busy row, the first two ways are better.
+10. In step 18, each program works for two milliseconds between look and write. The numbers are from three tests on one Mac with PostgreSQL 18.7 and two processors. A sale that was refused waits for some random milliseconds, and begins again until it is done. One sale needed 85 tries. With a limit of five tries, 400 to 423 of 1,000 sales were not done, and with 200 plants, all were done. So on one busy row, the first two ways are better.
 11. In step 20, a worker with the plain SELECT looks and works for one second, and all three start at the same time. In real life, they meet less often, and a customer sometimes gets two bills.
 12. In step 21, a worker that dies after the mail and before its COMMIT leaves the job open. So the mail goes out again. The key of step 22 helps here too.
 13. In step 22, the time must be longer than a normal job. A long job can also move its time forward while it runs. In the test, the time was two seconds and not fifteen minutes. The mail service was a table with a key.
 14. In step 23, the first console waited first, and it got the error. PostgreSQL does not promise which one it ends.
 15. In step 25, the views were counted with twenty programs and no work between look and write: 1.0, 0.9 and 0.8 s when the program calculates, and 1.0, 0.6 and 0.7 s when the database calculates. The sum of 100,000 rows read an index. With no number, the rule “not below zero” is a rule over many rows, and a later video shows this.
-16. In step 27, two hundred plants and ten days are a test. 101 of 200 were wrong, and each wrong number was too high, because only sales were lost. A lost delivery makes it too low.
+16. In step 27, the sum is right only if each sale saves its row and its number in one transaction. In a test with ten days of the old program, 101 of 200 plants were wrong, and each number was too high, because only sales were lost. A lost delivery makes it too low. If a count by hand changes only the number, the next repair takes the count away. So each difference is a row too.
 
 ## Steps
 
@@ -39,42 +39,42 @@
 | 1 | Ten minus three minus two is eight |  | 28 s |
 | 2 | Both sales are saved |  | 28 s |
 | 3 | The page calculates |  | 31 s |
-| 4 | Two minutes |  | 29 s |
-| 5 | Two consoles, one number |  | 33 s |
+| 4 | Two minutes |  | 26 s |
+| 5 | Two consoles, one number |  | 31 s |
 | 6 | Two cashiers, one paper |  | 32 s |
 | 7 | Four ways at the counter |  | 34 s |
 | 8 | The lock comes too late |  | 40 s |
-| 9 | Way one: the database calculates |  | 30 s |
+| 9 | Way one: the database calculates |  | 26 s |
 | 10 | Why it takes the seven |  | 30 s |
 | 11 | Not below zero |  | 38 s |
-| 12 | Way two: lock the row first |  | 39 s |
-| 13 | Who waits, and who does not |  | 29 s |
-| 14 | Way three: a version |  | 41 s |
-| 15 | Zero rows: ask the person |  | 30 s |
+| 12 | Way two: lock the row first |  | 41 s |
+| 13 | Who waits, and who does not |  | 31 s |
+| 14 | Way three: a version |  | 42 s |
+| 15 | Zero rows: ask the person |  | 31 s |
 | 16 | Way four: the database refuses |  | 33 s |
 | 17 | The same name in MySQL |  | 28 s |
-| 18 | One thousand sales, twenty programs |  | 36 s |
-| 19 | Which way, and when |  | 25 s |
+| 18 | One thousand sales, twenty programs |  | 43 s |
+| 19 | Which way, and when |  | 22 s |
 | 20 | Three workers, one job |  | 36 s |
 | 21 | Take the next free one |  | 30 s |
 | 22 | A job of ten minutes |  | 40 s |
 | 23 | Each one waits for the other |  | 41 s |
-| 24 | All parts in one picture |  | 29 s |
-| 25 | When you need no cure |  | 36 s |
+| 24 | All parts in one picture |  | 27 s |
+| 25 | When you need no cure |  | 37 s |
 | 26 | Dos and don’ts |  | 30 s |
-| 27 | The other wrong numbers |  | 36 s |
+| 27 | The other wrong numbers |  | 32 s |
 | 28 | Ten minus three minus two is five |  | 30 s |
 
-Total: about 15:20.
+Total: about 15:15.
 
 ### 1. Ten minus three minus two is eight
 
-**Picture:** Oskar in his greenhouse with his phone, the tables with pots behind him. His screen: “Greenleaf, rose: 8 left”, red, and below it “orders for today: 6 roses”. Behind the scene: one blackboard. Two hands with two pieces of chalk write at the same place, and a red 8 stands over a pale 7. Expected: “5 roses”. Wrong: “8 roses”. At the last sentence: one hand writes “- 3”, the other hand waits and then writes “- 2”, and a green 5 stands below.
+**Picture:** Oskar in his greenhouse with his phone, the tables with pots behind him. His screen: “Greenleaf, rose: 8 left”, red, and beside him a customer with a speech bubble “6?”; the phone answers “yes, 8 left”. Behind the scene: one blackboard. Two hands with two pieces of chalk write at the same place, and a red 8 stands over a pale 7. Expected: “5 roses”. Wrong: “8 roses”. At the last sentence: one hand writes “- 3”, the other hand waits and then writes “- 2”, and a green 5 stands below.
 
 1. Oskar has ten rose plants in his greenhouse.
-2. He sells three, and types it into his app. At the same time, Mila sells two on the telephone.
+2. He sells three, and types it into his app. At the same time, Mila sells two, and types it too.
 3. So five are left. But the app says eight.
-4. In the night, somebody buys six in the app. In the morning, only five plants stand there.
+4. Now a customer asks for six. The app says yes, but only five plants stand there.
 5. No error came, and both sales are saved.
 6. In this video, you stop a lost change, in four ways.
 
@@ -84,7 +84,7 @@ Total: about 15:20.
 
 1. Olivia is a developer. Her team makes this app, Greenleaf.
 2. She opens a console, a window for commands to the database.
-3. The sales are there: Oskar sold three roses, and Mila sold two.
+3. Both sales are there: Oskar sold three roses, and Mila, his helper, sold two.
 4. In the table of the plants, each kind of plant has one row.
 5. The row of the rose says how many are left: eight.
 6. So the sales are right, and the number is wrong. Who writes this number?
@@ -102,14 +102,13 @@ Total: about 15:20.
 
 ### 4. Two minutes
 
-**Picture:** Two bars on one time line, both with the two marks “open” and “save”: a program, a bar as thin as a hair, “some milliseconds”; a person with a telephone, a long bar, “2 minutes”. Then a line of 20 minutes with one sale in it, and the bar of 2 minutes on it: one tenth gets yellow. Then one hundred small squares, nine of them red: “in a test: 180 of 2,033 sales”. Last, the test of the team as two bars, one behind the other with a gap, with a green tick and a grey cloud “and at the same time?”.
+**Picture:** Two bars on one time line, both with the two marks “open” and “save”: a program, a bar as thin as a hair, “some milliseconds”; a person with a telephone, a long bar, “2 minutes”. Then a line of 20 minutes with one sale in it, and the bar of 2 minutes on it: one tenth gets yellow. Last, the test of the team as two bars, one behind the other with a gap, with a green tick and a grey cloud “and at the same time?”.
 
 1. How much time is between the look and the save?
 2. In a program, milliseconds. But a person talks to a customer for two minutes.
 3. Take a plant that sells well: one sale each twenty minutes.
 4. Two minutes are a tenth of twenty minutes. So about one of ten sales meets another one.
-5. In her test, it was nine of one hundred.
-6. The test of the team sold one after the other. So it never saw this.
+5. The test of the team sold one after the other. So it never saw this.
 
 ### 5. Two consoles, one number
 
@@ -119,9 +118,8 @@ Total: about 15:20.
 2. The first console is the page of Oskar, and the second console is the page of Mila.
 3. Both ask for the number of the rose, and both get ten.
 4. The first console writes seven. The second console writes eight.
-5. Five is right, but the row says eight. So the three are gone.
-6. The database got two correct commands, so no error came.
-7. This is a lost change: two programs look at one number, and the last write wins.
+5. Five is right, but the row says eight. So the sale of three is missing in the number.
+6. This is a lost change: two programs look at one number, and the last write wins.
 
 ### 6. Two cashiers, one paper
 
@@ -162,11 +160,10 @@ Total: about 15:20.
 **Picture:** The scene 1 of the counter, small, in the corner. In the editor two lines: SET n = 7 gets grey, and SET n = n - 3 comes below it. The two consoles, the card 10. Left: BEGIN; UPDATE plants SET n = n - 3 WHERE id = 7; pencil 7, lock. Right: BEGIN; UPDATE plants SET n = n - 2 WHERE id = 7; hourglass. Left: COMMIT; 7. Right goes on: UPDATE 1; the card 5, green. No thought cards stand above the consoles now. Last, the letter of the page, “sold: 3, new number: 7”; the server crosses the line with the 7 out and takes the 3.
 
 1. Way one was: write only minus one. In the database, this is one line.
-2. Not: set the number to seven. But: take three away from the number.
-3. The rose has ten again. The first console takes three away, with no COMMIT yet.
-4. The second console takes two away, and waits.
-5. After the COMMIT it goes on, and now the rose has five!
-6. The page can stay as it is. The server now uses only the three, and not the seven.
+2. The rose has ten again. The first console takes three away, with no COMMIT yet.
+3. The second console takes two away, and waits.
+4. After the COMMIT it goes on, and now the rose has five!
+5. The page can stay as it is. The server now uses only the three, and not the seven.
 
 ### 10. Why it takes the seven
 
@@ -201,18 +198,18 @@ Total: about 15:20.
 3. This rule is in the program. So it must read the number first, and then calculate.
 4. So it takes the paper into its hand. SELECT with FOR UPDATE reads the row, and locks it.
 5. The rose has ten again. The first console gets ten, and the lock. Three cost twenty-seven.
-6. The second console asks in the same way, and waits. After the COMMIT, it gets seven.
-7. Seven is fewer than eight, so two cost twenty. Five are left.
+6. The second console asks in the same way, and waits. The first one writes seven, and commits.
+7. Now the second one gets seven. Seven is fewer than eight, so two cost twenty. Five are left.
 
 ### 13. Who waits, and who does not
 
 **Picture:** The card of the rose with the lock of the first console. Four programs come, one at each sentence. “UPDATE rose” and “SELECT ... FOR UPDATE” stand before the lock with an hourglass. “SELECT n” goes past the lock, and comes back with 10, green: “the page of a customer”. “UPDATE rose, market” goes to another card with its own lock, and is ready. Then a fifth one, an old program: it looked before with no lock, cloud 10; it waits at its UPDATE and then writes a red 8. Last, a clock beside the lock: a short green piece “some milliseconds”, and a person with a cup of tea, red, “not here”.
 
-1. Who waits for this lock? Each program that changes this row, or asks for the same lock.
+1. Ten roses again, and the first console has the lock. Who waits? Each program that needs it too.
 2. A plain SELECT does not wait. Who only opens the page sees ten at once.
 3. Each other plant has its own lock.
 4. But one old program breaks it. It looks with no lock, waits at its UPDATE, and writes eight.
-5. So all programs must use the cure.
+5. So each program that changes the number must use one of the four ways.
 6. And be quick, because all other sales of the rose wait.
 
 ### 14. Way three: a version
@@ -222,7 +219,7 @@ Total: about 15:20.
 1. But some pages have no minus. Oskar counts the roses by hand, and types how many he found.
 2. Such a page is open for minutes, and no lock may stay so long.
 3. So each row gets one more column, its version. Each change makes it one higher, also a sale.
-4. Take the same two sales. The rose has ten again, version one, and both consoles see it.
+4. We show it with the same two sales. The rose has ten again, version one, and both consoles see it.
 5. The first console writes seven and version two, but only if the version is still one.
 6. The second console does the same with eight. But the version is two now. Zero rows!
 7. The check and the write are one command. So nobody comes between them.
@@ -234,52 +231,52 @@ Total: about 15:20.
 1. What does the program do with the zero? First, it looks at the row again: seven, version two.
 2. Then the page of Mila shows both numbers: you saw ten, and now it is seven.
 3. She sold two. So she saves five, if the version is still two. It is.
-4. Why does no program do this alone? After a count by hand, only a person can decide.
+4. Why ask? Minus two is easy for a program. But after a count by hand, only a person can decide.
 5. A program that does not look at the zero says: saved. Then a change is lost again.
 
 ### 16. Way four: the database refuses
 
-**Picture:** The scene 4 of the counter in the corner: the person with the cap. A dial “level” goes from “Read Committed” to “Repeatable Read”. The two consoles, the card 10: BEGIN ISOLATION LEVEL REPEATABLE READ; on both sides; each has a photo “10” pinned above it. Left: n = 7; COMMIT. Right: n = 8; an hourglass; then the real line ERROR: could not serialize access due to concurrent update, and 40001 in a yellow frame; the card stays 7. An arrow goes back to BEGIN with “try 2 of 5”; a new photo “7”; 7 - 2 = 5; UPDATE 1; COMMIT; the card 5, green.
+**Picture:** The scene 4 of the counter in the corner: the person with the cap. A dial “level” goes from “Read Committed” to “Repeatable Read”. The two consoles, the card 10: BEGIN ISOLATION LEVEL REPEATABLE READ; on both sides; each has a photo “10” pinned above it. Left: n = 7, a pencil number. Right: n = 8; an hourglass. Left: COMMIT; 7 in ink. Then on the right the real line ERROR: could not serialize access due to concurrent update, and 40001 in a yellow frame; the card stays 7. An arrow goes back to BEGIN with “try 2 of 5”; a new photo “7”; 7 - 2 = 5; UPDATE 1; COMMIT; the card 5, green.
 
 1. Way four was the person who watches. The database does this at a stronger level.
 2. At Repeatable Read, all commands of a transaction see one snapshot.
-3. The rose has ten again, and both consoles see it. The first console writes seven, and commits.
-4. The second console waited with its eight, and now it gets an error: 40001.
+3. The rose has ten again, and both consoles see it. The first console writes seven.
+4. The second console wants to write eight, and waits. After the COMMIT, it gets an error: 40001.
 5. It means: this row changed after your snapshot, and nothing was saved.
 6. So each program needs a loop: begin again, at most five times. Now it gets seven, and writes five.
 
 ### 17. The same name in MySQL
 
-**Picture:** Two consoles with the logo of MySQL, and the same sign “Repeatable Read, the normal level here”. The card 10. Both: START TRANSACTION; SELECT: 10. Left: n = 7; COMMIT. Right: n = 8; an hourglass; then the real line: Query OK, 1 row affected; COMMIT; the card 8, red. Beside it, small, the last picture of step 16 with PostgreSQL: 40001, and then 5. Last, two lines with a green tick below the logo: “SET n = n - 2” and “FOR UPDATE”, both with a 5.
+**Picture:** Two consoles with the logo of MySQL, and the same sign “Repeatable Read, the normal level here”. The card 10. Both: START TRANSACTION; SELECT: 10. Left: n = 7, a pencil number. Right: n = 8; an hourglass. Left: COMMIT; 7 in ink. Then on the right the real line: Query OK, 1 row affected; COMMIT; the card 8, red. Beside it, small, the last picture of step 16 with PostgreSQL: 40001, and then 5. Last, two lines with a green tick below the logo: “SET n = n - 2” and “FOR UPDATE”, both with a 5.
 
 1. Is this the same in each database? She tries MySQL.
 2. Its normal level has the same name, Repeatable Read.
-3. The rose has ten there too, and both consoles see it. The first console writes seven, and commits.
-4. The second console waits, and writes eight. No error comes, and the three are lost.
+3. The rose has ten there too, and both consoles see it. The first console writes seven.
+4. The second console waits. After the COMMIT, it writes eight: no error, and the three are lost.
 5. So do not trust the name of a level. Try it.
 6. Way one and way two work in MySQL too.
 
 ### 18. One thousand sales, twenty programs
 
-**Picture:** The console “test on a laptop”. Twenty small programs stand round one card, all with the cloud “1,000”; twenty pens, and only one “999” stays: “20 sales, and the number goes down by 1”. Then the real lines of load.log, each at its word: no cure: lost 944, 950, 949, red. Four rows: lost 0, 0, 0, 0, green. Then bars for the time, first run: 0.6 s, 4.6 s, 4.4 s, 4.5 s, and at the two last ones a small counter “tries: 3,247 and 3,223”. Last, two hundred cards in place of one, and the twenty programs rarely meet: all bars are below 1 s.
+**Picture:** The console “test on a laptop”. Twenty small programs stand round one card, all with the cloud “1,000”; twenty pens, and only one “999” stays: “20 sales, and the number goes down by 1”. Then the real lines of load.log, each at its word: no cure: lost 944, 950, 949, red. Four rows: lost 0, 0, 0, 0, green. Then bars for the time, first run: 0.6 s, 4.6 s, 4.4 s, 4.5 s, and at the two last ones a small counter “tries: 3,247 and 3,223”. Then the two bars again with a stop sign “5 tries”: “not done: 411 and 420”, yellow. Last, two hundred cards in place of one, and the twenty programs rarely meet: all bars are below 1 s.
 
 1. Now one thousand sales of one plant, with twenty programs at once.
 2. With no cure, about nine hundred and fifty are lost.
 3. Twenty programs see the same number, and only one write stays. So nineteen of twenty are lost.
 4. With each of the four ways, no sale is lost.
-5. When the database calculates, it takes about half a second. With the lock, over four.
+5. The database alone needs half a second. With the lock, over four: it stays while a program works.
 6. The version and the stronger level need over four too, and more than three thousand tries.
-7. With two hundred plants, the sales rarely meet. Then each way needs less than a second.
+7. Here, a refused sale tries again with no limit. With five tries, four of ten are not done.
+8. With two hundred plants, the sales rarely meet. Then each way needs less than a second.
 
 ### 19. Which way, and when
 
 **Picture:** A table with four rows and three columns, and each row comes at its word; head: “when”, “what waits”, “the program must”. Row 1, “n = n - 3”: “plus or minus”; “the others, very short”; “look at UPDATE 0”. Row 2, “FOR UPDATE”: “the program calculates”; “the others, as long as you hold it”; “be quick”. Row 3, “version”: “a person has the page open”; “nobody at the look”; “look at 0 rows, and ask”. Row 4, “Repeatable Read”: “you need one snapshot anyway”; “the other writer”; “catch 40001, and begin again”. Row 1 has a green star “first choice”.
 
-1. Which way do you take? Four questions help.
-2. Is it only plus or minus? Let the database calculate. It is the quickest way.
-3. Does your program need the number first? Lock the row, and then read it.
-4. Is a person in between? Take a version, and show both numbers.
-5. Does your transaction need one snapshot anyway? Then take the stronger level, with the loop.
+1. Which way do you take? For plus and minus, let the database calculate. It is the quickest way.
+2. Does your program need the number first? Lock the row, and then read it.
+3. Is a person in between? Take a version, and show both numbers.
+4. Does your transaction need one snapshot anyway? Then take the stronger level, with the loop.
 
 ### 20. Three workers, one job
 
@@ -333,21 +330,21 @@ Total: about 15:20.
 
 **Picture:** One map. In the middle the table plants with the row of the rose and its lock, and the row of the market below it. On the left three pages: “sale”, with an arrow “- 3, only if n >= 3”; “price rule” on the server, with an arrow “FOR UPDATE” and back; “count by hand”, with an arrow “only if version = 1”. Below them a transaction with two rows, and the sign “first 7, then 8”. From the sale an arrow to the table jobs on the right; three workers take the rows 1, 2, 3, and a letter with a key goes to the mail service. At each arrow back a small answer: 1, 0, 40001. Each part lights up at its word.
 
-1. All parts in one picture. In the middle is the row of the rose.
-2. A sale sends minus three, and the database calculates. Zero rows means: not enough.
+1. All parts in one picture. A sale sends minus three, and the database calculates.
+2. Zero rows means: not enough.
 3. The price rule locks the row first. Then it calculates, and writes.
-4. The count by hand brings its version back. Zero rows means: ask the person.
+4. The count by hand sends the version that it read. Zero rows means: ask the person.
 5. Who needs two rows takes them in the same order.
 6. And each sale makes a job. Each worker takes the next free one.
 
 ### 25. When you need no cure
 
-**Picture:** Four cards in two rows. 1: one program and one row, no other arrow: green. 2: a watering can and “last watered: 9:00”, two hands write 9:00 and 9:05, and 9:05 stays: green. 3: a counter “views: 41” with two lines: “program: 1.0 s, 950 lost” and “views = views + 1: 1.0 s, 0 lost”. 4: a table sales with no number beside it, and the sum below it: 10 rows, 0.04 ms; 100,000 rows, 6 ms, yellow. Last, the table plants of Greenleaf with its number, and the table sales behind it, with a line between them.
+**Picture:** Four cards in two rows. 1: one program and one row, no other arrow: green. 2: a watering can and “last watered: 9:00”, two hands write 9:00 and 9:05, and 9:05 stays: green. 3: a counter “views: 41” with two lines: “program: 1.0 s, 950 lost” and “views = views + 1: 1.0 s, 0 lost”. 4: two tables, “came in” and “sold”, with no number beside them, and the sum below: 10 sales, 0.05 ms; 100,000 sales, 6 ms, yellow. Last, the table plants of Greenleaf with its number, and the table sales behind it, with a line between them.
 
 1. Do you always need a cure? No. If only one program writes, nobody comes between.
 2. Or if the new value does not come from the old one: watered at nine.
 3. One lost view harms nobody. But plus one in the UPDATE costs nothing more.
-4. Another way: store no number. Each sale is a row, and the app adds them up.
+4. Another way: store no number. The app adds up what came in, and takes away each sale.
 5. So no sale is lost, and ten sales are quick.
 6. One hundred thousand took six milliseconds, nearly two hundred times longer than one number.
 7. So Greenleaf keeps both: the sales, and the number for a quick look.
@@ -365,21 +362,20 @@ Total: about 15:20.
 
 ### 27. The other wrong numbers
 
-**Picture:** The server of step 9, live now, with a green tick. Then the console “greenleaf, the real database”. The sum for the rose: came 10, sold 3 + 2 = 5, so 5 is right; the row says 8. Then the console “test: ten days of the old program”: plants 200, wrong 101; the first lines of the real list: plant 3, 543, 521; plant 6, 904, 901; rose, 8, 5. Then the card of the rose: a hand wants to write 5, red cross, because a small sale “- 1” comes in this moment; then the hand writes “- 3”: 8 - 1 - 3 = 4, and the list says 4 too, green. Last, Oskar with a pencil between the pots; a broken pot lies on the floor, and no table knows it.
+**Picture:** The server of step 9, live now, with a green tick. Then the console “greenleaf, the real database”. The sum for the rose: came 10, sold 3 + 2 = 5, so 5 is right; the row says 8. Then the card of the rose: a hand wants to write 5, red cross, because a small sale “- 1” comes in this moment; then the hand writes “- 3”: 8 - 1 - 3 = 4, and the list says 4 too, green. Last, Oskar with a pencil between the pots; a broken pot lies on the floor; a new row “broken, 1” goes into the list, the number and the sum both go from 4 to 3, green.
 
 1. The new server is live. But the old wrong numbers are still there.
 2. How to find them? What came in, minus what was sold, must be the number.
 3. Ten roses came, and five were sold. So five is right, and the row says eight.
-4. In a test with ten days of the old program, half of all plants were wrong.
-5. Does she write five? No. Maybe somebody sells a rose at this moment.
-6. She writes minus three, and then this sale counts too.
-7. Then Oskar counts the real plants, because a broken pot is in no table.
+4. Does she write five? No. Maybe somebody sells a rose at this moment.
+5. She writes minus three, and then this sale counts too.
+6. Then Oskar counts the real plants. A broken pot gets a row too, because the sum must see it.
 
 ### 28. Ten minus three minus two is five
 
 **Picture:** The greenhouse of step 1, Oskar calm now. His phone: “Greenleaf, rose: 0 left”; then ten new roses stand on the table, and the phone says “10 left”. Behind the scene again: the blackboard with 10; one hand writes “- 3”, the other hand waits, then it writes “- 2”; a green 5. His phone: “5 left”, and five pots stand on the table. Your turn: a white sheet with three lines “get, calculate, save”, a magnifying glass over it, and below it UPDATE plants SET n = n - 3 WHERE id = 7 AND n >= 3;.
 
-1. The last five are sold. Some days later, ten new roses come, and Oskar sells three.
+1. These roses are sold. Some days later, ten new roses come, and Oskar sells three.
 2. At the same time, Mila sells two.
 3. The app says five. And five plants stand in the greenhouse.
 4. Now it is your turn. Look in your code for a number that a program loads, changes and saves.

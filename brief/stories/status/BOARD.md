@@ -2,7 +2,7 @@
 
 Words = script of the film, page, diagram, notes. Scenes = the pictures of the film. Check = a fresh checker looked at all of it. This file is made by `tools/board.py`.
 
-**Ready of 158: words 19, scenes 17, check 17.** The voices and the films: `python3 tools/filmq.py status`.
+**Ready of 158: words 19, scenes 18, check 18.** The voices and the films: `python3 tools/filmq.py status`.
 
 | Lesson | Words | Scenes | Check | Open |
 |---|---|---|---|---|
@@ -113,7 +113,7 @@ Words = script of the film, page, diagram, notes. Scenes = the pictures of the f
 | shard-09 Inside a search cluster: OpenSearch nodes, shards and replicas |  |  |  |  |
 | **Transactions** | | | | |
 | txn-01 What a transaction promises: ACID and isolation levels | ready | ready | ready | 3 to run later (notes) |
-| txn-02 Lost updates: row locks, SKIP LOCKED and job queues | ready |  |  | 4 to run later (notes) |
+| txn-02 Lost updates: row locks, SKIP LOCKED and job queues | ready | in work | ready | 5 to run later (notes) |
 | txn-03 Write skew and phantoms: when there is no row to lock |  |  |  |  |
 | txn-04 MVCC: versions, snapshots and VACUUM |  |  |  |  |
 | txn-05 Concurrency control: locks, deadlocks and SSI |  |  |  |  |
@@ -121,7 +121,7 @@ Words = script of the film, page, diagram, notes. Scenes = the pictures of the f
 | txn-07 Atomic commit across machines: two-phase commit and XA | ready | ready |  |  |
 | txn-08 Transactions in NoSQL |  |  |  |  |
 | **Faults, time and truth** | | | | |
-| dist-01 Partial failure: networks that lose, delay and duplicate | ready | in work | ready | 4 to run later (notes) |
+| dist-01 Partial failure: networks that lose, delay and duplicate | ready | ready | ready | 4 to run later (notes) |
 | dist-02 Detecting failure: timeouts, heartbeats and gray failure |  |  |  |  |
 | dist-03 Clocks you can't trust: wall clocks, monotonic clocks and NTP |  |  |  |  |
 | dist-04 Process pauses: when your own program stops the world |  |  |  |  |

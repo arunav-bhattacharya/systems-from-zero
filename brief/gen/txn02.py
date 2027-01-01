@@ -18,7 +18,7 @@ RUNS = ROOT / "brief/runs/txn-02"
 
 # ---------------------------------------------------------------- the numbers of the texts stand in the logs
 log = lambda n: (RUNS / n).read_text()
-for n in ("film", "mysql", "load", "repair"): assert log(n + ".log").rstrip().endswith(f"== end of {n}.sh"), n
+for n in ("film", "mysql", "load", "repair", "limit"): assert log(n + ".log").rstrip().endswith(f"== end of {n}.sh"), n
 load, repair = log("load.log"), log("repair.log")
 for want in ("no cure              taken    56   lost  944   tries  1,000", "no cure              taken   929   lost   71", "tries  3,247", "tries  3,223", "tries  1,061", "tries  1,071", "18 mails for 6 bills", "sale  85"): assert want in load, want
 for want in (r"2033 \| +180 \| +8\.9", r"200 \| +101 \| +0 \|", r"UPDATE 101", r"rose \| 4 \| +4", r"rose \| 5 \| +4"): assert re.search(want, repair), want
@@ -31,7 +31,8 @@ def sh(src):
 TRIES = {
  "lose": {"title": "Lose three roses", "minutes": 5,
   "steps": ["Open a terminal in the `labs` folder. Docker must be on. Keep this terminal for all boxes, because later boxes use the names of this one.",
-            "`db` is a short name for a long command: `-f` names the file that describes the database. `up -d --wait` starts it in the background, and waits until it is ready.",
+            "`db` is a short name for a long command: `-f` names the file that describes the database. `up -d --wait` starts it in the background, and waits until it is ready. The first time, Docker downloads PostgreSQL (about 500 MB).",
+            "`\"$@\"` stands for all words that you write behind `db`. `L02` keeps the path of the folder with the files of this lesson.",
             "`psql` is the console of PostgreSQL. `exec -T` runs it in the container of the database, and `<` gives it the commands of a file. `-q` hides short messages, and `-U sfz` is the name of the login.",
             "Be careful: `greenleaf.sql` deletes the database `greenleaf` of an earlier run, and makes it again. It touches no other database.",
             "`source` reads a small file with the consoles into your terminal. `consoles` opens all three.",
@@ -142,7 +143,7 @@ first "$BOTH"
             "`demo` runs `Sales.kt`: 1,000 sales with 20 programs, with no cure and with each way. It needs about 15 seconds, and the first start needs more.",
             "In `demo`, `-q` hides the messages of Gradle, `-Pmain` is the name of the program, and `-Pargs=one` means: one plant. `< /dev/null` keeps it from reading the next lines that you paste.",
             "The last part needs MySQL. The first time, Docker downloads it (about 800 MB). Leave this part out if you do not want that.",
-            "`consoles mysql` opens the consoles there, and `consoles` opens those of PostgreSQL again.",
+            "`consoles mysql` opens the consoles there, and `consoles` opens those of PostgreSQL again. Be careful: `REPLACE INTO` deletes an old row with the same `id`, and writes a new one.",
             "Be careful: `my down -v` stops the MySQL of the labs, and deletes it with all its data. Leave this line out if you want to keep other lessons in it.",
             "Guess the last number of both databases."],
   "code": sh(r"""
@@ -186,7 +187,8 @@ consoles
  "jobs": {"title": "Three workers, and one of them dies", "minutes": 6,
   "steps": ["`demo JobsKt` runs six jobs of one second with three workers, in three ways. `A1` means: worker A sent bill 1. Guess the seconds of each way.",
             "Then the three consoles play three workers. `kill_first` stops the program of the first console at once, with `kill -9`, and opens a new one. Guess which job the new one gets.",
-            "`take` writes a time into the row, here 2 seconds. `sleep 3` waits until it is over, and the worker A is still not ready.",
+            "`take A` prints the command that takes a job for worker A, and `$(...)` puts this text into the line. The command writes a time into the row, here 2 seconds. `sleep 3` waits until it is over, and the worker A is still not ready.",
+            "Be careful: `DELETE FROM mails` deletes all rows of this table. It is only for the test, so that you can run the box again.",
             "`ON CONFLICT DO NOTHING` saves a key only if it is not there. The table `mails` plays the mail service: `INSERT 0 1` is a mail that goes out, and `INSERT 0 0` is none."],
   "code": sh(r"""
 demo JobsKt
@@ -269,6 +271,7 @@ first "$ALL"
             "`checked` is a view, a query with a name. It calculates the right number for each plant: what came in, minus what was sold. `coalesce(x, 0)` means: 0 if no sale is there.",
             "Guess how many of 200 plants are wrong.",
             "The `UPDATE` adds the difference, and not the full number. The next time, it finds no wrong plant, so it changes nothing.",
+            "Then Oskar finds a broken pot. The box saves it as a row in `sales`, with the seller `broken`. Guess if the repair takes it back.",
             "`close_consoles` closes the consoles. The last line, `down -v`, stops the database of the labs and deletes it with all its data. Leave this line out if you want to keep your other lessons in it."],
   "code": sh(r"""
 db exec -T db psql -q -U sfz -d greenleaf \
@@ -298,6 +301,15 @@ first "$REPAIR"
 first "$REPAIR"
 first "$COUNT"
 first "$LOOK"
+echo "== one pot is broken"
+first "WITH taken AS (
+    UPDATE plants
+    SET n = n - 1, version = version + 1
+    WHERE id = 7 AND n >= 1 RETURNING id)
+  INSERT INTO sales (plant, pieces, seller, saved)
+  SELECT id, 1, 'broken', now() FROM taken;"
+first "$REPAIR"
+first "$LOOK"
 close_consoles
 db down -v
 """)},
@@ -310,10 +322,10 @@ AFTER = {
  "load": "PostgreSQL refuses with 40001, and 7 stays until the program begins again. MySQL writes 8 with no error. Your times and tries are different. With no cure, about 950 of 1,000 sales are lost, and with each way 0.",
  "jobs": "About 6, 6 and 2 seconds. With the plain `SELECT`, each bill goes out three times. The new console gets job 1, because the dead worker did not finish it. In the last part, worker A gets `UPDATE 0`, and only one mail goes out.",
  "circle": "After about one second, one console gets `deadlock detected`. The other move is saved: 13 and 7. With one order, both moves are saved: 9 and 11.",
- "repair": "Your numbers are the same, because the test makes its chance in the same way each time. After the repair, no plant is wrong, and the rose has 5.",
+ "repair": "Your numbers are the same, because the test makes its chance in the same way each time. After the repair, no plant is wrong, and the rose has 5. The broken pot makes it 4, and the next repair changes nothing, because the sum sees the row. A real app has a table of its own for broken plants.",
 }
 if (RUNS / "boxes.log").exists():      # the real output of each box, in the order of the page
-    boxes = re.split(r"== box \d+\n", log("boxes.log"))[1:]
+    boxes = re.split(r"== box \d+\n", log("boxes.log").rstrip().removesuffix("== end of the boxes"))[1:]
     for (k, t), out in zip(TRIES.items(), boxes): t["expect"] = "```text\n" + out.strip("\n") + "\n```\n\n" + AFTER[k]
 else:
     for k, t in TRIES.items(): t["expect"] = AFTER[k]

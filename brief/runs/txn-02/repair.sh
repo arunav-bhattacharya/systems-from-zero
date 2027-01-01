@@ -28,7 +28,13 @@ say "5 the same moment, and the repair writes the full number"
 olddays; echo "(the same ten old days again: the rose has 8, and 5 is right)"
 first "BEGIN;"; first "UPDATE plants SET n = n - 1 WHERE id = 7 AND n >= 1;"; first "INSERT INTO sales (plant, pieces, seller, saved) VALUES (7, 1, 'Oskar', now());"
 second_waits "UPDATE plants p SET n = c.right_number FROM checked c WHERE c.id = p.id AND c.n <> c.right_number;"; first "COMMIT;"; second_goes_on; P -c "SELECT * FROM checked WHERE id = 7"
-say "6 no number at all: count the sales of one plant. 10 rows, and 100,000 rows"
+say "6 a count by hand: a pot is broken. The number changes, and the broken pot gets a row in the same transaction"
+olddays; P -qc "$FIX"; P -c "SELECT * FROM checked WHERE id = 7"
+echo "-- only the number: the next repair takes the count away"
+P -c "UPDATE plants SET n = n - 1 WHERE id = 7"; P -c "$FIX"; P -c "SELECT * FROM checked WHERE id = 7"
+echo "-- the number and a row"
+P -c "WITH taken AS (UPDATE plants SET n = n - 1, version = version + 1 WHERE id = 7 AND n >= 1 RETURNING id) INSERT INTO sales (plant, pieces, seller, saved) SELECT id, 1, 'broken', now() FROM taken"; P -c "$FIX"; P -c "SELECT * FROM checked WHERE id = 7"
+say "7 no number at all: count the sales of one plant. 10 rows, and 100,000 rows"
 P -q <<'S'
 CREATE TABLE many (plant int NOT NULL, pieces int NOT NULL);
 INSERT INTO many SELECT 1, 1 FROM generate_series(1, 10);

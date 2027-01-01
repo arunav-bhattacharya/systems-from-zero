@@ -2,27 +2,27 @@
 """The script of the film of txn-02, "Ten minus three minus two is eight". Run: python3 brief/gen/txn02_film.py
 It writes videos/films/txn-02/story.json and commands.txt. Each output that the film shows is in brief/runs/txn-02: film.log (the work by hand with two or
 three consoles), mysql.log (the same two sales in MySQL 8.4), load.log (1,000 sales with 20 programs, and the list of jobs) and repair.log (ten days with the
-old program, and the repair of the wrong numbers)."""
+old program, and the repair of the wrong numbers) and limit.log (the same sales with at most five tries)."""
 import json, pathlib, re
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 S = []
 def step(title, picture, *lines, **k): S.append({"title": title, "picture": picture, **k, "lines": list(lines)})
 
 step("Ten minus three minus two is eight",
-     "Oskar in his greenhouse with his phone, the tables with pots behind him. His screen: “Greenleaf, rose: 8 left”, red, and below it “orders for today: 6 roses”. Behind the scene: one blackboard. Two hands with two pieces of chalk write at the same place, and a red 8 stands over a pale 7. Expected: “5 roses”. Wrong: “8 roses”. At the last sentence: one hand writes “- 3”, the other hand waits and then writes “- 2”, and a green 5 stands below.",
+     "Oskar in his greenhouse with his phone, the tables with pots behind him. His screen: “Greenleaf, rose: 8 left”, red, and beside him a customer with a speech bubble “6?”; the phone answers “yes, 8 left”. Behind the scene: one blackboard. Two hands with two pieces of chalk write at the same place, and a red 8 stands over a pale 7. Expected: “5 roses”. Wrong: “8 roses”. At the last sentence: one hand writes “- 3”, the other hand waits and then writes “- 2”, and a green 5 stands below.",
      "Oskar has ten rose plants in his greenhouse.",
-     "He sells three, and types it into his app. At the same time, Mila sells two on the telephone.",
+     "He sells three, and types it into his app. At the same time, Mila sells two, and types it too.",
      "So five are left. But the app says eight.",
-     "In the night, somebody buys six in the app. In the morning, only five plants stand there.",
+     "Now a customer asks for six. The app says yes, but only five plants stand there.",
      "No error came, and both sales are saved.",
      "In this video, you stop a lost change, in four ways.",
-     open={"problem": "Oskar has ten roses. Two sales at the same time take three and two. The app says eight, and the next morning, a customer wants plants that are not there.",
+     open={"problem": "Oskar has ten roses. Two sales at the same time take three and two. The app says eight, and then it says yes to a customer who wants six.",
            "topic": "Lost changes, and four ways to stop them", "promise": "You lose one of two changes on purpose. You stop it in four ways. And you let many workers share one list of jobs."})
 step("Both sales are saved",
      "The name card of Olivia, “developer of Greenleaf, an app for plant shops”. Her console “greenleaf, the real database”. First the table sales with the real lines: Oskar, 3, opened 10:14:10, saved 10:16:10; Mila, 2, opened 10:14:40, saved 10:16:40; a green tick at both pieces. Then the table plants with the columns id, name, n; the row 7, rose, 8 lights up, and the 8 gets a red frame. Two small portraits, Oskar and Mila, at their lines. Last, a question mark at the 8, and a pen with no hand.",
      "Olivia is a developer. Her team makes this app, Greenleaf.",
      "She opens a console, a window for commands to the database.",
-     "The sales are there: Oskar sold three roses, and Mila sold two.",
+     "Both sales are there: Oskar sold three roses, and Mila, his helper, sold two.",
      "In the table of the plants, each kind of plant has one row.",
      "The row of the rose says how many are left: eight.",
      "So the sales are right, and the number is wrong. Who writes this number?")
@@ -35,12 +35,11 @@ step("The page calculates",
      "But Mila opened her page before he saved. Her page still says ten.",
      "It sends ten minus two: eight. And the eight goes over the seven.")
 step("Two minutes",
-     "Two bars on one time line, both with the two marks “open” and “save”: a program, a bar as thin as a hair, “some milliseconds”; a person with a telephone, a long bar, “2 minutes”. Then a line of 20 minutes with one sale in it, and the bar of 2 minutes on it: one tenth gets yellow. Then one hundred small squares, nine of them red: “in a test: 180 of 2,033 sales”. Last, the test of the team as two bars, one behind the other with a gap, with a green tick and a grey cloud “and at the same time?”.",
+     "Two bars on one time line, both with the two marks “open” and “save”: a program, a bar as thin as a hair, “some milliseconds”; a person with a telephone, a long bar, “2 minutes”. Then a line of 20 minutes with one sale in it, and the bar of 2 minutes on it: one tenth gets yellow. Last, the test of the team as two bars, one behind the other with a gap, with a green tick and a grey cloud “and at the same time?”.",
      "How much time is between the look and the save?",
      "In a program, milliseconds. But a person talks to a customer for two minutes.",
      "Take a plant that sells well: one sale each twenty minutes.",
      "Two minutes are a tenth of twenty minutes. So about one of ten sales meets another one.",
-     "In her test, it was nine of one hundred.",
      "The test of the team sold one after the other. So it never saw this.")
 step("Two consoles, one number",
      "Two consoles side by side, both “test”: left “first console: the page of Oskar”, right “second console: the page of Mila”. Above them the row of the rose as one large card: 10. Typed on the left: SELECT n FROM plants WHERE id = 7; 10. The same on the right: 10. Above each console a small thought card “10”. Left: UPDATE plants SET n = 7 WHERE id = 7; UPDATE 1; the card 7. Right: UPDATE plants SET n = 8 WHERE id = 7; UPDATE 1; the card 8, red; three small roses fall off the card. A paper: 10 - 3 - 2 = 5, green. Last, the name “lost change”, and small below it “lost update”.",
@@ -48,8 +47,7 @@ step("Two consoles, one number",
      "The first console is the page of Oskar, and the second console is the page of Mila.",
      "Both ask for the number of the rose, and both get ten.",
      "The first console writes seven. The second console writes eight.",
-     "Five is right, but the row says eight. So the three are gone.",
-     "The database got two correct commands, so no error came.",
+     "Five is right, but the row says eight. So the sale of three is missing in the number.",
      "This is a lost change: two programs look at one number, and the last write wins.")
 step("Two cashiers, one paper",
      "A small theatre with two counters, soft 3D: Anna on the left, Ben on the right, one paper between them: “free seats: 50”. Both look at the paper, and both get a thought cloud “50”. Anna gives a ticket to a visitor, and writes 49 on the paper. Ben gives a ticket to a visitor; his cloud still says 50; he writes 49 over the 49. Two visitors go to two seats. The paper with 49, red, beside the hall with two taken seats: 50 - 2 = 48. Last, the evening: the hall is full, and one visitor stands at the door with a ticket.",
@@ -79,7 +77,6 @@ step("The lock comes too late",
 step("Way one: the database calculates",
      "The scene 1 of the counter, small, in the corner. In the editor two lines: SET n = 7 gets grey, and SET n = n - 3 comes below it. The two consoles, the card 10. Left: BEGIN; UPDATE plants SET n = n - 3 WHERE id = 7; pencil 7, lock. Right: BEGIN; UPDATE plants SET n = n - 2 WHERE id = 7; hourglass. Left: COMMIT; 7. Right goes on: UPDATE 1; the card 5, green. No thought cards stand above the consoles now. Last, the letter of the page, “sold: 3, new number: 7”; the server crosses the line with the 7 out and takes the 3.",
      "Way one was: write only minus one. In the database, this is one line.",
-     "Not: set the number to seven. But: take three away from the number.",
      "The rose has ten again. The first console takes three away, with no COMMIT yet.",
      "The second console takes two away, and waits.",
      "After the COMMIT it goes on, and now the rose has five!",
@@ -109,22 +106,22 @@ step("Way two: lock the row first",
      "This rule is in the program. So it must read the number first, and then calculate.",
      "So it takes the paper into its hand. SELECT with FOR UPDATE reads the row, and locks it.",
      "The rose has ten again. The first console gets ten, and the lock. Three cost twenty-seven.",
-     "The second console asks in the same way, and waits. After the COMMIT, it gets seven.",
-     "Seven is fewer than eight, so two cost twenty. Five are left.")
+     "The second console asks in the same way, and waits. The first one writes seven, and commits.",
+     "Now the second one gets seven. Seven is fewer than eight, so two cost twenty. Five are left.")
 step("Who waits, and who does not",
      "The card of the rose with the lock of the first console. Four programs come, one at each sentence. “UPDATE rose” and “SELECT ... FOR UPDATE” stand before the lock with an hourglass. “SELECT n” goes past the lock, and comes back with 10, green: “the page of a customer”. “UPDATE rose, market” goes to another card with its own lock, and is ready. Then a fifth one, an old program: it looked before with no lock, cloud 10; it waits at its UPDATE and then writes a red 8. Last, a clock beside the lock: a short green piece “some milliseconds”, and a person with a cup of tea, red, “not here”.",
-     "Who waits for this lock? Each program that changes this row, or asks for the same lock.",
+     "Ten roses again, and the first console has the lock. Who waits? Each program that needs it too.",
      "A plain SELECT does not wait. Who only opens the page sees ten at once.",
      "Each other plant has its own lock.",
      "But one old program breaks it. It looks with no lock, waits at its UPDATE, and writes eight.",
-     "So all programs must use the cure.",
+     "So each program that changes the number must use one of the four ways.",
      "And be quick, because all other sales of the rose wait.")
 step("Way three: a version",
      "The scene 3 of the counter in the corner. Oskar at a table, he counts pots by hand; his phone with the page “rose”: fields “number”, “text”, “price”; a clock: 5 minutes. Then the row of the rose gets a new column: version 1. A small sale “- 1” goes by in grey, and the version goes to 2, as an example; then the row stands at 10 and version 1. The two consoles: both SELECT n, version: 10, 1. Left: UPDATE plants SET n = 7, version = 2 WHERE id = 7 AND version = 1; UPDATE 1; the card 7, version 2. Right: UPDATE plants SET n = 8, version = 2 WHERE id = 7 AND version = 1; the “1” and the “2” of the card are compared, not equal; UPDATE 0, yellow; the card stays 7.",
      "But some pages have no minus. Oskar counts the roses by hand, and types how many he found.",
      "Such a page is open for minutes, and no lock may stay so long.",
      "So each row gets one more column, its version. Each change makes it one higher, also a sale.",
-     "Take the same two sales. The rose has ten again, version one, and both consoles see it.",
+     "We show it with the same two sales. The rose has ten again, version one, and both consoles see it.",
      "The first console writes seven and version two, but only if the version is still one.",
      "The second console does the same with eight. But the version is two now. Zero rows!",
      "The check and the write are one command. So nobody comes between them.")
@@ -133,37 +130,37 @@ step("Zero rows: ask the person",
      "What does the program do with the zero? First, it looks at the row again: seven, version two.",
      "Then the page of Mila shows both numbers: you saw ten, and now it is seven.",
      "She sold two. So she saves five, if the version is still two. It is.",
-     "Why does no program do this alone? After a count by hand, only a person can decide.",
+     "Why ask? Minus two is easy for a program. But after a count by hand, only a person can decide.",
      "A program that does not look at the zero says: saved. Then a change is lost again.")
 step("Way four: the database refuses",
-     "The scene 4 of the counter in the corner: the person with the cap. A dial “level” goes from “Read Committed” to “Repeatable Read”. The two consoles, the card 10: BEGIN ISOLATION LEVEL REPEATABLE READ; on both sides; each has a photo “10” pinned above it. Left: n = 7; COMMIT. Right: n = 8; an hourglass; then the real line ERROR: could not serialize access due to concurrent update, and 40001 in a yellow frame; the card stays 7. An arrow goes back to BEGIN with “try 2 of 5”; a new photo “7”; 7 - 2 = 5; UPDATE 1; COMMIT; the card 5, green.",
+     "The scene 4 of the counter in the corner: the person with the cap. A dial “level” goes from “Read Committed” to “Repeatable Read”. The two consoles, the card 10: BEGIN ISOLATION LEVEL REPEATABLE READ; on both sides; each has a photo “10” pinned above it. Left: n = 7, a pencil number. Right: n = 8; an hourglass. Left: COMMIT; 7 in ink. Then on the right the real line ERROR: could not serialize access due to concurrent update, and 40001 in a yellow frame; the card stays 7. An arrow goes back to BEGIN with “try 2 of 5”; a new photo “7”; 7 - 2 = 5; UPDATE 1; COMMIT; the card 5, green.",
      "Way four was the person who watches. The database does this at a stronger level.",
      "At Repeatable Read, all commands of a transaction see one snapshot.",
-     "The rose has ten again, and both consoles see it. The first console writes seven, and commits.",
-     "The second console waited with its eight, and now it gets an error: 40001.",
+     "The rose has ten again, and both consoles see it. The first console writes seven.",
+     "The second console wants to write eight, and waits. After the COMMIT, it gets an error: 40001.",
      "It means: this row changed after your snapshot, and nothing was saved.",
      "So each program needs a loop: begin again, at most five times. Now it gets seven, and writes five.")
 step("The same name in MySQL",
-     "Two consoles with the logo of MySQL, and the same sign “Repeatable Read, the normal level here”. The card 10. Both: START TRANSACTION; SELECT: 10. Left: n = 7; COMMIT. Right: n = 8; an hourglass; then the real line: Query OK, 1 row affected; COMMIT; the card 8, red. Beside it, small, the last picture of step 16 with PostgreSQL: 40001, and then 5. Last, two lines with a green tick below the logo: “SET n = n - 2” and “FOR UPDATE”, both with a 5.",
+     "Two consoles with the logo of MySQL, and the same sign “Repeatable Read, the normal level here”. The card 10. Both: START TRANSACTION; SELECT: 10. Left: n = 7, a pencil number. Right: n = 8; an hourglass. Left: COMMIT; 7 in ink. Then on the right the real line: Query OK, 1 row affected; COMMIT; the card 8, red. Beside it, small, the last picture of step 16 with PostgreSQL: 40001, and then 5. Last, two lines with a green tick below the logo: “SET n = n - 2” and “FOR UPDATE”, both with a 5.",
      "Is this the same in each database? She tries MySQL.",
      "Its normal level has the same name, Repeatable Read.",
-     "The rose has ten there too, and both consoles see it. The first console writes seven, and commits.",
-     "The second console waits, and writes eight. No error comes, and the three are lost.",
+     "The rose has ten there too, and both consoles see it. The first console writes seven.",
+     "The second console waits. After the COMMIT, it writes eight: no error, and the three are lost.",
      "So do not trust the name of a level. Try it.",
      "Way one and way two work in MySQL too.")
 step("One thousand sales, twenty programs",
-     "The console “test on a laptop”. Twenty small programs stand round one card, all with the cloud “1,000”; twenty pens, and only one “999” stays: “20 sales, and the number goes down by 1”. Then the real lines of load.log, each at its word: no cure: lost 944, 950, 949, red. Four rows: lost 0, 0, 0, 0, green. Then bars for the time, first run: 0.6 s, 4.6 s, 4.4 s, 4.5 s, and at the two last ones a small counter “tries: 3,247 and 3,223”. Last, two hundred cards in place of one, and the twenty programs rarely meet: all bars are below 1 s.",
+     "The console “test on a laptop”. Twenty small programs stand round one card, all with the cloud “1,000”; twenty pens, and only one “999” stays: “20 sales, and the number goes down by 1”. Then the real lines of load.log, each at its word: no cure: lost 944, 950, 949, red. Four rows: lost 0, 0, 0, 0, green. Then bars for the time, first run: 0.6 s, 4.6 s, 4.4 s, 4.5 s, and at the two last ones a small counter “tries: 3,247 and 3,223”. Then the two bars again with a stop sign “5 tries”: “not done: 411 and 420”, yellow. Last, two hundred cards in place of one, and the twenty programs rarely meet: all bars are below 1 s.",
      "Now one thousand sales of one plant, with twenty programs at once.",
      "With no cure, about nine hundred and fifty are lost.",
      "Twenty programs see the same number, and only one write stays. So nineteen of twenty are lost.",
      "With each of the four ways, no sale is lost.",
-     "When the database calculates, it takes about half a second. With the lock, over four.",
+     "The database alone needs half a second. With the lock, over four: it stays while a program works.",
      "The version and the stronger level need over four too, and more than three thousand tries.",
+     "Here, a refused sale tries again with no limit. With five tries, four of ten are not done.",
      "With two hundred plants, the sales rarely meet. Then each way needs less than a second.")
 step("Which way, and when",
      "A table with four rows and three columns, and each row comes at its word; head: “when”, “what waits”, “the program must”. Row 1, “n = n - 3”: “plus or minus”; “the others, very short”; “look at UPDATE 0”. Row 2, “FOR UPDATE”: “the program calculates”; “the others, as long as you hold it”; “be quick”. Row 3, “version”: “a person has the page open”; “nobody at the look”; “look at 0 rows, and ask”. Row 4, “Repeatable Read”: “you need one snapshot anyway”; “the other writer”; “catch 40001, and begin again”. Row 1 has a green star “first choice”.",
-     "Which way do you take? Four questions help.",
-     "Is it only plus or minus? Let the database calculate. It is the quickest way.",
+     "Which way do you take? For plus and minus, let the database calculate. It is the quickest way.",
      "Does your program need the number first? Lock the row, and then read it.",
      "Is a person in between? Take a version, and show both numbers.",
      "Does your transaction need one snapshot anyway? Then take the stronger level, with the loop.")
@@ -205,18 +202,18 @@ step("Each one waits for the other",
      "Now Mila waits at the greenhouse row, and holds nothing. Both get through.")
 step("All parts in one picture",
      "One map. In the middle the table plants with the row of the rose and its lock, and the row of the market below it. On the left three pages: “sale”, with an arrow “- 3, only if n >= 3”; “price rule” on the server, with an arrow “FOR UPDATE” and back; “count by hand”, with an arrow “only if version = 1”. Below them a transaction with two rows, and the sign “first 7, then 8”. From the sale an arrow to the table jobs on the right; three workers take the rows 1, 2, 3, and a letter with a key goes to the mail service. At each arrow back a small answer: 1, 0, 40001. Each part lights up at its word.",
-     "All parts in one picture. In the middle is the row of the rose.",
-     "A sale sends minus three, and the database calculates. Zero rows means: not enough.",
+     "All parts in one picture. A sale sends minus three, and the database calculates.",
+     "Zero rows means: not enough.",
      "The price rule locks the row first. Then it calculates, and writes.",
-     "The count by hand brings its version back. Zero rows means: ask the person.",
+     "The count by hand sends the version that it read. Zero rows means: ask the person.",
      "Who needs two rows takes them in the same order.",
      "And each sale makes a job. Each worker takes the next free one.")
 step("When you need no cure",
-     "Four cards in two rows. 1: one program and one row, no other arrow: green. 2: a watering can and “last watered: 9:00”, two hands write 9:00 and 9:05, and 9:05 stays: green. 3: a counter “views: 41” with two lines: “program: 1.0 s, 950 lost” and “views = views + 1: 1.0 s, 0 lost”. 4: a table sales with no number beside it, and the sum below it: 10 rows, 0.04 ms; 100,000 rows, 6 ms, yellow. Last, the table plants of Greenleaf with its number, and the table sales behind it, with a line between them.",
+     "Four cards in two rows. 1: one program and one row, no other arrow: green. 2: a watering can and “last watered: 9:00”, two hands write 9:00 and 9:05, and 9:05 stays: green. 3: a counter “views: 41” with two lines: “program: 1.0 s, 950 lost” and “views = views + 1: 1.0 s, 0 lost”. 4: two tables, “came in” and “sold”, with no number beside them, and the sum below: 10 sales, 0.05 ms; 100,000 sales, 6 ms, yellow. Last, the table plants of Greenleaf with its number, and the table sales behind it, with a line between them.",
      "Do you always need a cure? No. If only one program writes, nobody comes between.",
      "Or if the new value does not come from the old one: watered at nine.",
      "One lost view harms nobody. But plus one in the UPDATE costs nothing more.",
-     "Another way: store no number. Each sale is a row, and the app adds them up.",
+     "Another way: store no number. The app adds up what came in, and takes away each sale.",
      "So no sale is lost, and ten sales are quick.",
      "One hundred thousand took six milliseconds, nearly two hundred times longer than one number.",
      "So Greenleaf keeps both: the sales, and the number for a quick look.")
@@ -229,17 +226,16 @@ step("Dos and don’ts",
      "Do not trust a test with one seller, because this fault needs two.",
      "Do not lock two rows in different orders, because each one can wait for the other.")
 step("The other wrong numbers",
-     "The server of step 9, live now, with a green tick. Then the console “greenleaf, the real database”. The sum for the rose: came 10, sold 3 + 2 = 5, so 5 is right; the row says 8. Then the console “test: ten days of the old program”: plants 200, wrong 101; the first lines of the real list: plant 3, 543, 521; plant 6, 904, 901; rose, 8, 5. Then the card of the rose: a hand wants to write 5, red cross, because a small sale “- 1” comes in this moment; then the hand writes “- 3”: 8 - 1 - 3 = 4, and the list says 4 too, green. Last, Oskar with a pencil between the pots; a broken pot lies on the floor, and no table knows it.",
+     "The server of step 9, live now, with a green tick. Then the console “greenleaf, the real database”. The sum for the rose: came 10, sold 3 + 2 = 5, so 5 is right; the row says 8. Then the card of the rose: a hand wants to write 5, red cross, because a small sale “- 1” comes in this moment; then the hand writes “- 3”: 8 - 1 - 3 = 4, and the list says 4 too, green. Last, Oskar with a pencil between the pots; a broken pot lies on the floor; a new row “broken, 1” goes into the list, the number and the sum both go from 4 to 3, green.",
      "The new server is live. But the old wrong numbers are still there.",
      "How to find them? What came in, minus what was sold, must be the number.",
      "Ten roses came, and five were sold. So five is right, and the row says eight.",
-     "In a test with ten days of the old program, half of all plants were wrong.",
      "Does she write five? No. Maybe somebody sells a rose at this moment.",
      "She writes minus three, and then this sale counts too.",
-     "Then Oskar counts the real plants, because a broken pot is in no table.")
+     "Then Oskar counts the real plants. A broken pot gets a row too, because the sum must see it.")
 step("Ten minus three minus two is five",
      "The greenhouse of step 1, Oskar calm now. His phone: “Greenleaf, rose: 0 left”; then ten new roses stand on the table, and the phone says “10 left”. Behind the scene again: the blackboard with 10; one hand writes “- 3”, the other hand waits, then it writes “- 2”; a green 5. His phone: “5 left”, and five pots stand on the table. Your turn: a white sheet with three lines “get, calculate, save”, a magnifying glass over it, and below it UPDATE plants SET n = n - 3 WHERE id = 7 AND n >= 3;.",
-     "The last five are sold. Some days later, ten new roses come, and Oskar sells three.",
+     "These roses are sold. Some days later, ten new roses come, and Oskar sells three.",
      "At the same time, Mila sells two.",
      "The app says five. And five plants stand in the greenhouse.",
      "Now it is your turn. Look in your code for a number that a program loads, changes and saves.",
@@ -247,12 +243,13 @@ step("Ten minus three minus two is five",
      "And look at the answer: one row, or zero.")
 
 LOG = lambda n: (ROOT / "brief/runs/txn-02" / f"{n}.log").read_text()
-for n in ("film", "mysql", "load", "repair"): assert LOG(n).rstrip().endswith(f"== end of {n}.sh"), n
+for n in ("film", "mysql", "load", "repair", "limit"): assert LOG(n).rstrip().endswith(f"== end of {n}.sh"), n
 load = LOG("load"); one = load[load.index("== 1 "):load.index("== 2 ")]; many = load[load.index("== 2 "):load.index("== 3 ")]
 val = lambda text, way: [tuple(float(x.replace(",", "")) for x in m) for m in re.findall(rf"^{way} +taken +[\d,]+ +lost +([\d,]+) +tries +([\d,]+) .*?(\d+) +([\d.]+) s$", text, re.M)]
 assert [x[0] for x in val(one, "no cure")] == [944, 950, 949] and all(x[0] == 0 for w in ("database calculates", "lock at the read", "version", "Repeatable Read") for x in val(one, w) + val(many, w))
 assert [val(one, w)[0][3] for w in ("database calculates", "lock at the read", "version", "Repeatable Read")] == [0.6, 4.6, 4.4, 4.5] and (val(one, "version")[0][1], val(one, "Repeatable Read")[0][1]) == (3247, 3223)
 assert all(4 < x[3] < 5 for w in ("lock at the read", "version", "Repeatable Read") for x in val(one, w)) and all(x[3] < 1 for w in ("no cure", "version", "Repeatable Read") for x in val(many, w))
+nd = [int(x) for x in re.findall(r"^(?:version|Repeatable Read) .*not done (\d+)$", LOG("limit"), re.M)]; assert nd == [411, 420, 400, 414, 401, 423] + [0] * 6, nd
 rep = LOG("repair"); assert re.search(r"7 \|  2033 \| +180 \| +8\.9", rep) and re.search(r" 200 \| +101 \| +0 \|", rep)
 
 story = {
@@ -263,20 +260,20 @@ story = {
  "limits": [
   "Ben sees that Anna holds the paper. A program sees nothing: it must ask for the lock. And with the third way, Ben can look and then write too late. In the database, look and write are one command.",
   "Greenleaf, Oskar, Mila, the prices and all amounts are an example. The form of the fault is real: a page loads a number, a person works, and the page sends the full new number.",
-  "In step 1, the shop takes orders in the app too. This program sees eight, and says yes to six. The customer took the five plants that were there.",
+  "In step 1, the app sees eight, and says yes to six. Nobody types this sale, because only five plants stand there. So the row still says eight in steps 2 and 27.",
   "In step 4, one sale each twenty minutes and a page that is open for two minutes are an example. One of ten is the quick calculation. The test played ten days with sales by chance: for the plants with 270 to 330 sales in ten days, 180 of 2,033 sales had another save between their own look and their own save. That is 8.9 of 100. In a program, this time is some milliseconds, so the fault is rare there, but it does not go away.",
   "In step 5, each command is a transaction of its own, so nobody waits. In step 8, both consoles begin a transaction, so the wait is visible. The result is the same: eight.",
   "In step 9, an old page can stay in use, because the server uses only the three. If your page sends only the full number, the server cannot repair it: change the page too, and refuse the old one.",
   "Step 10 is true for Read Committed. After the wait, PostgreSQL also looks at the WHERE again, as step 11 shows.",
   "In step 11, the table also has the rule CHECK (n >= 0). It is a good second safety, but it gives an error, and the condition gives a clear zero.",
   "In step 12, such a small price rule also fits into SQL. It stands for a rule that is long, or that needs other data.",
-  "In step 18, each program works for two milliseconds between look and write. The numbers are from three tests on one Mac with PostgreSQL 18.7 and two processors. A sale that was refused waits for some random milliseconds, and begins again until it is done. One sale needed 85 tries. With a limit of five tries, such a sale fails. So on one busy row, the first two ways are better.",
+  "In step 18, each program works for two milliseconds between look and write. The numbers are from three tests on one Mac with PostgreSQL 18.7 and two processors. A sale that was refused waits for some random milliseconds, and begins again until it is done. One sale needed 85 tries. With a limit of five tries, 400 to 423 of 1,000 sales were not done, and with 200 plants, all were done. So on one busy row, the first two ways are better.",
   "In step 20, a worker with the plain SELECT looks and works for one second, and all three start at the same time. In real life, they meet less often, and a customer sometimes gets two bills.",
   "In step 21, a worker that dies after the mail and before its COMMIT leaves the job open. So the mail goes out again. The key of step 22 helps here too.",
   "In step 22, the time must be longer than a normal job. A long job can also move its time forward while it runs. In the test, the time was two seconds and not fifteen minutes. The mail service was a table with a key.",
   "In step 23, the first console waited first, and it got the error. PostgreSQL does not promise which one it ends.",
   "In step 25, the views were counted with twenty programs and no work between look and write: 1.0, 0.9 and 0.8 s when the program calculates, and 1.0, 0.6 and 0.7 s when the database calculates. The sum of 100,000 rows read an index. With no number, the rule “not below zero” is a rule over many rows, and a later video shows this.",
-  "In step 27, two hundred plants and ten days are a test. 101 of 200 were wrong, and each wrong number was too high, because only sales were lost. A lost delivery makes it too low."],
+  "In step 27, the sum is right only if each sale saves its row and its number in one transaction. In a test with ten days of the old program, 101 of 200 plants were wrong, and each number was too high, because only sales were lost. A lost delivery makes it too low. If a count by hand changes only the number, the next repair takes the count away. So each difference is a row too."],
  "poster": "1.9",
  "say": {"PostgreSQL": "post gress", "MySQL": "my sequel", "SQL": "sequel", "UPDATE": "update", "SELECT": "select", "FOR UPDATE": "for update", "SKIP LOCKED": "skip locked", "COMMIT": "commit", "BEGIN": "begin", "40001": "forty thousand one"}, "fine": [],
  "view": {"open": [1], "analogy": [6, 7], "back": [2, 3, 28], "job": [2, 3, 5, 8, 9, 11, 12, 14, 17, 18, 20, 21, 27], "where": [19, 24], "when": [25], "dos": [26],

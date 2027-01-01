@@ -20,7 +20,7 @@ EIGHT = figure("The last save goes over the one before it", "Two sales of the sa
 LL = "Four steps of the second console: it reads 10, calculates 8, waits for the lock, and writes 8. The lock comes after the calculation."
 LW = [("read", "10", "sky"), ("calculate", "10 - 2 = 8", "sky"), ("wait", "for the lock", "acc"), ("write", "8", "peach")]
 LP = [("read", "10", "sky"), ("calculate", "10 - 2 = 8", "sky"), ("wait", "for the lock of the first console", "acc"), ("write", "8, and not 5", "peach")]
-LATE = figure("The lock comes after the calculation", "The way of the second console.", flow(LL, LW), flow(LL, LP, wide=False), "From part 2 of `film.log`. While it waits, the first console writes 7.")
+LATE = figure("The lock comes after the calculation", "The way of the second console.", flow(LL, LW), flow(LL, LP, wide=False), "From part 2 of `film.log`. The first console wrote 7 before this wait, and commits during it.")
 
 
 def stack(cards, accent=None):
@@ -62,7 +62,7 @@ def circle(wide):
          ("reply*", 1, 0, ("deadlock detected", "40P01")), ("reply", 1, 2, ("UPDATE 1", "goes on"))], wide=wide)
 
 
-CIRCLE = figure("Each one holds what the other one needs", "Two moves in opposite directions, from the top to the bottom.", circle(True), circle(False), "From part 13 of `film.log`: the error came after 1,002 ms.")
+CIRCLE = figure("Each one holds what the other one needs", "Two moves in opposite directions, from the top to the bottom.", circle(True), circle(False), "From part 13 of `film.log`: the error came after 1,003 ms.")
 
 LR = "Two ways to repair the rose while one rose is sold. Before, the number is 8 and 5 is right. Then a sale takes 1. The full number writes 5, and 4 is right. The difference, minus 3, gives 4, and 4 is right."
 VR = [("Write the full number", stack([("n = 8, and 5 is right", "lilac"), ("a sale: minus 1", "sky"), ("the repair writes 5", "stone"), ("5, but 4 is right", "peach")])),
