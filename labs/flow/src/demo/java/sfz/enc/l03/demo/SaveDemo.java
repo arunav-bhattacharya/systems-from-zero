@@ -7,6 +7,8 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.util.List;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
 
 /**
  * Edith makes the letters of the app larger. Three programs save this one change, and the phone number stays or goes.
@@ -67,6 +69,17 @@ public class SaveDemo {
         }
     }
 
+    /** Two programs, each with its own connection. Both wait at a gate, and then they send their commands together. */
+    static void bothAtOnce() throws Exception {
+        var gate = new CyclicBarrier(2);
+        try (var two = Executors.newFixedThreadPool(2)) {
+            var a = two.submit(() -> { try (Connection db = open()) { gate.await(); writeField(db, "text", "large"); } return null; });
+            var b = two.submit(() -> { try (Connection db = open()) { gate.await(); writeField(db, "lang", "fr"); } return null; });
+            a.get();
+            b.get();
+        }
+    }
+
     static void edith(Connection db) throws SQLException {
         try (var st = db.createStatement()) {
             st.execute("CREATE TABLE IF NOT EXISTS customers (id bigint PRIMARY KEY, name text NOT NULL, settings jsonb NOT NULL)");
@@ -83,8 +96,8 @@ public class SaveDemo {
             edith(db);
             System.out.println("before: " + read(db));
             if (way.equals("field")) {
-                writeField(db, "text", "large");
-                if (two) writeField(db, "lang", "fr");
+                if (two) bothAtOnce();
+                else writeField(db, "text", "large");
             } else {
                 String first = read(db), second = read(db);        // with "two", both read before one writes
                 if (way.equals("old")) System.out.println("reads:  " + json.readValue(first, Settings.class));

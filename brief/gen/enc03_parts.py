@@ -1,7 +1,7 @@
 """The seven parts of lesson enc-03: one part for each chapter of the film (videos/films/enc-03), with Olivia, the row of Edith and the
 same numbers. The film tells the story, the stage is the map, and these texts are the work at the desk."""
 
-P0 = """An old program that writes a full record back deletes each field that it does not know. No error comes.
+P0 = """An old program that writes a full document back deletes each field that it does not know. No error comes.
 
 Fernpay keeps one row for each customer. The column `settings` is a document (`jsonb`): a text with named fields, which the database can read and change. Two programs write it:
 
@@ -22,24 +22,28 @@ A second table keeps each change. For Edith, customer 42, it shows who was last:
 The settings page has a class with two fields. It reads the document into this class, changes the letters, and writes the class back:
 
 ```java
-record Settings(String lang, String text) {}
+record Settings(
+    String lang, String text) {}
 
 Settings s = json.readValue(
     stored, Settings.class);
 s = new Settings(s.lang(), "large");
-String back = json.writeValueAsString(s);
+String back =
+    json.writeValueAsString(s);
 ```
 
 ```kotlin
 data class OldSettings(
     val lang: String, val text: String)
 
-val s: OldSettings = mapper.readValue(stored)
-val back = mapper.writeValueAsString(
-    s.copy(text = "large"))
+val s: OldSettings =
+    mapper.readValue(stored)
+val back =
+    mapper.writeValueAsString(
+        s.copy(text = "large"))
 ```
 
-Why does no error come? The library for JSON here is Jackson. Version 2 stops at an unknown field, and many programs switch this check off. In version 3, it is off from the start. The demo also works without it.
+Why does no error come? The library for JSON here is Jackson. Version 2 stops at an unknown field, and many programs switch this check off. In version 3, it is off from the start. The demo switches it off too.
 
 This is good for reading: an old program can read new data. It is dangerous when the program writes the document back.
 
@@ -100,14 +104,16 @@ The second cure is a tree. It holds all fields with their names, also the unknow
 ObjectNode s =
     (ObjectNode) json.readTree(stored);
 s.put("text", "large");
-String back = json.writeValueAsString(s);
+String back =
+    json.writeValueAsString(s);
 ```
 
 ```kotlin
 val s =
     mapper.readTree(stored) as ObjectNode
 s.put("text", "large")
-val back = mapper.writeValueAsString(s)
+val back =
+    mapper.writeValueAsString(s)
 ```
 
 Which one do you need? Look at two changes at the same moment: A sets the letters to large, and B sets the language to French. Both read before one of them writes:
@@ -121,6 +127,25 @@ Which one do you need? Look at two changes at the same moment: A sets the letter
 The tree saves the phone, but the change of A is lost. This is a lost update. The lesson "Lost updates: row locks, SKIP LOCKED and job queues" has the cures. So take the command for one field when the data is in a database. Take the tree for files and messages.
 
 The cure must be in the old program before the new field comes. So first release the settings page, wait for its last old copy, and then show the new field.
+
+What is lost is still in the table of changes. Put a number back only where the field is missing:
+
+```sql
+UPDATE customers c
+SET settings = jsonb_set(
+      c.settings, '{phone}', l.phone)
+FROM (
+  SELECT DISTINCT ON (customer_id)
+    customer_id, after->'phone' AS phone
+  FROM customer_log
+  WHERE program = 'profile page'
+  ORDER BY customer_id, at DESC) l
+WHERE c.id = l.customer_id
+  AND l.phone IS NOT NULL
+  AND NOT c.settings ? 'phone';
+```
+
+`DISTINCT ON` with this order takes the last save of the profile page for each customer. If a person took the number out there, `l.phone` is `NULL`, and it stays out.
 
 Next action: run the three ways, and then the two at the same moment."""
 
@@ -151,13 +176,13 @@ Not each `ALTER TABLE` is this small. The test table has 500,000 rows:
 |---|---|---|
 | `ADD COLUMN`, empty or with a fixed value | An entry in the catalog, its own list of tables and columns | about 1 ms |
 | `DROP COLUMN` | An entry too. The old values stay in the rows until each row changes | about 1 ms |
-| `ADD COLUMN ... DEFAULT clock_timestamp()` | Writes the full table again, because each row gets another value | about 330 ms |
-| `ALTER COLUMN id TYPE numeric` | Writes the full table again | 330 to 430 ms |
+| `ADD COLUMN ... DEFAULT clock_timestamp()` | Writes the full table again, because each row gets another value | 300 to 360 ms |
+| `ALTER COLUMN id TYPE numeric` | Writes the full table again | 330 to 440 ms |
 | `SET NOT NULL` | Reads all rows, and writes none | grows with the table |
 
 A change that writes or reads the full table keeps its lock for all this time. With a large table, people wait for minutes.
 
-Next action: run the box, and look at the two file numbers. A new number means that the table was written again."""
+Next action: run the box, and compare the three file numbers. A new number means that the table was written again."""
 
 P4 = """Set `lock_timeout` before each `ALTER TABLE` on a busy table. An `ALTER` of 1 ms can stop each reader, because readers stand behind it in the line.
 
@@ -198,9 +223,9 @@ Step 2 is a release. The new program writes both, and still reads the document:
 
 ```sql
 UPDATE customers
-SET settings = jsonb_set(
-      settings, '{phone}', '"01632 960777"'),
-    phone = '01632 960777'
+SET phone = '01632 960777',
+  settings = jsonb_set(settings,
+    '{phone}', '"01632 960777"')
 WHERE id = 43;
 ```
 
@@ -217,8 +242,9 @@ Step 3 fills the column, when the last old copy is gone. One `UPDATE` for all ro
 So fill in parts of 5,000 rows, each with its own `COMMIT` and a pause of 0.1 s:
 
 ```text
-500,000 / 5,000   = 100 parts
-100 x 0.1 s pause = 10 s, and 2.4 s of work
+500,000 / 5,000 = 100 parts
+100 x 0.1 s     = 10 s of pauses
+work            = 2.4 s
 ```
 
 The loop of the box goes by the primary key, from 1 to 5,000, and then from 5,001 to 10,000. So no part searches the full table. If it stops in the middle, start it again: it changes only rows that are different. In a live service, watch the disk and the replicas, and take a longer pause if they fall behind.
@@ -238,7 +264,7 @@ Next action: run the box, and guess each count."""
 
 P6 = """Read the new place behind a switch, so that you can go back in seconds. Take the old place away when no program reads or writes it.
 
-Step 4 is the first step that a customer can see. A release back takes 18 minutes here. A feature flag is quicker: a value outside the program says which way the program takes. Here, it is one row in the table `switches`, and each copy asks for it every five seconds. In three tests, all six copies were back after 4.0 s.
+Step 4 is the first step that a customer can see. A release back takes 18 minutes here. A feature flag is quicker: a value outside the program says which way the program takes. Here, it is one row in the table `switches`, and each copy asks for it every five seconds. In three tests, all six copies were back after 4.0 to 4.5 s.
 
 "Off" is safe only as long as the program writes both places.
 
@@ -250,7 +276,7 @@ A switch has a price: two ways through your program, and both need tests. So wri
 
 A column can have the same trap. In a test, `amount` changed from euros to cents. An old program then saved 40.00 euros, and now this means 40 cents. So give a new meaning a new name.
 
-Step 5 has two halves. First, a release stops the write into the document. From here, the document keeps old numbers, so "off" is not safe any more. Later, take the field away, in parts. For a plain column, it is `DROP COLUMN`, one release after the last program that names it.
+Step 5 has two halves. First, a release stops the write into the document. From here, the document keeps old numbers, so "off" shows old numbers. So take the switch out in the same release. Later, take the field away, in parts. For a plain column, it is `DROP COLUMN`, one release after the last program that names it.
 
 | Step | If you leave it out, or go too early | The way back |
 |---|---|---|
@@ -262,7 +288,7 @@ Step 5 has two halves. First, a release stops the write into the document. From 
 
 You do not need the five steps when a short stop is fine, as for a tool with five users. For a new field, a switch is often enough: show it when the last old program is gone.
 
-Next action: run the last box. Then search your own code for a place that loads a full record and saves all of it."""
+Next action: run the last box. Then search your own code for a place that loads a full document and saves all of it."""
 
 ANALOGY = ("A city has one old bridge (the phone in the document) and needs a new one (the column `phone`). It does not take the old one away first, because then no car comes over the river. It builds the new bridge beside it, and both are open. Drivers with an old map (old copies) take the old bridge, and drivers with a new map take the new one. "
            "If the new one has a fault, a sign (the switch) sends all cars back. When nobody uses the old bridge any more, the city takes it away.\n\n"

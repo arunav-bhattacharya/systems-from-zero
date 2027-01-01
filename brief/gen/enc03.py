@@ -27,7 +27,7 @@ def sh(src):
 
 TRIES = {
  "start": {"title": "Make the customers, and lose a number", "minutes": 4,
-  "steps": ["Open a terminal in the `labs` folder. Docker must be on. Keep this terminal for all boxes.", "The box makes 500,000 customers. Each second one has a phone number. It deletes an older table with the name `customers` in this test database.",
+  "steps": ["Open a terminal in the `labs` folder. Docker must be on. Keep this terminal for all boxes.", "The box makes 500,000 customers. Half of them have a phone number. It deletes an older table with the name `customers` in this test database.",
             "`SaveDemo old` is the old program. Guess its last output, and then run the box. For Kotlin, write `SaveDemoKt`."],
   "code": sh("""
 docker compose -f env/postgres.yml up -d --wait
@@ -64,7 +64,7 @@ save "old"
   -Pmain=sfz.enc.l03.demo.CopiesDemo
 """)},
  "field": {"title": "Three ways to save, and two at one moment", "minutes": 4,
-  "steps": ["`field` is the command for one field, and `keep` is the tree. Guess what stays.", "With `two`, two programs read at the same moment: one sets the letters to large, and the other one sets the language to French.", "The last command shows the trap with `NULL`. `\\pset null` makes an empty value visible."],
+  "steps": ["`field` is the command for one field, and `keep` is the tree. Guess what stays.", "With `two`, two programs work at the same moment: one sets the letters to large, and the other one sets the language to French. With `keep`, both read before one writes. With `field`, two connections send their commands together.", "The last command shows the trap with `NULL`. `\\pset null` makes an empty value visible."],
   "code": sh("""
 save "field"
 save "keep"
@@ -77,7 +77,7 @@ FROM customers WHERE id = 42;
 SQL
 """)},
  "add": {"title": "Three changes of the form", "minutes": 3,
-  "steps": ["The file number tells you if PostgreSQL wrote a new file for the table.", "Guess: which of the three commands writes the full table again?", "The last query shows the empty place of three customers."],
+  "steps": ["The file number tells you if PostgreSQL wrote a new file for the table.", "`\\set file` gives a query the short name `file`, and `:file` runs it. `\\timing on` shows the time of each command. `\\pset tuples_only on` leaves out the heads of the tables.", "Guess: which of the three commands writes the full table again?", "The last query shows the empty place of three customers."],
   "code": sh("""
 q <<'SQL'
 \\set file 'SELECT pg_relation_filenode(\\'customers\\');'
@@ -99,7 +99,7 @@ FROM customers WHERE id IN (42, 43, 44) ORDER BY id;
 SQL
 """)},
  "line": {"title": "Three connections, one line", "minutes": 4,
-  "steps": ["`report` is a transaction of eight seconds. The `&` starts it beside the next commands, and `wait` waits for all of them. Your terminal also shows numbers of these jobs.", "First, `ALTER` comes at second 1 and the reader at second 2. Guess both times.",
+  "steps": ["`report` is a transaction of eight seconds. The `&` starts it beside the next commands, and `wait` waits for all of them. Your terminal also shows numbers of these jobs.", "`-c` runs one command, and all `-c` of one `q` use the same connection. `-At` prints only the values.", "First, `ALTER` comes at second 1 and the reader at second 2. Guess both times.",
             "Then the same with a limit. What happens to `ALTER`, and how long does the reader wait?"],
   "code": sh("""
 report() {
@@ -125,7 +125,7 @@ sleep 1; reader
 wait
 """)},
  "fill": {"title": "Write both, fill, count", "minutes": 4,
-  "steps": ["Customer 43 adds a number, and the new program writes both places.", "Guess the first count. Half of the customers have a number, and one of them is in both places.", "The loop has 100 parts. After its first run, an old copy saves a number for customer 44. What is the count now?", "The second run finds only what is different."],
+  "steps": ["Customer 43 adds a number, and the new program writes both places.", "`-f -` reads the commands from the text below it. `DO` runs a small program inside the database. `PERFORM pg_sleep(0.1)` is its pause.", "Guess the first count. Half of the customers have a number, and one of them is in both places.", "The loop has 100 parts. After its first run, an old copy saves a number for customer 44. What is the count now?", "The second run finds only what is different."],
   "code": sh("""
 different() {
   q -At -c "SELECT count(*) || ' rows are different'
@@ -166,7 +166,7 @@ fill
 different
 """)},
  "switch": {"title": "On, off, and away", "minutes": 4,
-  "steps": ["`SwitchDemo` starts six copies that look at one row every five seconds. Guess the time of the last copy.", "Then customer 43 gets a new number, only in the column. What does the switch show after \"off\"?", "The loop takes the field out of each document. The last lines delete the tables and stop PostgreSQL."],
+  "steps": ["`SwitchDemo` starts six copies that look at one row every five seconds. Guess the time of the last copy.", "Then customer 43 gets a new number, only in the column. What does the switch show after \"off\"?", "`settings ? 'phone'` asks if the field is there, and `settings - 'phone'` gives the document without it.", "The loop takes the field out of each document. The last lines delete the tables and stop PostgreSQL."],
   "code": sh("""
 ./gradlew -q :flow:demo \\
   -Pmain=sfz.enc.l03.demo.SwitchDemo
@@ -198,7 +198,7 @@ AFTER = {
  "add": "The first `ALTER` keeps the file. The second one writes a new file, because each row gets its own time. `DROP COLUMN` is an entry again. Your file numbers and times are different.",
  "line": "`lock_timeout = 0` means: no limit. Then `ALTER` waits for seven seconds, and the reader for six. With a limit of two seconds, `ALTER` stops with an error, and the reader waits for about one second. The order of the outputs can change, and your times can be a bit shorter, because each `q` needs about 0.1 s to start.",
  "fill": "The first count is 250,000. After the loop it is 0. The late save of the old copy makes one row different, and its column is not empty. The second loop repairs it, because it looks for differences, and not for empty places.",
- "switch": "All copies see the change in about five seconds or less. The old place has 960777, and the new one 960888: this is why \"off\" is not safe any more. At the end, the numbers are only in the column.",
+ "switch": "All copies see the change in about five seconds or less. The old place has 960777, and the new one 960888: this is why the switch goes out in the same release. At the end, the numbers are only in the column.",
 }
 if (RUNS / "boxes.log").exists():      # the real output of each box, in the order of the page
     boxes = re.split(r"== box \d+\n", (RUNS / "boxes.log").read_text())[1:]
@@ -247,11 +247,11 @@ L = {
   "steps": [
    {"say": "The lab moves `amount` (euros, 40.00) to `amount_minor` (cents, 4000). Step 1 is a small migration. `SET LOCAL` limits the wait only in this transaction. If it fails, the release stops, and you try again.", "lang": "sql",
     "code": "BEGIN;\nSET LOCAL lock_timeout = '2s';\nALTER TABLE payouts\n  ADD COLUMN amount_minor bigint;\nCOMMIT;"},
-   {"say": "Step 2 is a release that writes both columns. Step 3 fills the old rows in parts, after the last old copy is gone. This is a job of its own, and not a part of the migration. Run it again until it changes 0 rows.", "lang": "sql",
-    "code": "UPDATE payouts\nSET amount_minor =\n  round(amount * 100)::bigint\nWHERE id IN (\n  SELECT id FROM payouts\n  WHERE amount_minor IS DISTINCT FROM\n        round(amount * 100)::bigint\n  ORDER BY id LIMIT 5000);"},
+   {"say": "Step 2 is a release that writes both columns. Step 3 fills the old rows in parts, after the last old copy is gone. This is a job of its own. Run it again until it changes 0 rows. For a large table, go by the key, as in the box of part 6.", "lang": "sql",
+    "code": "UPDATE payouts\nSET amount_minor =\n  round(amount * 100)::bigint\nWHERE id IN (\n  SELECT id FROM payouts\n  WHERE amount_minor\n    IS DISTINCT FROM\n    round(amount * 100)::bigint\n  ORDER BY id LIMIT 5000);"},
    {"say": "Step 4 reads the new column behind a switch. For some days, the program also reads the old one and counts each difference. This is called a shadow read.", "lang": "", "code": ""},
-   {"say": "Before a program can write only the new column, the old one must allow an empty value. The new one gets its rule in two steps: first for new rows, and then for the old ones with a weaker lock.", "lang": "sql",
-    "code": "ALTER TABLE payouts\n  ALTER COLUMN amount DROP NOT NULL;\nALTER TABLE payouts\n  ADD CONSTRAINT amount_minor_there\n  NOT NULL amount_minor NOT VALID;\nALTER TABLE payouts\n  VALIDATE CONSTRAINT amount_minor_there;"},
+   {"say": "Before a program can write only the new column, the old one must allow an empty value. The new one gets its rule in two steps: first for new rows, and then for the old ones with a weaker lock. From here, the first program cannot come back: it does not fill `amount_minor`.", "lang": "sql",
+    "code": "SET lock_timeout = '2s';\nALTER TABLE payouts\n  ALTER COLUMN amount\n  DROP NOT NULL;\nALTER TABLE payouts\n  ADD CONSTRAINT\n  amount_minor_there\n  NOT NULL amount_minor NOT VALID;\nALTER TABLE payouts\n  VALIDATE CONSTRAINT\n  amount_minor_there;"},
    {"say": "Step 5 comes one release after the last program that names `amount`. Set the limit again, because this `ALTER` needs the table alone too.", "lang": "sql",
     "code": "BEGIN;\nSET LOCAL lock_timeout = '2s';\nALTER TABLE payouts\n  DROP COLUMN amount;\nCOMMIT;"}
   ]
@@ -280,8 +280,8 @@ L = {
   "title": "Keep what you do not know, from memory",
   "minutes": 3,
   "prompt": "Close the lab. Write `keep(stored, field, value)`: it changes one field of a JSON text and keeps all others. Then check: does your code name a class with a fixed list of fields?",
-  "answer": {"lang": "java", "src": "String keep(String stored, String field, String value)\n        throws JsonProcessingException {\n    // all fields, also unknown ones\n    ObjectNode s = (ObjectNode) json.readTree(stored);\n    s.put(field, value);\n    return json.writeValueAsString(s);\n}\n",
-             "alt": {"lang": "kotlin", "src": "fun keep(stored: String, field: String, value: String): String {\n    // all fields, also unknown ones\n    val s = mapper.readTree(stored) as ObjectNode\n    return mapper.writeValueAsString(s.put(field, value))\n}\n"}}
+  "answer": {"lang": "java", "src": "String keep(String stored,\n    String field, String value)\n    throws JsonProcessingException {\n  // all fields, also unknown ones\n  ObjectNode s =\n    (ObjectNode) json.readTree(stored);\n  s.put(field, value);\n  return json.writeValueAsString(s);\n}\n",
+             "alt": {"lang": "kotlin", "src": "fun keep(stored: String,\n    field: String,\n    value: String): String {\n  // all fields, also unknown ones\n  val s =\n    mapper.readTree(stored) as ObjectNode\n  s.put(field, value)\n  return mapper.writeValueAsString(s)\n}\n"}}
  },
  "recap": [
   "In each release, old and new programs write the same data, for minutes or for days.",

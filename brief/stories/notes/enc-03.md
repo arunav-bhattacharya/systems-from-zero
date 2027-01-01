@@ -26,16 +26,16 @@ The words are ready. The film is not drawn, and no voice is recorded.
 - Steps 15, 18, 19 and 24 show the same three customers. Copy the values from `film.log`, part 7, 8 and 10: 42 Edith (960142), 43 (none, then 960777, then 960888), 44 (960144). In step 20, customer 44 gets 960666, in a test table.
 - Step 3: the four rows are in `film.log`, part 1.
 - Step 7: the square has 100 phones: 50, 25 and 3 are left. The dice is a picture for "by chance".
-- Step 16: the bars of the seconds are in `film.log`, part 5: the last three seconds before ALTER about 100 each, then 9, then 0 for six seconds, then about 800, because all waiting readers come at once.
+- Step 16: the bars of the seconds are in `film.log`, part 5: the log starts two seconds before the report. On the clock of the picture (0 = start of the report), its seconds 1 to 13 are -2 to 10: 87, 107, 110, then 9 (ALTER comes), 0 from 2 to 7, 829 at 8, because all waiting readers come at once, then 107 and 110.
 - Step 17: ALTER asks at 1 and gives up at 3. The measured reader came at 2 and waited for 1.0 s. "Two seconds at most" is calculated for a reader just behind ALTER.
 - Step 21: the number without its zero is an invented fault. Mark it as an example.
-- Step 22: the first run of SwitchDemo in `demos.log` (on: 0.4 to 2.9 s, off: 1.5 to 4.0 s).
+- Step 22: the first run of SwitchDemo in `demos.log` (on: 0.4 to 4.3 s, off: 0.1 to 4.0 s).
 - Step 23: no logo and no faces. Only servers, a switch and a clock. The source stands on the screen.
 - Typed commands: step 5 `SaveDemo`, step 8 the UPDATE, step 15 the ALTER, step 17 `SET lock_timeout`. All others appear.
 - "ALTER" is spoken as the word "alter". jsonb, lock_timeout and the names of the fields are never spoken.
 
 ## Check of the words
-The writer read the script one time as a beginner and one time as an engineer with the logs. A fresh reader has not read it.
+Fresh reader: 32 findings, 32 repaired (1 January 2027).
 
 ## Measured
 On the Mac (Apple M2 Max), PostgreSQL 18.7 in Docker with 1 GB of memory and 4 processors, 1 January 2027. Scripts and logs are in `brief/runs/enc-03/`.
@@ -44,11 +44,11 @@ On the Mac (Apple M2 Max), PostgreSQL 18.7 in Docker with 1 GB of memory and 4 p
 |---|---|
 | The document of Edith before and after: old, tree, one field; and two at the same moment | `demos.log`, SaveDemo |
 | 3 of 6 old: 50.4%, 74.7%, 96.6% of 10,000 numbers are gone after 1, 2, 5 changes. 5 of 6 new: 17.1%, 59.5% after 1 and 5. Repaired: 0.0% | `demos.log`, CopiesDemo |
-| The switch: six copies, a question every 5 s, three runs: on after 1.7 to 3.2 s, off after 4.0 s. In the box: on after 5.0 s, off after 4.1 s | `demos.log`, `boxes.log` |
+| The switch: six copies, a question every 5 s, three runs: all on after 3.6 to 4.6 s, all off after 4.0 to 4.5 s. In the box: 4.4 s and 4.0 s | `demos.log`, `boxes.log` |
 | The history of Edith | `film.log`, 1 |
 | `jsonb_set` with NULL gives NULL | `film.log`, 2 |
 | All in one night: the old copy finds nothing, and the new one does not see 960777. A new name: error 42703 | `film.log`, 3 |
-| ALTER with 500,000 rows, 50 MB: empty column, fixed value and drop 0.9 to 1.2 ms, same file. A time for each row 330 to 335 ms, another type 330 to 428 ms, new file | `film.log`, 4 |
+| ALTER with 500,000 rows, 50 MB: empty column, fixed value and drop 0.6 to 1.5 ms, same file. A time for each row 300 to 358 ms, another type 333 to 438 ms, new file | `film.log`, 4 |
 | Report of 8 s: ALTER 7.0 s, reader 6.0 s, three runs. 100 readers in a second: 0 for six full seconds | `film.log`, 5 |
 | Limit of 2 s: ALTER gives up after 2.0 s, the reader waits 1.0 s. The next try: 3 to 6 ms | `film.log`, 6 |
 | The five steps for the customers 42, 43 and 44; the filling that came too early: 0 empty, 1 different | `film.log`, 7 and 10 |
@@ -57,6 +57,7 @@ On the Mac (Apple M2 Max), PostgreSQL 18.7 in Docker with 1 GB of memory and 4 p
 | ALTER and the filling in one transaction: a reader waits 1.7 to 1.8 s (with one second of sleep in it) | `extra.log` |
 | NOT NULL with 5 million rows: SET NOT NULL 182 ms; NOT VALID 0.3 ms, VALIDATE 105 ms | `extra.log` |
 | Another meaning in the same column: 40.00 euros becomes 40 cents | `extra.log` |
+| The lost numbers come back from the table of changes, and a number that a person took out stays out | `worked.log` |
 | The SQL of the worked example runs; `jsonb_set` with NULL is refused by `NOT NULL` | `worked.log` |
 | The boxes of the page, in one console | `boxes.log` |
 | The lab tests with the solution: 12 of 12. Without it: 12 of 12 fail | `tests.log` |
@@ -68,30 +69,41 @@ Examples: the names, the phone numbers (01632 960 is a range for films), the day
 ## From documentation, not measured
 | Fact | Source |
 |---|---|
-| Knight Capital: 8 servers, old switch, Power Peg not used since 2003, 212 orders, 4 million trades, 45 minutes, more than 460 million dollars | [SEC, release 34-70694](https://www.sec.gov/files/litigation/admin/2013/34-70694.pdf), paragraphs 1 and 13 to 19 |
+| Knight Capital: see the table below | [SEC, release 34-70694](https://www.sec.gov/files/litigation/admin/2013/34-70694.pdf) |
 | Which ALTER writes the full table; the locks; NOT VALID and VALIDATE | [PostgreSQL 18, ALTER TABLE](https://www.postgresql.org/docs/18/sql-altertable.html) |
 | Four steps of Stripe | [Stripe, online migrations](https://stripe.com/blog/online-migrations) |
 | Jackson 3: the check for unknown fields is off from the start | [Jackson, migration to version 3](https://github.com/FasterXML/jackson/blob/main/jackson3/MIGRATING_TO_JACKSON_3.md) |
 
+The order of the SEC, text read: "Order instituting administrative and cease-and-desist proceedings ... In the matter of Knight Capital Americas LLC", Securities Exchange Act of 1934, Release No. 70694 (file 34-70694), 16 October 2013, File No. 3-15570.
+
+| Fact | Paragraph |
+|---|---|
+| 1 August 2012; 212 orders; millions of orders sent; 4 million trades; 45 minutes; more than 460 million dollars | 1, 17 |
+| A flag that was used for Power Peg got a new use; the old code was still there | 13 |
+| Power Peg not used since 2003; the counter moved in 2005 with no new test | 14 |
+| One of eight servers did not get the new code, and no second person looked | 15 |
+| Seven servers worked correctly, and the eighth started the old code | 16 |
+| 97 emails before the market opened, and nobody acted on them (only on the page) | 19 |
+
 ## To run
 - The voice of the film and of the diagram. The page has the sound of the older diagram with 5 steps, and the new one has 7.
-- A fresh reader for the words.
 
 ## Concepts
 | Concept | Kind | Step of the film | Part of the page |
 |---|---|---|---|
 | document in a column (jsonb) | known from sql-09 | 2 | 1 |
 | old program reads new data, new program reads old data | known from enc-02 | 7 | 2 |
+| load balancer | known from net-12 | 6 | 2 |
 | lock | known from os-05 | 16 | 5 |
 | transaction | known from sql-10 | 16 (only as "keeps its lock to the end") | 5 |
-| lost update | only a hint, txn-02 builds it up | 9 | 3 |
+| lost update | only shown, with no name. The page names it, txn-02 builds it up | 9 | 3 |
 | full record written back | new | 4, 5 | 1 |
 | release; two versions at the same time (rolling update) | new | 6, 7 | 2 |
 | change only your field | new | 8 | 3 |
 | keep what you do not know (tree) | new | 10 | 3 |
 | expand and contract | new | 11 to 14, 25 | 4, 7 |
 | entry in the catalog, or the full table again | new | 15 | 4 |
-| line behind a waiting ALTER, lock_timeout | new, txn-05 goes deeper | 16, 17 | 5 |
+| line behind a waiting ALTER, lock_timeout | new, goes on in txn-05 | 16, 17 | 5 |
 | write both places | new | 18 | 6 |
 | old rows get the new value (backfill) | new | 19, 20 | 6 |
 | feature flag | new | 21, 22 | 7 |

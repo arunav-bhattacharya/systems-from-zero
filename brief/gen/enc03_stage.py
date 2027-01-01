@@ -56,14 +56,14 @@ STAGE = {
         {"part": 5, "title": "Write both, fill, and count", "show": ALL,
          "beats": [
              {"say": "The new program writes each number into both places.", "mark": ["new"], "move": [[DI, "write", 0, "back"], [DI, "write", 300, "back"]], "notes": [["right", "writes both", "mint"]]},
-             {"say": "Olivia fills the old rows, five thousand at a time, with short pauses.", "mark": ["olivia"], "move": [[VD, "write", 0], [VD, "write", 500], [VD, "write", 1000]], "notes": [["left", "100 parts", "sand"]]},
+             {"say": "When the last old copy is gone, Olivia fills the old rows in parts of five thousand.", "mark": ["olivia"], "move": [[VD, "write", 0], [VD, "write", 500], [VD, "write", 1000]], "notes": [["left", "100 parts", "sand"]]},
              {"say": "Then she counts the rows with two different numbers. It must be zero.", "mark": ["table"], "move": [[VD, "msg", 0, "back"]], "notes": [["left", "0 different", "mint"]]},
          ]},
         {"part": 6, "title": "A switch, and the last step", "show": ALL,
          "callout": ["insight", "Rule", "Change only your own field. Put the new place beside the old one, and take the old one away last."],
          "beats": [
              {"say": "A switch tells the new program to read the new place. Off takes five seconds.", "mark": ["new"], "move": [[DI, "msg", 0]], "notes": [["right", "switch: on", "mint"]]},
-             {"say": "When no program uses the old place, Olivia takes it away.", "mark": ["olivia", "old"], "dim": ["old"], "move": [[VD, "write", 0]], "notes": [["old", "not used", "sand"]]},
+             {"say": "When no program uses the old place, Olivia takes it away, and the switch too.", "mark": ["olivia", "old"], "dim": ["old"], "move": [[VD, "write", 0]], "notes": [["old", "not used", "sand"]]},
              {"say": "Edith opens her page, and the number of her daughter is there.", "mark": ["edith"], "dim": ["old"], "move": [[MD, "req", 0], [MD, "msg", 700, "back"]], "notes": [["edith", "01632 960142", "mint"]]},
          ]},
     ],

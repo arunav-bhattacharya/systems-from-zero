@@ -37,7 +37,7 @@ FIELD = figure("With one field, the program does not touch the phone", "The docu
 W3 = [(("1 Add", "1 Add the column"), ("new: empty", "the new place is empty"), "lilac"), (("2 Both", "2 Write both places"), ("read the old", "read the old one"), "mint"),
       (("3 Fill", "3 Fill, and count"), ("then count", "the old rows, in parts"), "mint"), (("4 Read new", "4 Read the new place"), ("by a switch", "behind a switch"), "acc"), (("5 Remove", "5 Take the old one away"), ("old: gone", "first stop the writes"), "peach")]
 L3 = "The five steps of expand and contract: add the column, write both places, fill the old rows and count, read the new place behind a switch, and take the old place away."
-FIVE = figure("Until step four, the way back is quick", "The five steps, in their order. Each step fits the program before it and after it.", flow(L3, W3), flow(L3, W3, wide=False),
+FIVE = figure("Up to and with step four, the way back is quick", "The five steps, in their order. Each step fits the program before it and after it.", flow(L3, W3), flow(L3, W3, wide=False),
               "Steps 2 and 4 and the start of step 5 are releases. Before the next step, all copies must run the new program.")
 
 
@@ -52,7 +52,7 @@ LINE = figure("The reader fits with the report, but it stands behind ALTER", "Th
 
 R5 = [("one command", 414, "414 ms", "peach"), ("100 parts", 25, "25 ms", "mint"), ("no filling", 11, "11 ms", "stone")]
 L5 = "Bar chart of the slowest save of a customer: 414 milliseconds beside one command, 25 milliseconds beside 100 parts, 11 milliseconds with no filling."
-FILL = figure("In parts, a save does not wait for the filling", "The slowest of the saves that ran beside the filling of 500,000 customers.", bars(R5, 414, L5, 1), bars(R5, 414, L5, 1, wide=False),
+FILL = figure("In parts, a save waits 25 ms, and not 414", "The slowest of the saves that ran beside the filling of 500,000 customers.", bars(R5, 414, L5, 1), bars(R5, 414, L5, 1, wide=False),
               "The middle one of three runs on the test Mac. About 100 saves came in each second. With no filling: one run.")
 
 

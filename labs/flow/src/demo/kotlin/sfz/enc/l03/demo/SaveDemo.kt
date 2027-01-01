@@ -28,8 +28,8 @@ fun main(args: Array<String>) {
         SaveDemo.edith(db)
         println("before: " + SaveDemo.read(db))
         if (way == "field") {
-            SaveDemo.writeField(db, "text", "large")
-            if (two) SaveDemo.writeField(db, "lang", "fr")
+            if (two) SaveDemo.bothAtOnce()                         // two connections, two commands together
+            else SaveDemo.writeField(db, "text", "large")
         } else {
             val first = SaveDemo.read(db)
             val second = SaveDemo.read(db)                         // with "two", both read before one writes
