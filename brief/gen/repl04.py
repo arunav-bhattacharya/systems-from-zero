@@ -1,663 +1,431 @@
-"""Lesson repl-04, format 2 (see brief/LESSON2.md). Run: python3 brief/gen/repl04.py
+"""Lesson repl-04, the page of the film "The copy deleted them too" (brief/FILM.md). Run: python3 brief/gen/repl04.py
 
-The running example: the payments database of the course on a real PostgreSQL 18.7 primary and standby
-(labs/env/postgres-ha.yml), with the restore server of its pitr profile. The lab is a model in Kotlin
-(labs/sql/src/main/kotlin/sfz/repl/l04). Each number comes from a run on the test Mac or from a source that the
-text names: see brief/retrofit/repl-04.md.
+The running example is the one of the film: the bank accounts of 40,000 shops at Fernpay. The lab is a model in Kotlin (labs/sql, package sfz.repl.l04).
+Each output is from a run with PostgreSQL 18.7 in Docker on a Mac (Apple M2 Max), 1 January 2027 (brief/runs/repl-04: film.log, promote.log, speed.log,
+size.log), or from arithmetic, or from a source that the text names. EXPECT comes from the log of the boxes (brief/runs/repl-04/boxes.log).
 """
-import json, pathlib, sys, textwrap
+import json, pathlib, re, sys
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "brief/gen"))
-from fig2 import bars, sequence, figure
+import repl04_figs as F
+from repl04_parts import ANALOGY, sections
+from repl04_stage import STAGE
 
-lab = "labs/sql/src"
-read = lambda p: (ROOT / p).read_text()
-
-
-def block(path, start, end):
-    return textwrap.dedent("\n".join(read(path).splitlines()[start - 1:end])) + "\n"
-
-
-def sql(src):
-    return textwrap.dedent(src).strip() + "\n"
-
-
-SOLUTION = f"{lab}/solution/kotlin/sfz/repl/l04/Streaming.kt"
+LAB = "labs/sql/src"
 PG = "https://www.postgresql.org/docs/18/"
-HA = "docker compose -f env/postgres-ha.yml"
-PITR = "docker compose -f env/postgres-ha.yml --profile pitr"
+PATRONI = "https://patroni.github.io/latest/dynamic_configuration.html"
+RDS = "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/"
+RUNS = ROOT / "brief/runs/repl-04"
+
+
+def sh(src):
+    return {"lang": "bash", "title": "terminal", "src": src.strip() + "\n"}
+
+
+# the same code as in the solution of the lab (Streaming.kt, Standby.replay), in short lines for a phone
+DRILL = """fun replay(upTo: Long = flushLsn) {
+  val limit = minOf(upTo, flushLsn)
+  for (record in wal) {
+    if (record.end <= replayLsn) continue
+    if (record.end > limit) break
+    applyRecord(record, data)
+    replayLsn = record.end
+  }
+}
+"""
+
+
+TRIES = {
+ "start": {"title": "Delete all rows, and look at the copy", "minutes": 4,
+  "steps": ["Open a terminal in the `labs` folder. Docker must be on. Keep this terminal for all boxes, and use these commands only here, and never in a real database.",
+            "`up -d --wait` starts a main database and a copy in the background, and waits until both are ready. The containers have the names `primary` and `standby`.",
+            "`db` is a short name for a long command. `main` and `copy` open the console `psql` in one of them, and `-c` runs one command.",
+            "`fresh` makes the three tables of Fernpay. Guess both counts after the `DELETE`."],
+  "code": sh(r"""
+db() {
+  docker compose -f env/postgres-ha.yml "$@"
+}
+on() (
+  [ -t 0 ] && exec < /dev/null
+  db exec -T "$@"
+)
+main() { on primary psql -U sfz "$@"; }
+copy() { on standby psql -U sfz "$@"; }
+fresh() {
+  db up -d --wait
+  main -q <<'SQL'
+SET client_min_messages = warning;
+DROP TABLE IF EXISTS
+  payments, bank_accounts, shops;
+CREATE TABLE shops (
+  id int PRIMARY KEY, name text NOT NULL);
+CREATE TABLE bank_accounts (
+  shop_id int PRIMARY KEY REFERENCES shops,
+  account text NOT NULL);
+CREATE TABLE payments (
+  id bigint GENERATED ALWAYS AS IDENTITY
+    PRIMARY KEY,
+  shop_id int NOT NULL REFERENCES shops,
+  amount int NOT NULL,
+  at timestamptz NOT NULL DEFAULT now());
+INSERT INTO shops SELECT g, 'Shop ' || g
+  FROM generate_series(1, 40000) g;
+INSERT INTO bank_accounts
+  SELECT g, 'DE' || 5500000000 + g
+  FROM generate_series(1, 40000) g;
+SQL
+}
+ACCOUNTS="SELECT count(*) AS accounts
+  FROM bank_accounts"
+fresh
+main -c "$ACCOUNTS"
+main -c "DELETE FROM bank_accounts;"
+main -c "$ACCOUNTS"
+copy -c "$ACCOUNTS"
+""")},
+ "build": {"title": "Find the two marks of a copy", "minutes": 3,
+  "steps": ["`fresh` makes the tables again, with all accounts.", "The copy was built with `pg_basebackup -R` when it started. The box shows the empty file and the address. `$PGDATA` is the folder with the files of the database.",
+            "Then a flower shop goes into the main database. Guess what the copy says to the `DELETE`."],
+  "code": sh(r"""
+fresh
+on standby bash -c 'ls -l $PGDATA/standby.signal
+  grep -o "host=[a-z]*" \
+    $PGDATA/postgresql.auto.conf'
+main -c "SELECT application_name, state, sync_state
+  FROM pg_stat_replication"
+main -c "INSERT INTO shops
+  VALUES (40001, 'Flower shop')"
+copy -c "SELECT * FROM shops WHERE id = 40001"
+copy -c "DELETE FROM shops WHERE id = 40001"
+""")},
+ "saved": {"title": "Time the word saved, and lose some payments", "minutes": 5,
+  "steps": ["`level` sets what a `COMMIT` waits for. With the name `standby1`, the main database waits for the copy.",
+            "`pgbench` is a test program of PostgreSQL. `-n` leaves its own tables alone, `-f` names the file with the command, and `-t 2000` runs it 2,000 times.",
+            "Then `saved` comes from the memory only. One program pays, and `kill` stops the main database after two seconds.",
+            "The box compares the last payment that got the word saved with the last one in the table. Guess if both are equal."],
+  "code": sh(r"""
+level() {
+  main -q -c "ALTER SYSTEM SET
+      synchronous_standby_names = '$1'" \
+    -c "ALTER SYSTEM SET synchronous_commit = '$2'" \
+    -c "SELECT pg_reload_conf()" > /dev/null
+  sleep 1
+}
+PAY="INSERT INTO payments (shop_id, amount)
+  VALUES (7, 50)"
+echo $PAY ";" | on primary tee /tmp/pay.sql > /dev/null
+one() {
+  on primary pgbench -n -f /tmp/pay.sql -t 2000 \
+    -U sfz sfz 2> /dev/null | grep average
+}
+level '' off;            one
+level '' on;             one
+level standby1 on;       one
+level '' off
+SAID=$(mktemp)
+yes "$PAY RETURNING id;" | head -n 90000 |
+  main -q -At > $SAID 2> /dev/null &
+sleep 2
+db kill primary
+wait
+db up -d --wait primary
+echo "said:  $(tail -n 1 $SAID)"
+echo "table: $(main -At -c \
+  'SELECT max(id) FROM payments')"
+level '' on
+""")},
+ "take": {"title": "Take over, and make two main databases", "minutes": 4,
+  "steps": ["`kill` stops the main database without a goodbye. `pg_promote()` turns the copy into a main database.", "Then the old one starts again, and both take a payment.",
+            "`-At` prints only the values. Guess the numbers of the two payments.", "Never let this happen in a live service: there, lock the old computer out before you run `pg_promote()`."],
+  "code": sh(r"""
+LAST="SELECT id, shop_id, amount FROM payments
+  ORDER BY id DESC LIMIT 2"
+main -q -c "INSERT INTO payments (shop_id, amount)
+  VALUES (12, 30)"
+sleep 1
+db kill primary
+copy -c '\timing on' -c "SELECT pg_promote()" \
+  -c "INSERT INTO payments (shop_id, amount)
+      VALUES (41, 20)"
+db start primary; sleep 3
+main -c "INSERT INTO payments (shop_id, amount)
+  VALUES (88, 60)"
+echo "old main database"; main -At -c "$LAST"
+echo "new main database"; copy -At -c "$LAST"
+db down -v
+""")},
+ "backup": {"title": "Make a backup, a mistake, and find its second", "minutes": 5,
+  "steps": ["The last box deleted both databases, so `fresh` builds new ones. Then `pg_basebackup` makes the backup. In this lab, the folder `/archive` is the store.",
+            "Shop 12 changes its account. `pg_switch_wal()` closes the piece of the log, so that it goes into the store at once.", "After the mistake, two more payments come.",
+            "`pg_waldump` prints the entries of the stored log. `uniq -c` counts the deletes of each transaction. Guess the largest count."],
+  "code": sh(r"""
+fresh
+on -u postgres primary pg_basebackup -U sfz \
+  -D /archive/base -c fast
+main -q -c "UPDATE bank_accounts
+  SET account = 'DE9900000012' WHERE shop_id = 12"
+main -q -c "SELECT pg_switch_wal()" > /dev/null
+main -q -c "$PAY"; sleep 3
+main -c "DELETE FROM bank_accounts;"
+sleep 3; main -q -c "$PAY" -c "$PAY"
+main -q -c "SELECT pg_switch_wal()" > /dev/null
+sleep 2
+on -u postgres primary bash -c '
+  cd /archive; ls | grep -E "^0.{23}$"
+  for f in $(ls | grep -E "^0.{23}$"); do
+    pg_waldump $f
+  done > /tmp/log.txt 2> /dev/null
+  grep "desc: DELETE" /tmp/log.txt |
+    grep -o "tx: *[0-9]*" | sort | uniq -c |
+    sort -rn | head -n 1 | tee /tmp/tx.txt'
+WHEN=$(on primary bash -c '
+  TX=$(grep -o "[0-9]*$" /tmp/tx.txt)
+  grep "tx: *$TX,.*COMMIT" /tmp/log.txt |
+    grep -o "20.*UTC"')
+GOOD=$(main -At -c "SELECT timestamptz '$WHEN'
+  - interval '1 second'")
+echo "mistake: $WHEN"
+echo "good:    $GOOD"
+""")},
+ "restore": {"title": "Stop before the mistake, and bring the rows back", "minutes": 5,
+  "steps": ["`back_to` starts a third database with the files of the backup and the stored log, up to one second. With another second, it deletes its own files and begins again. It never touches the main database.",
+            "First comes a second that is too late, and then the good one. Guess both counts.", "`COPY ... TO STDOUT` writes the rows into a file. On the main database, they go into the extra table `back`, and then only the lost ones go into `bank_accounts`.", "`ON CONFLICT (shop_id) DO NOTHING` leaves each row alone that is already there."],
+  "code": sh(r"""
+back_to() {
+  TARGET_TIME="$1" db --profile pitr \
+    up -d --wait restore
+}
+restored() { on restore psql -U sfz "$@"; }
+main -q -c "INSERT INTO bank_accounts
+  VALUES (300, 'DE5500000300'), (301, 'DE5500000301')"
+LATE=$(main -At -c "SELECT timestamptz '$WHEN'
+  + interval '1 second'")
+back_to "$LATE"
+restored -c "$ACCOUNTS"
+back_to "$GOOD"
+restored -c "$ACCOUNTS"
+restored -c "SELECT * FROM bank_accounts
+  WHERE shop_id = 12"
+ROWS=$(mktemp)
+restored -c "COPY bank_accounts TO STDOUT" > $ROWS
+main -q -c "CREATE TABLE back (LIKE bank_accounts)"
+main -c "COPY back FROM STDIN" < $ROWS
+main -c "INSERT INTO bank_accounts
+  SELECT * FROM back
+  ON CONFLICT (shop_id) DO NOTHING"
+main -q -c "DROP TABLE back"
+main -c "$ACCOUNTS"
+copy -c "$ACCOUNTS"
+""")},
+ "hole": {"title": "Make a hole in the stored log", "minutes": 4,
+  "steps": ["The box hides one piece of the stored log under another name.", "`pg_verifybackup` checks each file of the backup against its list. Guess if it finds the hole.", "Then the restore runs, and the last lines of its messages show the end. An error is right here.", "After that, the piece comes back, and the restore runs again."],
+  "code": sh(r"""
+PIECE=$(on primary bash -c 'ls /archive |
+  grep -E "^0.{23}$" | tail -n 2 | head -n 1')
+on primary mv /archive/$PIECE /archive/hidden
+on -u postgres primary pg_verifybackup /archive/base
+back_to "$LATE" > /dev/null 2>&1
+db --profile pitr logs restore 2>&1 |
+  grep -o "FATAL: .*" | tail -n 1
+on primary mv /archive/hidden /archive/$PIECE
+back_to "$LATE"
+restored -c "SELECT count(*) AS payments,
+  now() - max(at) AS newest FROM payments"
+main -c "SELECT failed_count,
+    now() - last_archived_time AS last_piece
+  FROM pg_stat_archiver"
+""")},
+ "begin": {"title": "Three guards before the next DELETE", "minutes": 4,
+  "steps": ["First the good way by hand: `BEGIN`, look at the number, `ROLLBACK`.", "Then a login that can only read. `-U mia` opens the console as Mia.", "Then the script with a count. It gets the condition as its value. Guess what happens with an empty one.", "The last line stops all databases of this lab and deletes their data, also the backup."],
+  "code": sh(r"""
+main <<'SQL'
+BEGIN;
+DELETE FROM bank_accounts;
+ROLLBACK;
+CREATE ROLE mia LOGIN;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO mia;
+SQL
+on primary psql -U mia -d sfz \
+  -c "DELETE FROM bank_accounts;"
+delete_one() {
+  main -q <<SQL
+DO \$\$
+DECLARE n bigint;
+BEGIN
+  DELETE FROM bank_accounts $1;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  IF n <> 1 THEN
+    RAISE EXCEPTION 'stopped: % rows', n;
+  END IF;
+  RAISE NOTICE 'deleted: % row', n;
+END \$\$;
+SQL
+}
+delete_one ""
+delete_one "WHERE shop_id = 7"
+main -c "$ACCOUNTS"
+main -c "DELETE FROM shops;"
+db --profile pitr down -v
+""")},
+}
+AFTER = {
+ "start": "The database gives no error. The copy got the same change from the log, before your question.",
+ "build": "`standby.signal` is empty: only its name counts. `host=primary` is the address. `async` means: the main database does not wait for this copy.",
+ "saved": "The three times are for `off`, for the disk of the main database, and for the disk of the copy. Both databases are on your computer, so the last wait is short. Then the database starts again, and the last payments with the word saved are not in the table. Your numbers are different. Your terminal can also print a line with `[1]`: this is the program in the background.",
+ "take": "`pg_promote()` needs about a tenth of a second. Then both databases give out the same number for two different payments. PostgreSQL jumps over some numbers, because it takes them in groups.",
+ "backup": "One transaction has 40,000 deletes. Its `COMMIT` has the time of the mistake, and the good second is one second earlier. Your times are different.",
+ "restore": "One second after the mistake, the count is 0. One second before it, all accounts are there, and shop 12 has its new one. The rows of the shops 300 and 301 were there already, so 39,998 rows go back. The copy gets them through the log.",
+ "hole": "The files of the backup are all right, so `pg_verifybackup` finds nothing. Only the restore stops at the hole. `failed_count` is 0 too: the main database stored this piece without an error, and it does not know that somebody took it away later.",
+ "begin": "The script stops at 40,000 rows, and nothing is deleted. With the condition, it deletes one row. The table of the shops defends itself with its foreign keys.",
+}
+if (RUNS / "boxes.log").exists():      # the real output of each box, in the order of the page
+    boxes = re.split(r"== box \d+\n", (RUNS / "boxes.log").read_text())[1:]
+    for (k, t), out in zip(TRIES.items(), boxes): t["expect"] = "```text\n" + out.strip("\n") + "\n```\n\n" + AFTER[k]
+else:
+    for k, t in TRIES.items(): t["expect"] = AFTER[k]
+
+D = lambda t, u: {"title": t, "url": u, "kind": "docs"}
+REFS = {
+ "repl": [D("PostgreSQL 18: Log-shipping standby servers", PG + "warm-standby.html")],
+ "base": [D("PostgreSQL 18: pg_basebackup", PG + "app-pgbasebackup.html")],
+ "sync": [D("PostgreSQL 18: synchronous_commit", PG + "runtime-config-wal.html#GUC-SYNCHRONOUS-COMMIT"), D("PostgreSQL 18: Synchronous replication", PG + "warm-standby.html#SYNCHRONOUS-REPLICATION")],
+ "fail": [D("PostgreSQL 18: Failover", PG + "warm-standby-failover.html"), D("PostgreSQL 18: pg_rewind", PG + "app-pgrewind.html"), D("Patroni: Dynamic configuration settings", PATRONI)],
+ "arch": [D("PostgreSQL 18: Continuous archiving and point-in-time recovery", PG + "continuous-archiving.html"), D("PostgreSQL 18: pg_waldump", PG + "pgwaldump.html")],
+ "pitr": [D("PostgreSQL 18: Recovery target settings", PG + "runtime-config-wal.html#RUNTIME-CONFIG-WAL-RECOVERY-TARGET")],
+ "test": [D("PostgreSQL 18: pg_verifybackup", PG + "app-pgverifybackup.html"), D("PostgreSQL 18: recovery_min_apply_delay", PG + "runtime-config-replication.html#GUC-RECOVERY-MIN-APPLY-DELAY")],
+ "guard": [D("PostgreSQL 18: Privileges", PG + "ddl-priv.html"), D("Amazon RDS: Restoring a DB instance to a specified time", RDS + "USER_PIT.html")],
+}
+FIGS = {"same": F.SAME, "build": F.BUILD, "places": F.PLACES, "two": F.TWO, "store": F.STORE, "stop": F.STOP, "time": F.TIME}
 
-# ------------------------------------------------------------------ part 1 (the video "pg-replication" sits here)
-S0 = """A PostgreSQL standby is a copy of the data folder of the primary that never ends its crash recovery. It reads the WAL of the primary as the primary writes it, and replays each record onto the same pages.
-
-The lesson on write-ahead logging showed crash recovery: after a crash, the server replays the WAL from the last checkpoint. A standby does the same without a stop. That is also why it is a copy byte for byte: the same pages, the same row positions, the same major version.
-
-One command builds it. `pg_basebackup -R` copies the running primary over the network, with the WAL written during the copy. The `-R` option writes `standby.signal` and the connection to the primary into the new folder. In the containers of this lesson, the standby also uses `-S standby1`, a replication slot (part 3). On the test Mac, `postgresql.auto.conf` of the standby held `primary_conninfo` and `primary_slot_name = 'standby1'`.
-
-Three processes do the work:
-
-1. The walsender on the primary sends each new WAL record.
-2. The walreceiver on the standby writes it to the disk of the standby and flushes it.
-3. The startup process replays it.
-
-`pg_stat_replication` on the primary shows each step as a log position (LSN): `sent_lsn`, `write_lsn`, `flush_lsn` and `replay_lsn`. A query on the standby sees only what is replayed.
-
-The box pauses replay and inserts 1,000 refunds on the primary. On the test Mac, `sent_lsn` and `flush_lsn` were both `0/40BFB10`, and `replay_lsn` was `0/408FBA8`: 196,456 bytes behind. A count on the standby said 7. After `pg_wal_replay_resume()`, the count one second later said 1,007. The WAL was already on its disk.
-
-A standby refuses each write. An INSERT on it gave `cannot execute INSERT in a read-only transaction`.
-
-Next action: run the box, and predict the count on the standby while replay is paused."""
-
-def fig0(wide):
-    return sequence(
-        "Sequence with three parties: the walsender of the primary sends the WAL of 1,000 refunds, and the walreceiver "
-        "of the standby flushes it to 0/40BFB10. The startup process is paused at 0/408FBA8, 196,456 bytes behind, so "
-        "a count says 7. After the resume, it replays the WAL from its disk, and the count says 1,007.",
-        [(("Primary: walsender", "walsender"), "lilac"), (("Standby: walreceiver", "walreceiver"), "lilac"),
-         (("Standby: startup", "startup"), "lilac")],
-        [("call", 0, 1, ("WAL of 1,000 refunds", "WAL")), ("reply", 1, 0, ("flushed to 0/40BFB10", "flushed")),
-         ("note", 2, ("paused: 196,456 bytes behind", "196 KB behind"), "acc", ("a count says 7", "count 7")),
-         ("call", 1, 2, ("resume: WAL from the disk", "resume")),
-         ("note", 2, ("replayed: count 1,007", "count 1,007"), "lilac")], wide=wide)
-
-FIG0 = figure(
-    "The WAL reached the standby; the rows did not",
-    "The three processes of streaming replication, from the top to the bottom, with replay paused.",
-    fig0(True), fig0(False),
-    "The box on the test Mac, PostgreSQL 18.7. Positions are from `pg_stat_replication` on the primary.")
-
-TRY0 = {"lang": "postgresql", "title": "psql on the primary and on the standby", "src": sql("""
-    -- primary
-    SELECT application_name, state, sent_lsn, write_lsn, flush_lsn, replay_lsn, sync_state
-    FROM pg_stat_replication;
-    -- standby
-    INSERT INTO refunds (payment_id, amount_minor, reason, created_at) VALUES (1, 1, 'duplicate', now());
-    SELECT pg_wal_replay_pause();
-    -- primary
-    INSERT INTO refunds (payment_id, amount_minor, reason, created_at)
-    SELECT 2, 100, 'customer_request', now() FROM generate_series(1, 1000);
-    SELECT sent_lsn, flush_lsn, replay_lsn,
-           pg_wal_lsn_diff(sent_lsn, replay_lsn) AS replay_behind_bytes FROM pg_stat_replication;
-    -- standby
-    SELECT count(*) FROM refunds;
-    SELECT pg_wal_replay_resume();
-    SELECT count(*) FROM refunds;
-    """)}
-
-EXP0 = """On the test Mac, the first query showed `standby1`, `streaming` and `async`, with four equal positions. Then:
-
-```text
-ERROR:  cannot execute INSERT in a read-only transaction
-
- sent_lsn  | flush_lsn | replay_lsn | replay_behind_bytes
------------+-----------+------------+---------------------
- 0/40BFB10 | 0/40BFB10 | 0/408FBA8  |              196456
-
- count
--------
-     7
-```
-
-After the resume, the count was 1,007. Your positions can be different. Leave the servers up for part 2."""
-
-# ------------------------------------------------------------------ part 2
-S1 = """Choose what COMMIT waits for with `synchronous_commit`, and name the standby that it waits for in `synchronous_standby_names`. Each level waits for one more step of part 1:
-
-| `synchronous_commit` | COMMIT answers when | A crash of the primary can lose |
-|---|---|---|
-| `local` | the WAL is on the disk of the primary | commits that the standby did not get |
-| `remote_write` | the standby wrote it, not yet flushed | commits if the standby also crashes |
-| `on` | the standby flushed it to disk | nothing |
-| `remote_apply` | the standby replayed it | nothing; a read on the standby sees it |
-
-With `synchronous_standby_names` empty, each level from `remote_write` up acts as `local`.
-
-The price is a round trip to the standby on each commit. On the test Mac, `pgbench` ran 500 one-row commits three times at each level. The average was 0.20 to 0.23 ms with `local`, and 0.32 to 0.39 ms with `on`. Both containers are on one Mac, so this is the smallest possible round trip. A standby in another region adds the network time to each commit.
-
-Now the trap: a synchronous standby that is down. In the lesson on one leader, MySQL semi-sync went back to asynchronous after 10 seconds. PostgreSQL does not. The docs say that the commit can never complete.
-
-In the box, the standby is stopped, `statement_timeout` is 5 s, and an INSERT waits. On the test Mac it waited 24.0 s, until a cancel from another session. The timeout did not end the wait. The cancel gave this warning:
-
-```text
-WARNING:  canceling wait for synchronous replication due to user request
-DETAIL:  The transaction has already committed locally, but might not have been replicated to the standby.
-```
-
-A count then found the row on the primary. Synchronous replication delays the answer. It never takes back a commit.
-
-So run two standbys with `ANY 1 (s1, s2)`, and one can be down. And choose per transaction. `SET LOCAL synchronous_commit = local` lets one transaction skip the wait: on the test Mac, that COMMIT returned in 0.8 ms with the standby still down.
-
-Next action: run the box, and predict whether `statement_timeout` ends the wait."""
-
-def fig1(wide):
-    return sequence(
-        "Sequence with three parties: the payments app sends an INSERT. The primary writes it locally and waits for "
-        "the stopped standby. After 24 seconds, a cancel ends the wait, and the primary answers with a warning: "
-        "committed locally. The row stays.",
-        [(("Payments app", "App"), "sky"), ("Primary", "lilac"), (("Standby, stopped", "Standby"), "lilac")],
-        [("call", 0, 1, ("INSERT refund", "INSERT")), ("note", 1, ("committed locally", "local"), "lilac"),
-         ("call", 1, 2, ("WAL: no answer", "WAL")),
-         ("note", 0, ("waits 24.0 s", "24.0 s"), "acc", ("statement_timeout 5 s", "timeout 5 s")),
-         ("call", 0, 1, ("cancel", "cancel")), ("reply", 1, 0, ("WARNING: committed locally", "warning"))], wide=wide)
-
-FIG1 = figure(
-    "A synchronous commit waits for a dead standby",
-    "An INSERT with `synchronous_standby_names = 'standby1'` and the standby stopped, from the top to the bottom.",
-    fig1(True), fig1(False),
-    "The box on the test Mac. The row was on the primary after the cancel.")
-
-TRY1 = {"lang": "postgresql", "title": "psql on the primary, with the standby stopped", "src": sql("""
-    ALTER SYSTEM SET synchronous_standby_names = 'standby1';
-    SELECT pg_reload_conf();
-    \\timing on
-    SET statement_timeout = '5s';
-    INSERT INTO refunds (payment_id, amount_minor, reason, created_at) VALUES (3, 250, 'duplicate', now());
-    -- in a second window: SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE wait_event = 'SyncRep';
-    SELECT count(*) FROM refunds WHERE payment_id = 3 AND amount_minor = 250;
-    BEGIN;
-    SET LOCAL synchronous_commit = local;
-    INSERT INTO refunds (payment_id, amount_minor, reason, created_at) VALUES (3, 260, 'duplicate', now());
-    COMMIT;
-    ALTER SYSTEM RESET synchronous_standby_names;
-    SELECT pg_reload_conf();
-    """)}
-
-EXP1 = """On the test Mac, the INSERT waited past the 5 s of `statement_timeout`. The cancel came at 24 s:
-
-```text
-WARNING:  canceling wait for synchronous replication due to user request
-DETAIL:  The transaction has already committed locally, but might not have been replicated to the standby.
-INSERT 0 1
-Time: 24022.628 ms (00:24.023)
- count
--------
-     1
-```
-
-The COMMIT with `SET LOCAL synchronous_commit = local` took 0.819 ms. Your times can be different. Start the standby again: `docker compose -f env/postgres-ha.yml start standby`."""
-
-# ------------------------------------------------------------------ part 3
-S2 = """Give each standby a replication slot, and give each slot a limit. A slot keeps the WAL that its standby still needs, even when the standby is away for days.
-
-Without a slot, a checkpoint removes old WAL files when crash recovery of the primary no longer needs them. It does not ask the standby. A standby that comes back after that has a gap, and must be built again.
-
-A slot is a note on the primary: the oldest position that this standby still needs. `pg_replication_slots` shows it. On the test Mac, the slot `standby1` was `physical`, `active` and `reserved`.
-
-The box stops the standby, writes a table of 1,000,000 rows, and runs `CHECKPOINT`. On the test Mac:
-
-- The slot held 0 bytes before, and 92 MB after.
-- `pg_wal` grew from 5 files, 64 MB, to 10 files, 144 MB.
-
-The checkpoint removed nothing that the slot needed. That is the purpose, and also the danger. If the standby never comes back, the slot keeps WAL until the disk is full, and then the primary stops. Each payment stops, to keep WAL for a standby that nobody uses.
-
-Two settings set a limit. Both were off on the test Mac: `max_slot_wal_keep_size` was `-1`, and `idle_replication_slot_timeout` was `0`.
-
-- `max_slot_wal_keep_size` limits the WAL that a slot holds, in bytes.
-- `idle_replication_slot_timeout` gives up on a slot that nobody used for that long.
-
-The box sets the timeout to 10 s and stops the standby. On the test Mac, the next checkpoint after 12 s marked the slot `lost`, with the reason `idle_timeout`. The standby then failed to start streaming: `can no longer access replication slot "standby1"`. It must be built again with `pg_basebackup`. The limit saves the primary, and it costs the standby.
-
-So drop each slot that you no longer use, and put an alert on the WAL that each slot holds.
-
-Next action: run the box, and predict the size that the slot holds after the checkpoint."""
-
-ROWS2 = [("pg_wal, standby up", 64, "64 MB", "lilac"), ("pg_wal, standby stopped", 144, "144 MB", "lilac"),
-         ("held by the slot", 92, "92 MB", "lilac")]
-L2 = "Bars: pg_wal was 64 MB with the standby up, 144 MB after a table of one million rows with the standby stopped, and the slot held 92 MB."
-FIG2 = figure(
-    "The slot of a stopped standby kept 92 MB of WAL",
-    "The WAL folder of the primary before and after a table of 1,000,000 rows, with the standby stopped.",
-    bars(ROWS2, 144, L2, 2), bars(ROWS2, 144, L2, 2, wide=False),
-    "The box on the test Mac, after `CHECKPOINT`. The checkpoint removed no WAL that the slot needed.")
-
-TRY2 = {"lang": "postgresql", "title": "psql on the primary, with the standby stopped", "src": sql("""
-    SELECT slot_name, active, wal_status,
-           pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) AS retained FROM pg_replication_slots;
-    SELECT count(*) AS files, pg_size_pretty(sum(size)) AS pg_wal FROM pg_ls_waldir();
-    CREATE TABLE wal_filler AS SELECT g AS id, md5(g::text) AS pad FROM generate_series(1, 1000000) AS g;
-    CHECKPOINT;
-    SELECT slot_name, active, wal_status,
-           pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) AS retained FROM pg_replication_slots;
-    SELECT count(*) AS files, pg_size_pretty(sum(size)) AS pg_wal FROM pg_ls_waldir();
-    DROP TABLE wal_filler;
-    -- fresh servers, then stop the standby again
-    ALTER SYSTEM SET idle_replication_slot_timeout = '10s';
-    SELECT pg_reload_conf();
-    -- after 12 s:
-    CHECKPOINT;
-    SELECT slot_name, active, wal_status, invalidation_reason FROM pg_replication_slots;
-    """)}
-
-EXP2 = """On the test Mac, the slot held `0 bytes` and then `92 MB`, and `pg_wal` went from `5 | 64 MB` to `10 | 144 MB`. With the timeout:
-
-```text
- slot_name | active | wal_status | invalidation_reason
------------+--------+------------+---------------------
- standby1  | f      | lost       | idle_timeout
-```
-
-The log of the standby, after `start standby`:
-
-```text
-FATAL:  could not start WAL streaming: ERROR:  can no longer access replication slot "standby1"
-```
-
-Your sizes can be different. Stop the servers with `docker compose -f env/postgres-ha.yml down -v`."""
-
-# ------------------------------------------------------------------ part 4
-S3 = """A standby answers read-only queries, but replay comes first. When replay must remove a row version that a query on the standby still needs, the standby waits for a limit, then cancels the query.
-
-The primary keeps old row versions only while a transaction on the primary needs them. It does not know about queries on the standby. So a DELETE and a VACUUM on the primary write WAL that removes versions. On the standby, a report with an older snapshot still reads those versions.
-
-`max_standby_streaming_delay` sets how long replay waits for such a query. The containers of this lesson set it to 5 s.
-
-In the box, a report on the standby opens a REPEATABLE READ transaction, counts 2,006 refunds, and sleeps 15 s. Two seconds after it starts, the primary deletes 2,000 refunds and runs VACUUM. On the test Mac, the sleep ended after 7.19 s to 7.54 s in four runs, about 5 s after the VACUUM:
-
-```text
-ERROR:  canceling statement due to conflict with recovery
-DETAIL:  User query might have needed to see row versions that must be removed.
-```
-
-`pg_stat_database_conflicts` on the standby then showed `confl_snapshot = 1`.
-
-Each fix moves the cost to another place:
-
-- `hot_standby_feedback = on`: the standby tells the primary the oldest snapshot it uses, and VACUUM keeps those versions. The PostgreSQL docs warn of table bloat on the primary: dead rows stay as long as the report runs.
-- A large `max_standby_streaming_delay`: reports finish, and the standby falls behind. A failover must first replay that backlog, and each `remote_apply` commit waits for it.
-
-So give long reports a standby of their own, with a long delay, where lag hurts nobody. Keep the standby that takes over in a failover close behind the primary.
-
-Next action: run the box, and predict when the report ends."""
-
-def fig3(wide):
-    return sequence(
-        "Sequence with three parties: a report on the standby counts 2,006 refunds in a REPEATABLE READ transaction. "
-        "The primary deletes 2,000 refunds and runs VACUUM, which sends WAL that removes row versions. Replay waits "
-        "5 seconds, then cancels the report.",
-        [(("Report on the standby", "Report"), "sky"), (("Standby replay", "Replay"), "lilac"), ("Primary", "lilac")],
-        [("call", 0, 1, ("REPEATABLE READ: 2,006", "count 2,006")),
-         ("call", 2, 1, ("VACUUM: remove versions", "VACUUM WAL")),
-         ("note", 1, ("waits 5 s", "waits 5 s"), "lilac"),
-         ("reply*", 1, 0, ("cancel: conflict with recovery", "cancel")),
-         ("note", 1, ("replay goes on", "replay"), "lilac")], wide=wide)
-
-FIG3 = figure(
-    "Replay waits 5 s, then cancels the report",
-    "A report on the standby and a VACUUM on the primary, from the top to the bottom.",
-    fig3(True), fig3(False),
-    "The box on the test Mac, with `max_standby_streaming_delay = 5s`. Four runs ended after 7.19 s to 7.54 s.")
-
-TRY3_STANDBY = sql("""
-    -- standby
-    \\timing on
-    BEGIN ISOLATION LEVEL REPEATABLE READ;
-    SELECT count(*) FROM refunds;
-    SELECT pg_sleep(15);
-    SELECT count(*) FROM refunds;
-    ROLLBACK;
-    SELECT datname, confl_snapshot, confl_lock FROM pg_stat_database_conflicts WHERE datname = 'course';
-    """)
-TRY3 = {"lang": "postgresql", "title": "psql on the primary and on the standby", "src": sql("""
-    -- primary, first
-    INSERT INTO refunds (payment_id, amount_minor, reason, created_at)
-    SELECT 2, 100, 'customer_request', now() FROM generate_series(1, 2000);
-    """) + TRY3_STANDBY + sql("""
-    -- primary, during the sleep
-    DELETE FROM refunds WHERE payment_id = 2;
-    VACUUM refunds;
-    """)}
-
-EXP3 = """On the test Mac:
-
-```text
- count
--------
-  2006
-ERROR:  canceling statement due to conflict with recovery
-DETAIL:  User query might have needed to see row versions that must be removed.
-Time: 7491.671 ms (00:07.492)
-ERROR:  current transaction is aborted, commands ignored until end of transaction block
- datname | confl_snapshot | confl_lock
----------+----------------+------------
- course  |              1 |          0
-```
-
-Your count and times can be different. Stop the servers with `docker compose -f env/postgres-ha.yml down -v`."""
-
-# ------------------------------------------------------------------ part 5
-S4 = """To fail over, promote the standby with `pg_promote()` and send the programs to it. Then fence the old primary, so that it never takes a write again. The fence is the hard part.
-
-The box makes the worst case. Refund 7 reaches the standby. Then the standby stops, the primary commits refund 8, and the primary is killed. The standby starts and is promoted. On the test Mac:
-
-- `pg_promote()` returned `t`, and the log said `selected new timeline ID: 2`.
-- Refund 8 was not there. The primary said "committed" for it, and no copy has it. This is the loss of asynchronous replication from the lesson on one leader.
-- The next refund on the new primary got id 40, not 9. The PostgreSQL docs say that a sequence can skip values after a crash, so never treat ids as gap-free.
-
-Then the old primary restarted. It was not in recovery, and it took a refund too, also with id 40. Two primaries now give out the same ids for different refunds. That is split brain, and the data of the two copies goes apart.
-
-A fence stops that. Two common fences:
-
-1. A lease. Patroni, a free program that runs next to each server, keeps a leader key in a store such as etcd. The Patroni docs give the key a time to live of 30 s (`ttl`) and a loop of 10 s (`loop_wait`). A server that cannot renew the key stops taking writes.
-2. Fence at the network or the machine: take its address away, or power it off.
-
-The old primary can come back as a standby. `pg_rewind` removes its last commits that the new primary never got. The docs say that it needs data checksums, the default of `initdb`, or `wal_log_hints`. On the test Mac, `data_checksums` was `on`.
-
-Programs find the new primary with a list of hosts. pgJDBC, the PostgreSQL driver for Java and Kotlin, takes this URL:
-
-```text
-jdbc:postgresql://db-a:5432,db-b:5432/payments?targetServerType=primary
-```
-
-It connects only to a server that accepts writes.
-
-Next action: run the box, and predict the id of the next refund on the promoted standby."""
-
-def fig4(wide):
-    return sequence(
-        "Sequence with three parties: refund 7 reaches the old primary and the standby. The standby stops, the old "
-        "primary commits refund 8 and is killed. The standby is promoted and gives the next refund id 40. The old "
-        "primary restarts as a primary and also gives id 40.",
-        [(("Payments app", "App"), "sky"), (("Old primary", "Old"), "lilac"), ("Standby", "lilac")],
-        [("call", 0, 1, ("refund 7", "refund 7")), ("call", 1, 2, ("WAL of refund 7", "WAL 7")),
-         ("note", 2, ("stopped", "stopped"), "lilac"),
-         ("call", 0, 1, ("refund 8: committed", "refund 8")), ("note", 1, ("killed", "killed"), "lilac"),
-         ("note", 2, ("promoted: timeline 2", "promoted"), "lilac"),
-         ("call", 0, 2, ("refund: id 40", "id 40")), ("note", 1, ("restarted, not in recovery", "restarted"), "lilac"),
-         ("call*", 0, 1, ("refund: id 40 again", "id 40"))], wide=wide)
-
-FIG4 = figure(
-    "Two primaries both gave out refund id 40",
-    "A failover with no fence, from the top to the bottom. Refund 8 is lost, and the old primary comes back.",
-    fig4(True), fig4(False),
-    "The box on the test Mac. The new primary has refunds 7 and 40; the old one has 7, 8 and 40.")
-
-TRY4 = {"lang": "bash", "title": "in the labs folder", "src": textwrap.dedent(f"""
-    {HA} exec primary psql -U sfz -d course -c "INSERT INTO refunds
-      (payment_id, amount_minor, reason, created_at) VALUES (4, 1111, 'customer_request', now()) RETURNING refund_id"
-    {HA} stop standby
-    {HA} exec primary psql -U sfz -d course -c "INSERT INTO refunds
-      (payment_id, amount_minor, reason, created_at) VALUES (4, 3333, 'customer_request', now()) RETURNING refund_id"
-    {HA} kill primary
-    {HA} up -d --wait --no-deps standby
-    {HA} exec standby psql -U sfz -d course -c "SELECT pg_promote()" \\
-      -c "SELECT refund_id, amount_minor FROM refunds WHERE refund_id > 6" -c "INSERT INTO refunds
-      (payment_id, amount_minor, reason, created_at) VALUES (4, 4444, 'customer_request', now()) RETURNING refund_id"
-    {HA} start primary
-    {HA} exec primary psql -U sfz -d course -c "SELECT pg_is_in_recovery()" -c "INSERT INTO refunds
-      (payment_id, amount_minor, reason, created_at) VALUES (4, 5555, 'customer_request', now()) RETURNING refund_id"
-    {HA} exec primary psql -U sfz -d course -c "SELECT refund_id, amount_minor FROM refunds WHERE refund_id > 6"
-    {HA} exec standby psql -U sfz -d course -c "SELECT refund_id, amount_minor FROM refunds WHERE refund_id > 6"
-    """).strip() + "\n"}
-
-EXP4 = """On the test Mac, the refunds were 7 and 8, and the promoted standby showed only refund 7, then gave id 40. The old primary said `f` for `pg_is_in_recovery()` and also gave id 40. The last two queries:
-
-```text
- refund_id | amount_minor
------------+--------------
-         7 |         1111
-         8 |         3333
-        40 |         5555
-
- refund_id | amount_minor
------------+--------------
-         7 |         1111
-        40 |         4444
-```
-
-Your ids can be different. Stop the servers with `docker compose -f env/postgres-ha.yml down -v`."""
-
-# ------------------------------------------------------------------ part 6
-S5 = """A standby copies each mistake within milliseconds. To undo a DELETE, restore a base backup and replay the archived WAL up to the moment before the mistake. That is point-in-time recovery (PITR).
-
-You need two things before the mistake:
-
-1. A base backup: `pg_basebackup` into a folder that is not on the primary. On the test Mac it copied 40,754 kB.
-2. A WAL archive. The primary of this lesson runs with `archive_mode = on`, and `archive_command` copies each full WAL file to `/archive`.
-
-The box makes the mistake: a refund, then `DELETE FROM merchant_fee_schedules` with no WHERE, one second after the time `before_the_mistake`. `pg_switch_wal()` closes the WAL file, so the archiver copies it at once.
-
-The restore server starts from the base backup with `recovery_target_time` set to that time. On the test Mac, its log said `recovery stopping before commit of transaction 852`, at a time 1.004 s after the target. Transaction 852 was the DELETE. The restored server had all 8 fee rules, and it had refund 7, which came from the WAL, not from the older backup. `pg_is_in_recovery()` said `f`: it promoted itself after the target.
-
-Then copy the rows back. `pg_dump --data-only -t merchant_fee_schedules` from the restore server, piped into psql on the primary, gave `COPY 8`. The dump was 1,223 bytes.
-
-A `pg_dump` alone is a backup too, but only of the moment it ran. Each change after it is lost. A base backup with the archive can stop at any moment that the archive covers.
-
-Free tools such as pgBackRest, Barman and WAL-G compress the backups, check them, and delete old ones. The PostgreSQL 18 docs also describe incremental backups: `pg_basebackup --incremental` copies only changed blocks, and `pg_combinebackup` makes a full backup from them.
-
-A backup that nobody restored is only a hope. Restore one on a schedule into a spare server, check row counts and a few known queries, and time it. That time is how long you are down.
-
-Next action: run the box, and predict which transaction the restore stops before."""
-
-def fig5(wide):
-    return sequence(
-        "Sequence with three parties: the primary sends a base backup at 0/4000028 to the archive, then the WAL of "
-        "refund 7, then the WAL of the DELETE, transaction 852, one second after the target time. The restore server "
-        "replays backup and WAL and stops before transaction 852, with 8 fee rules and refund 7.",
-        [("Primary", "lilac"), (("WAL archive", "Archive"), "sky"), (("Restore server", "Restore"), "lilac")],
-        [("call", 0, 1, ("base backup at 0/4000028", "base backup")), ("call", 0, 1, ("WAL: refund 7", "refund 7")),
-         ("note", 0, ("target time", "target"), "lilac"),
-         ("call", 0, 1, ("WAL: DELETE, transaction 852", "DELETE, 852")),
-         ("call", 1, 2, ("backup, then WAL", "backup, WAL")),
-         ("note", 2, ("stops before 852", "before 852"), "acc", ("8 fee rules, refund 7", "8 rules")),
-         ("reply", 2, 0, ("pg_dump: COPY 8", "COPY 8"))], wide=wide)
-
-FIG5 = figure(
-    "Recovery stops just before the DELETE",
-    "Point-in-time recovery of `merchant_fee_schedules`, from the top to the bottom.",
-    fig5(True), fig5(False),
-    "The box on the test Mac. The DELETE committed 1.004 s after the target time.")
-
-TRY5 = {"lang": "postgresql", "title": "psql on the primary, then on the restore server", "src": sql("""
-    -- primary
-    INSERT INTO refunds (payment_id, amount_minor, reason, created_at)
-    VALUES (7, 900, 'customer_request', now()) RETURNING refund_id;
-    SELECT count(*) FROM merchant_fee_schedules;
-    SELECT now() AS before_the_mistake;
-    SELECT pg_sleep(1);
-    DELETE FROM merchant_fee_schedules;          -- the cleanup script forgot its WHERE
-    SELECT pg_switch_wal();                      -- close the WAL file, so the archiver copies it
-    -- restore
-    SELECT count(*) FROM merchant_fee_schedules;
-    SELECT refund_id, amount_minor FROM refunds ORDER BY refund_id DESC LIMIT 2;
-    SELECT pg_is_in_recovery();
-    """)}
-
-EXP5 = """On the test Mac, the primary printed refund 7, a count of 8, the time, `DELETE 8` and `0/5007F08`. The log of the restore server, cut to the lines that matter:
-
-```text
-restore: copying the base backup, recovering to 2026-12-20 15:09:58.872116+00
-LOG:  restored log file "000000010000000000000004" from archive
-LOG:  starting point-in-time recovery to 2026-12-20 15:09:58.872116+00
-LOG:  restored log file "000000010000000000000005" from archive
-LOG:  consistent recovery state reached at 0/4000120
-LOG:  recovery stopping before commit of transaction 852, time 2026-12-20 15:09:59.876465+00
-LOG:  selected new timeline ID: 2
-LOG:  archive recovery complete
-```
-
-The `cp: cannot stat` lines of the log are normal: recovery asks for files that are not in the archive. On the restore server, the count was 8, refund 7 was there, and `pg_is_in_recovery()` said `f`. The copy back gave `COPY 8`. Your times and ids can be different."""
-
-# ------------------------------------------------------------------ the record
 L = {
  "id": "repl-04",
  "format": 2,
  "title": "PostgreSQL replication, backups and failover",
- "minutes": 80,
- "goal": "By the end, you can build a PostgreSQL standby, choose what COMMIT waits for, fail over without two primaries, and undo a DELETE.",
+ "film": "repl-04",
+ "terminal": {"dir": "labs"},
+ "minutes": 85,
+ "lead": "Mia runs DELETE with no WHERE, and 40,000 bank accounts are gone. The team has a copy of the database. Some milliseconds later, the copy is empty too. Only the backup of last night can help.",
+ "goal": "By the end, you can build a copy and say what the word saved waits for. You can let the copy take over without two main databases. And you can bring a table back to the second before a mistake.",
  "before": [
-  {"id": "store-06", "idea": "PostgreSQL writes each change to the WAL first, and crash recovery replays the WAL from the last checkpoint."},
-  {"id": "repl-01", "idea": "A failover can lose the commits that an asynchronous follower did not get, and an old leader that comes back makes two leaders."}
+  {"id": "repl-01", "idea": "One database takes all changes, and its copies follow. When it dies, a copy can take over, and the old one must stay out."},
+  {"id": "store-06", "idea": "A database writes each change into its log before it changes the table. After a crash, it reads the log and makes the changes again."},
+  {"id": "sql-10", "idea": "A transaction holds changes that belong together. COMMIT saves all of them, and ROLLBACK takes all of them back."}
  ],
  "warmup": {
-  "q": "Replay on a standby is paused. The primary inserts 1,000 refunds, and the standby receives and flushes all of their WAL. The table had 7 refunds. What does a count on the standby say?",
-  "options": ["1,007, because the WAL is on the disk of the standby", "7, because a query sees only replayed WAL",
-              "An error, because replay is paused", "0, because the standby drops its pages while paused"],
+  "q": "A backup was made at 02:00. At 10:15, a shop changes its bank account. At 14:31, somebody deletes all accounts. You restore only the backup. What do you get for this shop?",
+  "options": ["No account", "The account from before 10:15", "The account from 10:15", "An error from the database"],
   "answer": 1,
-  "why": "On the test Mac, the count said 7 with replay 196,456 bytes behind. One second after the resume, it said 1,007."
+  "why": "The backup shows the moment 02:00. The change of 10:15 came later, so it is only in the log. With the old account, the money of this shop goes to the wrong place."
  },
- "sections": [
-  {"h": "A standby replays the primary's WAL", "body": S0, "figure": FIG0,
-   "refs": [{"title": "PostgreSQL 18: Log-shipping standby servers", "url": PG + "warm-standby.html", "kind": "docs"},
-            {"title": "PostgreSQL 18: pg_basebackup", "url": PG + "app-pgbasebackup.html", "kind": "docs"}],
-   "try": {"title": "Watch a standby follow, then pause it", "minutes": 6,
-    "steps": [f"From the `labs` folder, start a primary and a standby: `{HA} up -d --wait`.",
-              f"Open psql on each, in two windows: `{HA} exec primary psql -U sfz -d course` and `{HA} exec standby psql -U sfz -d course`.",
-              "Run the box, and change windows at each comment."],
-    "code": TRY0, "expect": EXP0}},
-  {"h": "What COMMIT waits for", "body": S1, "figure": FIG1,
-   "refs": [{"title": "PostgreSQL 18: Synchronous replication", "url": PG + "warm-standby.html#SYNCHRONOUS-REPLICATION", "kind": "docs"},
-            {"title": "PostgreSQL 18: Replication settings", "url": PG + "runtime-config-replication.html", "kind": "docs"}],
-   "try": {"title": "Stop the standby: a commit waits", "minutes": 5,
-    "steps": [f"With the servers of part 1 up, stop the standby: `{HA} stop standby`.",
-              f"Open psql on the primary: `{HA} exec primary psql -U sfz -d course`. Run the box up to the INSERT.",
-              "After 20 s, run the cancel of the comment in a second psql window. Then run the rest of the box."],
-    "code": TRY1, "expect": EXP1}},
-  {"h": "A slot keeps WAL for a standby", "body": S2, "figure": FIG2,
-   "refs": [{"title": "PostgreSQL 18: Replication slots", "url": PG + "warm-standby.html#STREAMING-REPLICATION-SLOTS", "kind": "docs"}],
-   "try": {"title": "Fill the WAL folder, standby stopped", "minutes": 6,
-    "steps": [f"Start fresh servers: `{HA} down -v`, then `{HA} up -d --wait`. Stop the standby: `{HA} stop standby`.",
-              f"Open psql on the primary: `{HA} exec primary psql -U sfz -d course`. Run the box up to `DROP TABLE`.",
-              f"Start fresh servers again, stop the standby, and run the rest of the box. Then run `{HA} start standby` and `{HA} logs standby`."],
-    "code": TRY2, "expect": EXP2}},
-  {"h": "Replay cancels reports on a standby", "body": S3, "figure": FIG3,
-   "refs": [{"title": "PostgreSQL 18: Hot standby", "url": PG + "hot-standby.html", "kind": "docs"}],
-   "try": {"title": "A report on the standby loses to VACUUM", "minutes": 5,
-    "steps": [f"Start fresh servers: `{HA} up -d --wait`. Open psql on the primary and on the standby, in two windows.",
-              "On the primary, run the first INSERT. On the standby, run the part up to `pg_sleep(15)`.",
-              "Within 5 s, run the DELETE and the VACUUM on the primary. Wait for the standby window."],
-    "code": TRY3, "expect": EXP3}},
-  {"h": "Failover: promote, then fence", "body": S4, "figure": FIG4,
-   "refs": [{"title": "PostgreSQL 18: Failover", "url": PG + "warm-standby-failover.html", "kind": "docs"},
-            {"title": "PostgreSQL 18: pg_rewind", "url": PG + "app-pgrewind.html", "kind": "docs"},
-            {"title": "Patroni: Dynamic configuration settings", "url": "https://patroni.github.io/latest/dynamic_configuration.html", "kind": "docs"},
-            {"title": "pgJDBC: Connecting to the database", "url": "https://jdbc.postgresql.org/documentation/use/", "kind": "docs"},
-            {"title": "PostgreSQL 18: Sequence functions", "url": PG + "functions-sequence.html", "kind": "docs"}],
-   "try": {"title": "Promote, lose a refund, two primaries", "minutes": 6,
-    "steps": [f"Start fresh servers: `{HA} down -v`, then `{HA} up -d --wait`.",
-              "Run the box line by line, from the `labs` folder.",
-              "Compare the last two results. Which refund did each copy lose?"],
-    "code": TRY4, "expect": EXP4}},
-  {"h": "Backups: base backup plus archived WAL", "body": S5, "figure": FIG5,
-   "refs": [{"title": "PostgreSQL 18: Continuous archiving and PITR", "url": PG + "continuous-archiving.html", "kind": "docs"},
-            {"title": "PostgreSQL 18: pg_combinebackup", "url": PG + "app-pgcombinebackup.html", "kind": "docs"}],
-   "try": {"title": "Undo a DELETE with PITR", "minutes": 8,
-    "steps": [f"Start fresh servers. Take a base backup: `{HA} exec -u postgres primary pg_basebackup -U sfz -D /archive/base -c fast -P`.",
-              f"Open psql on the primary: `{HA} exec primary psql -U sfz -d course`. Run the part for the primary, and copy the time.",
-              f"Start the restore server with your time: `TARGET_TIME='2026-12-20 15:09:58.872116+00' {PITR} up -d --wait restore`. Read `{PITR} logs restore`.",
-              f"Run the part for the restore server in `{PITR} exec restore psql -U sfz -d course`. Then copy the rows back with the command of the note below."],
-    "code": TRY5, "expect": EXP5 + f"\n\nThe copy back:\n\n```bash\n{PITR} exec -T restore pg_dump -U sfz -d course --data-only -t merchant_fee_schedules | {HA} exec -T primary psql -U sfz -d course\n{PITR} down -v\n```"}}
- ],
- "analogy": "Picture the whiteboard and the notebook by the door of the lesson on write-ahead logging. A second branch keeps its own whiteboard. Each line of the notebook is read to it over the phone. The clerk there writes the line, then changes the board: a standby. A note by the notebook says \"keep the pages from line 5 for the branch\": the slot. A photo of the board from last night, plus the notebook up to the line before the wipe, gives the board back: point-in-time recovery.\n\nThe picture breaks at the copy. The branch board copies each wipe at once, so it is no backup.",
- "in_your_world": "Your managed PostgreSQL, such as Amazon RDS or Google Cloud SQL, runs these same parts for you: a standby, a WAL archive and a failover. Your side stays the same. Find the `synchronous_commit` of your payment transactions, the alert on the WAL that each slot holds, and the date of your last restore test. Set short connection timeouts and retries for the transactions that a failover cuts off.",
- "mistake": "The usual mistake is to treat a standby as the backup. It copies each DELETE within milliseconds, so it cannot undo one. Keep a base backup and the WAL archive, and restore from them on a schedule.",
+ "sections": sections(FIGS, TRIES, REFS),
+ "analogy": ANALOGY,
+ "in_your_world": "Find three things for your most important database. Where is the last backup, and where is the stored log? When did somebody last restore it, and how long did it take? And which people and programs can delete all rows of a table today?\n\nIf the second answer is \"never\", begin there: restore it on an empty computer, and count the rows of one table.",
+ "mistake": "The usual mistake is a green list: \"backup made\", each night, for two years. It says that a program wrote files. It does not say that the log is complete, or that somebody knows the commands. Only a restore shows this. So let a program do one each week, and let it call a person when the count is wrong.",
  "compare": {
-  "title": "What each copy saves you from",
-  "head": ["Copy", "A dead disk", "A lost commit", "A bad DELETE"],
-  "rows": [["Asynchronous standby", "yes, in seconds", "no: commits not yet sent are lost", "no: it copies the DELETE"],
-           ["Synchronous standby (`on`)", "yes, in seconds", "yes", "no: it copies the DELETE"],
-           ["Base backup and WAL archive", "yes, after a restore", "only up to the last archived WAL", "yes: stop before it"],
-           ["`pg_dump`", "yes, after a restore", "no: each change after the dump", "only as of the dump"]],
-  "note": "A standby keeps you running. Only a backup with the archive goes back in time."
+  "title": "What helps against what",
+  "head": ["You have", "A computer breaks", "A wrong DELETE"],
+  "rows": [["A copy, no wait", "ready quickly, the last payments can be lost", "no help"],
+           ["A copy, with a wait", "ready quickly, no payment is lost", "no help"],
+           ["A copy that is one hour late", "slow: one hour of log is open", "only in this hour"],
+           ["Only a backup", "back to last night", "back to last night"],
+           ["Backup and stored log", "about one minute is lost, after a long restore", "back to the second before"]],
+  "note": "Most services need two lines of this table: a copy, and a backup with the stored log."
  },
  "worked": {
-  "title": "Read pg_stat_replication",
+  "title": "Which second, in numbers",
   "steps": [
-   {"say": "Replay on the standby is paused, and the primary inserted 1,000 refunds. Read the row of the standby.", "lang": "text",
-    "code": " sent_lsn  | flush_lsn | replay_lsn\n 0/40BFB10 | 0/40BFB10 | 0/408FBA8"},
-   {"say": "`sent_lsn` equals `flush_lsn`: each byte sent is on the disk of the standby. With `synchronous_commit = on`, a COMMIT up to `0/40BFB10` gets its answer.", "lang": "text",
-    "code": "flush_lsn = sent_lsn   ->  the network and the disk keep up"},
-   {"say": "`replay_lsn` is behind. `pg_wal_lsn_diff` gives 196,456 bytes. A query on the standby does not see them, and a `remote_apply` commit waits.", "lang": "sql",
-    "code": "SELECT pg_wal_lsn_diff('0/40BFB10', '0/408FBA8');   -- 196456"}
+   {"say": "These are three lines from the stored log of the film, made shorter. Each one has the number of a transaction, the time of its `COMMIT`, and what it did.", "lang": "text",
+    "code": "810 14:31:05.456 1 payment\n811 14:31:08.124 40,000 rows\n812 14:45:00.115 2 accounts"},
+   {"say": "A restore with a time makes each transaction whose `COMMIT` is at this time or earlier. With 14:31:07, this is 810, and not 811.", "lang": "text",
+    "code": "05.456 <= 07 : make it\n08.124 >  07 : stop before it"},
+   {"say": "With 14:31:09, transaction 811 is earlier than the chosen time. So the restored database makes the mistake again, and stops before 812.", "lang": "text",
+    "code": "08.124 <= 09 : make it\n45:00  >  09 : stop"}
   ]
  },
  "lab": {
-  "title": "A model of streaming replication, failover and PITR",
+  "title": "A model of the log, the takeover and the restore",
   "minutes": 15,
   "needs": [],
-  "files": [f"{lab}/main/kotlin/sfz/repl/l04/Streaming.kt", f"{lab}/main/kotlin/sfz/repl/l04/Failover.kt"],
+  "files": [f"{LAB}/main/kotlin/sfz/repl/l04/Streaming.kt", f"{LAB}/main/kotlin/sfz/repl/l04/Failover.kt"],
   "run": "./gradlew :sql:test --tests 'sfz.repl.l04.*'",
   "steps": [
-   "Run the tests from the `labs` folder. They need no Docker. On the test Mac, all 27 failed.",
-   "Write `Standby.replay` in `Streaming.kt`: apply each whole record after `replayLsn`, up to `upTo`, never past `flushLsn`.",
-   "Write `Cluster.isAcknowledged`: compare the write, flush or replay position of a named standby with the end of the commit.",
-   "Write `Primary.checkpoint`: mark slots too far behind as lost, then remove the WAL that each other slot already has.",
-   "In `Failover.kt`, write `failover` and `recover`. Run the tests until all 27 pass."
+   "Run the tests from the `labs` folder, with no Docker. Before your work, all 27 fail. In the code, the main database is the `Primary`, a copy is a `Standby`, and an entry of the log is a `WalRecord`.",
+   "Write `Standby.replay` in `Streaming.kt`. It makes each full entry after `replayLsn`, up to `upTo`, and never more than `flushLsn`, the part that is on the disk.",
+   "Write `Cluster.isAcknowledged`: has the word saved come? Compare the position of the named copy with the end of the entry.",
+   "Write `Primary.checkpoint`. A slot is a bookmark of a copy: the main database keeps the log from there on. Mark a slot as lost if it is too far behind, and remove the log that no other slot needs.",
+   "In `Failover.kt`, write `failover` and `recover`. A hole in the stored log must be an error. Run the tests until all 27 pass."
   ],
   "hints": [
-   "`replay`: `val limit = minOf(upTo, flushLsn)`. Skip records with `end <= replayLsn`, stop at the first `end > limit`, and apply the rest.",
-   "`checkpoint`: the oldest `restartLsn` of the slots that are not lost, or `currentLsn` with none, is where the WAL must start.",
-   "`failover`: take the running standby with the highest `flushLsn`, call its `replay()`, and the lost commits end after its `flushLsn`."
+   "`replay`: `val limit = minOf(upTo, flushLsn)`. Jump over entries with `end <= replayLsn`, stop at the first one with `end > limit`, and make the others.",
+   "`checkpoint`: the log must begin at the smallest `restartLsn` of the slots that are not lost. With no slot, it begins at `currentLsn`.",
+   "`failover`: take the running copy with the highest `flushLsn` and call its `replay()`. The lost payments end after its `flushLsn`."
   ],
   "done_when": "All 27 tests in `StreamingTest` and `FailoverTest` pass."
  },
  "drill": {
-  "title": "Replay up to the flushed WAL",
+  "title": "Follow the log up to a position",
   "minutes": 4,
-  "prompt": "Close the lab. Write `Standby.replay(upTo)`. It applies each whole record after `replayLsn` and at or before `upTo`, and never goes past `flushLsn`.",
-  "answer": {"lang": "kotlin", "title": "Streaming.kt", "src": block(SOLUTION, 148, 156), "file": SOLUTION}
+  "prompt": "Close the lab. Write `Standby.replay(upTo)`. It makes each full entry of the log after `replayLsn` and at or before `upTo`. It never goes further than `flushLsn`.",
+  "answer": {"lang": "kotlin", "title": "Streaming.kt", "src": DRILL}
  },
  "recap": [
-  "A standby is a copy that never ends crash recovery: it replays the WAL of the primary, and queries see only what is replayed.",
-  "`synchronous_commit` chooses what COMMIT waits for, and a synchronous standby that is down makes each commit wait.",
-  "A slot keeps WAL for its standby until the disk is full, so give it a limit and an alert.",
-  "Replay cancels a standby query that needs removed row versions, after `max_standby_streaming_delay`.",
-  "A failover needs a fence, or the old primary comes back and takes writes too.",
-  "A base backup plus the WAL archive brings data back to the moment before a mistake."
+  "A copy follows each change, also a mistake. In the test, 40,000 rows were gone there after about 16 milliseconds.",
+  "The word saved can come at five places, from the memory of the main database to a visible row on the copy. Normally, it waits for the disk of the main database.",
+  "When the main computer dies, first lock it out. Then `pg_promote()` makes the copy the new main database.",
+  "A backup has all files of one moment. With the stored log, you can get to each second after it.",
+  "Restore beside the real database, stop before the mistake, and bring only the lost rows back.",
+  "A backup that nobody restored is a hope. Restore one each week, count, and write down the time."
  ],
  "quiz": [
-  {"q": "The primary has `synchronous_standby_names = 'standby1'`, and standby1 is stopped. A payment INSERT runs with `statement_timeout = 5s`. What occurs?",
-   "options": ["The INSERT fails after 5 s, and the row is gone", "The commit goes back to asynchronous after 10 s",
-               "The commit waits until a cancel or the standby returns, and the row stays", "The INSERT is refused at once"],
+  {"q": "A command deleted all prices of a shop at 09:12:30. You restore a database beside the real one. Which time do you choose for the first try?",
+   "options": ["09:12:31, because the COMMIT must be over", "09:12:29, and then you look", "The time of the last backup, and no log", "Now, because the stored log is complete"],
+   "answer": 1,
+   "why": "The restore makes each transaction up to the chosen time. A time after the mistake makes the mistake again, and then you must begin from the files. A time that is a bit too early is safe: from there, you can go on."},
+  {"q": "The restored database has the lost rows. Why do you not make it the new main database?",
+   "options": ["It can only read for ever", "It is slower than the old one", "The changes since the mistake are only in the real database", "The copy cannot follow it"],
    "answer": 2,
-   "why": "On the test Mac, the INSERT waited 24 s past the timeout, until a cancel. The warning said that the transaction committed locally, and the row was on the primary."},
-  {"q": "On the primary, `pg_wal` grew by 50 GB in a week, and checkpoints remove nothing. What do you check first?",
-   "options": ["`pg_replication_slots`, for a slot whose standby is gone", "The size of `shared_buffers`",
-               "`synchronous_commit` of the payment transactions", "The age of the newest base backup"],
-   "answer": 0,
-   "why": "A slot keeps each WAL file that its standby still needs. On the test Mac, a stopped standby's slot held 92 MB after one large table."},
-  {"q": "After a failover, the old primary restarts and accepts writes. Which change prevents that?",
-   "options": ["A larger `max_standby_streaming_delay`", "A fence, such as a leader lease that the old primary cannot renew",
-               "`hot_standby_feedback = on`", "`synchronous_commit = remote_apply`"],
+   "why": "People paid after the mistake. In the film, 500 payments came in, and the restored database does not have them. So only the lost rows go back."},
+  {"q": "The main database does not wait for its copy. A payment gets the word saved, and then the computer burns. Is the payment on the copy?",
+   "options": ["Yes, because saved means that all databases have it", "Perhaps not, if it was not sent yet", "Yes, because the copy asks for it later", "No, because a copy takes only full pieces of the log"],
    "answer": 1,
-   "why": "On the test Mac, the old primary came back with `pg_is_in_recovery()` = `f` and gave out refund id 40 again. Only a fence keeps it from taking writes."},
-  {"q": "At 14:32 a cleanup script ran `DELETE FROM merchant_fee_schedules` with no WHERE. You have a synchronous standby and last night's base backup with the WAL archive. How do you get the rows back?",
-   "options": ["Promote the standby", "Restore the base backup and replay the WAL to just before 14:32",
-               "Run `pg_rewind` on the primary", "Restore last night's base backup only"],
+   "why": "Saved means here: on the disk of the main database. In one of three tests, 2 of 26,139 payments were missing on the copy. With a wait for the disk of the copy, none was missing."},
+  {"q": "At night, the copy took over. In the morning, somebody switches the old computer on, and its database starts. What is the danger?",
+   "options": ["It deletes the new payments", "It takes payments too, and gives out the same numbers", "It slows the new main database down", "No danger, because it becomes a copy by itself"],
    "answer": 1,
-   "why": "The standby copied the DELETE. The backup alone loses each change since last night. On the test Mac, recovery stopped before the commit of the DELETE and had all 8 rules."},
-  {"q": "The café owner refunds a payment, and her page reads from a standby with replay paused. Her refund is missing. Which fix of an earlier lesson gives her the refund on the screen?",
-   "options": ["Read on the standby only at or past the log position of her write", "A larger `max_standby_streaming_delay`",
-               "A replication slot", "`hot_standby_feedback = on`"],
-   "answer": 0,
-   "why": "A query on the standby sees only replayed WAL. Read-your-writes compares `pg_last_wal_replay_lsn()` with the position of her last write.",
+   "why": "Nobody told the old database about the change, so it still thinks that it is the main one. In the film, both gave out the number 9034. Lock the old computer out before the copy takes over."},
+  {"q": "One address of your company goes to three databases: one main and two copies. A person saves a bank account, and the next page shows the old one. What is a right cure?",
+   "options": ["A backup each hour", "A longer timeout for the page", "Read only from a copy that has the position of this change", "A foreign key on the table"],
+   "answer": 2,
+   "why": "The page read from a copy that was a bit behind. The position of the log after the change goes with the person, and a copy below it may not answer.",
    "from": "repl-03"}
  ],
  "terms": [
-  {"term": "Standby", "plain": "A copy of the primary that replays its WAL without a stop, and answers read-only queries."},
-  {"term": "LSN", "plain": "A log sequence number: a position in the WAL, as a count of bytes."},
-  {"term": "Replication slot", "plain": "A note on the primary of the oldest WAL that one standby still needs, so no checkpoint removes it."},
-  {"term": "synchronous_commit", "plain": "The setting that chooses what a COMMIT waits for: the local disk, or a standby that wrote, flushed or replayed the WAL."},
-  {"term": "Fence", "plain": "A way to stop an old primary from taking writes after a failover, such as a lease or a power off."},
-  {"term": "Point-in-time recovery", "plain": "A restore of a base backup plus the archived WAL up to a chosen moment."}
+  {"term": "Primary, standby", "plain": "The words of PostgreSQL for the main database and its copy."},
+  {"term": "WAL", "plain": "Write-ahead log: the list on the disk into which a database writes each change first."},
+  {"term": "synchronous_commit", "plain": "The setting that says what a COMMIT waits for, before it answers."},
+  {"term": "Failover", "plain": "A copy becomes the main database, because the old one is gone."},
+  {"term": "Fencing", "plain": "To lock the old main database out, so that it can take no change."},
+  {"term": "Base backup", "plain": "All files of a database from one moment. Here it is called the backup."},
+  {"term": "WAL archive", "plain": "The stored log: the full pieces of the log, on another computer."},
+  {"term": "Point-in-time recovery (PITR)", "plain": "A restore from the backup and the stored log, up to a chosen second."}
  ],
  "explain_back": {
-  "prompt": "A manager asks: \"We have a synchronous standby. Why do we still pay for backups?\" Explain it in a few sentences.",
-  "answer": "A standby copies each change within milliseconds, the bad ones too. If a script deletes the fee rules, the standby deletes them as well. A synchronous standby only makes sure that no commit is lost when the primary dies. To undo a mistake, we need a copy from the past: a base backup and the WAL archive. They let us replay up to the moment before the mistake, and copy the rows back. We must also restore the backup on a schedule, to know that it works and how long it takes."
+  "prompt": "A manager asks: \"We pay for a copy of the database that is always up to date. Why do we need a backup too?\" Explain it in some sentences.",
+  "answer": "The copy helps when a computer breaks: it has the same rows, and it can take over in a moment. But it makes each change of the main database, also a wrong one. If a person deletes all bank accounts, they are gone on the copy some milliseconds later. A backup stays as it was at night. Together with the stored log, it gets us to the second before the mistake. Then we bring only the lost rows back. And we must try this each week, because a hole in the stored log is silent until the bad day."
  },
  "deeper": {
-  "minutes": 10,
-  "body": "Read the Patroni docs on replication modes. Patroni can run synchronous mode, and decide what occurs when the last synchronous standby fails.\n\nRead the PostgreSQL docs on logical replication. It copies rows, not pages, so the two servers can run different major versions. The lesson on replication logs showed its decoded output.\n\nLook at pgBackRest or WAL-G. Each one takes base backups, archives WAL, checks both, and restores in parallel."
+  "minutes": 6,
+  "body": "Since version 17, PostgreSQL can make a small backup with only the blocks that changed since the last one: `pg_basebackup --incremental`. Before you can use it, switch `summarize_wal` on. In the test, the full backup had 1.5 GB, and the small one after 1,500,000 new payments had 139 MB. Before a restore, `pg_combinebackup` makes one full backup from both. So you need all of them, and no one may be missing.\n\nA copy that is switched off for days needs the old log from the main database. A replication slot is a bookmark that keeps it there. The price: the disk of the main database fills up. Set `max_slot_wal_keep_size` as a limit, and delete the slot of a copy that does not come back.\n\nLogical replication sends the changed rows, and not the bytes of the pages. So the two databases can have different versions. It is no backup either: it sends a DELETE too."
  },
  "sources": [
   {"title": "PostgreSQL 18: Log-shipping standby servers", "url": PG + "warm-standby.html"},
-  {"title": "PostgreSQL 18: Hot standby", "url": PG + "hot-standby.html"},
   {"title": "PostgreSQL 18: Continuous archiving and point-in-time recovery", "url": PG + "continuous-archiving.html"},
   {"title": "PostgreSQL 18: pg_rewind", "url": PG + "app-pgrewind.html"},
-  {"title": "Patroni: Dynamic configuration settings", "url": "https://patroni.github.io/latest/dynamic_configuration.html"}
+  {"title": "Patroni: Dynamic configuration settings", "url": PATRONI},
+  {"title": "Amazon RDS: Restoring a DB instance to a specified time", "url": RDS + "USER_PIT.html"}
  ]
 }
-from repl04_stage import STAGE
 L["stage"] = STAGE
-out = ROOT / "content/lessons/repl-04.json"
-out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
-print(out)
+dest = ROOT / "content/lessons/repl-04.json"
+dest.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
+print(dest.relative_to(ROOT))
