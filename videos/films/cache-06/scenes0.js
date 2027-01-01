@@ -13,7 +13,7 @@
   var N = 15, RW = 9, P = 27.2, H = 44;
   var panel = function (B, T) {
     var d = T.d, x = B.x + (B.w - (N * P + 12)) / 2, w = N * P + 12, y = B.y + 88, h = RW * H + 74, r, s = '', X = function (c) { return x + 6 + P / 2 + c * P; }, Y = function (q) { return y + 8 + H / 2 + q * H; };
-    s += T.top('h1', '', 'The quick copy') + T.top('h2', '', 'All ask the slow one', T.CLAY) + T.top('h3', '', 'One question for all');
+    s += T.top('h1', '', 'The quick copy') + T.top('h2', '', '5,000 questions', T.CLAY) + T.top('h3', '', 'One question for all');
     s += T.svg(T.box(x, y, w, h, 10, '#FFFFFF', 1.8));
     // the small machine at the lower right corner, and its name
     var mx = x + w - 62, my = y + h - 58;
@@ -30,11 +30,11 @@
     return s + T.g('ok', T.svg(tl.ringG(px, y + RW * H / 2 + 8, 176, 176, 22, 3.1, 1.28)));
   };
   sc = k.scr({ id: 'd1', open: 1, pair: 'cu8-campus', clean: 1, tag: 'David, student', app: 'Ticketbox', field: false, sad: [3, '@gone'], three: [4, '@cache'], off: [7, '@topic'], ray: [1, '@david'],
-    cue: { want: ['One question', [6, '@same']], got: ['5,000 questions', [6, '@same']] }, body: body, panel: panel });
+    cue: { want: ['The page at once', [1, '@taps']], got: ['10 seconds, sold out', [3, '@gone']] }, body: body, panel: panel });
   sc.play('tp', { s: 1.6, o: 0 }, [[1, '@taps', { s: 1, o: 1 }, 220, 200], [1, '@taps', { s: 1.5, o: 0 }, 260, -240]]);
   ['hi', 'bt'].forEach(function (q) { sc.play(q, {}, [[2, '@page', { o: 0 }, 160]]); });
-  sc.turn('rg', [[2, '@turns', 3]]); sc.play('wh', { o: 0 }, [[2, '@page', { o: 1 }, 200, -120], [3, '@opens', { o: 0 }, 140]]);
-  for (var i = 0; i < 11; i++) sc.play('c' + i, { o: 0 }, i < 10 ? [[2, '@turns', { o: 1 }, 20, -i * 170], [2, '@turns', { o: 0 }, 20, -(i + 1) * 170 - 4]] : [[2, '@turns', { o: 1 }, 20, -1700], [3, '@opens', { o: 0 }, 140]]);
+  sc.turn('rg', [[2, '@turns', 3]]); sc.play('wh', { o: 0 }, [[2, '@page', { o: 1 }, 200, -120], [3, '@gone', { o: 0 }, 140, 80]]);
+  for (var i = 0; i < 11; i++) sc.play('c' + i, { o: 0 }, i < 10 ? [[2, '@turns', { o: 1 }, 20, -i * 170], [2, '@turns', { o: 0 }, 20, -(i + 1) * 170 - 4]] : [[2, '@turns', { o: 1 }, 20, -1700], [3, '@gone', { o: 0 }, 140, 80]]);
   sc.play('so', { o: 0 }, [[3, '@gone', { o: 1 }, 220]]); sc.play('fr', { o: 0 }, [[3, '@gone', { o: 1 }, 220, -160]]);
   sc.play('h1', {}, [[6, '@phones', { o: 0 }, 160, 160]]); sc.play('h2', { o: 0 }, [[6, '@phones', { o: 1 }, 220, -40], [7, '@topic', { o: 0 }, 10, 60]]); sc.play('h3', { o: 0 }, [[7, '@topic', { o: 1 }, 10, 60]]);
   sc.play('p0', {}, [[5, '@deleted', { o: 0 }, 260]]); sc.play('pn', {}, [[5, '@deleted', { o: 0 }, 160, 60]]); sc.play('pe', { o: 0 }, [[5, '@deleted', { o: 1 }, 240, -160], [6, '@phones', { o: 0 }, 160, 120]]);

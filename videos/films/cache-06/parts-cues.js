@@ -1,5 +1,5 @@
 // signs on the things that the voice explains, made from signs.txt by cv.py DIR signs
-KIT.cues = {"2": [[7, "promises", "bad", "not in Redis", 1], [8, "quick", "good", "less than 1 ms", 0]],
+KIT.cues = {"2": [[7, "promises", "bad", "an old copy: seats that are gone", 0], [8, "quick", "good", "less than 1 ms", 0]],
  "3": [[1, "all", "look", "one pot, for all people", 0]],
  "4": [[6, "know", "bad", "They did not know about each other", 1]],
  "5": [[3, "ten", "good", "one pot, and ten full cups", 0], [4, "ever", "bad", "... and they wait for ever", 0], [5, "time", "good", "... and the note ends at 8:10", 1]],

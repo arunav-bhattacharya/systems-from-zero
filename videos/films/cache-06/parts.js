@@ -47,8 +47,16 @@
   t.DC = { '': '#6E86AB', ok: '#3F8F5F', bad: '#C4674F', off: '#C3CCDA', blue: '#4F7FCB' };
   // the 5,000 phones of the map: 500 dots, 20 in a row
   t.crowd = function (kind, o) { return t.dots(M.px + 3, M.py, 20, 25, 7, 9.6, 2.5, t.DC[kind || ''], o); };
+  t.lab = function (o) { return t.tx(M.px, 168, '5,000 phones', o, B) + t.tx(M.px, 191, '1 dot = 10 phones', Object.assign({}, o, { now: [] }), t.k20); };
+  // the line for a connection: n dots in each of five rows, in the card of server i, directly before its 25 places
+  t.qline = function (i, n, o) { return t.dots(768 - n * 8, t.sY(i) - 20.5, n, 5, 8, 9, 2.6, t.DC.bad, o); };
+  // the 25 places of one server: a small frame at its right
+  t.list6 = function (i, o) { var y = t.sY(i); return part('<rect class="own" x="794" y="' + (y - 27) + '" width="60" height="54" rx="8" fill="#fff" stroke="#8FA9D6" stroke-width="1.7"/>', KP(o)) + part(t.dotG(803, y - 21, 5, 5, 9, 9, 3, '#D5DDEA'), KP(o)); };
+  t.full6 = function (i, o) { return t.dots(803, t.sY(i) - 21, 5, 5, 9, 9, 3, t.DC.bad, o); };
   // the copy of the page: one small card. G = the drawing alone, with its middle at 0, 0
   t.copyG = function (kind, name) { var c = C[kind || 'ok']; return '<g class="own"><rect x="-69" y="-19" width="138" height="38" rx="8" fill="' + c[0] + '" stroke="' + c[1] + '" stroke-width="1.8"/><rect x="-60" y="-11" width="17" height="22" rx="2.500" fill="#fff" stroke="' + c[1] + '" stroke-width="1.500"/><path d="M-56,-5 h9 M-56,0 h9 M-56,5 h6" stroke="' + c[1] + '" stroke-width="1.700"/></g>' + text(-36, 7.2, name || 'concert:7', { s: 'font-size:21px;font-weight:650;fill:' + c[2] }); };
+  // the page alone: the small sheet of the copy, for a way that is too narrow for the card
+  t.pgG = function () { return '<g class="own"><circle r="17" fill="#fff"/><rect x="-10" y="-13" width="20" height="26" rx="3" fill="#DDF0E5" stroke="#2F7D55" stroke-width="2"/><path d="M-5,-6 h10 M-5,0 h10 M-5,6 h6" stroke="#2F7D55" stroke-width="2"/></g>'; };
   t.copy = function (x, y, o, kind, name) { return part('<rect class="hl" x="' + (x - 75) + '" y="' + (y - 25) + '" width="150" height="50" rx="12"/><g transform="translate(' + x + ' ' + y + ')">' + t.copyG(kind, name) + '</g>', KP(o)); };
   t.slot = function (x, y, o, s) { return part('<rect class="own" x="' + (x - 69) + '" y="' + (y - 19) + '" width="138" height="38" rx="8" fill="#F6F8FC" stroke="#A9B6CC" stroke-width="1.600" stroke-dasharray="6 5"/>' + (s ? text(x, y + 7.2, s, { a: 'middle', s: 'font-size:21px;font-weight:600;fill:#5F6C86' }) : ''), KP(Object.assign({ now: [] }, o))); };
   // the lock: a small blue note, its key, its owner, and an hourglass at the right. x, y = its middle
@@ -74,6 +82,9 @@
   t.fromR = function (i) { var y = t.sY(i); return 'M392,' + (M.ry + 44) + ' C330,160 340,' + (y - 20) + ' 392,' + y; };
   t.toD = function (i) { return 'M790,' + t.sY(i) + ' C880,' + t.sY(i) + ' 920,' + (M.dy + 88) + ' 998,' + (M.dy + 88); };
   t.fromD = function (i) { return 'M998,' + (M.dy + 88) + ' C920,' + (M.dy + 88) + ' 880,' + t.sY(i) + ' 790,' + t.sY(i); };
+  // the page goes through the program: from the database into server i, and from there at the left side up to Redis
+  t.pageS = function (i) { return 'M935,' + (M.dy + 88) + ' C905,' + (M.dy + 88) + ' 890,' + t.sY(i) + ' 857,' + t.sY(i); };
+  t.pageR = function (i) { return 'M322,' + t.sY(i) + ' C318,' + (t.sY(i) - 30) + ' 318,180 322,' + (M.ry + 44); };
   t.wayl = function (d, o, kind, w) { return t.line(d, o, t.DC[kind || ''], w || 2.6); };
 
   // ---- the office kitchen, straight from the front. Each thing has light at its upper edge, a darker lower edge and one soft shadow
