@@ -190,7 +190,7 @@ story = {
   "Some L4 balancers keep the address of the caller. The one of the film does not.",
   "The log of 30 days, the hours of the night, the p99 of 400 ms and the server with 400 seconds are examples.",
   "The pool of the film holds one connection. A larger pool can have more than one dead connection in the morning."],
- "poster": "1.9", "say": {}, "fine": [],
+ "poster": "1.9", "say": {"ticket-a": "ticket A", "ticket-b": "ticket B"}, "fine": [],
  "view": {"open": [1], "analogy": [3, 4], "back": [15], "job": [6, 13], "where": [2, 21], "when": [21], "dos": [22],
   "hard": {"one address for two servers": [5, 6, 7], "what a balancer shares": [8, 9], "why the first call fails": [10, 11, 12, 13], "a safe second try": [14, 15, 19], "a limit for each wait": [17, 18], "the order of the clocks": [16, 20]}},
  "steps": S}

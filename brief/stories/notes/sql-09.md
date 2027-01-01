@@ -61,3 +61,6 @@ A fresh reader found 12 points in the words, and all are repaired.
 - Files: `scenes0.js` (opening: one shelf place for 77, two cups), `scenes1.js` (2 to 7), `scenes2.js` (8 to 15), `scenes3.js` (16 to 21), `parts.js` (terminal, message 77, table, door, line of time), `signs.txt` (48 signs).
 - A fresh helper looked at all slides: 15 points, all repaired. The largest: the simple update of step 15 was never run (now `back.sh`), blocks came from memory and not from the disk, and `->` must show its two signs.
 - Drawn before the voice, with estimated word times. After `voice time`: `check empty scan`, all slides again, then `record`.
+
+## Check
+2026-12-31, on the Mac: all slides again with the real word times. The record is closed.
