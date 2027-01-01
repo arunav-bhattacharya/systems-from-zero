@@ -82,6 +82,8 @@ For the drawer:
 - A block of dots says how many people one dot is.
 - The last step shows the screen of the opening again, now with the cure.
 
+For the drawer (found-01): when the voice speaks of another day, no amount of today stays in the picture. A word that a later step explains does not stand in the opening. A console comes with its first line of output and not empty. An arrow to a position ends exactly at this position. "Fifty lines" are fifty lines, or the picture says what one dash is.
+
 For the boxes (found-01): play each box a second time, and in a new terminal. A `cd` that fails must stop the rest, or the next lines write and delete in the folder of the reader. In the first lessons, explain the prompt, and how one gets into the folder "labs".
 
 For a number that a store checks (dist-05): the new holder writes its number first, and only then it reads the state. If it reads first, an old holder can still write in between. And a repair must fit its own rule: the cancelled rows stay in the table, so the unique rule must not count them.
