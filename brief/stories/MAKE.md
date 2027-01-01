@@ -82,6 +82,10 @@ For the drawer:
 - A block of dots says how many people one dot is.
 - The last step shows the screen of the opening again, now with the cure.
 
+For a second try (dist-01): ask at each step what the person does in the meantime. The app said "we do not know it yet", Frank can pay cash, and later the phone sends the old key again. So the app must cancel first.
+
+For the voice: "Serializable" needs the spoken form "serialyzable" (key `say` of the film, key `voice` in the diagram). Try the spellings of a hard word in one short run before the full voice.
+
 For a change in a live service (shard-01): walk through each step and ask what happens to a payment that comes in between this step and the next one. In the first text, new payments went to the new place before anybody looked at the old one, so an invoice could be paid two times. And look at each size over the full film: a disk of 8 TB held 20 TB.
 
 For the pictures (shard-01): an example inside a step must not use a thing that a later step uses in another state (shop 42 moved to server 5 in step 21 and stood on server 1 again in step 22); a choice "of all" must not look like a choice of one (the best twenty stood in the row of server 1); a console that shows less than the log says "shortened" in its title; a clock on the wall must fit the time that the voice says.
