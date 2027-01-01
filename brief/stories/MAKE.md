@@ -90,6 +90,8 @@ For the voice: "Serializable" needs the spoken form "serialyzable" (key `say` of
 
 For a change in a live service (shard-01): walk through each step and ask what happens to a payment that comes in between this step and the next one. In the first text, new payments went to the new place before anybody looked at the old one, so an invoice could be paid two times. And look at each size over the full film: a disk of 8 TB held 20 TB.
 
+For the pictures (dist-05): in a film with a clock, write a table first: second, lock, its seconds left, each server, the row of the database. Each card takes its state from this table and never from a word alone. In step 11 a server worked on a job that the database called "done". A refusal that is the cure is never red.
+
 For the pictures (txn-02): a wrong number on the main card needs its own red frame, or it looks like a right one. A word is found at its first place in the sentence ("We show it" for "see it"): write `@it#2` or take a clearer word. A label of a fight ("each waits") goes away when the fight ends. Something that is dead does not come back with the same name. Joined signs in code (`>=`, `->`) stay: this is the style of the owner.
 
 For the pictures (dist-01): a typed query must be the query that ran: with one condition left out, it finds other rows than the film shows. A bracket "one transaction" needs BEGIN and COMMIT. A table changes only when the request has arrived, and a phone never shows an answer before it lands. Write the seconds down: sent, arrived, saved, answered.
