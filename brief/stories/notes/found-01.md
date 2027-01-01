@@ -114,3 +114,6 @@ Examples: all persons, Fernpay, the amounts, a million payments in a day, 200 qu
 | check of a copy against the record | new, the full topic is derive-05 | 24 | 7 |
 | database, table | new, one sentence | 26 | 7 |
 | log (a file that only grows) | new, page only | none | 7 |
+
+## Check
+2027-01-01, on the Mac: all slides again with the real word times. The record is closed.
