@@ -20,7 +20,7 @@
   // step 3: ten deliveries in the order of the evening. The slow one is house 6
   S[3] = function () {
     var s = '', y = 500;
-    s += part(k.halo(236, 240, 100, 46) + k.draw('PizzaShop', 236, 270, .72, {}), KP({ on: 1, now: ['1@pizza'], wait: 0 })) + part(label(236, 352, 'The pizza shop'), { on: 1, now: ['4@shop', '6@shop'], wait: 0 });
+    s += part(k.halo(236, 240, 100, 46) + k.draw('PizzaShop', 236, 270, .72, {}), KP({ on: 1, now: ['1@pizza'], wait: 0 })) + part(label(236, 366, 'The pizza shop'), { on: 1, now: ['4@shop', '6@shop'], wait: 0 });
     t.HX.forEach(function (x, i) { var bad = i === 5; s += t.house(x, y, { on: 1, now: bad ? ['3@family', '6@family'] : [], wait: L(1, '@ten', -100) + i * 90 }, '') + (bad ? part('<g class="own"><path d="M' + (x - 43) + ',' + (y - 48) + ' L' + x + ',' + (y - 92) + ' L' + (x + 43) + ',' + (y - 48) + ' Z" fill="#B0684F" stroke="#B0684F" stroke-width="3" stroke-linejoin="round"/></g>', { on: 3, cls: 'keep', wait: '@family' }) : ''); s += t.min(x, y + 12, bad ? '120' : '20', { on: bad ? 3 : 2, now: bad ? [] : ['2@nine'], wait: bad ? '@two' : L(2, '@twenty', -200) + i * 60 }, bad ? 'bad' : ''); });
     s += t.tx(80, 592, 'Minutes until the pizza is there', { on: 2, wait: '@wait' }, { c: 'k' });
     s += t.duo(440, 104, 760, '9 x 20 + 120 = 300 minutes', '300 / 10 = 30 minutes', { on: 4, now: ['4@adds'], wait: '@adds' }, NAVY, { on: 4, wait: '@divides' });

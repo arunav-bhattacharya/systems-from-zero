@@ -6,7 +6,7 @@ Change only the row of your lesson, and only the column of your side. A date, or
 |---|---|---|---|---|---|
 | txn-07 | 2026-12-30 | 2026-12-30 | 2026-12-30 | 2026-12-30 | 2026-12-31, released from commit `a4156de` |
 | sql-03 | 2026-12-31 | no: can start now | no: drawn and checked on 2026-12-31 with estimated word times (`ready.py sql-03 scenes`: READY). Left after the real times: `time`, `check empty scan`, slides, `record` | no | no |
-| found-02 | 2026-12-31 | no: can start now | no: drawn and checked on 2026-12-31 with estimated word times (`ready.py found-02 scenes`: READY). Left after the real times: `time`, `check empty scan`, slides, `record` | no | no |
+| found-02 | 2026-12-31 | 2026-12-31 | 2026-12-31, record closed with the real times | in work | no: the owner looks first |
 | net-01 | 2026-12-31 | no: can start now | no: drawn and checked on 2026-12-31 with estimated word times (`ready.py net-01 scenes`: READY). Left after the real times: `time`, `check empty scan`, slides, `record` | no | no |
 | net-12 | 2026-12-31 | no: can start now | no: drawn and checked on 2026-12-31 with estimated word times (`ready.py net-12 scenes`: READY). Left after the real times: `time`, `check empty scan`, slides, `record` | no | no |
 | os-02 | 2026-12-31 | no: can start now | no: drawn and checked on 2026-12-31 with estimated word times (`ready.py os-02 scenes`: READY). Left after the real times: `time`, `check empty scan`, slides, `record` | no | no |

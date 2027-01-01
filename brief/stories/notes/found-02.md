@@ -60,3 +60,6 @@ In the cloud: Linux x86_64, JDK 21, 31 December 2026. Scripts and logs are in `b
 - A fresh helper looked at all slides: 14 points, all repaired (the grid of 100 services, the monitor of the team, the scale of step 7, and others).
 - Sarah is `cu16` (place `cu3-market`), Helen is the developer.
 - After a change of a text that has a sign: change `signs.txt` and run `cv.py <film> signs` before `build look`. If not, the page stops while it loads, with no error text.
+
+## Check
+2026-12-31, on the Mac: all slides again with the real word times. One label moved (3.1). The record is closed.
