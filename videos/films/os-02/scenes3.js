@@ -70,7 +70,7 @@
     s += W.who('Grace', 170, 236, 1.5, { on: 0, now: ['1@repaired'] });
     s += t.cell(X, 112, 440, 60, 'The repaired version is live', { on: 1, now: ['1@version'], wait: '@repaired' }, 'ok') + t.cell(X + 460, 112, 440, 60, 'Its own stop: 0.7 seconds', { on: 1, now: ['1@stop'], wait: '@stop' }, 'ok');
     s += t.ord(X, 200, function (i) { return { on: 2, now: ['2@order'], wait: L(2, '@order', 0) + i * 120 }; }, 'ok', 140) + t.tx(X + 470, 230, '3 customers, 3 photo books', { on: 2, now: [], wait: '@book' }, G);
-    s += part(label(0, 326, 'Your turn', null, { left: 80 }), { on: 3, now: ['3@turn'], wait: '@turn' }) + t.ter(80, 354, 1120, 1, 'Your terminal', [['$ time docker stop my-container', { on: 3, now: ['3@clock'], wait: '@stop' }]], { on: 3, wait: '@take' });
+    s += part(label(0, 318, 'Your turn', null, { left: 300 }), { on: 3, now: ['3@turn'], wait: '@turn' }) + t.ter(80, 354, 1120, 1, 'Your terminal', [['$ time docker stop my-container', { on: 3, now: ['3@clock'], wait: '@stop' }]], { on: 3, wait: '@take' });
     s += t.duo(80, 478, 540, 'Less than ten seconds', 'Look at the last lines of the log too', { on: 4, now: [], wait: 0 }, GREEN, { on: 4, wait: 300 }) + t.duo(660, 478, 540, 'Ten seconds', 'It did not hear it, or it was too slow', { on: 4, now: ['4@ten'], wait: '@ten' }, RED, { on: 4, wait: '@not' }, R);
     return { s: s, dy: 8 };
   };
