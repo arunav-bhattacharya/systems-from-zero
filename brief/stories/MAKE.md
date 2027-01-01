@@ -82,6 +82,8 @@ For the drawer:
 - A block of dots says how many people one dot is.
 - The last step shows the screen of the opening again, now with the cure.
 
+For the boxes (found-01): play each box a second time, and in a new terminal. A `cd` that fails must stop the rest, or the next lines write and delete in the folder of the reader. In the first lessons, explain the prompt, and how one gets into the folder "labs".
+
 For a number that a store checks (dist-05): the new holder writes its number first, and only then it reads the state. If it reads first, an old holder can still write in between. And a repair must fit its own rule: the cancelled rows stay in the table, so the unique rule must not count them.
 
 For a second try (dist-01): ask at each step what the person does in the meantime. The app said "we do not know it yet", Frank can pay cash, and later the phone sends the old key again. So the app must cancel first.
