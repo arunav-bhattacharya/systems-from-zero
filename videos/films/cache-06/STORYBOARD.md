@@ -45,7 +45,7 @@
 | 11 | Why the first copy does not help |  | 36 s |
 | 12 | The first one loads, the others wait |  | 36 s |
 | 13 | Four servers, four questions |  | 35 s |
-| 14 | A note that all servers can read |  | 43 s |
+| 14 | A note that all servers can read |  | 42 s |
 | 15 | One question for the whole shop |  | 29 s |
 | 16 | The server with the lock stops |  | 33 s |
 | 17 | The server with the lock is too slow |  | 45 s |
@@ -60,7 +60,7 @@
 | 26 | Dos and don’ts |  | 36 s |
 | 27 | Eight o’clock, and the page is there |  | 36 s |
 
-Total: about 15:19.
+Total: about 15:18.
 
 ### 1. One copy ends, and 5,000 phones ask
 
@@ -212,7 +212,7 @@ Total: about 15:19.
 
 1. So the note must hang in a place that all servers can see. They all use Redis already.
 2. Server three sends this command. It stores a key with the name lock concert seven.
-3. The value is the name of the owner. NX means: only if this key is not there. Redis says OK.
+3. The value is the owner. The option NX means: only if this key is not there. Redis says OK.
 4. A moment later, server one sends the same command with its own name. Redis says nil, so: no.
 5. Redis runs one command after the other. So two servers can never both get OK.
 6. The last part is the time on the note. The key ends by itself after five seconds.
