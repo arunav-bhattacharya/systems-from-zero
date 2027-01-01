@@ -14,11 +14,11 @@ STAGE = {
     "slots": {"table": {"wide": [182, -142], "phone": [88, -114]}, "henry": {"wide": [-182, -142], "phone": [-88, -114]}, "mid": {"wide": [0, 70], "phone": [0, -86]},
               "left": {"wide": [-182, 208], "phone": [-88, 152]}, "right": {"wide": [182, 208], "phone": [88, 152]}},
     "things": {
-        "henry": {"kind": "Person", "at": [-13, 0], "phone": [-7, 0], "name": "Henry",
+        "henry": {"kind": "Person", "at": [-13, 0], "phone": [-8, 0], "name": "Henry",
                   "opts": {"role": "customer", "shirt": "plum", "face": "right", "hold": "phone", "skin": "light", "hair": "#B9B4AC", "scale": 1.25}},
         "table": {"kind": "Ledger", "at": [0, 13], "phone": [0, 7], "name": "Payments", "opts": {"rows": 6, "fresh": False, "scale": 1.15}},
         "db": {"kind": "Cylinder", "at": [0, 0], "phone": [0, 0], "name": "Database", "tag": "over"},
-        "emma": {"kind": "Person", "at": [0, -13], "phone": [0, -7], "name": "Emma",
+        "emma": {"kind": "Person", "at": [0, -13], "phone": [0, -8], "name": "Emma",
                  "opts": {"role": "engineer", "shirt": "teal", "face": "right", "hold": "laptop", "skin": "light", "hair": "#2B2320", "scale": 1.25}},
         "index": {"kind": "Ledger", "at": [13, 0], "phone": [7, 0], "name": "Index", "opts": {"rows": 6, "fresh": False, "scale": 1.15}},
     },
@@ -50,7 +50,7 @@ STAGE = {
          ]},
         {"part": 4, "title": "A full page splits", "show": ALL,
          "beats": [
-             {"say": "A new payment comes. Its number must go into the right leaf too.", "mark": ["db"], "move": [[DL, "write", 0], [DI, "write", 400]], "notes": [["mid", "a new row", "sand"]]},
+             {"say": "A new payment comes. Its number must go into the leaf where it belongs.", "mark": ["db"], "move": [[DL, "write", 0], [DI, "write", 400]], "notes": [["mid", "a new row", "sand"]]},
              {"say": "If the leaf is full, the database cuts it in two and writes one more sign above.", "mark": ["index"], "notes": [["right", "two leaves", "sand"]]},
              {"say": "If the root is full, a new root comes on top. So all leaves stay equally far away.", "mark": ["index"], "notes": [["right", "a new root", "mint"]]},
          ]},
@@ -64,7 +64,7 @@ STAGE = {
          "callout": ["insight", "Rule", "An index is for a few rows out of many, and each insert pays for it."],
          "beats": [
              {"say": "Each new row goes into the table, and also into each index.", "mark": ["db"], "move": [[DL, "write", 0], [DI, "write", 400]], "notes": [["mid", "two writes", "danger"]]},
-             {"say": "For a small table, or for most of the rows, a scan is right.", "mark": ["table"], "move": [[DL, "back", 0, "back"]], "notes": [["table", "a scan", "sand"]]},
+             {"say": "For a small table, a scan is good enough. For most of the rows, it is right.", "mark": ["table"], "move": [[DL, "back", 0, "back"]], "notes": [["table", "a scan", "sand"]]},
              {"say": "But for one payment out of ten million, Henry has his answer at once.", "mark": ["henry"], "move": [[MD, "req", 0], [MD, "msg", 700, "back"]], "notes": [["henry", "4 pages", "mint"]]},
          ]},
     ],

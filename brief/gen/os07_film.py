@@ -183,7 +183,7 @@ story = {
   "The photo at which the job ends changes a little in each run.",
   "A kernel with the setting overcommit_memory = 1 says yes to 100 GB too. With 2, it gives no more promises than it can keep.",
   "The OOM killer chooses by size, and a setting for each program (oom_score_adj) can change the choice."],
- "poster": "1.9", "say": {}, "fine": [],
+ "poster": "1.9", "say": {"mmap": "M map"}, "fine": [],
  "view": {"open": [1], "analogy": [3, 4], "back": [6], "job": [16, 17, 19], "where": [2, 21], "when": [21], "dos": [22],
   "hard": {"the number 137": [5], "a promise of memory": [6, 7, 8, 9, 10], "more promises than memory": [11], "no error": [12, 13], "who must leave": [14], "two limits": [15, 16, 17], "the lost lines": [18]}},
  "steps": S}

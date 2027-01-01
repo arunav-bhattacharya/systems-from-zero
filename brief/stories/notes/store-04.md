@@ -24,9 +24,12 @@ The words are ready. The film is not drawn, and no voice is recorded.
 - Step 13: the exact numbers are on the screen, and the voice says only "a page and a slot". All are in `film.log`, "the way of the number".
 - Step 14: the plan has more lines. Leave out the lines after `Planning:` with "...", because the first plan after a restart has 7.9 ms of planning.
 - Steps 16 to 18: four places in a page. The exact states are in `tree.log`. In step 18 the sign 60 goes up, and it is in neither half.
-- Steps 20 and 21: a number is a count of looks at pages (`Buffers`), also when the same page is used again. Show the comb of step 20 as many ways from one root.
+- Steps 20 and 21: a number is a count of looks at pages (`Buffers`), also when the same page is used again. Show the comb of step 20 as many ways from one root. To count, the table is not read: 4 looks are 3 pages of the index and 1 look at the visibility map.
 - Step 22: bars 1.0, 4.9 and 8.2 seconds, one true scale.
 - Typed commands: step 12, `CREATE INDEX payments_no_idx ON payments (payment_no);` and step 14, the `EXPLAIN` line. All others appear.
+
+## Check of the words
+Fresh reader: 25 findings, 25 repaired (31 December 2026). The small table uses its index, the count reads only the index, and the time of four pages depends on the disk.
 
 ## Measured
 On the Mac (Apple M2 Max), PostgreSQL 18.7 in Docker with 1 GB of memory, 31 December 2026. Scripts and logs are in `brief/runs/store-04/`.
@@ -37,11 +40,12 @@ On the Mac (Apple M2 Max), PostgreSQL 18.7 in Docker with 1 GB of memory, 31 Dec
 | Scan with 500 MB in a second: 3.29, 2.91, 3.41 s. Test table with 1,000 rows, 19 pages: 0.2 ms | `film.log`, no index |
 | Scan with no limit of the disk: 1.45, 0.64, 0.79, 0.71, 0.68 s, and 0.68 s in the boxes | `extra.log`, `boxes.log` |
 | 42 in 1 to 100: seven looks. 4,242,424 in ten million: 22 looks, 24 at most. 27,323 pages: 15 at most | `film.log`, halves |
-| Index: 12.2 s to make, 214 MB, 27,422 pages; 1 root with 97 signs, 97 inner pages with 283 on average, 27,323 leaves with 367 | `film.log`, the index |
+| Index: 12.2 s to make, 214 MB, 27,422 pages; 1 root with 97 signs, 97 inner pages with 283 entries on average (one is the limit, so 282 signs), 27,323 leaves with 367 (366 numbers) | `film.log`, the index |
 | Root 290, 4157761 to page 11405, 4242307 to page 11634, row (178599,12) | `film.log`, the way |
-| The search: 4 pages, 0.270 ms after a restart, then 0.156 and 0.051 ms | `film.log` |
+| The search: 4 pages, 0.270 ms after a restart (the four reads 0.123 ms together), then 0.156 and 0.051 ms | `film.log` |
 | Range of 1,000 numbers: 5 pages of the index, 1,000 pages of the table, leaves 11633 to 11635 | `film.log`, a range |
 | (shop, day): 4, 13, 7,537 looks, 2,501 searches. (day, shop): 4, 1,113, 35 looks, 366 searches | `film.log`, two columns |
+| Test table with an index: Index Scan, 0.075, 0.043, 0.045 ms | `film.log`, a small table |
 | Sum over 6,000,000 rows: Seq Scan, 3.1 s, with the index there | `film.log`, most of the rows |
 | The small tree: 25 makes two pages and a root, 120 makes a third level, 60 goes up | `tree.log` |
 | One million inserts, five runs: 1.0 to 1.6 s, 3.9 to 5.8 s, 6.0 to 10.3 s | `price.log` |
@@ -62,7 +66,9 @@ On the Mac (Apple M2 Max), PostgreSQL 18.7 in Docker with 1 GB of memory, 31 Dec
 | High key, right link, only empty pages are removed | [README of nbtree](https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/access/nbtree/README) |
 | InnoDB: the rows are in the clustered index | [MySQL 8.4](https://dev.mysql.com/doc/refman/8.4/en/innodb-index-types.html) |
 | LMDB: no page is written over, one writer | [lmdb.h](https://github.com/LMDB/lmdb/blob/mdb.master/libraries/liblmdb/lmdb.h) |
-| 100 million rows: 4 levels, 5 pages | Calculated: 273,225 leaves, 966, 4, 1 |
+| 100 million rows: 4 levels, 5 pages | Calculated: 273,225 leaves, 969, 4, 1 |
+| One read from a gp3 disk takes less than 10 ms ("single-digit millisecond latency"), so four take up to 40 ms | The same page of Amazon EBS, and calculated |
+| The skip scan is new in version 18 | [PostgreSQL 18, release notes](https://www.postgresql.org/docs/release/18.0/) |
 
 ## To run
 - The voice of the film and of the diagram. The page has the sound of the older diagram with 5 steps, and the new one has 7.

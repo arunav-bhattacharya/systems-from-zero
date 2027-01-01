@@ -27,7 +27,7 @@ def psql(src):
 TRIES = {
  "make": {"title": "Make ten million payments, and search for one", "minutes": 5,
   "steps": [f"Open a terminal in the `labs` folder. Start PostgreSQL 18 with `{UP}`. You need 3 GB of free disk.", f"Open the SQL console with `{DB}`.",
-            "Run the box. The table needs some tens of seconds. The rows are made in an order that mixes the numbers.", "Find the number of rows that the scan threw away."],
+            "Run the box. The table needs some tens of seconds. The rows are made in an order that mixes the numbers.", "Find the number of rows that the scan threw away. Keep this console open for all boxes. If you close it, run the line with `SET` again."],
   "code": psql(f"""
 CREATE TABLE payments AS
 SELECT no AS payment_no, (no / 100 + 83) % 2500 AS shop, date '2025-12-01' + g / 27400 AS day,
@@ -38,7 +38,7 @@ VACUUM ANALYZE payments;
 SELECT ctid, payment_no, shop, day, amount FROM payments LIMIT 3;
 SET max_parallel_workers_per_gather = 0;
 {X} SELECT * FROM payments WHERE payment_no = 4242424;
-"""), "expect": "```text\n Seq Scan on payments (actual time=673.879..680.865 rows=1.00 loops=1)\n   Filter: (payment_no = 4242424)\n   Rows Removed by Filter: 9999999\n   Buffers: shared hit=2308 read=179516\n Execution Time: 681.110 ms\n```\n\nThe important lines of the plan. `hit` and `read` together are 181,824 pages, the whole table. The time depends on your disk and your memory. Here the disk of the Mac has no limit, so it is less than in the film. The first three numbers are 6180340, 2360679 and 8541018. `SET max_parallel_workers_per_gather = 0` keeps the work in one process, so the plan is short."},
+"""), "expect": "```text\n Seq Scan on payments (actual time=673.879..680.865 rows=1.00 loops=1)\n   Filter: (payment_no = 4242424)\n   Rows Removed by Filter: 9999999\n   Buffers: shared hit=2308 read=179516\n Execution Time: 681.110 ms\n```\n\nThe important lines of the plan. `hit` and `read` together are 181,824 pages, the whole table. The time depends on your disk and your memory. Here the disk of the Mac has no limit, so it is less than in the film. The first three numbers are 6180340, 2360679 and 8541018. `SET max_parallel_workers_per_gather = 0` keeps the work in one process, so the plan is short.\n\n`VACUUM` cleans the table and marks the pages whose rows everybody can see. `ANALYZE` counts values, so that PostgreSQL can choose a good plan. `COSTS OFF` leaves out the estimates of the plan."},
  "halves": {"title": "Watch a search by halves", "minutes": 3,
   "steps": ["The box is a small program inside the database. It prints each look for 42 in the numbers 1 to 100.", "Guess the third number in the middle before you run it.",
             "Then change the last line to `halves(10000000, 4242424)`, and count the looks."],
@@ -62,7 +62,7 @@ SELECT * FROM pg_temp.halves(100, 42);
 """), "expect": "```text\n look | middle |  answer  \n------+--------+----------\n    1 |     50 | too high\n    2 |     25 | too low\n    3 |     37 | too low\n    4 |     43 | too high\n    5 |     40 | too low\n    6 |     41 | too low\n    7 |     42 | found\n```\n\nSeven looks. For 4,242,424 in ten million numbers, the program needs 22 looks. The most that a number can need there is 24."},
  "index": {"title": "Make the index, and count its pages", "minutes": 4,
   "steps": ["Run the box. `pageinspect` is a part of PostgreSQL that shows the pages of a table or an index.", "In the second result, `r` is the root, `i` are the inner pages, and `l` are the leaves.",
-            "The last query shows the first signs of the root. The column `ctid` has the page of the next level."],
+            "The last query shows the first signs of the root. The column `ctid` has the page of the next level.", "The 290 in this query is the page of the root, from the result before. If you see another number there, use yours."],
   "code": psql("""
 CREATE INDEX payments_no_idx ON payments (payment_no);
 CREATE EXTENSION IF NOT EXISTS pageinspect;
@@ -101,7 +101,7 @@ SELECT 'ids_v7' AS name, leaf_pages, avg_leaf_density FROM pgstatindex('ids_v7_p
 UNION ALL SELECT 'ids_v4', leaf_pages, avg_leaf_density FROM pgstatindex('ids_v4_pkey');
 """), "expect": "```text\n root | level | pages \n------+-------+-------\n    1 |     0 |     2\n\n root | level | pages \n------+-------+-------\n    3 |     1 |     4\n\n blkno | type | live_items | btpo_next \n-------+------+------------+-----------\n     1 | l    |        367 |         2\n     2 | l    |         42 |         0\n     3 | r    |          2 |         0\n\n  name  | leaf_pages | avg_leaf_density \n--------+------------+------------------\n ids_v7 |        767 |            89.91\n ids_v4 |       1054 |            65.52\n```\n\nOne new key made two new pages: a second leaf and a new root. The old leaf kept 366 keys and one limit, so it stays 90% full. The random keys change from run to run: four more runs gave 1,029 to 1,067 leaves."},
  "two": {"title": "Three questions for one index", "minutes": 5,
-  "steps": ["The box makes the index with the shop first.", "Before each plan, guess the sum of `hit` and `read`: some looks, or thousands?", "To see the other order, run the box again with `(day, shop)` and another name. Remove the first index before."],
+  "steps": ["The box makes the index with the shop first. `VACUUM` is important here: it marks the pages whose rows everybody can see. Then PostgreSQL can answer from the index alone.", "Before each plan, guess the sum of `hit` and `read`: some looks, or thousands?", "For the other order, run `DROP INDEX payments_shop_day;` and then `CREATE INDEX payments_day_shop ON payments (day, shop);`. Then run the lines from `VACUUM` on again."],
   "code": psql(f"""
 CREATE INDEX payments_shop_day ON payments (shop, day);
 VACUUM ANALYZE payments;
@@ -183,10 +183,10 @@ L = {
     "code": "entry = 16 + 4 = 20 bytes"},
    {"say": "Calculate the entries in one leaf. The head needs 24 bytes, and the links need 16. `CREATE INDEX` fills 90%.", "lang": "text",
     "code": "at most     (8192 - 24 - 16) / 20 = 407\nat 90%      367 entries, one is the limit, so 366 numbers"},
-   {"say": "Divide level by level, until one page is left. An inner page has about 283 entries here.", "lang": "text",
-    "code": "leaves       10,000,000 / 366 = 27,323\ninner pages      27,323 / 283 =     97\nroot                                 1   -> 3 levels"},
+   {"say": "Divide level by level, until one page is left. An inner page leads to about 282 pages here: 283 entries, and one is the limit.", "lang": "text",
+    "code": "leaves       10,000,000 / 366 = 27,323\ninner pages      27,323 / 282 =     97\nroot                                 1   -> 3 levels"},
    {"say": "Compare it with the index: the box counted 27,323 leaves, 97 inner pages and 1 root. The same calculation in Kotlin shows how slowly the tree gets taller.", "lang": "kotlin",
-    "code": "fun levels(rows: Long, perLeaf: Int = 366, fanout: Int = 283): Int {\n    var pages = (rows + perLeaf - 1) / perLeaf   // leaves\n    var levels = 1\n    while (pages > 1) {                          // one more level, until one page is left\n        pages = (pages + fanout - 1) / fanout\n        levels++\n    }\n    return levels\n}\n\n// levels(10_000_000) = 3, levels(100_000_000) = 4, levels(10_000_000_000) = 5"}
+    "code": "fun levels(rows: Long, perLeaf: Int = 366, fanout: Int = 282): Int {\n    var pages = (rows + perLeaf - 1) / perLeaf   // leaves\n    var levels = 1\n    while (pages > 1) {                          // one more level, until one page is left\n        pages = (pages + fanout - 1) / fanout\n        levels++\n    }\n    return levels\n}\n\n// levels(10_000_000) = 3, levels(100_000_000) = 4, levels(10_000_000_000) = 5"}
   ]
  },
  "lab": {
@@ -260,7 +260,7 @@ L = {
  ],
  "explain_back": {
   "prompt": "A colleague sees that a search in a table with ten million rows reads 4 pages. They ask if it will read 40 pages with one hundred million rows. Explain how the index is built, and how the cost grows.",
-  "answer": "The index is a B+tree, a tree of 8 KB pages. The root and the pages below it hold only signs: from this number on, go to that page. The leaves hold each number with the address of its row. A search reads one page of each level, and then one page of the table. With ten million rows, the tree has a root, 97 inner pages and 27,323 leaves, so three levels. That makes 3 + 1 = 4 pages. One more level multiplies the numbers by about 283. So one hundred million rows need four levels, and a search reads 5 pages, not 40. The root and the inner pages are used all the time, so they mostly stay in memory."
+  "answer": "The index is a B+tree, a tree of 8 KB pages. The root and the pages below it hold only signs: from this number on, go to that page. The leaves hold each number with the address of its row. A search reads one page of each level, and then one page of the table. With ten million rows, the tree has a root, 97 inner pages and 27,323 leaves, so three levels. That makes 3 + 1 = 4 pages. One more level multiplies the numbers by up to 282. So one hundred million rows need four levels, and a search reads 5 pages, not 40. The root and the inner pages are used all the time, so they mostly stay in memory."
  },
  "deeper": {
   "minutes": 8,

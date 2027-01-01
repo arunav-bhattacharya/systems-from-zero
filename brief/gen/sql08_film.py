@@ -166,7 +166,7 @@ story = {
   "The 70 seconds of step 18 are calculated: 2,500 times 28 milliseconds, measured with 20 shops.",
   "A cursor does not show a row that gets a new time and moves behind the reader. It also keeps its place when the remembered row is deleted.",
   "The names, the hotel and the bakery are invented."],
- "poster": "1.9", "say": {}, "fine": [],
+ "poster": "1.9", "say": {"OFFSET": "offset"}, "fine": [],
  "view": {"open": [1], "analogy": [3, 4], "back": [8], "job": [9, 12, 15, 18], "where": [2, 20], "when": [20], "dos": [21],
   "hard": {"a list that moves": [5, 6, 7], "remember the row": [8, 9, 10], "the cost to skip": [11, 12, 13], "the index": [14, 15, 16], "three rows for each shop": [17, 18]}},
  "steps": S}

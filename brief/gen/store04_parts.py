@@ -43,7 +43,7 @@ For a list in memory, this is a very good way, and many programs use it. Two thi
 
 The rest of the lesson repairs both. Signs in front of the list repair the first one. Pages with free places repair the second one.
 
-Next action: run the box. It shows each look for 42, and then it counts the looks for our number."""
+Next action: run the box. It shows each look for 42. Then change the last line for our number, and count the looks."""
 
 P2 = """Write many signs into one page, and one read throws away nearly all other pages. This is the idea of a B+tree.
 
@@ -51,7 +51,7 @@ The tree has two kinds of pages:
 
 | Page | What one entry holds | In the index `payments_no_idx` |
 |---|---|---|
-| Inner page: root and the level below it | A first number, and a page of the next level | 1 root with 97 signs, 97 pages with 283 signs on average |
+| Inner page: root and the level below it | A first number, and a page of the next level | 1 root with 97 signs, 97 pages with about 282 signs |
 | Leaf | A number, and the address of its row | 27,323 leaves with 366 numbers |
 
 The address of a row is its `ctid`: the page and the slot, such as `(178599,12)`. The lesson on pages, tuples and heap files shows it.
@@ -66,7 +66,7 @@ one entry: 16 bytes + 4 for its slot             =    20
 
 `CREATE INDEX` fills a leaf only to 90%. So 367 entries are in it. One of them is the limit at the right end, the "high key", and 366 are numbers of rows.
 
-An inner page is filled to 70%. So it has about 285 entries, and not 407.
+An inner page is filled to 70%. So it has about 285 entries, and not 407. One of them is the limit here too.
 
 The number of pages that one inner page leads to is called the fanout. A large fanout makes a short tree.
 
@@ -81,7 +81,9 @@ P3 = """A search reads one page of each level, and then the page of the table. F
 | Leaf 11634 | 4242424 | row `(178599,12)` |
 | Table, page 178599 | slot 12 | shop 7, 24 November 2026, 53.24 euros |
 
-The time fell from about 3 seconds to 0.27 ms, with an empty memory of the database. Later runs took 0.05 to 0.16 ms. The very first plan after a restart took 8 ms more, because PostgreSQL reads its own lists of tables first.
+The safe comparison is the number of pages: 181,824 before, and 4 now. It is the same on each computer.
+
+The time depends on the disk. In the film it fell from about 3 seconds to 0.27 ms. The memory of the database was empty, but the operating system can still have pages in its own memory. So these four reads took only 0.12 ms together. Amazon says that one read from a gp3 disk takes less than 10 ms. So there, four reads can take up to 40 ms (calculated), and a scan takes more than 11 seconds.
 
 Now a range. The leaves are linked. For `BETWEEN 4242000 AND 4242999`, PostgreSQL goes down one time and then follows the links:
 
@@ -127,7 +129,7 @@ Looks at pages for `count(*)`, with the same table and both orders:
 
 `Index Only Scan` in the plan means that the index has all columns of the answer. So PostgreSQL does not read the rows. In the first question, three looks go to the index. The fourth one goes to the visibility map, a small list of the pages whose rows everybody can see.
 
-This way is called a skip scan. In the two expensive cases, the plan has `Index Searches: 2501` and `Index Searches: 366`. PostgreSQL 18 takes one value of the first column after the other, and goes down the tree for each. For the day, 2,501 times three looks are 7,503. The rest is the visibility map and some more leaves.
+In the two expensive cases, the plan has `Index Searches: 2501` and `Index Searches: 366`. PostgreSQL takes one value of the first column after the other, and goes down the tree for each. This way is called a skip scan, and it is new in PostgreSQL 18. For the day, 2,501 times three looks are 7,503. The rest is the visibility map and some more leaves.
 
 The documents say that this helps mostly when the first column has few different values. With many values, PostgreSQL mostly reads the whole table.
 
@@ -149,12 +151,12 @@ The numbers come mixed, so nearly each new entry goes to another leaf than the o
 
 An index also needs room: 214 MB for `payment_no` beside a table of 1,421 MB. And it stays large. PostgreSQL gives a page of the index back only when it is completely empty. `REINDEX` builds it again.
 
-Three cases where a scan is right, also when the index is there:
+Three cases where you do not need an index:
 
 | Case | Why |
 |---|---|
-| A small table | 1,000 rows are 19 pages. The scan took 0.2 ms |
-| A question for most of the rows | `payment_no > 4000000` gives 6,000,000 rows, and they lie on nearly all pages |
+| A small table | 1,000 rows are 19 pages. The scan took 0.2 ms. With an index, PostgreSQL used it and took 0.04 to 0.08 ms, but nobody sees the difference |
+| A question for most of the rows | `payment_no > 4000000` gives 6,000,000 rows on nearly all pages. PostgreSQL does not use the index, although it is there |
 | A table that is mostly written, such as a log of events | Each insert pays, and nobody searches |
 
 One index can also answer for another one. With `(shop, day)`, an index on `shop` alone is not needed for the search.

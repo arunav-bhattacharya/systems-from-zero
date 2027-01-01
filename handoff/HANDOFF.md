@@ -384,7 +384,7 @@ Other models, only for reading: the lesson "Attention" of AI Engineer from zero 
 - `cv.py build` and `signs` wait about 100 seconds when the page of the film has a script error. Look for the error first: `handoff/scripts/q.sh <id>` (some seconds).
 - After a run of `tools/far.sh`, `deck.html` has paths of the second Mac, and local checks hang. Run `cv.py build` first.
 - faster-whisper stops with "IndexError: boolean index" when the last window of a step over 30 seconds has no word (os-07). `build/engine/engine/audio/hear.py` now hears each sentence alone in this case. The repair is in `handoff/engine/course.patch`: make `build/engine` again on another computer.
-- The voice reads `ticket-b` sometimes as "ticket dash B". Names with a dash need a line in the key `say` of `story.json`. The hearing test shows it as an extra word (`-> bash`).
+- The voice reads `ticket-b` sometimes as "ticket dash B". Names with a dash need a line in the key `say` of `story.json`. The hearing test shows it as an extra word (`-> bash`). The same with `OFFSET` ("off-fest") and `mmap` ("mappy"): `"OFFSET": "offset"`, `"mmap": "M map"`. So read each line of the hearing test that is a technical word, and hear its clip alone, before the film is called finished.
 - `cv.py keep` takes an old finished film in the work folder and breaks. Move it away first.
 - A psql that is stopped only on the client keeps its lock in the container. Stop the process inside the container.
 - Faults that only a look at the slides found: a prepared database that says no later, and a refused change shown in the log of the database. Both are impossible in PostgreSQL.
