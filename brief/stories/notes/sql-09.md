@@ -1,7 +1,7 @@
 # Notes: sql-09 "One safe step in the database"
 
 Film: "One coffee, two payments", 21 steps. Page: `brief/gen/sql09.py`, 6 parts. Person: Daniel. Developer: Max.
-**The words are ready. The pictures are not drawn yet.**
+The words and the pictures are ready (drawn on the Mac, 31 December 2026).
 
 ## What changed against the story
 - New database `messages` (`labs/env/postgres/messages.sql`): a table with no rule, a table with a primary key, one million documents, and a small table of totals.
@@ -26,6 +26,7 @@ In the cloud: Linux x86_64, PostgreSQL 18 in Docker, 31 December 2026. Scripts a
 | The arrows, text against number, blocks and times with and without GIN, sizes 68 and 108 MB | `film.log` |
 | Two workers: two rows, 900 cents. With `ON CONFLICT`: one row, and worker B waited 1 second | `film.log` |
 | open, paid, late open: `INSERT 0 1`, `INSERT 0 1`, `INSERT 0 0` | `film.log`, only forward |
+| The update with no condition: a late "open" turns "paid" back to "open" | `back.log` (on the Mac, PostgreSQL 18.7) |
 | `MERGE 3`: update, delete, insert. Two workers: `MERGE 1`, and then `duplicate key` | `film.log` |
 | The psql boxes of the page (box 3 and the end of box 4 need two consoles, see `film.sh`) | `boxes.log` |
 | The 8 lab tests with the solution | `tests.log` |
@@ -55,3 +56,8 @@ Nothing is left.
 | transaction (only one sentence, the lesson txn-01 builds it up) | reminder | 12 | 3, 4 |
 
 A fresh reader found 12 points in the words, and all are repaired.
+
+## Film
+- Files: `scenes0.js` (opening: one shelf place for 77, two cups), `scenes1.js` (2 to 7), `scenes2.js` (8 to 15), `scenes3.js` (16 to 21), `parts.js` (terminal, message 77, table, door, line of time), `signs.txt` (48 signs).
+- A fresh helper looked at all slides: 15 points, all repaired. The largest: the simple update of step 15 was never run (now `back.sh`), blocks came from memory and not from the disk, and `->` must show its two signs.
+- Drawn before the voice, with estimated word times. After `voice time`: `check empty scan`, all slides again, then `record`.

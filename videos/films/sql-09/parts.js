@@ -36,6 +36,8 @@
     var s = b(-20, 26, -34, 34, -5, 0, STEP) + (open ? '<path d="M0,0" />' : '') + b(-5, 5, 20, 46, 0, 104, WALL) + b(-5, 5, -46, 46, 92, 104, WALL) + (open ? '' : b(-3, 2, -20, 20, 0, 92, WOOD)) + b(-5, 5, -46, -20, 0, 92, WALL) + (open ? b(5, 42, -22, -18, 0, 90, WOOD) : '');
     return part('<g transform="translate(' + x + ' ' + y + ') scale(' + (flip ? -z : z) + ' ' + z + ')">' + s + '</g>', Object.assign({ cls: 'keep' }, o));
   };
+  // a line of a console with its signs one by one: -> and ->> as somebody types them
+  t.plain = function (h) { var off = ' style="font-variant-ligatures:none!important;font-feature-settings:&quot;calt&quot; 0,&quot;liga&quot; 0!important" '; return h.replace(/<text(?=[^>]*class="[^"]*mono)/g, '<text' + off).replace(/<tspan /g, '<tspan' + off); };
   t.man = function (who, x, y, z, o, f) { return part(k.halo(x, y, 31 * z, 14 * z) + k.draw('Figure', x, y, z, Object.assign({ pose: 'stand' }, who, f)), KP(o)); };
   t.HOST = { top: '#2F3A52', topD: '#242D42', hair: '#3B2A20', pants: '#2F3A52', pantsD: '#242D42', wears: 'shirt' }; t.HOST2 = { top: '#2F3A52', topD: '#242D42', hair: '#8C9099', beard: 1, pants: '#2F3A52', pantsD: '#242D42', wears: 'shirt' };
   t.GUEST = { top: '#5E9698', topD: '#47787B', hair: '#6B4A35', pants: '#4A5568', pantsD: '#3A4456' }; t.COPY = { top: '#B0757C', topD: '#935C64', hair: '#241D1B', long: 1 };

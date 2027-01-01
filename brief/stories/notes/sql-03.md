@@ -65,3 +65,6 @@ The times of the join methods (17,242 ms and 110.7 ms) are from an older run on 
 - Helper in steps 4 and 18: a man (`cu17`), because the voice says "he". Lena is `cu16`, the same person as guest 4.
 - The command of the last step is `git grep`, because it also finds `NOT IN (` with the SELECT on the next line, as Zoe writes it. Tested on both forms.
 - Step 20 says "NOT EXISTS: 400" on a card. The run is in `film.log`.
+
+## Check
+2026-12-31, on the Mac: all slides again with the real word times. Nothing changed. The record is closed.
