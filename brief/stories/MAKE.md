@@ -82,6 +82,8 @@ For the drawer:
 - A block of dots says how many people one dot is.
 - The last step shows the screen of the opening again, now with the cure.
 
+For each log: look at its last line before you use its numbers. In repl-04 the log of the crash test stopped in the middle, and the page had numbers of an earlier run that nobody can check.
+
 For the words and the voice together: a sentence that ends with a single letter ("copy A.") before one that begins with "A" gets its pause at the wrong place. Write one of them in another way (repl-03).
 For the opening: look at the picture of the person first. In repl-03 the train already stood there, so "it leaves in two minutes" and not "it comes".
 
