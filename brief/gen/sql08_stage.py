@@ -49,7 +49,7 @@ STAGE = {
          ]},
         {"part": 4, "title": "One way down", "show": ALL,
          "beats": [
-             {"say": "An index knows the order of the rows, but no row knows its number.", "mark": ["index"], "notes": [["right", "no row numbers", "sand"]]},
+             {"say": "An index knows the order of the rows, but no row knows its position.", "mark": ["index"], "notes": [["right", "no positions", "sand"]]},
              {"say": "A cursor is a value. So the database goes down one time to this place.", "mark": ["db", "index"], "move": [[DI, "req", 0]], "notes": [["right", "one way down", "sand"]]},
              {"say": "Then it reads twenty rows, and each page is quick.", "mark": ["index"], "move": [[DI, "back", 0, "back"], [ED, "msg", 700, "back"]], "notes": [["right", "20 rows read", "mint"]]},
          ]},

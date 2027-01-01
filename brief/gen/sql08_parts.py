@@ -10,7 +10,7 @@ The list of this lesson is the table `payments` with 60 rows. The newest row has
 | 6 | 55 | Hotel, 90 euros | |
 | 20 | 41 | Pharmacy, 12 euros | 13 March, 8:00 |
 | 21 | 40 | Doctor, 40 euros | 13 March, 8:00 |
-| 22 | 39 | Shop 4 | 13 March, 1:00 |
+| 22 | 39 | Shop 4 | 12 March, 18:00 |
 
 With 20 rows for each page, the pharmacy is the last row of page 1, and the doctor is the first row of page 2. When the hotel payment leaves the list between the two pages, the doctor is on no page.
 
@@ -55,7 +55,7 @@ Three rules make it right:
 
 1. The order must be unique. So it ends with `id`.
 2. The comparison has all columns of the order. With `paid_at` alone, the doctor is lost, because the pharmacy has the same second.
-3. The order, the comparison and the index have the same columns in the same direction.
+3. The order, the comparison and the index have the same columns. All columns of the order go in one direction. PostgreSQL can read the index from both ends.
 
 The cursor is only a pair of values. So it works also when the remembered row itself was deleted.
 
@@ -77,11 +77,11 @@ One high page is rare. But a program that reads all pages pays for each of them.
 
 Our table is completely in memory. When the rows must come from a disk, a high page takes much longer.
 
-`EXPLAIN ANALYZE` runs a query and shows the work. In the line of the scan, `rows=` is the number of rows that were read.
+`EXPLAIN ANALYZE` runs a query and shows the work. In the line of the scan, `rows=` is the number of rows that the scan gives on. Here it has no `Filter`, so this is also the number that it read.
 
 Next action: run the box, and find 100000 in the plan."""
 
-P4 = """An index finds a value in a few steps, but it cannot find "row number 100,001". So a cursor can use the index, and `OFFSET` cannot.
+P4 = """An index finds a value in a few steps, but it cannot find "row number 100,001". Both queries read the index. Only the cursor goes straight down to its place. `OFFSET` starts at the end of the index and counts.
 
 An index is a sorted tree. From the top, each step goes to a smaller part, down to the place of a value. From there, the next values stand side by side. No entry holds its own position, because then each new row changes all positions after it.
 
@@ -112,14 +112,14 @@ CROSS JOIN LATERAL (
 
 Without the word `LATERAL`, the small query cannot see `s`. `generate_series` stands here for a table of shops. `CROSS JOIN` drops a shop with no payment. `LEFT JOIN LATERAL ... ON true` keeps it, with empty places.
 
-The other way is a window: `row_number()` for each shop, and then keep 1 to 3. It reads and sorts all rows.
+The other way is a window: `row_number()` for each shop, and then keep the places 1 to 3 of each shop. It reads and sorts all rows.
 
 | Way | With no index | With an index on `(shop_id, amount DESC, id)` |
 |---|---|---|
 | Window | about 610 to 650 ms | about 130 to 150 ms |
 | `LATERAL` | about 28 ms for each shop, 70 s for all (calculated) | 15 to 27 ms |
 
-So the index decides. Without it, each small query reads the whole table.
+The first run of the window took 3,586 ms, and it is not in the table. So the index decides. Without it, each small query reads the whole table.
 
 Next action: run the box with and without the index."""
 
@@ -134,7 +134,7 @@ P6 = """Choose by two questions: can the list change while somebody reads it, an
 
 An API often sends the cursor as one text, such as `next=eyJ0Ijoi...`. The app gives it back and does not look into it. So you can change the columns later.
 
-Use `OFFSET` for a short list that stands still, and for the first pages of a list that people only look at. Use a cursor for an export, for a list that grows all day, and for each list with money.
+Use `OFFSET` for a short list that stands still, and for first pages where a lost row does no harm. Use a cursor for an export, for a list that grows all day, and for each list with money.
 
 A count such as "page 3 of 51,231" has its own cost, because the database must count all rows. Many apps show only the word "more".
 

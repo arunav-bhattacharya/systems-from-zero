@@ -31,7 +31,7 @@
 | 5 | How an app cuts a list |  | 29 s |
 | 6 | One row leaves the list |  | 29 s |
 | 7 | One row comes two times |  | 23 s |
-| 8 | Remember the row |  | 27 s |
+| 8 | Remember the row |  | 28 s |
 | 9 | The question in SQL |  | 28 s |
 | 10 | Why the time is not enough |  | 27 s |
 | 11 | What does it cost to skip? |  | 22 s |
@@ -40,14 +40,14 @@
 | 14 | An index knows the order |  | 27 s |
 | 15 | Page five thousand in no time |  | 22 s |
 | 16 | The price |  | 22 s |
-| 17 | Three rows for each shop |  | 29 s |
+| 17 | Three rows for each shop |  | 30 s |
 | 18 | It needs the right index |  | 21 s |
 | 19 | Count, or remember |  | 22 s |
 | 20 | When is counting fine? |  | 20 s |
 | 21 | Dos and don’ts |  | 35 s |
 | 22 | The proof, and your turn |  | 22 s |
 
-Total: about 9:21.
+Total: about 9:23.
 
 ### 1. The payment that is on no page
 
@@ -63,11 +63,11 @@ Total: about 9:21.
 
 ### 2. It is in the table
 
-**Picture:** Emma, a round portrait. The table: id 40, Doctor, 40 euros, 13 March. Three pages on the phone: 20 rows, 20 rows, 19 rows. The doctor is on none of them.
+**Picture:** Emma, a round portrait. The table: id 40, Doctor, 40 euros, 13 March. Three pages on the phone: 20 rows, 20 rows, 19 rows. The doctor is on none of them. On the list now: row 20.
 
 1. Emma is a developer at Fernpay, the payment app. She looks into the table of the payments.
 2. The payment is there: number forty, to the doctor, for forty euros.
-3. She opens the same pages on her own phone. Now the doctor is on page two.
+3. She opens the same list now. The doctor is there, as the last row of page one.
 4. So the fault is there only sometimes. What was different for Miriam?
 
 ### 3. A line at the bakery
@@ -121,8 +121,8 @@ Total: about 9:21.
 
 **Picture:** A number: “row 20” with a cross, because it moves. A row: “13 March, 8:00, number 41” with a tick. The next question: give me 20 rows after this one.
 
-1. So a number is a bad place in a list that moves. What is a good one?
-2. The row itself. Its time and its number do not change when another row leaves.
+1. So a position, such as row twenty, is a bad place in a list that moves. What is a good one?
+2. The row itself. Its time and its payment number stay the same when another row leaves.
 3. So the app remembers the last row that it showed: the pharmacy, number forty-one.
 4. Then it asks: give me twenty rows after this one.
 5. This remembered row is called a cursor. It is the person with the red hat.
@@ -182,7 +182,7 @@ Total: about 9:21.
 
 1. Why can the database not jump? It has an index, a sorted list with a quick way to each value.
 2. Ask an index: where is the twenty-first of January? It goes down to this place in a few steps.
-3. But no entry says: I am row one hundred thousand. An index knows the order, and not the numbers.
+3. But no entry says: I am row one hundred thousand. An index knows the order, but no positions.
 4. A cursor is a value. So the database goes down one time, and then it reads twenty rows.
 
 ### 15. Page five thousand in no time
@@ -190,7 +190,7 @@ Total: about 9:21.
 **Picture:** Bars on one scale: OFFSET 11 ms, cursor 0.08 ms. Rows read: 100,000 and 20. Condition: the index has the same two columns, time and number.
 
 1. Emma measures page five thousand again, now with the cursor.
-2. It takes less than zero point one milliseconds, and it reads twenty rows.
+2. It takes about zero point one milliseconds, and it reads twenty rows.
 3. So it takes about as long as page one, and each later page does too.
 4. For this, the index needs the same two columns as the order of the list: the time, and the number.
 
@@ -208,7 +208,7 @@ Total: about 9:21.
 **Picture:** A new wish: the three largest payments of each of 2,500 shops. Way 1: read all, sort all, keep three. Way 2: for each shop go into the index and take three.
 
 1. The same idea helps with another question: show the three largest payments of each shop.
-2. Fernpay has two thousand five hundred shops. One way: read all rows, sort them, and keep three.
+2. Fernpay has two thousand five hundred shops. One way: read and sort all rows, and keep three for each.
 3. The second way: take one shop, go into an index, and take three rows. Then take the next shop.
 4. The word for this in SQL is LATERAL: ask this small question again for each shop.
 5. For this, the index has the shop first, and then the amount.
@@ -237,7 +237,7 @@ Total: about 9:21.
 **Picture:** Three rows: a list of 200 rows that nobody changes: fine. A table with page numbers for a person who only looks: fine for the first pages. An export, a feed, money: cursor.
 
 1. Is OFFSET always wrong? No. For a short list that nobody changes, it is simple and right.
-2. It is also fine for the first pages of a list that somebody only looks at.
+2. It is also fine for the first pages of a list, when a lost row does no harm.
 3. But for money, for a copy of all data, or for a list that grows all day, use a cursor.
 
 ### 21. Dos and don’ts

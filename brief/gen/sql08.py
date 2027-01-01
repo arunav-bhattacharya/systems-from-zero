@@ -146,7 +146,7 @@ L = {
     "code": "CREATE INDEX all_payments_time ON all_payments (paid_at, id);"},
    {"say": "Take the last row of a page as the cursor, and compare the full pair.", "lang": "postgresql",
     "code": "SELECT id, paid_at FROM all_payments\nWHERE (paid_at, id) < ('2026-01-21 10:12:57+00', 900021)\nORDER BY paid_at DESC, id DESC\nLIMIT 20;"},
-   {"say": "Prove it with the plan. `Index Cond` means one way down, and `rows=20` means that nothing is thrown away.", "lang": "text",
+   {"say": "Prove it with the plan. `Index Cond` means one way down. `rows=20` with no `Filter` line means that nothing is thrown away.", "lang": "text",
     "code": "Index Only Scan Backward ... rows=20.00\n  Index Cond: (ROW(paid_at, id) < ROW('2026-01-21 10:12:57+00', 900021))\nExecution Time: 0.076 ms      (with OFFSET: 11 ms, rows=100000)"}
   ]
  },
@@ -226,12 +226,12 @@ L = {
   {"term": "Top N for each group", "plain": "The first N rows of each group, such as the three largest payments of each shop."}
  ],
  "explain_back": {
-  "prompt": "A nightly export copies 50 million rows of `ledger_entries`, 1,000 at a time, with `ORDER BY entry_id LIMIT 1000 OFFSET :n`. Each hour it gets slower, and sometimes it copies an entry twice. Explain both, and give the fix.",
-  "answer": "OFFSET does not jump. To skip n rows, PostgreSQL reads them, so batch k reads about k times 1,000 entries and keeps only the last 1,000. The total work grows with the square of the number of batches, so each hour is slower. The copies come from rows that change during the export. OFFSET counts positions, so a deleted or a new row moves each later row by one place, and a batch can repeat or skip a row. The fix is keyset pagination: keep the last entry_id of each batch and ask for `WHERE entry_id > :last ORDER BY entry_id LIMIT 1000`. The primary key index lets each batch start with one seek, so each batch costs the same."
+  "prompt": "A nightly export copies 50 million rows of `ledger_entries`, 1,000 at a time, with `ORDER BY entry_id LIMIT 1000 OFFSET :n`. Each hour it gets slower, and sometimes an entry is missing in the copy. Explain both, and give the fix.",
+  "answer": "`OFFSET` does not jump. To skip n rows, PostgreSQL reads them. So part k reads about k times 1,000 entries and keeps only the last 1,000, and each hour is slower. The missing entries come from rows that are deleted during the export. Each later row moves up by one, so the next part skips one. The fix is a cursor: keep the last `entry_id` of each part, and ask for `WHERE entry_id > :last ORDER BY entry_id LIMIT 1000`. The index of the primary key goes straight to this place, so each part costs the same."
  },
  "deeper": {
   "minutes": 8,
-  "body": "For only one row of each group, PostgreSQL has a short form. `SELECT DISTINCT ON (shop_id) ... ORDER BY shop_id, amount DESC, id` keeps the first row of each shop. The lab uses it.\n\nTo go back one page, turn the comparison and the order around: `(paid_at, id) > (...)` and `ORDER BY paid_at, id`. Then turn the 20 rows around in the app.\n\nA cursor does not freeze the list. When a row gets a new time and moves to a page that you saw, you do not see it again. If you need one fixed picture of all rows, read all of them in one transaction. The lessons on transactions show how."
+  "body": "For only one row of each group, PostgreSQL has a short form. `SELECT DISTINCT ON (shop_id) ... ORDER BY shop_id, amount DESC, id` keeps the first row of each shop. The lab uses it.\n\nTo go back one page, turn the comparison and the order around: `(paid_at, id) > (...)` and `ORDER BY paid_at, id`. Then turn the 20 rows around in the app.\n\nA cursor does not freeze the list. When a row gets a new time and moves to a page that you saw, you do not see it again. If you need one fixed picture of all rows, read all pages in one transaction with `REPEATABLE READ`. The lessons on transactions show how."
  },
  "sources": [
   {"title": "PostgreSQL 18: Table expressions, LATERAL subqueries", "url": PG + "queries-table-expressions.html#QUERIES-LATERAL"},
