@@ -31,11 +31,10 @@ Also: the release of `txn-07` has a yes, and only this one. Each other film is s
 | Lesson | Words | Pictures | Voice, times, record | Render | Release |
 |---|---|---|---|---|---|
 | txn-07 | ready | ready | ready | ready | **live since 31 December 2026** |
-| sql-03, found-02, net-01, os-02, os-07, sql-09 | ready | ready | ready | ready, looked at | no: the owner looks first |
-| net-12, sql-08 | ready | ready | ready | see `QUEUE.md` | no: the owner looks first |
-| store-04 | in work on the Mac | no | no | no | no |
+| sql-03, found-02, net-01, net-12, os-02, os-07, sql-08, sql-09 | ready | ready | ready | ready, looked at | no: the owner looks first |
+| store-04 | ready | in work on the Mac | voice in work | no | no |
 
-The state of each step is in `QUEUE.md`. Two scripts for the Mac: `handoff/scripts/closecheck.sh` closes the record of a film after the real word times, and `handoff/scripts/filmlook.sh` makes two pictures of a finished film (each place with a quick change, and 12 frames).
+The state of each step is in `QUEUE.md`. The eight finished films are on the preview address (https://sample-systems-from-zero.ai-arunav.workers.dev, made with `tools/preview.sh`; then `git restore web`), and the owner looks at them there. Three scripts for the Mac: `handoff/scripts/hearstage.py` hears the diagram voices, `handoff/scripts/closecheck.sh` closes the record of a film after the real word times, and `handoff/scripts/filmlook.sh` makes two pictures of a finished film (each place with a quick change, and 12 frames).
 
 **Then the next core films, one at a time, in this order:** store-04, store-07, cache-06, enc-03, repl-03, repl-04, shard-01, txn-01, txn-02, dist-01, dist-05, msg-01, stream-02, derive-03.
 **After them, the eight films of decision A.** The owner decided the split and the seven boxes (see above). Open are only the places for the parts that leave store-08 and batch-09 (field `parked`): the owner was asked.
