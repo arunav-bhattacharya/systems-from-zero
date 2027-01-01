@@ -2,7 +2,7 @@
 
 Words = script of the film, page, diagram, notes. Scenes = the pictures of the film. Check = a fresh checker looked at all of it. This file is made by `tools/board.py`.
 
-**Ready of 158: words 16, scenes 16, check 15.** The voices and the films: `python3 tools/filmq.py status`.
+**Ready of 158: words 17, scenes 16, check 16.** The voices and the films: `python3 tools/filmq.py status`.
 
 | Lesson | Words | Scenes | Check | Open |
 |---|---|---|---|---|
@@ -112,7 +112,7 @@ Words = script of the film, page, diagram, notes. Scenes = the pictures of the f
 | shard-08 DynamoDB under the hood: partitions, routers and capacity |  |  |  |  |
 | shard-09 Inside a search cluster: OpenSearch nodes, shards and replicas |  |  |  |  |
 | **Transactions** | | | | |
-| txn-01 What a transaction promises: ACID and isolation levels | in work |  |  |  |
+| txn-01 What a transaction promises: ACID and isolation levels | ready |  | ready | 3 to run later (notes) |
 | txn-02 Lost updates: row locks, SKIP LOCKED and job queues |  |  |  |  |
 | txn-03 Write skew and phantoms: when there is no row to lock |  |  |  |  |
 | txn-04 MVCC: versions, snapshots and VACUUM |  |  |  |  |

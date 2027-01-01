@@ -88,7 +88,7 @@ Examples: twenty pages for each payment, two million cards, the limit of 200 ms 
 | `WAIT_FOR_EXECUTED_GTID_SET`; the four promises of MongoDB | from the older page: [MySQL](https://dev.mysql.com/doc/refman/8.4/en/gtid-functions.html), [MongoDB](https://www.mongodb.com/docs/manual/core/read-isolation-consistency-recency/) |
 
 ## To run
-- `WAIT FOR LSN` in PostgreSQL 19: the image `postgres:19` is on Docker Hub, but not on this Mac. It needs a download, and the owner decides about downloads.
+- Done on 1 January 2027 (the owner said yes to the download): `WAIT FOR LSN` ran with `postgres:19` (19.0), see `wait19.sh` and `wait19.log`. All answers are as in the documentation. The page says so. The film still says "from its documentation", which stays true.
 - The voice of the film and of the diagram. The page has the sound of the older diagram with 4 steps, and the new one has 8.
 
 ## Concepts
