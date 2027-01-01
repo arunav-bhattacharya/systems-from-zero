@@ -81,7 +81,7 @@ Words = script of the film, page, diagram, notes. Scenes = the pictures of the f
 | cache-03 Core data types and their encodings |  |  |  |  |
 | cache-04 Bitmaps, HyperLogLog, geo and the Redis 8 built-ins |  |  |  |  |
 | cache-05 Expiry, eviction and memory |  |  |  |  |
-| cache-06 Caching patterns and stampedes |  |  |  |  |
+| cache-06 Caching patterns and stampedes | in work |  |  |  |
 | cache-07 Keeping a cache honest: invalidation, leases and consistency |  |  |  |  |
 | cache-08 Rate limiting and idempotency keys |  |  |  |  |
 | cache-09 Persistence and replication |  |  |  |  |
