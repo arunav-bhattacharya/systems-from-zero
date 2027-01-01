@@ -22,3 +22,4 @@ Change only the row of your lesson, and only the column of your side. A date, or
 | shard-01 | 2027-01-01, 24 points repaired, READY words | 2027-01-01, 15:03, second takes for steps 3, 14 and 20, each sentence heard | 2027-01-01, 28 findings repaired, record closed | 2027-01-01, looked at, second copy on Mac 2 | 2027-01-01, live |
 | txn-01 | 2027-01-01, 20 points repaired, READY words | 2027-01-01, 15:13 | no | no | no |
 | dist-01 | 2027-01-01, 30 points repaired, READY words | no | no | no | no |
+| txn-02 | in work on the Mac | no | no | no | no |
