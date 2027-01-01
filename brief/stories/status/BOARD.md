@@ -2,7 +2,7 @@
 
 Words = script of the film, page, diagram, notes. Scenes = the pictures of the film. Check = a fresh checker looked at all of it. This file is made by `tools/board.py`.
 
-**Ready of 158: words 11, scenes 11, check 10.** The voices and the films: `python3 tools/filmq.py status`.
+**Ready of 158: words 12, scenes 11, check 11.** The voices and the films: `python3 tools/filmq.py status`.
 
 | Lesson | Words | Scenes | Check | Open |
 |---|---|---|---|---|
@@ -81,7 +81,7 @@ Words = script of the film, page, diagram, notes. Scenes = the pictures of the f
 | cache-03 Core data types and their encodings |  |  |  |  |
 | cache-04 Bitmaps, HyperLogLog, geo and the Redis 8 built-ins |  |  |  |  |
 | cache-05 Expiry, eviction and memory |  |  |  |  |
-| cache-06 Caching patterns and stampedes | in work |  |  |  |
+| cache-06 Caching patterns and stampedes | ready | in work | ready | 1 to run later (notes) |
 | cache-07 Keeping a cache honest: invalidation, leases and consistency |  |  |  |  |
 | cache-08 Rate limiting and idempotency keys |  |  |  |  |
 | cache-09 Persistence and replication |  |  |  |  |
