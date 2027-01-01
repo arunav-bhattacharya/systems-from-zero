@@ -28,7 +28,7 @@ Also: the release of `txn-07` has a yes, and only this one. Each other film is s
 
 | Lesson | Words | Pictures | Voice, times, record, render, release |
 |---|---|---|---|
-| txn-07 | ready | ready | rendered. Left: the release (`MAC.md`, job 2, step 4). The owner approved it and the list |
+| txn-07 | ready | ready | **live since 31 December 2026** |
 | sql-03, found-02, net-01, net-12, os-02, os-07, sql-08 | ready | ready, with estimated word times | all left |
 | sql-09 | ready | **not drawn: this is the next step** | all left |
 
@@ -63,7 +63,7 @@ What we learned with eight films:
 - `sql-03` "Joins": script, page, diagram words, notes and logs are ready. Lab tests: 6 of 6 pass. A fresh reader checked it, 20 findings repaired. `ready.py sql-03 words` says READY. All 25 scenes are drawn, with 49 signs. A second fresh helper looked at each slide: 14 points, 13 repaired, and one left as it is (step 20 shows the 400 of NOT EXISTS on a card and not in the console). `ready.py sql-03 scenes` says READY. Next: the voice on the Mac (`MAC.md`, job 1). Then the cloud checks the pictures with the real times and writes the record.
 - Maven Central often answers 429 (too many requests) in the cloud. Run Gradle with `--max-workers=1`, and try again after a minute.
 - `brief/stories/MAKE.md` is written (item 7).
-- On a Mac now: the release of `txn-07` (`QUEUE.md`, `MAC.md` job 2, step 4).
+- `txn-07` is live since 31 December 2026 (`sitecheck.py`: 158 lessons, 0 wrong). Released with `SFZ_REF=a4156de SFZ_RELEASE=yes tools/ship.sh "..." txn-07`: `SFZ_REF` builds from an older commit, so that new pages with no yes stay out. The version before it in Cloudflare: `79389f2a` (way back: `npx wrangler rollback 79389f2a-4134-45eb-9845-330e406ef0b5`).
 - Tested: four fresh helpers read all stories (two for cause and numbers, two as beginners), about 150 repairs. Each concept is new in one lesson only. `brief/stories/CONCEPTS.md` has the concept list, the 25 core lessons (approved) and the lessons for an interactive diagram (proposal).
 - Not done: no command of a story was run, no number was measured.
 - The split of eight films and the seven gaps are decided: see the top of this file. These eight come after the core films.
@@ -103,7 +103,7 @@ The course is finished when all 158 lessons have this form live, the core lesson
 
 | What | State |
 |---|---|
-| Lessons in the new form (film, page, diagram) | 1 of 158: `txn-07` "Two-phase commit". Approved by the owner on 31 December 2026. It is on the preview, not on the live site |
+| Lessons in the new form (film, page, diagram) | 1 of 158: `txn-07` "Two-phase commit". Approved by the owner on 31 December 2026. It is live |
 | Films in the new form | 1 of 158: `txn-07`, 29 steps, 16:09 |
 | Lessons in the form before it (page, diagram with voice, older videos) | 158 of 158, live since 21 December 2026 |
 | Older videos | 140 lesson videos and 144 story videos, live. They stay |
