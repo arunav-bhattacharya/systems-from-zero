@@ -2,7 +2,7 @@
 
 **Claim:** A transaction makes many steps count as one, and its level decides what it sees from the work of others.
 
-**The idea:** A report reads one account after the other, and planned transfers move money at the same time. So on many nights, its sum is wrong, and each morning it is right. Two rooms with boxes show one time, in steps 6 and 7, why: two counts at two moments, and then one photo. Grace first makes the transfer safe (both changes, or none), and then she gives the report one snapshot for all its queries. Then she looks at the four promises of a transaction, at two programs that write one number, and at two payments that together break a rule. The strongest level refuses one of them, so the program needs a loop, and the call to the bank must come after COMMIT. In the end, she proves from the bookings that no money was ever lost.
+**The idea:** A report reads one account after the other, and planned transfers move money at the same time. So on many nights, its sum is wrong, and each morning it is right. Two rooms with boxes show one time, in steps 6 and 7, why: two counts at two moments, and then one photo. Grace first plays a transfer by hand and sees why it must be one transaction (both changes, or none): the planned transfers of Fernpay are like this already. Then she gives the report one snapshot for all its queries. Then she looks at the four promises of a transaction, at two programs that write one number, and at two payments that together break a rule. The strongest level refuses one of them, so the program needs a loop, and the call to the bank must come after COMMIT. In the end, she proves from the bookings that no money was ever lost.
 
 | Real thing | In the story |
 |---|---|
@@ -22,9 +22,9 @@
 7. In step 8, the program was killed with kill -9 between the two changes. In steps 10 and 16, the container of the database was killed (docker kill). A loss of power was not tested.
 8. In step 10, the changed row was on the disk already when the database died. It still does not count, because the log has no COMMIT for it.
 9. In step 13, the snapshot comes with the first query. So a transfer between BEGIN and this query is in the snapshot with both its changes, and the sum is right.
-10. The table of step 20 is measured with PostgreSQL 18.7. PostgreSQL also knows the name Read Uncommitted, and it works like Read Committed. The line about MySQL is from its manual, and not measured.
+10. The table of step 20 is measured with PostgreSQL 18.7. PostgreSQL also knows the name Read Uncommitted, and it works like Read Committed. The line about MySQL is from Hermitage, a set of tests for many databases, and its manual explains it: an UPDATE there also works on rows that changed after the snapshot. It was not measured here.
 11. The numbers of step 21 are from three tests with eight programs on one Mac. Each transaction reads, works for two milliseconds, and writes. Some refusals are false alarms: Serializable sometimes refuses a transaction that does no harm.
-12. In step 23, the program that reads the open orders runs again and again. So it also finds an order when the first program died after COMMIT. The bank must know the number of an order for this. If a bank has no such number, ask it first if the payment is there.
+12. In step 23, the program that reads the open orders runs again and again. So it also finds an order when the first program died after COMMIT. Two such programs can also read the same open order and both call. The bank must know the number of an order for both cases. If a bank has no such number, ask it first if the payment is there.
 13. In step 25, the lock and the change in the UPDATE itself are topics of the video about lost changes.
 14. In step 27, the time of a booking is the moment at which its transaction began. Both bookings of a transfer have the same time, so each old sum counts both or none.
 
@@ -32,36 +32,36 @@
 
 | Step | Title | View | About |
 |---|---|---|---|
-| 1 | The sum is wrong only at night |  | 30 s |
+| 1 | The sum is wrong only at night |  | 31 s |
 | 2 | What the report does |  | 39 s |
 | 3 | Grace builds the night |  | 35 s |
-| 4 | Fifty plus thirty is eighty |  | 34 s |
+| 4 | Fifty plus thirty is eighty |  | 31 s |
 | 5 | Fifty plus seventy is one hundred and twenty |  | 34 s |
 | 6 | Two rooms with boxes |  | 34 s |
 | 7 | One photo of both rooms |  | 37 s |
-| 8 | The program dies in the middle |  | 25 s |
+| 8 | The program dies in the middle |  | 26 s |
 | 9 | Both changes, or none |  | 32 s |
-| 10 | Who takes the minus back? |  | 40 s |
-| 11 | Nobody sees half a transfer |  | 28 s |
+| 10 | Who takes the minus back? |  | 36 s |
+| 11 | Nobody sees half a transfer |  | 27 s |
 | 12 | BEGIN is not enough |  | 37 s |
-| 13 | One snapshot for all |  | 29 s |
-| 14 | One hundred nights |  | 31 s |
-| 15 | Four promises: all or nothing, and your rules |  | 32 s |
-| 16 | Four promises: the others, and the disk |  | 28 s |
+| 13 | One snapshot for all |  | 30 s |
+| 14 | One hundred nights |  | 29 s |
+| 15 | Four promises: all or nothing, and your rules |  | 33 s |
+| 16 | Four promises: the others, and the disk |  | 29 s |
 | 17 | Two programs write one number |  | 32 s |
 | 18 | Each payment is right, and both are wrong |  | 37 s |
-| 19 | As if one after the other |  | 33 s |
-| 20 | What each level lets through |  | 37 s |
+| 19 | As if one after the other |  | 32 s |
+| 20 | What each level lets through |  | 33 s |
 | 21 | Refused, so try again |  | 36 s |
 | 22 | The bank was called two times |  | 37 s |
-| 23 | The call comes after COMMIT |  | 35 s |
-| 24 | All parts in one picture |  | 28 s |
+| 23 | The call comes after COMMIT |  | 34 s |
+| 24 | All parts in one picture |  | 25 s |
 | 25 | When the normal level is enough |  | 24 s |
 | 26 | Dos and don’ts |  | 35 s |
-| 27 | The old nights |  | 30 s |
+| 27 | The old nights |  | 35 s |
 | 28 | The next night |  | 30 s |
 
-Total: about 15:18.
+Total: about 15:09.
 
 ### 1. The sum is wrong only at night
 
@@ -72,7 +72,7 @@ Total: about 15:18.
 3. But on many nights, some dollars are missing. Last night, it was twenty.
 4. In the morning, Grace starts the same report again, and the sum is right.
 5. No error, and nobody took the money.
-6. In this video, you let a transaction read many rows as they are at one moment.
+6. In this video, you read many rows as they are at one moment. Your tool is a transaction.
 
 ### 2. What the report does
 
@@ -109,7 +109,6 @@ Total: about 15:18.
 5. Seventy and thirty is still one hundred.
 6. Then the first console reads the savings: thirty.
 7. Fifty plus thirty is eighty. It read main before the money came, and savings after it went.
-8. The twenty dollars are in no number.
 
 ### 5. Fifty plus seventy is one hundred and twenty
 
@@ -150,7 +149,7 @@ Total: about 15:18.
 
 **Picture:** The console “first console, test”, and the two cards main 50, savings 50. The word “transfer” opens into two lines: “savings - 20” and “main + 20”. The first line runs: UPDATE 1; savings 30. Then a red flash, and the console goes dark: “killed”. The second line stays grey. A new console comes: main 50, savings 30; the sum 80, red. The 20 dollars fall through a gap between the two lines. Last, a small clock runs, and nothing comes back.
 
-1. Grace begins with the move. For the database, a transfer is two changes:
+1. Grace begins with the move, and plays a transfer by hand. For the database, it is two changes:
 2. Savings minus twenty, and then main plus twenty.
 3. What if the program dies between them? Both accounts have fifty again, and she tries it.
 4. She makes the first change, and kills the program. A new console shows fifty and thirty.
@@ -169,26 +168,24 @@ Total: about 15:18.
 
 ### 10. Who takes the minus back?
 
-**Picture:** The dead program on the left, grey, and the database on the right. The cable between them breaks; the database looks at the open bracket with no COMMIT, and wipes the pencil number 30 away. Then the computer of the database goes dark too, with an open bracket; it starts again, and its log comes as a paper strip: BEGIN, “savings - 20”, and no line COMMIT; a grey line through them; cards 50 and 50, green. Then the transfer starts again from BEGIN. Last, a letter “COMMIT: yes” goes from the database to the program and gets lost, a yellow question mark at the program; a small card “transfer number 311”.
+**Picture:** The dead program on the left, grey, and the database on the right. The cable between them breaks; the database looks at the open bracket with no COMMIT, and wipes the pencil number 30 away. Then the computer of the database goes dark too, with an open bracket; it starts again, and its log comes as a paper strip: one line “savings - 20”, and below it an empty place with a dashed frame, “no COMMIT”; the line gets grey (PostgreSQL writes no line for BEGIN); cards 50 and 50, green. Last, a letter “COMMIT: yes” goes from the database to the program and gets lost, a yellow question mark at the program; a small card “transfer number 311”.
 
 1. Who took the minus back? Not the program, because it was dead.
 2. The database saw that the connection ended with no COMMIT. So it threw the change away.
 3. And if the database dies in the middle? Grace kills it too. It starts again, and reads its log.
 4. The log is a list of all changes on its disk. With no COMMIT there, a change does not count.
-5. Then the program can make the transfer again, from BEGIN.
-6. One hard case stays: COMMIT works, but its answer gets lost. So the program does not know it.
-7. Then each transfer needs its own number, a key. Another video shows this.
+5. One hard case stays: COMMIT works, but its answer gets lost. So the program does not know it.
+6. Then each transfer needs its own number, a key. Another video shows this.
 
 ### 11. Nobody sees half a transfer
 
 **Picture:** Two consoles: “second console: Ivy” and “first console: another program”. Cards main 50, savings 50. Right: BEGIN; UPDATE savings, a pencil 30. Left: SELECT * FROM ivy: 50, 50. Right: UPDATE main, a pencil 70. Left again: 50, 50. Right: COMMIT; both pencil numbers turn into ink in the same moment. Left: 70, 30, green. Then a small line: “READ UNCOMMITTED: 50, 50” with a tick. Last, the card of step 7, “2 a move that is complete, or did not happen”, gets a green tick.
 
-1. What do others see in the middle of a transaction?
-2. The second console writes BEGIN, and takes twenty dollars out of the savings.
-3. The first console looks at both accounts: fifty and fifty.
-4. The second one adds twenty to main. The first one still sees fifty and fifty.
-5. After COMMIT, it sees seventy and thirty, both at once.
-6. So nobody sees half a transfer. In PostgreSQL, this is true at each level.
+1. Both accounts have fifty again. The second console writes BEGIN, and takes twenty out of savings.
+2. What do others see now? The first console looks at both accounts: fifty and fifty.
+3. The second one adds twenty to main. The first one still sees fifty and fifty.
+4. After COMMIT, it sees seventy and thirty, both at once.
+5. So no query sees half a transfer. PostgreSQL never shows a change before its COMMIT.
 
 ### 12. BEGIN is not enough
 
@@ -196,7 +193,7 @@ Total: about 15:18.
 
 1. The planned transfers are transactions already. So they are not the fault.
 2. But the report has no BEGIN. So Grace puts its queries into a transaction too.
-3. She tries it by hand. BEGIN, and main has fifty. Then the transfer comes, and commits.
+3. She sets both to fifty, and tries it by hand. Main: fifty. Then the transfer comes, and commits.
 4. The report reads the savings: thirty. Eighty again! Why?
 5. Because the database makes a new photo for each query, and not for each transaction.
 6. Such a photo is a snapshot: all rows as they were committed at one moment.
@@ -208,18 +205,18 @@ Total: about 15:18.
 
 1. The report needs one snapshot for all its queries. So Grace writes a longer BEGIN.
 2. Isolation level says: how much may this transaction see from the work of others?
-3. She takes the level Repeatable Read. The first console reads main: fifty.
+3. Both accounts have fifty again. At the level Repeatable Read, the first console reads main: fifty.
 4. Again the transfer comes, and commits. Then the first console reads the savings: still fifty.
 5. Fifty and fifty. The sum is one hundred!
 6. The snapshot comes with the first query, and not with BEGIN.
 
 ### 14. One hundred nights
 
-**Picture:** The console “test on a laptop”, two reports side by side: “Read Committed” and “Repeatable Read”, with the real lines of the nights 1 to 4 and a small label “shortened”. Then one hundred small squares for each report: on the left, 63 get red, with an arrow down on 33 and an arrow up on 30; on the right, all one hundred are green. Two stopwatches: 4.0 s and 4.0 s. Then a row of the table with its old version behind it, grey: 30, and behind it 50; a small broom waits before the old version, as long as the report is open. Last, a clock with 6 h, red, and a high pile of old versions.
+**Picture:** The console “test on a laptop”, two reports side by side: “Read Committed” and “Repeatable Read”, with the real lines of the nights 1 to 4 and a small label “shortened”. Then one hundred small squares for each report: on the left, 63 get red, with an arrow down on 33 and an arrow up on 30; on the right, all one hundred are green. Then a row of the table with its old version behind it, grey: 30, and behind it 50; a small broom waits before the old version, as long as the report is open. Last, a clock with 6 h, red, and a high pile of old versions.
 
 1. In a test, two reports run side by side for one hundred nights.
 2. At Read Committed, sixty-three sums are wrong: thirty-three too low, and thirty too high.
-3. At Repeatable Read, all one hundred are right. And both reports need four seconds.
+3. At Repeatable Read, all one hundred are right.
 4. So what is the price? To show old values, the database keeps old versions of its rows.
 5. While the report is open, nobody can clean them up.
 6. Four seconds do no harm. But a report of six hours leaves a large pile.
@@ -229,9 +226,9 @@ Total: about 15:18.
 **Picture:** Four large letters in a row, A, C, I, D; only A is lit. At A: the killed console of step 9, 50 and 50, green; a yellow note below it: “the transfer did not happen. Try again”. Then C: the line of the table, CHECK (balance >= 0), typed by Grace some weeks ago; the console: UPDATE ... balance - 60 ...; the real ERROR: new row for relation "ivy" violates check constraint; green tick. Then BEGIN; savings - 20; main + 30; COMMIT: 30 and 80, sum 110, red; a note “no rule for the sum”.
 
 1. A database makes four promises. Their first letters are the word ACID.
-2. A is atomic: all changes, or none. But after a none, somebody must try again.
+2. A is atomic: all changes, or none. But after none, somebody must try again.
 3. C is consistent: your rules hold. The table of Grace has one: no balance below zero.
-4. She takes sixty dollars out of fifty, and the database refuses.
+4. Both accounts have fifty again. She takes out sixty dollars, and the database refuses.
 5. Then she takes twenty out of savings, and puts thirty into main. This is saved!
 6. Nobody gave the database a rule for the sum. It knows only the rules that you wrote.
 
@@ -241,7 +238,7 @@ Total: about 15:18.
 
 1. I is isolated: others do not disturb you. The level says how far this goes.
 2. D is durable: after the answer to COMMIT, the change stays.
-3. Grace makes a transfer, and kills the database right after COMMIT.
+3. From fifty and fifty, Grace makes a transfer, and kills the database right after COMMIT.
 4. It starts again, and she reads seventy and thirty.
 5. This needs a good disk, and a setting that waits for it.
 6. So the word ACID alone is not enough. You choose the rules and the level.
@@ -263,7 +260,7 @@ Total: about 15:18.
 
 1. Repeatable Read protects a single row. But some rules need more than one row.
 2. Ivy has a card. Its rule says: both accounts together must keep at least fifty dollars.
-3. Two payments of forty dollars come at the same moment. Each one adds up first: one hundred.
+3. Two payments of forty come at the same moment. Each one adds up: fifty and fifty, one hundred.
 4. One hundred minus forty is sixty. So each payment says: allowed.
 5. Payment one takes forty from main, and payment two takes forty from savings.
 6. No row has two writers. So both commit, also at Repeatable Read.
@@ -271,27 +268,26 @@ Total: about 15:18.
 
 ### 19. As if one after the other
 
-**Picture:** The same two payments, and a new sign “Serializable”. First the idea: the two payments stand in one line, one behind the other: payment one: 100 - 40 = 60, yes; payment two: 60 - 40 = 20, no. Then the two consoles for real, side by side: both read 100, both write; left COMMIT, green; right COMMIT, and the real line: ERROR: could not serialize access due to read/write dependencies among transactions; the number 40001 in a red frame. An arrow from “payment two read main” to “payment one wrote main”. Then payment two again from BEGIN: 60; 60 - 40 = 20: not allowed. Cards: main 10, savings 50, green.
+**Picture:** The same two payments, and a new sign “Serializable”. First the idea: the two payments stand in one line, one behind the other: payment one: 100 - 40 = 60, yes; payment two: 60 - 40 = 20, no. Then the two consoles for real, side by side: both read 100, both write; left COMMIT, green; right COMMIT, and the real line: ERROR: could not serialize access due to read/write dependencies among transactions; the number 40001 in a red frame. Two arrows that cross: from “payment two read main” to “payment one wrote main”, and from “payment one read savings” to “payment two wrote savings”; the two lines “one, then two” and “two, then one” both get a cross. Then payment two again from BEGIN: 60; 60 - 40 = 20: not allowed. Cards: main 10, savings 50, green.
 
 1. So Grace takes the strongest level. Its name is Serializable.
 2. It promises: the result is as if the transactions ran one after the other.
 3. The same two payments come again. Both read one hundred, both write, and payment one commits.
 4. Payment two says COMMIT, and gets an error with the number 40001.
-5. The database saw it: payment two read the main account, and payment one changed it.
+5. Each payment read an account that the other one changed. So no order of the two fits.
 6. So payment two begins again. Now it reads sixty. Minus forty is twenty: not allowed.
-7. The rule holds.
 
 ### 20. What each level lets through
 
-**Picture:** A table with four rows and three columns, and each cell comes at its word. Head: “Read Committed”, “Repeatable Read”, “Serializable”. Row “sees changes before COMMIT”: no, no, no, all green. Row “a later query sees something new”: yes, yellow; no; no. Row “a lost change”: yes, red; error 40001; error 40001. Row “two payments break a rule together”: yes, red; yes, red; error 40001. A small label “PostgreSQL 18, measured”. Last, a second database with the MySQL logo and the same sign “Repeatable Read”; its row takes the 40 over the 70 with no error.
+**Picture:** A table with four rows and three columns, and each cell comes at its word. Head: “Read Committed”, “Repeatable Read”, “Serializable”. Row “sees changes before COMMIT”: no, no, no, all green. Row “a later query sees something new”: yes, yellow; no; no. Row “a lost change”: yes, red; error 40001; error 40001. Row “two payments break a rule together”: yes, red; yes, red; error 40001. A small label “PostgreSQL 18, measured”. Last, a second database with the MySQL logo and the same sign “Repeatable Read”; its row takes the 40 over the 70 with no error; a small label “from the tests of Hermitage”.
 
-1. Grace writes a table of her tests. From left to right, the levels get stronger.
+1. Grace writes a table of her tests.
 2. No level shows a change before its COMMIT.
 3. At Read Committed, a later query can see new values and new rows. At the two others, it cannot.
 4. Read Committed also loses a change. The two others refuse the late program with 40001.
 5. Two payments that break a rule together? Only Serializable refuses one of them.
 6. This is PostgreSQL. Other databases mean something else with the same names.
-7. In MySQL, an UPDATE at Repeatable Read also works on a row that changed after your snapshot.
+7. In MySQL, Repeatable Read lets a lost change through, with no error.
 
 ### 21. Refused, so try again
 
@@ -299,45 +295,43 @@ Total: about 15:18.
 
 1. The error 40001 is no fault in your program. It says: nothing was saved, please try again.
 2. So Grace writes a loop. It begins again from BEGIN, because all its numbers are old.
-3. Before each new try, it waits for some random milliseconds. So two programs do not meet again.
+3. Before each new try, it waits for some random milliseconds. So two programs meet less often.
 4. After five tries, it stops. Ivy reads: not done, nothing was taken. And the team gets a message.
 5. In a test with a thousand customers, at most three of one hundred are refused.
-6. With only ten customers, twenty-six of one hundred are refused, and some fail all five times.
+6. With only ten customers, about one of four is refused, and some fail all five times.
 
 ### 22. The bank was called two times
 
-**Picture:** The code of a card payment in the editor: BEGIN, add up, “call the bank: send 20 dollars to the shop”, main - 20, COMMIT. The line with the call gets a yellow frame. Cards: main 50, savings 50. A bank building with a counter, “calls: 0, sent: 0”. Try one: a telephone line goes to the bank: calls 1, sent 20; then the phone of Ivy takes 20 from savings; 40001. Try two: the call goes again: calls 2, sent 40, red; main 30; COMMIT. The arrow of the database turns the change of try one back; the telephone line to the bank has no way back. The real line: call inside: 2 tries, the bank got 2 calls and sent 40 dollars, and the main account of Ivy paid 20.
+**Picture:** The code of a card payment in the editor: BEGIN, add up, “call the bank: send 20 dollars to the shop”, main - 20, COMMIT. The line with the call gets a yellow frame. Cards: main 50, savings 50. A bank building with a counter, “calls: 0, sent: 0”. Try one: a telephone line goes to the bank: calls 1, sent 20; then a payment with the phone of Ivy takes 20 from savings and commits: savings 30; 40001. Try two: the call goes again: calls 2, sent 40, red; main 30; COMMIT. The arrow of the database turns the change of try one back; the telephone line to the bank has no way back. The real line: call inside: 2 tries, the bank got 2 calls and sent 40 dollars, and the main account of Ivy paid 20.
 
 1. But the loop has a trap. Ivy pays twenty dollars in a shop, from main.
-2. The program must call the bank, and does it in the middle of the transaction.
-3. At the same moment, a transfer with her phone takes twenty dollars out of her savings.
+2. The program adds up both accounts for the rule. Then it calls the bank, before COMMIT.
+3. At the same moment, she pays twenty dollars from her savings with her phone.
 4. On try one, the program calls the bank. Then the database refuses, because the savings changed.
 5. On try two, it calls the bank again, and then COMMIT works.
-6. A small test bank counts: two calls, and forty dollars. But Ivy paid only twenty.
+6. A small test bank counts: two calls, and forty dollars, for one payment of twenty.
 7. The database can take back a change, but not a call.
 
 ### 23. The call comes after COMMIT
 
 **Picture:** The same code, and the line with the call moves down, below COMMIT. A red flash between COMMIT and the call: the shop waits with an empty hand. Then a new line comes into the transaction: INSERT INTO orders: 7001, 20 dollars, sent: false. The bracket of the transaction holds both: main - 20 and the order. After COMMIT: a small worker reads the open order, calls the bank with the card “7001”, the answer gets lost; it calls again with the same 7001; the bank looks into its book: “7001: known”, green; the order gets “sent: true”. The real line: call after: 2 tries, the bank got 2 calls and sent 20 dollars, and the main account of Ivy paid 20.
 
-1. So the call must come after COMMIT. But what if the program dies just between them?
-2. Then the shop gets no money.
-3. So the transaction also writes an order into a table: number 7001, twenty dollars, not sent.
-4. The payment and its order are saved together, or none of them.
-5. After COMMIT, a program reads the open orders, calls the bank, and then writes: sent.
-6. If the answer gets lost, it calls again with the same number.
-7. The bank knows this number, and pays one time. In the test: two calls, and twenty dollars.
+1. So the call must come after COMMIT. But if the program dies between them, the shop gets no money.
+2. So the transaction also writes an order into a table: number 7001, twenty dollars, not sent.
+3. The payment and its order are saved together, or none of them.
+4. After COMMIT, a program reads the open orders, calls the bank, and then writes: sent.
+5. If the answer gets lost, it calls again with the same number.
+6. The bank knows this number, and pays one time. In the test: two calls, and twenty dollars.
 
 ### 24. All parts in one picture
 
 **Picture:** One map. In the middle the database with the two accounts of Ivy, and the log below it. On the left the report, with its level “Repeatable Read” and one photo pinned to it, and lines to the accounts. On the right a payment of Ivy, with its level “Serializable”, a bracket with BEGIN, two changes and COMMIT, and a round arrow “40001: again from BEGIN, five times at most”. From COMMIT a line goes into the log. Far on the right the bank; a line goes there only from the table “orders” behind COMMIT, with the card 7001. Each part lights up at its word.
 
-1. In the middle stands the database with the accounts.
-2. The report begins a transaction at Repeatable Read. It reads all accounts from one snapshot.
-3. A payment begins at Serializable. Before COMMIT, nobody sees its changes.
-4. COMMIT writes one line into the log. Now all changes of the payment count.
-5. If the database refuses it, the loop starts again from BEGIN.
-6. And only after COMMIT, the order goes to the bank, with its number.
+1. The report begins a transaction at Repeatable Read. It reads all accounts from one snapshot.
+2. A payment begins at Serializable. Before COMMIT, nobody sees its changes.
+3. COMMIT writes one line into the log. Now all changes of the payment count.
+4. If the database refuses it, the loop starts again from BEGIN.
+5. And only after COMMIT, the order goes to the bank, with its number.
 
 ### 25. When the normal level is enough
 
@@ -361,14 +355,15 @@ Total: about 15:18.
 
 ### 27. The old nights
 
-**Picture:** A shelf with old reports, some with a red mark. Then a list “bookings”: transfer 1 (the real first one of the log), two lines: minus and plus, with the time; a bracket “in the same transaction”. The console “test”: the real answer: transfers 177, not_zero 0; then accounts 2000, not_equal 0; green. Then a time line with the mark 02:00: all bookings on its left go into a sum: 100,000; the real answer: old_reports 110, wrong_before 63, wrong_after 0. Then one report with 99,980: customer 801, savings: 30 in the report, 50 at two o’clock. Last, a new pile of reports with the sign “corrected” goes to the office.
+**Picture:** A shelf with old reports, some with a red mark. Then a list “bookings”: first, grey, the lines of the first day: Ivy, main, 50 and Ivy, savings, 50. Then transfer 311 (an example, the same as on the page), two lines: savings - 20 and main + 20, with the time; a bracket “in the same transaction”. The console “test”: the real answer: transfers 177, not_zero 0; then accounts 2000, not_equal 0; green. Then a time line with the mark 02:00: all bookings on its left go into a sum: 100,000; the real answer: old_reports 110, wrong_before 63, wrong_after 0. Then one report with 99,980: customer 801, savings: 30 in the report, 50 at two o’clock. Last, a new pile of reports with the sign “corrected” goes to the office.
 
 1. But who repairs the reports of the old nights?
 2. At Fernpay, each transfer also writes two bookings, minus twenty and plus twenty, with the time.
 3. They are in the same transaction.
-4. So Grace can prove it. The two bookings of each transfer make zero. No money was ever lost.
-5. Then she adds up all bookings before two o’clock, for each old night.
-6. Each sum is one hundred thousand. So she prints the wrong reports again, and tells the office why.
+4. Each transfer makes zero, and each balance is the sum of its bookings. No money was ever lost.
+5. The first fifty dollars of each account are bookings too, from the first day.
+6. So she adds up all bookings before two o’clock, for each old night.
+7. Each sum is one hundred thousand. So she prints the wrong reports again, and tells the office why.
 
 ### 28. The next night
 

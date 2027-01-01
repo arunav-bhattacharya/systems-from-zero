@@ -338,8 +338,8 @@ L = {
     "code": "40001  could not serialize\n40P01  deadlock detected\n08006  the connection broke\n23505  duplicate key value\n23514  violates check"},
    {"say": "For each error, ask one question: is the payment saved? With 40001 and 40P01, nothing is saved. With a code that begins with 08, nobody knows, because the connection can break after the COMMIT. With 23514, a rule is broken, and it will be broken again.", "lang": "text",
     "code": "40001  not saved  begin again\n40P01  not saved  begin again\n08006  not known  same number\n23505  it is there  read it\n23514  not saved  show error"},
-   {"say": "The code 08006 needs the number of the payment. The first try was saved, and only its answer got lost. The next try sends the same number, and the UNIQUE rule finds it. So the program reads the saved row, and Ivy pays one time.", "lang": "text",
-    "code": "try 1: INSERT 7001\n  saved, answer lost\ntry 2: INSERT 7001\n  23505, it is there\n  SELECT 7001: 20, done"}
+   {"say": "The code 08006 needs the number of the payment. The first try was saved, and only its answer got lost. The next try sends the same number, and the UNIQUE rule refuses it. This error breaks the transaction, so first comes ROLLBACK. Then the program reads the saved row, and Ivy pays one time.", "lang": "text",
+    "code": "try 1: INSERT 7001\n  saved, answer lost\ntry 2: INSERT 7001\n  23505, it is there\n  ROLLBACK\n  SELECT 7001: 20, done"}
   ]
  },
  "lab": {

@@ -97,10 +97,10 @@ The snapshot does not come with `BEGIN`. It comes with the first query after it.
 
 The full report, one hundred nights, two reports side by side with the same transfers:
 
-| | Right | Too low | Too high | Time |
-|---|---|---|---|---|
-| Read Committed | NRIGHT | NLOW | NHIGH | 4.0 s |
-| Repeatable Read | 100 | 0 | 0 | 4.0 s |
+| | Right | Too low | Too high |
+|---|---|---|---|
+| Read Committed | NRIGHT | NLOW | NHIGH |
+| Repeatable Read | 100 | 0 | 0 |
 
 The price is hidden. To show old values, PostgreSQL keeps old versions of changed rows. A transaction at Repeatable Read holds all versions since its snapshot.
 
@@ -185,7 +185,7 @@ for (number in 1..5) {
 
 - `work()` has all queries and all changes. Only the last command again is wrong, because its numbers come from the old snapshot.
 - `commit()` stands inside the `try`, because the error can come there.
-- The wait is random, so two programs do not meet again at the same moment.
+- The wait is random, so two programs meet less often.
 - After five tries, the error goes to the caller. Nothing is saved. Say this to the customer, and write it into the log of the team. If it happens often, many programs work on the same rows.
 - Add 40P01, a deadlock: two transactions that wait for each other. Other errors, for example a broken `CHECK`, come again each time. Do not repeat them.
 
@@ -196,7 +196,7 @@ How often does it happen? Eight programs, 8,000 payments, three tests:
 | 1,000 | MANY | 0 |
 | 10 | FEW | FEWLOST |
 
-Now the trap. Each try runs all lines of `work()` again. A call to a bank or a mail in there goes out again, and no `ROLLBACK` takes it back. In the test, the bank got two calls and sent 40 dollars, and Ivy paid 20.
+Now the trap. Each try runs all lines of `work()` again. A call to a bank or a mail in there goes out again, and no `ROLLBACK` takes it back. In the test, the bank got two calls and sent 40 dollars, for one payment of 20.
 
 So call after `COMMIT`. But a program can die between the two, and then nobody calls. Walk through each step:
 
@@ -206,7 +206,9 @@ So call after `COMMIT`. But a program can die between the two, and then nobody c
 | 2 call the bank with the number 7001 | the order is still open. The next call has the same number, and the bank pays one time |
 | 3 write `sent` | all is done |
 
-This works only if the bank knows the number of an order and refuses it the next time. Such a table of open orders is called an outbox.
+This works only if the bank knows the number of an order and pays it one time. The number also helps when two programs read the same open order, and both call. And if the bank says no, a new transaction gives Ivy her money back, and closes the order.
+
+Such a table of open orders is called an outbox.
 
 Next action: run the demo, and compare the two last lines."""
 
@@ -223,10 +225,10 @@ Both first lines were tested: 2,000 sums were right, while four programs moved m
 
 So the report has another cure too: one query for all accounts. But a program does not want all rows in its memory at one time. A cursor helps: it is one open query that gives its rows in portions. All portions come from one snapshot, also at Read Committed. But this report asks for the bookings of each account too, so it has many queries.
 
-The names of the levels are the same in other databases, and the work is not. From their manuals:
+The names of the levels are the same in other databases, and the work is not. This is from their manuals, and from Hermitage, a set of tests for many databases:
 
-- MySQL InnoDB: the normal level is Repeatable Read. Its queries read from one snapshot, but an `UPDATE` also works on rows that changed after it.
-- Oracle: it has only Read Committed and Serializable. Its Serializable reads from one snapshot of the start, and refuses a change of a row that changed after it. Hermitage, a set of tests for many databases, shows that two payments on two different rows both pass there.
+- MySQL InnoDB: the normal level is Repeatable Read. Its queries read from one snapshot, but an `UPDATE` also works on rows that changed after it. So a lost change passes with no error, as the tests of Hermitage show.
+- Oracle: it has only Read Committed and Serializable. Its Serializable reads from one snapshot of the start, and refuses a change of a row that changed after it. In Hermitage, two payments on two different rows both pass.
 - SQL Server: the normal Read Committed works with locks, so a reader can wait for a writer. Repeatable Read still lets new rows in.
 
 Two more rules:

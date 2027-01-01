@@ -9,7 +9,7 @@ SNAP = ["report", "ivy", "main", "photo"]
 STAGE = {
     "labels": ["", "", ""],
     "alt": "An isometric floor with the database in the middle, which has the two accounts of Ivy. The program of the report stands behind it on the left, and Ivy stands behind it on the right with a phone. In some steps, a photo stands in front on the right: the snapshot. In one step, the program of the bank stands there.",
-    "legend": [["a query", "req"], ["a transfer", "write"], ["an answer", "msg"], ["refused", "heavy"]],
+    "legend": [["a query", "req"], ["a transfer", "write"], ["an answer", "msg"], ["trouble", "heavy"]],
     "view": {"wide": [-354, -176, 700, 410], "phone": [-170, -160, 340, 342]},
     "slots": {"ivy": {"wide": [182, -142], "phone": [88, -138]}, "rep": {"wide": [-182, -142], "phone": [-88, -138]}, "mid": {"wide": [0, 70], "phone": [0, -86]},
               "front": {"wide": [182, 208], "phone": [88, 166]}},
@@ -68,8 +68,8 @@ STAGE = {
         {"part": 7, "title": "The old nights", "show": TWO,
          "callout": ["insight", "Rule", "Changes that belong together need one transaction. Queries that belong together need one snapshot."],
          "beats": [
-             {"say": "Each transfer also wrote two bookings, minus twenty and plus twenty. Together they make zero, so no money was lost.", "mark": ["main"], "notes": [["mid", "-20 + 20 = 0", "mint"]]},
-             {"say": "All bookings before two o’clock give the right sum of each old night.", "mark": ["report"], "move": [[RD, "req", 0], [RD, "msg", 800, "back"]], "notes": [["rep", "100,000", "mint"]]},
+             {"say": "Each transfer wrote two bookings that make zero, and each balance is the sum of its bookings. So no money was lost.", "mark": ["main"], "notes": [["mid", "-20 + 20 = 0", "mint"]]},
+             {"say": "The first fifty dollars of each account are a booking too. So all bookings before two o’clock give the right sum of each old night.", "mark": ["report"], "move": [[RD, "req", 0], [RD, "msg", 800, "back"]], "notes": [["rep", "100,000", "mint"]]},
          ]},
     ],
 }

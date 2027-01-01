@@ -112,7 +112,7 @@ Words = script of the film, page, diagram, notes. Scenes = the pictures of the f
 | shard-08 DynamoDB under the hood: partitions, routers and capacity |  |  |  |  |
 | shard-09 Inside a search cluster: OpenSearch nodes, shards and replicas |  |  |  |  |
 | **Transactions** | | | | |
-| txn-01 What a transaction promises: ACID and isolation levels | ready |  | ready | 3 to run later (notes) |
+| txn-01 What a transaction promises: ACID and isolation levels | ready | in work | ready | 3 to run later (notes) |
 | txn-02 Lost updates: row locks, SKIP LOCKED and job queues |  |  |  |  |
 | txn-03 Write skew and phantoms: when there is no row to lock |  |  |  |  |
 | txn-04 MVCC: versions, snapshots and VACUUM |  |  |  |  |

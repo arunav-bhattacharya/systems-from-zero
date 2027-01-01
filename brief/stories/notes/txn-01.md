@@ -13,6 +13,7 @@ The words are ready. The film is not drawn, and no voice is recorded.
 - New: both directions (80 and 120), the snapshot comes with the first query, who takes the minus back, the price (old versions), a lost change, the order in the transaction and the call after COMMIT, and the repair of the old nights from the bookings.
 - The rule over two rows: at least 50 dollars in both accounts together. The lab keeps its older rule (not below zero together, in cents).
 - The interactive box of the story is not made.
+- The last sentence of step 1 names the topic, "Your tool is a transaction". Step 9 explains the word.
 
 ## For the drawer
 - Grace is `grace-office`: worried in step 1, calm in step 28. Ivy is a customer and has no drawing yet: take one person from the cast and keep this one.
@@ -24,12 +25,15 @@ The words are ready. The film is not drawn, and no voice is recorded.
 - State at each step: 4 begins 50/50, ends 70/30. 5 begins 50/50, ends 30/70. 8 begins 50/50, ends 50/30 (80, lost). 9 begins 50/50, crash, 50/50, then 70/30. 10: 50/50, crash, 50/50. 11: 50/50, then 70/30. 12 and 13: 50/50, then 70/30. 15: 50/50, refused, then 30 in savings and 80 in main. 16: 50/50, then 70/30. 17: main 50, 70, 40; and 50, 70. 18: 10/10. 19: 10/50. 22 and 23: 50/50, at the end 30/30.
 - Logs: step 3 `nights.log` 1 and 2. Steps 4 and 5 `film.log` 1 and 2. Step 8 `film.log` 3. Step 9 `film.log` 4 and 1. Step 10 `film.log` 5. Step 11 `film.log` 6. Step 12 `film.log` 7. Step 13 `film.log` 8 and 9. Step 14 `nights.log` 2 and `film.log` 15. Step 15 `film.log` 10. Step 16 `film.log` 5. Step 17 `film.log` 12. Step 18 and 19 `film.log` 13. Step 20 `film.log` 6, 7, 8, 12, 13, 14. Step 21 to 23 `refused.log`. Step 25 `extra.log`. Step 27 `nights.log` 3, 4, 5.
 - In `film.log`, the line "(both accounts of Ivy have 50 dollars again)" is a reset of the test, and not an output of PostgreSQL.
+- Steps 8 and 9 are a play by hand. The planned transfers of Fernpay were transactions from the start, as step 12 says.
+- Step 19: two arrows that cross, because each payment read what the other one changed.
+- Step 22: two payments of 20 dollars at the same moment: the card pays from main, and the phone pays from savings.
 - Step 14: a sheet of 100 squares, 33 with an arrow down, 30 with an arrow up, 37 green. In the limits: about one of three is right by luck.
 - Step 15: the rule of the table was there from the start. Step 27: the bookings too, so show them small and grey at the transfer in step 12 (in the code of the planned transfers).
 - Typed commands: the two SELECT of step 4, BEGIN and COMMIT in step 9, and the BEGIN of step 13. All others appear.
 
 ## Check of the words
-The writer read the script as a beginner and as an engineer with the logs beside it, and repaired. A fresh reader has not read it yet.
+The writer read the script as a beginner and as an engineer with the logs beside it. Then a fresh reader: 20 findings. 19 are repaired. The date at the foot of the page comes from `CHECKED` in `site/build.py` for all lessons, so it is not changed here.
 
 ## Measured
 On the Mac (Apple M2 Max), PostgreSQL 18.7 in Docker, two processors and 1 GB, 1 January 2027. Scripts and logs are in `brief/runs/txn-01/`. The programs are in `labs/sql/src/demo/kotlin/sfz/txn/l01/demo`, and the two consoles are `consoles.sh` beside `fernpay.sql` in the folder `resources` there.
@@ -47,7 +51,7 @@ On the Mac (Apple M2 Max), PostgreSQL 18.7 in Docker, two processors and 1 GB, 1
 | Two payments of 40: 20 are left at Read Committed and Repeatable Read; 40001 at Serializable, and the new try reads 60 | `film.log`, 13 |
 | New rows: seen at Read Committed, not at Repeatable Read | `film.log`, 14 |
 | 10,000 old versions cannot be removed while a transaction at Repeatable Read is open | `film.log`, 15 |
-| Ten mornings: all right. 100 nights: 63 wrong at Read Committed (33 too low, 30 too high), 0 at Repeatable Read. 4.0 s each | `nights.log`, 1, 2 |
+| Ten mornings: all right. 100 nights: 63 wrong at Read Committed (33 too low, 30 too high), 0 at Repeatable Read | `nights.log`, 1, 2 |
 | 177 transfers with two bookings each, all make 0. 2,000 balances equal their bookings. All 110 reports repaired to 100,000 | `nights.log`, 3, 4 |
 | A night with 99,980: customer 801 had 30 in the report, and 50 at two | `nights.log`, 5 |
 | Serializable, 8 programs, 8,000 payments: 223, 99 and 68 refused with 1,000 customers, all done; 2,025, 2,062 and 2,130 with 10 customers, and 40, 23 and 34 not done after five tries | `refused.log` |
@@ -57,9 +61,9 @@ On the Mac (Apple M2 Max), PostgreSQL 18.7 in Docker, two processors and 1 GB, 1
 | The boxes of the page in one terminal, in zsh and in bash, and pasted into an interactive zsh | `boxes.log` |
 | The lab tests with the solution: 10 of 10. Without it: 7 of 10 fail | `tests.log` |
 
-Calculated: 2,000 x 50 = 100,000; 2,000 x 2 ms = 4 s; 1,000 x 2 ms = 2 s between the two accounts of a customer; 50 + 20 - 10 = 60; 100 - 40 - 40 = 20; 3 and 26 of 100 from `refused.log`.
+Calculated: 2,000 x 50 = 100,000; 2,000 x 2 ms = 4 s; 1,000 x 2 ms = 2 s between the two accounts of a customer; 50 + 20 - 10 = 60; 100 - 40 - 40 = 20; 3 of 100 and one of four (25 to 27 of 100) from `refused.log`.
 
-Examples: Fernpay, Ivy, the thousand customers, all amounts, the planned transfers at two, the order 7001.
+Examples: Fernpay, Ivy, the thousand customers, all amounts, the planned transfers at two, the order 7001, the transfer 311. The time of a report (4 s) comes from the fixed 2 ms for each account, so it does not compare the two levels.
 
 ## From documentation, not measured
 | Fact | Source |
@@ -69,10 +73,10 @@ Examples: Fernpay, Ivy, the thousand customers, all amounts, the planned transfe
 | MySQL InnoDB: an UPDATE at Repeatable Read also works on rows that changed after the snapshot | [MySQL 8.4](https://dev.mysql.com/doc/refman/8.4/en/innodb-consistent-read.html) |
 | Oracle: Read Committed and Serializable; Serializable sees only what was committed when the transaction began | [Oracle 19c](https://docs.oracle.com/en/database/oracle/oracle-database/19/cncpt/data-concurrency-and-consistency.html) |
 | SQL Server: Read Committed with locks, and new rows at Repeatable Read | [SQL Server](https://learn.microsoft.com/en-us/sql/t-sql/statements/set-transaction-isolation-level-transact-sql) |
-| Two payments on different rows pass at Serializable of Oracle | [Hermitage](https://github.com/ept/hermitage) |
+| Two payments on different rows pass at Serializable of Oracle. A lost change passes at Repeatable Read of MySQL | [Hermitage](https://github.com/ept/hermitage) |
 
 ## To run
-- MySQL, Oracle and SQL Server. A loss of power. A lost answer to COMMIT (the page describes it, and the bank demo plays a lost answer of the bank).
+- Two programs that read the same open order, and a bank that says no (page, part 6, described). MySQL, Oracle and SQL Server. A loss of power. A lost answer to COMMIT (the page describes it, and the bank demo plays a lost answer of the bank).
 - The code 40P01 in the loop. The lab tests check it, the demo does not.
 - The voice of the film and of the diagram. The diagram has 8 steps now, and its old sound has 6.
 
