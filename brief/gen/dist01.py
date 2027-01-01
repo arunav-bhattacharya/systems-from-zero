@@ -1,457 +1,471 @@
-"""Lesson dist-01, format 2 (see brief/LESSON2.md). Run: python3 brief/gen/dist01.py
+"""Lesson dist-01, the page of the film "Did he pay or not?" (brief/FILM.md). Run: python3 brief/gen/dist01.py
 
-The running example: the café card reader (the shop) asks the card issuer to charge pay-1, 12.50, the data of the lab
-(labs/sim/src/main/kotlin/sfz/dist/l01/Payments.kt). Each number and each output in the text comes from a run on the
-test Mac (Apple M2 Max) or from a source that the text names. The runs and the sources are listed in
-brief/retrofit/dist-01.md.
+The running example is the one of the film: Frank pays 40 dollars to taxi 88, and the key is 7f3a. The boxes use a small payment system in Docker (labs/env/pay.yml).
+The lab is a model in Kotlin (labs/sim, package sfz.dist.l01). Each output is from a run with PostgreSQL 18.7 and Python 3.14 in Docker on a Mac (Apple M2 Max),
+1 January 2027 (brief/runs/dist-01), or from arithmetic, or from a source that the text names. EXPECT comes from the log of the boxes (brief/runs/dist-01/boxes.log).
 """
-import json, pathlib, sys
+import json, pathlib, re, sys
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "brief/gen"))
-from fig2 import Svg, bars, sequence, flow, compare, figure
+import dist01_parts as T
+import dist01_figs as F
+from dist01_stage import STAGE
 
-lab = "labs/sim/src"
-read = lambda p: (ROOT / p).read_text()
-demo = lambda main, args=None: f"./gradlew -q :sim:demo -Pmain={main}" + (f" -Pargs='{args}'" if args else "")
-
-
-def kt(path, main=None, args=None):
-    """A Kotlin file of the lab, read from disk. main: the class to run with the demo task."""
-    c = {"lang": "kotlin", "title": path.rsplit("/", 1)[1], "src": read(path), "file": path}
-    if main:
-        c["run"] = demo(main, args)
-    return c
-
-
-def excerpt(path, first, last):
-    """The lines of a lab file from the line that contains `first` to the line that contains `last`, read from disk."""
-    lines = read(path).splitlines()
-    a = next(i for i, l in enumerate(lines) if first in l)
-    b = next(i for i, l in enumerate(lines) if i >= a and last in l)
-    body = lines[a:b + 1]
-    pad = min(len(l) - len(l.lstrip()) for l in body if l.strip())
-    return {"lang": "kotlin", "title": path.rsplit("/", 1)[1] + " (excerpt)",
-            "src": "\n".join(l[pad:] for l in body) + "\n", "file": path}
-
-
-def block(path, first):
-    """One function of a lab file, from the line that contains `first` to its closing brace, read from disk."""
-    lines = read(path).splitlines()
-    a = next(i for i, l in enumerate(lines) if first in l)
-    ind = len(lines[a]) - len(lines[a].lstrip())
-    b = next(i for i in range(a + 1, len(lines)) if lines[i] == " " * ind + "}")
-    return {"lang": "kotlin", "title": path.rsplit("/", 1)[1] + " (excerpt)",
-            "src": "\n".join(l[ind:] for l in lines[a:b + 1]) + "\n", "file": path}
-
-
-D = f"{lab}/demo/kotlin/sfz/dist/l01/demo"
-SOL = f"{lab}/solution/kotlin/sfz/dist/l01/Payments.kt"
+LAB = "labs/sim/src"
+PG = "https://www.postgresql.org/docs/18/"
+KERNEL = "https://docs.kernel.org/networking/ip-sysctl.html"
+STRIPE = "https://docs.stripe.com/api/idempotent_requests"
+NGINX = "https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_next_upstream"
 BAILIS = "https://aphyr.com/posts/288-the-network-is-reliable"
 ALQ = "https://www.usenix.org/system/files/osdi18-alquraan.pdf"
 CF = "https://blog.cloudflare.com/a-byzantine-failure-in-the-real-world/"
-KERNEL = "https://docs.kernel.org/networking/ip-sysctl.html"
+RUNS = ROOT / "brief/runs/dist-01"
 
-# ------------------------------------------------------------------ part 1 (the video "partial-failure" sits here)
-S0 = """When a request gets no reply, the result is unknown: not yes, not no. Keep it as unknown, and settle it later.
-
-A call inside one program returns, throws, or the whole program dies. A call to another machine has a fourth result: silence. The sender, the network and the receiver each fail alone. That is partial failure, and each lesson of this track deals with it.
-
-The example of this lesson is one card payment. The café card reader runs a small program, the shop. It asks the card issuer, the bank of the customer, to charge `pay-1`, 12.50. The shop waits 2,000 ms for the answer, and nothing comes.
-
-Where is the request? It is in one of three places, and in one of two states at each place:
-
-1. On the way to the issuer: lost, or in a queue and still on its way.
-2. At the issuer: the program crashed before the charge, or it is paused and charges later.
-3. On the way back: the card is charged and the answer is lost, or the answer is slow.
-
-A pause is a stop of the whole program, for example a long garbage collection. The lesson on process pauses measures them.
-
-On the test Mac, `SilenceDemo` plays the six worlds. The shop decides `unknown at 2000 ms` in each world. At the issuer, the card was never charged in two worlds. It was charged at 51 ms in two worlds, and at 5,050 ms in two worlds. That last time is 3 seconds after the shop gave up.
-
-So a timeout gives the shop one fact: how long it waited. Code that shows "payment failed" after a timeout asks the customer to pay again. In four of the six worlds, the card is then charged twice.
-
-Next action: run the box, and compare the second column with the third column."""
-
-def fig0(wide):
-    return sequence(
-        "Sequence: the shop sends pay-1 through the network, where it can be lost or wait in a queue. At the issuer, the "
-        "program can crash or pause. The reply can be lost or slow on the way back. At 2,000 ms the shop only knows: unknown.",
-        [("Shop", "sky"), ("Network", "stone"), ("Issuer", "mint")],
-        [("call", 0, 1, "pay-1, 12.50"), ("note", 1, "lost, or queued", ""),
-         ("call", 1, 2, "pay-1"), ("note", 2, "crashed, or paused", ""),
-         ("reply", 2, 1, ("code A00001", "A00001")), ("note", 1, "lost, or slow", ""),
-         ("note", 0, ("2,000 ms: unknown", "unknown"), "acc")], wide=wide)
+# ---------------------------------------------------------------- the numbers, read from the logs
+log = lambda n: (RUNS / n).read_text()
+for n in ("cases", "film", "limit", "cut", "count", "bank", "repair"): assert log(n + ".log").rstrip().endswith(f"== end of {n}.sh"), n
+run1 = log("limit.log"); run1 = run1[run1.index("== run 1"):run1.index("== run 2")]
+later = dict(re.findall(r"limit +([\d.]+) s: +(\d+)", run1))
+c = log("count.log"); ten = c[c.index("== 10 of 100 messages lost, 2 tries, nokey"):]; dark = c[c.index("== 20 of 100 messages lost, 2 tries, nokey"):]
+none, paid = re.search(r"try 1:.*?, +(\d+) have none, and +(\d+) of", ten).groups(); two = re.search(r"try 2:.*more: (\d+)", ten)[1]
+dnone, dpaid = re.search(r"try 1:.*?, +(\d+) have none, and +(\d+) of", dark).groups()
+assert (none, paid) == ("177", "82") and re.search(r"try 2:.*more: (\d+)", c[c.index("2 tries, key"):])[1] == "0"
+VAL = {"LA": later["0.5"], "LB": later["1"], "LC": later["2"], "LD": later["3"], "C2": two, "DARK": dnone, "DPAID": dpaid}
+print(VAL)
+for k in range(8):
+    b = getattr(T, f"P{k}")
+    for a, v in VAL.items(): b = re.sub(rf"\b{a}\b", v, b)
+    setattr(T, f"P{k}", b)
 
 
-FIG0 = figure(
-    "Six faults, and the shop sees one: unknown",
-    "The path of one payment, from the top to the bottom. Each plain note names the two states of the request at that place.",
-    fig0(True), fig0(False),
-    "Run of `SilenceDemo` on the test Mac: the shop decided `unknown at 2000 ms` in all six worlds.")
-
-# ------------------------------------------------------------------ part 2
-S1 = """Network faults are routine at any size, and most of them hurt software that passed its tests. Plan for them as normal events.
-
-Bailis and Kingsbury collected public reports of network faults in "The Network Is Reliable" (2014). The title is a joke. Two of its cases:
-
-- In the datacenters of Microsoft, a 2011 study counted about 5.2 failed devices and 40.8 failed links each day. The median failure lost about 59,000 packets. Spare links raised the median traffic during a failure by only 43%.
-- At Google, the lock service Chubby had 61 outages in 700 days. Of the 9 outages over 30 seconds, 4 came from network maintenance.
-
-When some machines cannot reach some others, that is a network partition. It has no relation to the partitions of a table in the track on partitioning.
-
-Alquraan and colleagues studied 136 failures from network partitions in 25 widely used systems (OSDI 2018). The figure gives their main numbers:
-
-- 80% were catastrophic: data loss, deleted data that came back, broken locks, crashes.
-- 90% were silent: the client got no error and no warning.
-- 21% left damage that stayed after the network healed.
-- Leader election was in 40% of the failures, the most of any mechanism.
-
-Two numbers change how you test. In 88% of the failures, a cut of one node was enough. And 62% occurred each time, with no luck in the timing. So a small, cheap test finds most of them: cut one node off, and run reads and writes.
-
-Not measured: these numbers come from the two sources, read for this lesson. The test Mac cannot run a datacenter.
-
-Next action: name one service of yours, and write which node a one-node cut hits first."""
-
-ALQ_ROWS = [("Silent: no error", "Silent", 90, "90%"), ("One node cut is enough", "One node cut", 88, "88%"),
-            ("Catastrophic", "Catastrophic", 80, "80%"), ("Occurs each time", "Each time", 62, "62%"),
-            ("Partial partition", "Partial cut", 29, "29%"), ("Damage stays after", "Damage stays", 21, "21%")]
-L1 = ("Bars: of 136 partition failures, 90% were silent, 88% needed only one node cut off, 80% were catastrophic, 62% "
-      "occurred each time, 29% needed a partial partition, and 21% left damage after the network healed.")
-FIG1 = figure(
-    "88% of partition failures need one node cut",
-    "The share of 136 partition failures in 25 systems with each property, in percent.",
-    bars([(a, v, t, "lilac") for a, _, v, t in ALQ_ROWS], 100, L1, 1),
-    bars([(b, v, t, "lilac") for _, b, v, t in ALQ_ROWS], 100, L1, 1, wide=False),
-    "Not measured. Source: Alquraan and colleagues, OSDI 2018, the introduction and findings 1, 2 and 4.")
-
-# ------------------------------------------------------------------ part 3
-S2 = """A fault can cut one direction, or some paths and not others. Test those cuts too, because a clean split of the cluster in two never makes them.
-
-A partial partition is a cut where A reaches B, B reaches C, and A does not reach C. The nodes then disagree about which node is up. In the study of Alquraan, 29% of the failures needed a partial partition.
-
-Two real cases:
-
-- Bailis and Kingsbury report a network card, the Broadcom BCM5709, that dropped each packet that came in, and still sent. The main node of a service kept its heartbeats going out, so the standby never took over. The service was down for five hours.
-- On 2 November 2020, a switch at Cloudflare went into a partly working state and dropped some packets. One node of its etcd cluster kept calling elections, and the cluster had no leader and accepted no writes. The API and the dashboard suffered for six hours and 33 minutes.
-
-A one-way cut also changes what an unknown payment means. `AuditDemo oneway` sends 1,000 payments, one each 10 ms, with a 1,000 ms timeout. It compares what the shop believes with the list of charges at the issuer. On the test Mac:
-
-- Requests lost at a rate of 0.3: 277 unknown, and 0 of them charged.
-- Replies lost at 0.3: 303 unknown, and all 303 charged.
-- Each direction lost at 0.15: 251 unknown, and 122 charged.
-
-The shop sees the same thing in each row: about 300 silent payments. The truth is 0, all of them, or half. Nothing that the shop measures tells it which.
-
-Next action: run the box, then run it again with a loss rate of 0.05."""
-
-OW = [("Requests lost (0.3)", "Requests lost", 0, "0 of 277"), ("Replies lost (0.3)", "Replies lost", 303, "303 of 303"),
-      ("Both ways (0.15 each)", "Both ways", 122, "122 of 251")]
-L2 = ("Bars: of the unknown payments, 0 of 277 were charged when requests were lost, 303 of 303 when replies were lost, "
-      "and 122 of 251 when each direction lost packets.")
-FIG2 = figure(
-    "Same silence: 0 or all 303 unknowns were charged",
-    "The unknown payments that the issuer charged, of 1,000 payments, for three kinds of loss.",
-    bars([(a, v, t, "peach") for a, _, v, t in OW], 303, L2, 1),
-    bars([(b, v, t, "peach") for _, b, v, t in OW], 303, L2, 1, wide=False),
-    "Run of `AuditDemo` with `oneway` on the test Mac. The simulation has a fixed seed, so each run prints the same numbers.")
-
-# ------------------------------------------------------------------ part 4
-S3 = """TCP gets bytes to the kernel of the other machine in order, one time. It does not tell you if the program there read them or acted on them.
-
-TCP numbers each byte. The receiver sends an acknowledgment (ACK) for the bytes that it holds, and the sender sends again what has no ACK. The lesson on TCP connections opened this up. Its promise has three limits:
-
-1. The ACK comes from the kernel. The program can crash before it reads the request, or after the charge and before the answer.
-2. TCP gives up late, and it does not say what the program did. Linux tries again 15 times by default (`net.ipv4.tcp_retries2`). The kernel docs give at least 924.6 seconds before the error.
-3. TCP drops copies only inside one connection. A retry on a new connection is a new request, for TCP and for the issuer.
-
-The box shows limit 1 in the lab box, a Linux container. A server accepts a connection and never reads. A client sends 600 bytes and waits for an answer. On the test Mac, `ss` showed 600 bytes in the receive queue of the server. The client had 0 bytes that waited: each byte had its ACK.
-
-Then the server program ended, and the client got `Connection reset by peer`. The kernel said yes to bytes that no program read.
-
-The lab box reported `net.ipv4.tcp_retries2 = 15` with kernel 6.12.76.
-
-So the shop needs the same three parts as TCP, one level up. It needs an id for each payment, an answer that only the issuer program sends, and an issuer that remembers the ids that it handled. The next part builds that.
-
-Next action: run the box, and find the line with 600 in the column `Recv-Q`."""
-
-def fig3(wide):
-    return sequence(
-        "Sequence: the shop sends 600 bytes. The issuer kernel holds them and sends an ACK. The issuer program never reads "
-        "them and ends, so the kernel sends a reset, and the shop gets connection reset by peer.",
-        [("Shop", "sky"), (("Issuer kernel", "Kernel"), "stone"), (("Issuer program", "Program"), "mint")],
-        [("call", 0, 1, "600 bytes"), ("reply*", 1, 0, "ACK"), ("note", 1, ("Recv-Q 600", "Recv-Q 600"), ""),
-         ("note", 2, ("never reads, ends", "never reads"), ""), ("reply", 1, 0, ("reset by peer", "reset"))], wide=wide)
+def sh(src):
+    return {"lang": "bash", "title": "terminal", "src": src.strip() + "\n"}
 
 
-FIG3 = figure(
-    "The kernel ACKs bytes that no program read",
-    "The messages of the box, from the top to the bottom.",
-    fig3(True), fig3(False),
-    "Run of the box in the lab box (Ubuntu 24.04, kernel 6.12.76) on the test Mac. `ss` showed `Recv-Q 600` before the reset.")
-
-ACK_SH = r"""
-# the issuer: accepts one connection and never reads it
-python3 -c 'import socket,time; s=socket.create_server(("127.0.0.1",9000)); c,_=s.accept(); time.sleep(3)' &
-sleep 0.5
-# the shop: sends a 600-byte request and waits for an answer
-python3 -c '
-import socket
-c = socket.create_connection(("127.0.0.1", 9000))
-c.sendall(b"x" * 600)
-try:
-    print("reply:", c.recv(100))
-except OSError as e:
-    print("error:", e)
-' &
-sleep 1
-ss -tn state established '( sport = :9000 or dport = :9000 )'
-wait
+DRILL = """fun onRequest(from: String,
+              request: AuthRequest) {
+  val key = request.key
+  if (!dedupe) {    // no check
+    charge(request) {
+      reply(from, key, it)
+    }
+    return
+  }
+  val known = codes[key]
+  when {
+    // the old answer again
+    known != null ->
+      reply(from, key, known)
+    // its answer is on the way
+    key in working -> Unit
+    else -> {
+      working += key
+      charge(request) { code ->
+        codes[key] = code
+        working -= key
+        reply(from, key, code)
+      }
+    }
+  }
+}
 """
 
-# ------------------------------------------------------------------ part 5
-S4 = """Make the key once for each payment, before the first attempt, and send the same key with each retry. The issuer stores the key with the charge, so a repeat gets the first answer.
+TRIES = {
+ "start": {"title": "Pay two times, and read the log", "minutes": 4,
+  "steps": ["Open a terminal in the `labs` folder. Docker must be on. Keep this terminal for all boxes, and use these commands only here.",
+            "`-f` names the file that describes the parts. `up -d --wait` starts them in the background, and waits until all are ready.",
+            "`--progress quiet` hides the messages of Docker. The `<` before `/dev/null` keeps a command from eating the next lines that you paste.",
+            "`BILL` is the text of the request. `2>&1` shows errors at the same place as answers.",
+            "`exec db psql` opens the console of PostgreSQL in the part `db`. `-T` runs it without a screen of its own, `-U sfz` is the name of the login, and `-c` runs one command.",
+            "Guess how many rows two equal requests make."],
+  "code": sh(r"""
+dc() {
+  docker compose --progress quiet \
+    -f env/pay.yml "$@" < /dev/null
+}
+pay() {
+  curl -sS -m 2 -d "{$1}" \
+    localhost:18080/pay 2>&1
+}
+BILL='"account": "frank",
+  "to": "taxi 88", "amount": 40'
+dc up -d --wait
+pay "$BILL"
+pay "$BILL"
+dc logs --no-log-prefix server
+dc exec -T db psql -U sfz -c "
+  SELECT id, account, paid_to, amount, state
+  FROM payments"
+""")},
+ "six": {"title": "Make all six cases", "minutes": 6,
+  "steps": ["`sql` runs one command in the database. `-q` hides short messages, and `-At` prints only the values. `net` tells the small network what it does with the next request.",
+            "`empty` starts again. `TRUNCATE` deletes all rows of the table `payments` of this lab, and `RESTART IDENTITY` begins again with number 8001. Never use it on a real table.",
+            "`look` counts the payments: once when `curl` has given up, and once six seconds later.",
+            "`pause` stops the server, and `unpause` lets it go on. `kill` ends it at once, as if its computer goes off. `up` starts it again.",
+            "Before each case, guess the two numbers. The box needs about one minute."],
+  "code": sh(r"""
+sql() {
+  dc exec -T db psql -U sfz -q -At -c "$1"
+}
+net() {
+  dc exec -T net sh -c "echo $1 > /tmp/mode"
+}
+empty() {
+  sql "TRUNCATE payments RESTART IDENTITY"
+  sql "UPDATE accounts SET balance = 200
+    WHERE name = 'frank'"
+}
+look() {
+  N=$(sql "SELECT count(*) FROM payments")
+  echo "$1: $N in the table"
+}
+for mode in lose-request slow-request \
+    lose-answer slow-answer; do
+  echo "-- $mode"
+  empty; net $mode
+  pay "$BILL"; look "now"
+  sleep 6; look "6 s later"
+done
+net good
+for end in kill unpause; do
+  echo "-- the server stops, then: $end"
+  empty; dc pause server
+  pay "$BILL"; look "now"
+  dc $end server
+  sleep 6; look "6 s later"
+  dc up -d --wait server
+done
+""")},
+ "errors": {"title": "One error is sure, and one is not", "minutes": 4,
+  "steps": ["On port 18999, no program listens. Guess the error of the first `curl`. `$?` is the number of its error.",
+            "Then the same request goes to the real port, and the answer gets lost.",
+            "The last command is the demo of the lab, six cases in calculated time. `-q` hides the messages of Gradle, and `-Pmain` names the demo."],
+  "code": sh(r"""
+curl -sS -m 2 -d "{$BILL}" \
+  localhost:18999/pay
+echo "error number $?"
+empty; net lose-answer
+curl -sS -m 2 -d "{$BILL}" \
+  localhost:18080/pay
+echo "error number $?"
+look "no answer"
+net good
+./gradlew -q :sim:demo \
+  -Pmain=sfz.dist.l01.demo.SilenceDemoKt
+""")},
+ "tcp": {"title": "A receipt, and nobody reads", "minutes": 5,
+  "steps": ["`receipt.py` sends one request directly to the server. Then it asks its own kernel: how many bytes have no receipt yet?",
+            "`run look` starts a small helper that asks the kernel of the server how many bytes wait there. `--no-deps` leaves all other parts alone, and `--rm` deletes the helper after its work.",
+            "`&` runs a command beside the next one, and `wait` waits for its end. Your terminal can print a line with a number for it.",
+            "Guess the two numbers of bytes while the program of the server is stopped.",
+            "`limit.py` sends 50 payments in each second for 20 seconds. After six seconds, the server stops for four seconds. Guess how many good answers come after half a second."],
+  "code": sh(r"""
+empty
+dc pause server
+dc exec -T phone python receipt.py &
+sleep 1.2
+dc run --no-deps --rm look
+wait
+look "stopped"
+dc unpause server
+sleep 1; look "it goes on"
+(sleep 6; dc pause server
+ sleep 4; dc unpause server) &
+dc exec -T phone python limit.py
+wait
+""")},
+ "count": {"title": "Count 1,000 payments", "minutes": 3,
+  "steps": ["`net 10` means: 10 of 100 requests get lost, and 10 of 100 answers too.",
+            "`count.py 2 nokey` sends 1,000 payments of one dollar. Each payment with no answer is sent one more time, with no key.",
+            "Calculate first: how many have no answer, and how many of these are paid?",
+            "Then one single request arrives two times. If you run the box again, other requests get lost, and the numbers are a little different."],
+  "code": sh(r"""
+empty
+net 10
+dc exec -T phone python count.py 2 nokey
+empty
+net two-copies
+pay "$BILL"
+look "one request"
+net good
+""")},
+ "key": {"title": "The same key, and a closed app", "minutes": 6,
+  "steps": ["`KEY` is the bill with a key. First, the answer gets lost, and the same request goes out again. Guess the number of rows.",
+            "Then two requests come at the same time. `\"work\": 1` makes the first one work for one second. The next line has the same key with another amount.",
+            "`app.py` plays the app: it makes a key for the bill `ride-512`, saves it in a file, and tries. `rm -f` deletes the saved key of an earlier run.",
+            "`timeout -s KILL 2.8` ends the app after 2.8 seconds, as if somebody closes it. The word `Killed` is right here.",
+            "At the end, the 1,000 payments run again, now each one with its key."],
+  "code": sh(r"""
+KEY="\"key\": \"7f3a\", $BILL"
+empty; net lose-answer
+pay "$KEY"
+net good
+pay "$KEY"
+look "case 5, two requests"
+empty
+pay "\"work\": 1, $KEY" &
+sleep 0.3
+pay "$KEY"
+wait
+look "at the same time"
+pay "$(echo "$KEY" | sed s/40/45/)"
+empty; net lose-answer
+dc exec -T phone sh -c "
+  rm -f /tmp/ride-512.json
+  timeout -s KILL 2.8 \
+    python app.py ride-512 'taxi 88' 40"
+net good
+dc exec -T phone \
+  python app.py ride-512 "taxi 88" 40
+look "a closed app"
+net 10
+dc exec -T phone python count.py 2 key
+net good
+""")},
+ "bank": {"title": "The bank gives no answer", "minutes": 5,
+  "steps": ["`card` pays with a card of another bank. So the server asks the bank over `net2`, and waits one second.",
+            "`orders` prints the list of the bank. `-d bank` names its database.",
+            "`job.py 0 600` is one run of the job. The first number says how many seconds a payment must be open: here 0, and in real life 60. The last number says after how many seconds the job cancels.",
+            "`job.py 0 0` cancels at once. In this case, the first request is still on its way. Guess what the bank does with it."],
+  "code": sh(r"""
+net2() {
+  dc exec -T net2 sh -c "echo $1 > /tmp/mode"
+}
+card() {
+  curl -sS -m 3 -d "{\"key\": \"$1\", $BILL}" \
+    localhost:18080/card
+}
+mine() {
+  sql "SELECT id, key, state
+    FROM payments ORDER BY id"
+}
+orders() {
+  dc exec -T db psql -U sfz -d bank -At -c \
+    "SELECT key, state FROM orders ORDER BY at"
+}
+empty
+net2 lose-answer; card 7f3a
+echo "here:"; mine
+echo "at the bank:"; orders
+net2 good
+dc exec -T server python job.py 0 600
+net2 slow-request; card 91d0
+net2 good
+dc exec -T server python job.py 0 0
+sleep 6
+echo "here:"; mine
+dc logs --no-log-prefix bank
+""")},
+ "back": {"title": "Find the pairs, and give 40 back", "minutes": 5,
+  "steps": ["`empty` deletes the payments of this lab. Then nine payments of one day come into the table. `make_interval` adds seconds to eight o'clock.",
+            "The search joins the table with itself: `a` is the earlier payment of a pair, and `b` the later one. Guess the pairs before you look.",
+            "`WITH back AS (...)` saves the payment back to Frank, with the key `back-8006`. Only if it is new, the `UPDATE` adds its amount.",
+            "Both belong to one command, so they are one transaction. The box runs it two times.",
+            "Be careful: the last line, `down -v`, stops all parts of this lab, and deletes them with all their data. To run a box again after this, begin with box 1."],
+  "code": sh(r"""
+empty
+sql "UPDATE accounts SET balance = 120
+  WHERE name = 'frank'"
+sql "INSERT INTO payments
+    (account, paid_to, amount, state, at)
+  SELECT account, paid_to, amount, state,
+    timestamp '2026-11-09 08:00'
+      + make_interval(secs => s)
+  FROM (VALUES
+    ('grace', 'taxi 12', 40, 'paid', 605),
+    ('tom',   'kiosk 7',  4, 'paid', 1900),
+    ('tom',   'kiosk 7',  4, 'paid', 1945),
+    ('ivy',   'taxi 30', 25, 'paid', 15300),
+    ('frank', 'taxi 88', 40, 'paid', 21731),
+    ('frank', 'taxi 88', 40, 'paid', 21751),
+    ('grace', 'taxi 30', 40, 'paid', 38412),
+    ('ivy',   'taxi 30', 25, 'refused', 39670),
+    ('ivy',   'taxi 30', 25, 'paid', 39690)
+  ) v (account, paid_to, amount, state, s)"
+dc exec -T db psql -U sfz -c "
+  SELECT a.id, b.id AS later, a.account,
+    a.paid_to, a.amount, b.at - a.at AS between
+  FROM payments a JOIN payments b
+    ON  b.account = a.account
+    AND b.paid_to = a.paid_to
+    AND b.amount = a.amount AND b.id > a.id
+    AND b.at - a.at < interval '5 minutes'
+  WHERE a.state = 'paid' AND b.state = 'paid'"
+for run in 1 2; do
+  sql "WITH back AS (
+      INSERT INTO payments
+        (key, account, paid_to, amount, state)
+      VALUES ('back-8006', 'taxi 88',
+        'frank', 40, 'paid')
+      ON CONFLICT (key) DO NOTHING
+      RETURNING paid_to, amount)
+    UPDATE accounts
+    SET balance = balance + back.amount
+    FROM back WHERE name = back.paid_to"
+  echo "run $run, balance of Frank:" \
+    $(sql "SELECT balance FROM accounts
+      WHERE name = 'frank'")
+done
+dc down -v
+""")},
+}
+AFTER = {
+ "start": "Two payments, 8001 and 8002, and no error anywhere. Your times are different.",
+ "six": "`curl` prints the same error six times. In the table, two cases have a payment at once, and two more have one later. Your milliseconds are different.",
+ "errors": "Error 7: no connection, so nothing was paid. Error 28: a timeout, and the payment is in the table. In the demo, the column `the client decides` is the same in each line, and four of six are charged.",
+ "tcp": "0 bytes without a receipt, and 93 bytes that no program has read. Nothing is paid, until the program goes on. Then about 200 answers come later than half a second. Your numbers are a little different.",
+ "count": "By the calculation, 190 have no answer and 90 of them are paid. The run is close to it. About 75 people paid two times after one new try. The single request at the end made two payments, and nobody tapped again.",
+ "key": "One row each time. The first of the two requests at the same time works for one second, and the other one waits for it. Both get payment 8001. In the last line, nobody paid two times. Your key for `ride-512` is different.",
+ "bank": "First the payment is open here and paid at the bank, and the job brings both together. Then the job cancels the key `91d0`. The late request comes some seconds later, and the bank finds `cancelled already`.",
+ "back": "Two pairs: Tom with 45 seconds, and Frank with 20 seconds. The first run gives 40 dollars back, and the next run changes nothing.",
+}
+if (RUNS / "boxes.log").exists():      # the real output of each box, in the order of the page
+    boxes = re.split(r"== box \d+\n", log("boxes.log"))[1:]
+    for (k, t), out in zip(TRIES.items(), boxes): t["expect"] = "```text\n" + out.replace("== end of the boxes", "").strip("\n") + "\n```\n\n" + AFTER[k]
+else:
+    for k, t in TRIES.items(): t["expect"] = AFTER[k]
 
-That key is an idempotency key. Idempotent means that two runs have the effect of one run. With it, a retry is safe in each of the six worlds:
+D = lambda t, u, k="docs": {"title": t, "url": u, "kind": k}
+REFS = {
+ "pay": [D("Stripe API: idempotent requests", STRIPE)],
+ "net": [D("Bailis and Kingsbury: The Network Is Reliable", BAILIS, "read")],
+ "book": [D("Designing Data-Intensive Applications, 2nd edition, chapter 9", "https://dataintensive.net/", "read")],
+ "tcp": [D("Linux kernel documentation: IP sysctl, tcp_retries2", KERNEL)],
+ "copies": [D("nginx: proxy_next_upstream", NGINX)],
+ "key": [D("PostgreSQL 18: INSERT, ON CONFLICT", PG + "sql-insert.html"), D("Stripe API: idempotent requests", STRIPE)],
+ "job": [D("Stripe API: idempotent requests", STRIPE)],
+ "pg": [D("PostgreSQL 18: WITH queries that change data", PG + "queries-with.html#QUERIES-WITH-MODIFYING")],
+}
+FIGS = {"frank": F.FRANK, "six": F.SIX, "three": F.THREE, "receipt": F.RECEIPT, "count": F.count(int(none), int(paid), int(two)), "key": F.KEY, "open": F.OPEN, "back": F.BACK}
 
-- If the first request never reached the issuer, the retry charges the card one time.
-- If the card is charged already, the retry gets the stored code back.
-- If the first charge still runs, the issuer ignores the copy, and the first answer comes.
-
-`AuditDemo retries` loses 20% of the packets in each direction. On the test Mac, one attempt left 344 payments unknown. Three attempts with no key check left 45 unknown, and they charged 175 cards twice, with 195 extra charges. The same three attempts with the key check charged no card twice.
-
-Retries are not the only source of copies. A load balancer can retry for you, and a queue can deliver a message again. With 20% of the packets delivered twice and nothing lost, the demo charged 190 cards twice with no key check, and 0 with it.
-
-Two rules make the key work:
-
-1. A new key for each attempt is no key. Store the key with the order, before the first send.
-2. The issuer writes the key in the same transaction as the charge. If it charges, crashes, and loses the key, the next retry charges again.
-
-A key makes a retry safe. It does not say when to retry, and the 37 payments that lost each answer stay unknown. A later job settles them with the same key.
-
-Next action: run the box, and find the 175 in the column `double-charged`."""
-
-RT = [("1 attempt, no key check", "1 try, no key", 0, "0"), ("3 attempts, no key check", "3 tries, no key", 175, "175"),
-      ("3 attempts, key checked", "3 tries, key", 0, "0"), ("Copies 0.2, no key check", "Copies, no key", 190, "190"),
-      ("Copies 0.2, key checked", "Copies, key", 0, "0")]
-L4 = ("Bars: cards charged twice of 1,000 payments. One attempt: 0. Three attempts with no key check: 175. Three attempts "
-      "with the key checked: 0. Packets delivered twice with no key check: 190. With the key checked: 0.")
-FIG4 = figure(
-    "Three tries with no key charged 175 cards twice",
-    "Cards charged two or more times, of 1,000 payments, with 20% loss in each direction or 20% of packets delivered twice.",
-    bars([(a, v, t, "mint") for a, _, v, t in RT], 190, L4, 1),
-    bars([(b, v, t, "mint") for _, b, v, t in RT], 190, L4, 1, wide=False),
-    "Run of `AuditDemo` with `retries` on the test Mac. Three bars are 0: the key check stopped each double charge.")
-
-# ------------------------------------------------------------------ part 6
-S5 = """No timeout tells a slow issuer from a dead one, because a packet can wait in a queue for any time. Pick a timeout, and treat each payment that it catches as unknown.
-
-Suppose that each message crosses the network within d ms, and the issuer answers within r ms. Then a timeout of 2d + r is exact. Real networks give no d. A packet waits in queues on its way:
-
-- In a switch, when several machines send to one port at the same time. A full queue drops the next packet.
-- In the receiving machine, when each core or each thread of the program is busy.
-- In the hypervisor of a cloud machine, which can give your processor to another customer.
-- In TCP, which holds data back when it thinks that the path is full. Linux sends a lost packet again after 200 ms at least (`tcp_rto_min`, from the kernel docs). So TCP turns a loss into a delay.
-
-Bailis and Kingsbury also report a switch failure at GitHub in 2012 that blocked traffic for 90 seconds.
-
-Why build networks with queues? Data comes in bursts. Packet switching lets each sender share each link, and the queues absorb the bursts. The price is a delay with no fixed upper limit.
-
-`DelayDemo` loses nothing, and 2% of the packets wait up to 3,000 ms. On the test Mac, the round trip had a p50 of 56 ms, a p99 of 2,329 ms and a maximum of 3,053 ms. A 100 ms timeout left 35 of 1,000 payments unknown, and each of the 35 was charged. Only the 5,000 ms timeout left none, longer than the 3,000 ms cap of the model. A real network has no cap.
-
-Next action: run the box, and predict the p99 before it prints."""
-
-DL = [("100 ms", 35, "35"), ("200 ms", 34, "34"), ("500 ms", 27, "27"), ("1,000 ms", 23, "23"), ("2,000 ms", 13, "13"),
-      ("5,000 ms", 0, "0")]
-L5 = ("Bars: unknown payments of 1,000 for each timeout. 100 ms: 35. 200 ms: 34. 500 ms: 27. 1,000 ms: 23. 2,000 ms: 13. "
-      "5,000 ms: 0. Each unknown payment was charged.")
-FIG5 = figure(
-    "At 100 ms, 35 charged payments stay unknown",
-    "Unknown payments of 1,000 for six timeouts, with no loss and 2% of packets queued for up to 3,000 ms.",
-    bars([(a, v, t, "butter") for a, v, t in DL], 35, L5, 0),
-    bars([(a, v, t, "butter") for a, v, t in DL], 35, L5, 0, wide=False),
-    "Run of `DelayDemo` on the test Mac. Each unknown payment got a late reply, because the model loses nothing.")
-
-# ------------------------------------------------------------------ the record
 L = {
  "id": "dist-01",
  "format": 2,
  "title": "Partial failure: networks that lose, delay and duplicate",
- "minutes": 65,
- "goal": "By the end, you can say why a request with no reply has an unknown result, and where the promise of TCP stops. You can also make retries safe with one idempotency key for each payment, and say why no timeout tells slow from dead.",
+ "film": "dist-01",
+ "terminal": {"dir": "labs"},
+ "minutes": 75,
+ "lead": "Frank pays his taxi, and the app says: no network. So he taps again, and pays two times. The first request had arrived, and only its answer got lost.",
+ "goal": "By the end, you can name the six reasons for no answer, and say which errors are sure. You can say what a receipt of TCP means. And you can make a new try harmless, with one key for each payment.",
  "before": [
-  {"id": "net-07", "idea": "TCP numbers each byte, and the receiver sends an ACK for the bytes that it holds."},
-  {"id": "found-03", "idea": "A client that gives up and sends again can keep an outage going: a retry storm."}
+  {"id": "found-03", "idea": "A timeout is the limit for a wait. Many new tries at the same time can keep a server down."},
+  {"id": "net-07", "idea": "A connection belongs to two addresses. With a new address, the old connection does not work any more."},
+  {"id": "net-12", "idea": "Some requests are harmless a second time. To pay is not one of them."}
  ],
  "warmup": {
-  "q": "The card reader sends `pay-1`, 12.50, to the issuer and waits 2,000 ms. No answer comes. In a simulation of six possible causes, in how many was the card charged?",
-  "options": ["In none, because no answer means no charge",
-              "In four: charged before the timeout or after it",
-              "In one, the world where the reply is lost",
-              "In six, because the issuer charges each request"],
+  "q": "A phone sends a payment and waits two seconds. No answer comes. Olivia makes all six possible cases one time. In how many of them is the money taken in the end?",
+  "options": ["In none, because no answer means not paid", "In four of six", "In one, the case with the lost answer", "In all six, because the phone sent the request"],
   "answer": 1,
-  "why": "On the test Mac, `SilenceDemo` charged the card in four worlds. It charged at 51 ms when the reply was lost or slow. It charged at 5,050 ms when the request waited in a queue or the issuer was paused. Only a lost request and a crashed issuer charged nothing. The shop decided `unknown at 2000 ms` in each world."
+  "why": "Only a lost request and a server that loses its power before its work take no money. A late request and a server that stops for a time take it later. With a lost or a late answer, the money was taken before the phone gave up."
  },
- "sections": [
-  {"h": "No reply has six causes", "body": S0, "figure": FIG0,
-   "refs": [{"title": "Designing Data-Intensive Applications, 2nd edition, chapter 9", "url": "https://dataintensive.net/", "kind": "read"}],
-   "try": {"title": "Six worlds, one view", "minutes": 4,
-    "steps": ["Before you run it, write for each world if the card ends up charged.",
-              "From the `labs` folder, run the demo. It plays one payment through each world, with no retry.",
-              "Run it again with `-Pargs='3'`: three attempts with the same key. Find the worlds that end approved."],
-    "code": kt(f"{D}/SilenceDemo.kt", "sfz.dist.l01.demo.SilenceDemoKt"),
-    "expect": "```text\nworld                              the client decides         the issuer charged     reply after the decision\nthe request is lost                unknown at 2000 ms         never                  no\nthe request waits 5 s in a queue   unknown at 2000 ms         once at 5050 ms        yes (1)\nthe issuer has crashed             unknown at 2000 ms         never                  no\nthe issuer is paused for 5 s       unknown at 2000 ms         once at 5050 ms        yes (1)\nthe reply is lost                  unknown at 2000 ms         once at 51 ms          no\nthe reply waits 5 s in a queue     unknown at 2000 ms         once at 51 ms          yes (1)\n```\n\nThe second column is the same in each row. With three attempts, the queued request, the paused issuer and the slow reply end `approved at 5051 ms`. The other three stay `unknown at 6000 ms`. The paused issuer got all three attempts and charged the card one time, because it checks the key. The demo runs in virtual time, so each run prints the same lines."}},
-  {"h": "Network faults are routine", "body": S1, "figure": FIG1,
-   "refs": [{"title": "Bailis and Kingsbury: The Network Is Reliable", "url": BAILIS, "kind": "read"},
-            {"title": "Alquraan and colleagues: An Analysis of Network-Partitioning Failures in Cloud Systems (OSDI 2018)", "url": ALQ, "kind": "read"}],
-   "try": {"title": "Plan a one-node cut", "minutes": 3,
-    "steps": ["Pick a service of yours with three or more nodes, for example a database with two replicas.",
-              "Write what each client sees if the leader loses its network for 60 seconds.",
-              "Write what the leader does with a write that arrives in those 60 seconds."],
-    "expect": "No output: this box is on paper. A good answer names where a write can go in the 60 seconds, and what happens to it after the cut heals. The study found leader election in 40% of the failures, and 88% of the failures needed a cut of only one node."}},
-  {"h": "One-way and partial cuts", "body": S2, "figure": FIG2,
-   "refs": [{"title": "Cloudflare: A Byzantine failure in the real world", "url": CF, "kind": "read"}],
-   "try": {"title": "Cut one direction", "minutes": 4,
-    "steps": ["Predict: with 30% of the replies lost, how many of the unknown payments were charged?",
-              "From the `labs` folder, run the demo with `oneway`.",
-              "Run it again with `-Pargs='oneway 0.05'`, and compare the column `unknown, charged`."],
-    "code": kt(f"{D}/AuditDemo.kt", "sfz.dist.l01.demo.AuditDemoKt", "oneway"),
-    "expect": "```text\nscenario                                 approved  unknown   unknown, charged  double-charged  extra charges\nrequests lost (0.3), replies fine             723      277                  0               0              0\nrequests fine, replies lost (0.3)             697      303                303               0              0\nboth directions lost (0.15 each)              749      251                122               0              0\n```\n\nWith `oneway 0.05`, the three rows give 49 unknown and 0 charged, 53 unknown and 53 charged, and 44 unknown and 26 charged."}},
-  {"h": "What TCP promises, and its limits", "body": S3, "figure": FIG3,
-   "refs": [{"title": "Linux kernel documentation: IP sysctl", "url": KERNEL, "kind": "docs"}],
-   "try": {"title": "An ACK with no reader", "minutes": 4,
-    "steps": ["From the `labs` folder, start the lab box: `docker compose -f env/labbox.yml run --rm box`.",
-              "Paste the script of the box into the shell of the lab box.",
-              "Find the socket on port 9000 in the `ss` output, and read its `Recv-Q`.",
-              "Run `sysctl net.ipv4.tcp_retries2`, then type `exit`."],
-    "code": {"lang": "bash", "title": "in the lab box", "src": ACK_SH.strip() + "\n"},
-    "expect": "```text\nRecv-Q Send-Q Local Address:Port  Peer Address:Port Process\n600    0          127.0.0.1:9000     127.0.0.1:55326\n0      0          127.0.0.1:55326    127.0.0.1:9000\nerror: [Errno 104] Connection reset by peer\n```\n\nThe server socket holds 600 bytes that no program read, and the client has 0 bytes without an ACK. Then the server program ends, and the kernel resets the connection. `sysctl` prints `net.ipv4.tcp_retries2 = 15`. Your port numbers and the order of the two lines can be different."}},
-  {"h": "One key makes retries safe", "body": S4, "figure": FIG4,
-   "try": {"title": "Retries with and without the key", "minutes": 4,
-    "steps": ["Predict how many cards three attempts with no key check charge twice.",
-              "From the `labs` folder, run the demo with `retries`.",
-              "Compare rows 2 and 3. They are the same run except for the key check."],
-    "code": kt(f"{D}/AuditDemo.kt", "sfz.dist.l01.demo.AuditDemoKt", "retries"),
-    "expect": "```text\nscenario                                 approved  unknown   unknown, charged  double-charged  extra charges\nloss 0.2, 1 attempt, no key check             656      344                162               0              0\nloss 0.2, 3 attempts, no key check            955       45                 37             175            195\nloss 0.2, 3 attempts, key checked             956       44                 37               0              0\nduplicates 0.2, no key check                 1000        0                  0             190            190\nduplicates 0.2, key checked                  1000        0                  0               0              0\n```\n\nSome cards were charged three times, so the extra charges (195) are more than the cards charged twice (175)."}},
-  {"h": "No timeout is long enough", "body": S5, "figure": FIG5,
-   "refs": [{"title": "Bailis and Kingsbury: The Network Is Reliable (the GitHub case)", "url": BAILIS, "kind": "read"}],
-   "try": {"title": "Delay with a long tail", "minutes": 4,
-    "steps": ["Predict the p99 of the round trip, the time that 99 of 100 round trips beat.",
-              "From the `labs` folder, run the demo.",
-              "Run it again with `-Pargs='0.05 10000'`: 5% of packets wait up to 10 seconds."],
-    "code": kt(f"{D}/DelayDemo.kt", "sfz.dist.l01.demo.DelayDemoKt"),
-    "expect": "```text\n10,000 payments, nothing lost, 2% of packets queued for up to 3000 ms\nround trip including 50 ms of work: p50 56 ms, p90 59 ms, p99 2329 ms, p99.9 2944 ms, max 3053 ms\n\ntimeout     approved   unknown   unknown, charged  late replies\n100 ms           965        35                 35            35\n200 ms           966        34                 34            34\n500 ms           973        27                 27            27\n1000 ms          977        23                 23            23\n2000 ms          987        13                 13            13\n5000 ms         1000         0                  0             0\n```\n\nWith `0.05 10000`, the p99 is 9,211 ms, the maximum is 17,764 ms, and the 5,000 ms timeout still leaves 57 of 1,000 payments unknown."}}
- ],
- "analogy": "Picture the coffee counter with slips on a rail. You order a latte, the barista turns away, and nothing comes. Maybe the slip fell off the rail, maybe it waits behind ten others, or maybe the latte sits at the far end of the counter. If you order again with no slip number, you can pay for two lattes. If you say \"slip 17\" again, the barista finds slip 17 and gives you the first latte: the slip number is the idempotency key. The picture breaks at the window: at the counter you can look, and the shop has no window into the issuer.",
- "in_your_world": "Each call from your service to another service has the third result. Look at the code that catches a timeout of an HTTP client. If it returns \"failed\" for a call that changes money or stock, that is the bug of part 1. Payment APIs, such as the card APIs that take an `Idempotency-Key` header, are built for this. A job queue that delivers a message again needs the same key in the consumer.",
- "mistake": "The usual mistake is a new key for each attempt, for example a UUID made inside the retry loop. The issuer then sees each attempt as a new payment, and the key protects nothing. Make the key when the order is made, store it with the order, and send it with each attempt. On the issuer, write the key in the same transaction as the charge.",
+ "sections": T.sections(FIGS, TRIES, REFS),
+ "analogy": T.ANALOGY,
+ "in_your_world": "Look for a request in your app that moves money, or that orders or sends something. Find the line that makes its key. If it has no key, or a new one for each try, you have the fault of this lesson.\n\nMake the key where the bill, the basket or the form comes on the screen. Save it there, and send it with each try. Then search for the place that turns a timeout into \"failed\".",
+ "mistake": "The usual mistake is a key that is made inside the loop of the tries, or at each tap. The server sees two keys, so it sees two payments. The key belongs to the thing that somebody wants to do, and not to the try. So make it before the first try, and save it.",
  "compare": {
-  "title": "A timeout as failed, and a timeout as unknown",
-  "a": {"label": "Timeout means failed", "lang": "kotlin", "title": "PaymentService.kt (a sketch)",
-        "src": "fun pay(order: Order): Status =\n    try {\n        val code = issuer.authorize(order.amount)          // a new request each time\n        Status.Approved(code)\n    } catch (e: HttpTimeoutException) {\n        Status.Failed                                      // the customer pays again\n    }"},
-  "b": {"label": "Timeout means unknown", "lang": "kotlin", "title": "PaymentService.kt (a sketch)",
-        "src": "fun pay(order: Order): Status {\n    val key = order.paymentKey                             // made with the order\n    repeat(3) {\n        try {\n            return Status.Approved(issuer.authorize(key, order.amount))\n        } catch (e: HttpTimeoutException) {\n            // unknown: the same key makes the next attempt safe\n        }\n    }\n    return Status.Pending                                  // a job settles it with the same key\n}"},
-  "note": "The left version is wrong in the worlds where the card was charged: it tells the customer to pay again. The right version never reports a failure after a timeout. It retries with the key of the order, and after three timeouts it marks the payment pending for a later job. It works only if the issuer stores the key with the charge."
+  "title": "What to do when no answer comes",
+  "head": ["Way", "Can it pay two times?", "What is wrong or right"],
+  "rows": [["Say \"failed\"", "yes", "the person pays again, and the first payment can be there"],
+           ["Try again with no key", "yes", "each request is a new payment for the server"],
+           ["Ask first: \"is it paid?\" Then pay again", "yes, but seldom", "the first request can arrive after the question"],
+           ["Wait longer", "no", "the person still does not know, and a dead server never answers"],
+           ["The same request with the same key", "no", "the server finds the key, and sends the old answer"]],
+  "note": "The last way needs help from the server: it must save the key together with the payment."
  },
  "worked": {
-  "title": "Audit four payments by hand",
+  "title": "Compare four payments by hand",
   "steps": [
-   {"say": "Write what the shop believes, and what the issuer charged. These are the data of the lab test `audit counts beliefs against charges`.", "lang": "text",
-    "code": "shop outcomes                 issuer charges\npay-1  approved A00001        pay-1  A00001\npay-2  unknown                pay-2  A00002\npay-3  unknown                pay-4  A00003\npay-4  approved A00003        pay-4  A00004\n                              pay-4  A00005"},
-   {"say": "Count the charges for each key. A key with more than one charge is a double charge. Each charge after the first is an extra charge.", "lang": "text",
-    "code": "pay-1  1\npay-2  1\npay-3  0\npay-4  3   -> 1 card charged twice or more, 2 extra charges"},
-   {"say": "Join the two sides. `pay-2` is unknown and charged: its reply was lost. `pay-3` is unknown and not charged: its request was lost.", "lang": "text",
-    "code": "payments 4, approved 2, unknown 2, unknown but charged 1, double charged 1, extra charges 2"}
+   {"say": "Left, what the app believes. Right, what the bank has done. The data is from the test `audit counts beliefs against charges` of the lab.", "lang": "text",
+    "code": "app              bank\npay-1 approved   pay-1 A00001\npay-2 unknown    pay-2 A00002\npay-3 unknown    pay-4 A00003\npay-4 approved   pay-4 A00004\n                 pay-4 A00005"},
+   {"say": "Count the payments of each key at the bank.", "lang": "text", "code": "pay-1  1\npay-2  1\npay-3  0\npay-4  3   two too many"},
+   {"say": "Now look at the two unknown ones. `pay-2` was paid, so its answer got lost. `pay-3` is not there: its request got lost, or it is still on its way.", "lang": "text", "code": "unknown:            2\nunknown, and paid:  1"},
+   {"say": "So only the two lists together show the truth. The app alone sees `unknown` two times.", "lang": "text", "code": "give back: 2 of pay-4\nask again: pay-2, pay-3"}
   ]
  },
  "lab": {
-  "title": "A network that loses, delays and copies, and a shop that copes",
+  "title": "A network that loses, delays and copies, and an app that copes",
   "minutes": 15,
   "needs": [],
-  "files": [f"{lab}/main/kotlin/sfz/dist/l01/Payments.kt", f"{lab}/main/kotlin/sfz/dist/l01/Network.kt"],
+  "files": [f"{LAB}/main/kotlin/sfz/dist/l01/Payments.kt", f"{LAB}/main/kotlin/sfz/dist/l01/Network.kt"],
   "run": "./gradlew :sim:test --tests 'sfz.dist.l01.*'",
   "steps": [
-   "Run the tests from the `labs` folder. On the test Mac, 13 tests ran and 13 failed. `Network.kt` and `Sim.kt` are given.",
-   "Write `audit` in `Payments.kt` (exercise 3). Run the tests: the 2 tests of `AuditTest` pass.",
-   "Write `PaymentServer.onRequest` (exercise 1): with `dedupe`, one charge for each key. No new test passes yet, because each scenario also needs a shop.",
-   "Write `PaymentClient.authorize` and `onReply` (exercise 2): a timer for each attempt, a retry with the same key, or `Outcome.Unknown`.",
-   "Run the tests until all 13 pass, with the jqwik properties that try hundreds of seeds."
+   "Run the tests from the `labs` folder, with no Docker. Before your work, all 13 fail.",
+   "Read the names first. In the code, the app is a `PaymentClient`, and the server is a `PaymentServer` with the name `issuer`. \"Charge\" means to take the money, and two other files are ready.",
+   "In `Payments.kt`, write `audit` (exercise 3): compare what the client believes with what the server did. Then the 2 tests of `AuditTest` pass.",
+   "Write `PaymentServer.onRequest` (exercise 1): with `dedupe`, take the money one time for each key. No new test passes yet, because each test also needs a client.",
+   "Write `PaymentClient.authorize` and `onReply` (exercise 2): a limit for each try, a new try with the same key, or `Outcome.Unknown`. Run the tests until all 13 pass."
   ],
   "hints": [
-   "`audit`: `charges.groupingBy { it.key }.eachCount()` counts the charges for each key.",
+   "`audit`: `charges.groupingBy { it.key }.eachCount()` counts the charges of each key.",
    "In `onRequest`, add the key to `working` before you call `charge`. Move it to `codes` inside the callback of `charge`.",
-   "Only the timer decides to retry. In the timer, `if (key in outcomes) return@after` handles a reply that came in time."
+   "Only the timer decides to try again. In the timer, `if (key in outcomes) return@after` handles an answer that came in time."
   ],
   "done_when": "All 13 tests in `sfz.dist.l01` pass."
  },
  "drill": {
-  "title": "The issuer that charges once",
+  "title": "The server that takes the money one time",
   "minutes": 5,
-  "prompt": "Close the lab. Write `PaymentServer.onRequest` with the key check. A known key gets its stored code, and a key whose charge still runs gets nothing. A new key is charged one time. Then compare your code with the answer.",
-  "answer": block(SOL, "fun onRequest(")
+  "prompt": "Close the lab. Write `PaymentServer.onRequest` with the check of the key. A known key gets its old answer. A key whose work still runs gets nothing, because its answer is on the way. A new key is charged one time.",
+  "answer": {"lang": "kotlin", "title": "Payments.kt", "src": DRILL}
  },
  "recap": [
-  "A request with no reply has six causes that look the same to the sender, so its result is unknown, not no.",
-  "Network faults are routine, and in one study 90% of partition failures were silent and 88% needed one node cut off.",
-  "One-way and partial cuts make the same silence mean 0 charges or all charges, and a clean split in a test never shows them.",
-  "TCP sends an ACK from the kernel, inside one connection, so it tells the shop nothing about the issuer program.",
-  "One idempotency key for each payment, sent with each attempt and stored with the charge, makes retries and copies safe.",
-  "Packets wait in queues with no upper limit, so no timeout tells slow from dead, and the payments it catches stay unknown."
+  "A request can be lost or late in three places: on the way there, in the server, on the way back. The sender sees the same nothing six times.",
+  "No answer is a third result: unknown. In four of the six cases, the money was taken.",
+  "A receipt of TCP comes from the kernel. It does not say that a program read the request, and no receipt does not say that it was lost.",
+  "No limit tells late from dead. Each limit gives up on some good answers.",
+  "One key for each payment, made before the first try and saved together with the money, makes a new try harmless.",
+  "A payment with an unknown result stays open until the app or a job gets an answer with the same key."
  ],
  "quiz": [
-  {"q": "The shop opens a connection to the issuer and at once gets `connection refused`. Is it safe to send the charge again with no idempotency key?",
-   "options": ["Yes, because no byte of the request reached the issuer program", "No, because the issuer can charge before it refuses",
-               "No, because the request waits in a queue and arrives later", "Only after TCP stops its retries, 924.6 seconds later"],
+  {"q": "An app opens a connection to the server and at once gets `connection refused`. This is its first try. Can it send the payment again, even with no key?",
+   "options": ["Yes, because the request never left the app", "No, because the server can pay before it refuses", "No, because the request waits in a queue and arrives later", "Only after TCP stops its own tries, about 15 minutes later"],
    "answer": 0,
-   "why": "A refused connection means that the kernel of the issuer answered the first TCP message with a reset: no program listens on that port. The request was never sent, so a retry is safe. A timeout after the request went out is different: that is the unknown case.",
+   "why": "No program listens on this port, so the connection did not open, and nothing was sent. After a timeout it is different: there the request was on its way.",
    "from": "net-12"},
-  {"q": "The shop sends 600 bytes, and each byte has its ACK. Then the connection breaks before an answer comes. What does the shop know?",
-   "options": ["The issuer charged the card and the answer was lost", "The issuer refused the charge, because the connection broke",
-               "The kernel of the issuer holds the bytes, and the program is unknown", "Nothing, because an ACK can come from the network"],
+  {"q": "An app sends 93 bytes and gets a receipt of TCP for all of them. Then the connection breaks, and no answer comes. What does the app know?",
+   "options": ["The payment is done, and only the answer is lost", "The server refused the payment, so the connection broke", "The bytes are in the other computer, and nobody knows if a program read them", "Nothing, because any computer on the way can send this receipt"],
    "answer": 2,
-   "why": "An ACK comes from the kernel of the receiver. In the box of part 4, the kernel held 600 bytes that no program read, and the client still got a reset. The program can read and charge, or crash first. The result stays unknown."},
-  {"q": "After three timeouts, your payment code must show something to the customer. Which status is correct?",
-   "options": ["Failed, so the customer can pay with another card", "Approved, because most payments succeed",
-               "Declined, because the issuer did not answer", "Pending, settled later with the same key"],
+   "why": "The receipt comes from the kernel of the other computer. In the box of part 4, 93 bytes waited there, and no program read them. The program can read and pay, or die first. So the result is unknown."},
+  {"q": "After four tries, a payment still has no answer. What does the app show?",
+   "options": ["Failed, so that the person can pay with another card", "Paid, because most payments work", "Refused, because the server did not answer", "We do not know it yet, and we come back to it with the same key"],
    "answer": 3,
-   "why": "After a timeout, the card can be charged already. Failed or declined asks the customer to pay again, and that charges some cards twice. Pending is honest, and a later job retries or asks the issuer about the same key."},
-  {"q": "A retry loop makes a new UUID as the idempotency key for each attempt. The reply of attempt 1 is lost, and attempt 2 arrives. What does the issuer do?",
-   "options": ["It sends back the code of attempt 1", "It charges the card a second time",
-               "It ignores attempt 2 until attempt 1 ends", "It rejects attempt 2 as a duplicate"],
+   "why": "The money can be gone already, or go one second later. \"Failed\" and \"refused\" ask the person to pay again. So the payment stays open, and the app or a job asks again with the same key."},
+  {"q": "The loop of the tries makes a new UUID as the key each time. The answer of the first try gets lost, and the next try arrives. What does the server do?",
+   "options": ["It sends the old answer again", "It takes the money again", "It waits until the first one ends", "It refuses the next try as a copy"],
    "answer": 1,
-   "why": "The issuer finds the key of attempt 2 in no row, so attempt 2 is a new payment. The key must be made one time for each payment, before the first attempt, and sent with each retry."},
-  {"q": "The p99 of your calls to the issuer is 2.3 seconds, and the p50 is 56 ms. A colleague wants a timeout that never leaves a payment unknown. What do you say?",
-   "options": ["Set it to 2.5 seconds, just above the p99", "No timeout does that, so keep unknown as a status",
-               "Set it to the p50, because most calls end by then", "Use TCP retries, which settle the payment"],
+   "why": "The server does not find the new key in its table, so this is a new payment. Make the key one time for each payment, before the first try."},
+  {"q": "Half of the answers of a server come in 56 ms, and 99 of 100 come in under 2.3 s. A colleague wants a limit that never leaves a payment unknown. What do you say?",
+   "options": ["Take 2.5 seconds, a bit more than 2.3", "No limit does this, so the app needs a plan for unknown", "Take 56 ms, because most answers are there by then", "Use the new tries of TCP, because they settle the payment"],
    "answer": 1,
-   "why": "A queue can hold a packet for longer than any timeout. In `DelayDemo`, only a timeout above the cap of the model left nothing unknown, and a real network has no cap. Pick a timeout for the user, and treat each payment that it catches as unknown."}
+   "why": "A queue or a stop can be longer than each limit. In the test, three seconds still gave up on good answers, because the server stopped for four. Choose a limit for the person, and plan for the payments behind it.",
+   "from": "found-02"}
  ],
  "terms": [
-  {"term": "Partial failure", "plain": "Some parts of a system fail while the other parts run, and no part knows what happened to the others."},
-  {"term": "Timeout", "plain": "The moment when a sender stops waiting. It starts the unknown result; it does not mean failed."},
-  {"term": "Network partition", "plain": "Some machines cannot reach some other machines for a time. Not related to the partitions of a table."},
-  {"term": "Partial partition", "plain": "A cut where some paths work and others do not, so the nodes disagree about which node is up."},
-  {"term": "Idempotency key", "plain": "One id for one operation, sent with each attempt and stored with the result, so a repeat gets the stored result."},
-  {"term": "Packet switching", "plain": "Each sender shares each link, and bursts wait in queues, so the delay has no fixed upper limit."},
-  {"term": "Queueing delay", "plain": "The time that a packet waits behind others: in a switch, a machine, a hypervisor or TCP."}
+  {"term": "Partial failure", "plain": "One part of a system breaks, the others go on, and they do not know what happened to it."},
+  {"term": "Timeout", "plain": "The limit for a wait. When it ends, the result is unknown, and not failed."},
+  {"term": "Unknown", "plain": "The third result of a request, beside yes and no. In the table of the lesson, such a payment has the state `open`."},
+  {"term": "Receipt (ACK)", "plain": "The message of TCP that some bytes arrived in the kernel of the other computer."},
+  {"term": "Idempotency key", "plain": "A random text for one payment. It goes with each try, and the server saves it with the payment."},
+  {"term": "Idempotent", "plain": "Two times has the same effect as one time."},
+  {"term": "Network partition", "plain": "Some computers cannot reach some others for a time. The cut can be in one direction only."}
  ],
  "explain_back": {
-  "prompt": "A colleague says: \"The shop talks to the bank over TCP, and TCP is reliable, so a request cannot be lost or sent twice. Why an idempotency key?\" Explain what TCP promises, where that promise stops, and what can happen to a payment.",
-  "answer": "TCP promises that the bytes of one connection reach the kernel of the other machine in order, one time, or that the connection fails. It stops at the kernel: an ACK does not say that the bank program read the request or charged the card. It also stops at the connection: a retry on a new connection is a new request. So the bank can charge the card while the shop hears nothing, and a plain retry charges it again. One key for each payment, sent with each attempt and stored with the charge, gives the first answer back to each repeat."
+  "prompt": "A colleague says: \"We use TCP, and TCP is reliable. So a request cannot get lost or arrive two times. Why do we need a key?\" Explain in some sentences what TCP promises, and where this ends.",
+  "answer": "TCP brings the bytes of one connection in order to the kernel of the other computer, or the connection breaks. It does not say if the program there read them, or if it paid. So after a broken connection, the app does not know the result. Then it tries again on a new connection, and for TCP this is a new request. If the first one was paid, the next one pays again. With one key for each payment, the server finds the first one and sends its answer."
  },
  "deeper": {
-  "minutes": 10,
-  "body": "Alquraan and colleagues also built NEAT, a tool that cuts networks on purpose, and found 32 new failures in 7 systems with it. For your own services, block one direction between two containers with `iptables`, while a third container still reaches both.\n\nThe lesson on retry storms in \"Faults, failures and the people who run systems\" shows what retries cost a service that is already slow. The lesson on failure detection picks the timeout from measurements and asks other nodes before it calls a node dead."
+  "minutes": 8,
+  "body": "How often do networks break? Bailis and Kingsbury collected public reports in \"The Network Is Reliable\" (2014). The title is a joke. One report counts about 5 broken devices and 41 broken links each day in the data centers of one large company.\n\nAlquraan and colleagues looked at 136 failures after cuts in the network, in 25 known systems (2018). In 90% of them, the client got no error and no warning. In 88%, it was enough to cut off one computer. So a small test finds most of them: cut off one computer, and save and read.\n\nCuts in one direction are real too. In 2020, a switch at Cloudflare worked only in part. Some servers reached each other, and others did not. The dashboard and the API had trouble for more than six hours.\n\n`DelayDemo` in the lab loses nothing, and 2 of 100 packets wait up to three seconds. With a limit of two seconds, 13 of 1,000 payments have no answer, and all 13 are paid. Run it with `./gradlew -q :sim:demo -Pmain=sfz.dist.l01.demo.DelayDemoKt`."
  },
  "sources": [
-  {"title": "Bailis and Kingsbury: The Network Is Reliable (ACM Queue, 2014; blog version)", "url": BAILIS},
+  {"title": "Stripe API reference: idempotent requests", "url": STRIPE},
+  {"title": "Linux kernel documentation: IP sysctl", "url": KERNEL},
+  {"title": "Bailis and Kingsbury: The Network Is Reliable (2014)", "url": BAILIS},
   {"title": "Alquraan and colleagues: An Analysis of Network-Partitioning Failures in Cloud Systems (OSDI 2018)", "url": ALQ},
-  {"title": "Cloudflare: A Byzantine failure in the real world (November 2020)", "url": CF},
-  {"title": "Linux kernel documentation: IP sysctl", "url": KERNEL}
+  {"title": "Cloudflare: A Byzantine failure in the real world (2020)", "url": CF}
  ]
 }
-# the stage: the lesson in six steps, at the top of the page (brief/gen/dist01_stage.py), added by another agent
-from dist01_stage import STAGE
 L["stage"] = STAGE
-out = ROOT / "content/lessons/dist-01.json"
-out.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
-print(out)
+dest = ROOT / "content/lessons/dist-01.json"
+dest.write_text(json.dumps(L, indent=1, ensure_ascii=False) + "\n")
+print(dest.relative_to(ROOT))
