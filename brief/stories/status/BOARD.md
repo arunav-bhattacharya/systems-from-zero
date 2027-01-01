@@ -2,19 +2,19 @@
 
 Words = script of the film, page, diagram, notes. Scenes = the pictures of the film. Check = a fresh checker looked at all of it. This file is made by `tools/board.py`.
 
-**Ready of 158: words 0, scenes 1, check 0.** The voices and the films: `python3 tools/filmq.py status`.
+**Ready of 158: words 11, scenes 10, check 10.** The voices and the films: `python3 tools/filmq.py status`.
 
 | Lesson | Words | Scenes | Check | Open |
 |---|---|---|---|---|
 | **What data systems are for** | | | | |
 | found-01 What a data system is: records, derived data and two kinds of work |  |  |  |  |
-| found-02 Latency, percentiles and the tail |  |  |  |  |
+| found-02 Latency, percentiles and the tail | ready | ready | ready | 1 to run later (notes) |
 | found-03 Faults, failures and the people who run systems |  |  |  |  |
 | found-04 Describing load: the home timeline |  |  |  |  |
 | found-05 Growing past one machine: shared-nothing, shared-disk and the cloud |  |  |  |  |
 | found-06 Systems people can live with: operability, simplicity and change |  |  |  |  |
 | **Computer networking** | | | | |
-| net-01 What happens when you curl a URL |  |  |  |  |
+| net-01 What happens when you curl a URL | ready | ready | ready | 1 to run later (notes) |
 | net-02 The link layer: Ethernet, MAC addresses and ARP |  |  |  |  |
 | net-03 IP addresses, subnets and NAT |  |  |  |  |
 | net-04 Routing, ICMP and traceroute |  |  |  |  |
@@ -25,15 +25,15 @@ Words = script of the film, page, diagram, notes. Scenes = the pictures of the f
 | net-09 DNS: how a name becomes an address |  |  |  |  |
 | net-10 TLS 1.3, certificates and mTLS |  |  |  |  |
 | net-11 HTTP/1.1, HTTP/2 and HTTP/3 over QUIC |  |  |  |  |
-| net-12 Production networking: load balancers, timeouts, retries and pools |  |  |  |  |
+| net-12 Production networking: load balancers, timeouts, retries and pools | ready | ready | ready | 1 to run later (notes) |
 | **Operating systems** | | | | |
 | os-01 What a kernel does: system calls and user mode |  |  |  |  |
-| os-02 Processes: fork, exec, wait and signals |  |  |  |  |
+| os-02 Processes: fork, exec, wait and signals | ready | ready | ready | 1 to run later (notes) |
 | os-03 Threads, and how the JVM maps them to the OS |  |  |  |  |
 | os-04 CPU scheduling: EEVDF, nice and CPU quotas |  |  |  |  |
 | os-05 Locks at the OS level: futexes and deadlock |  |  |  |  |
 | os-06 Virtual memory: page tables, the TLB and page faults |  |  |  |  |
-| os-07 Copy-on-write, mmap and the OOM killer |  |  |  |  |
+| os-07 Copy-on-write, mmap and the OOM killer | ready | ready | ready |  |
 | os-08 Memory allocation: malloc, arenas and why RSS grows |  |  |  |  |
 | os-09 The page cache, writeback and fsync |  |  |  |  |
 | os-10 File systems: inodes, links and file descriptors |  |  |  |  |
@@ -42,13 +42,13 @@ Words = script of the film, page, diagram, notes. Scenes = the pictures of the f
 | **The relational model and SQL** | | | | |
 | sql-01 The relational model, keys and NULL |  |  |  |  |
 | sql-02 Designing a schema: normalization and constraints |  |  |  |  |
-| sql-03 Joins, including semi and anti joins |  |  |  |  |
+| sql-03 Joins, including semi and anti joins | ready | ready | ready | 1 to run later (notes) |
 | sql-04 Aggregation: GROUP BY, FILTER, ROLLUP and GROUPING SETS |  |  |  |  |
 | sql-05 Subqueries and common table expressions |  |  |  |  |
 | sql-06 Window functions: ranking, LAG and running totals |  |  |  |  |
 | sql-07 Window frames and gaps-and-islands |  |  |  |  |
-| sql-08 LATERAL joins, top-N per group and keyset pagination |  |  |  |  |
-| sql-09 JSONB, upserts and MERGE |  |  |  |  |
+| sql-08 LATERAL joins, top-N per group and keyset pagination | ready | ready | ready |  |
+| sql-09 JSONB, upserts and MERGE | ready | ready | ready |  |
 | sql-10 SQL from the JVM: JDBC, pools, batching and migrations |  |  |  |  |
 | **Data models beyond tables** | | | | |
 | model-01 Why other data models exist: Bigtable, Dynamo and the families |  |  |  |  |
@@ -64,10 +64,10 @@ Words = script of the film, page, diagram, notes. Scenes = the pictures of the f
 | store-01 Bytes, pages and durability: a log-structured store |  |  |  |  |
 | store-02 Pages, tuples and heap files |  |  |  |  |
 | store-03 The buffer pool |  |  |  |  |
-| store-04 B+trees |  |  |  |  |
+| store-04 B+trees | ready | ready | ready | 1 to run later (notes) |
 | store-05 LSM trees, SSTables and Bloom filters |  |  |  |  |
 | store-06 Write-ahead logging and crash recovery |  |  |  |  |
-| store-07 Indexes and reading EXPLAIN |  |  |  |  |
+| store-07 Indexes and reading EXPLAIN | ready | in work | ready | 1 to run later (notes) |
 | store-08 Indexes for text, time and vectors |  |  |  |  |
 | store-09 Query execution: iterators, joins and vectors |  |  |  |  |
 | store-10 Query optimization and cardinality estimates |  |  |  |  |
@@ -118,7 +118,7 @@ Words = script of the film, page, diagram, notes. Scenes = the pictures of the f
 | txn-04 MVCC: versions, snapshots and VACUUM |  |  |  |  |
 | txn-05 Concurrency control: locks, deadlocks and SSI |  |  |  |  |
 | txn-06 Serial execution: Redis MULTI, WATCH and Lua |  |  |  |  |
-| txn-07 Atomic commit across machines: two-phase commit and XA |  | ready |  |  |
+| txn-07 Atomic commit across machines: two-phase commit and XA | ready | ready |  |  |
 | txn-08 Transactions in NoSQL |  |  |  |  |
 | **Faults, time and truth** | | | | |
 | dist-01 Partial failure: networks that lose, delay and duplicate |  |  |  |  |

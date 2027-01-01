@@ -6,7 +6,7 @@
 # The films with chapters (web/video/film/) come in through a link, because site/build.py looks for them beside its own web/ folder. The build writes there only the pictures of the chapters (film/<id>/part-N.jpg).
 # SFZ_REF=<commit> builds from an older commit: a release of one lesson, while newer pages wait for the yes of the owner.
 # The MP4s in web/video/ are never written: they are the masters.
-set -eo pipefail
+set -eo pipefail; unset SFZ_WEB SFZ_CONTENT SFZ_FILMS      # the builder reads them: with one of them set, the pages go to another folder
 PY=${SITE_PY:-/Library/Frameworks/Python.framework/Versions/3.14/bin/python3}   # a Python with markdown and pygments
 R=$(git -C "$(dirname "$0")" rev-parse --show-toplevel); T="$R/build/clean"; OUT="$R/web"; [ "${1:-}" = --dry ] && OUT="$R/build/dry-web"
 rm -rf "${T:?}"; mkdir -p "$T"; cd "$R"; git archive "${SFZ_REF:-HEAD}" -- . ':(exclude)web/video' | tar -x -C "$T"
