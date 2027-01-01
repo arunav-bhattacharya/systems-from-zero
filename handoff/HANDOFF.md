@@ -32,16 +32,18 @@ Also: the release of `txn-07` has a yes, and only this one. Each other film is s
 |---|---|---|---|---|---|
 | txn-07 | ready | ready | ready | ready | **live since 31 December 2026** |
 | sql-03, found-02, net-01, net-12, os-02, os-07, sql-08, sql-09, store-04 | ready | ready | ready | ready, looked at | **live since 1 January 2027** |
-| store-07, cache-06, enc-03, repl-03, repl-04 | ready | ready | ready | ready, looked at, on the preview | no: the owner looks first |
-| shard-01 | 2027-01-01, 24 points repaired, READY words | no | no | no | no |
+| store-07, cache-06, enc-03, repl-03, repl-04, shard-01 | ready | ready | ready | ready, looked at | **live since 1 January 2027** |
+| txn-01, dist-01 | in work on the Mac | no | no | no | no |
 
 The state of each step is in `QUEUE.md`. The eight finished films are on the preview address (https://sample-systems-from-zero.ai-arunav.workers.dev, made with `tools/preview.sh`; then `git restore web`), and the owner looks at them there. Three scripts for the Mac: `handoff/scripts/hearstage.py` hears the diagram voices, `handoff/scripts/closecheck.sh` closes the record of a film after the real word times, and `handoff/scripts/filmlook.sh` makes two pictures of a finished film (each place with a quick change, and 12 frames).
 
 **Release of 1 January 2027, 00:42:** the nine films above, from a temporary commit (the newest state, with store-07 as it was live): `SFZ_REF=<commit> SFZ_NOCOMMIT=yes SFZ_RELEASE=yes tools/ship.sh "..." <ids>`. `SFZ_NOCOMMIT=yes` deploys with no commit of `web/`, as the owner wants it. Live check: 158 lessons, 10 with a film, 0 wrong. The version before it in Cloudflare: `e1f8d8b8-5760-4b71-86bb-400aac13bbec`. The owner said yes to these eight films "and any new lessons which are ready". Ask again for the next ones.
 
+**Second release of 1 January 2027, 09:20:** the six films above, built from the commit `3b28c73` (`SFZ_REF`, `SFZ_NOCOMMIT=yes`). Live check: 158 lessons, 16 with a film, 0 wrong; all six play, wide and phone. The version before it in Cloudflare: `873ebda2-7825-4604-adee-b9c8cb1cbb01` (way back: `npx wrangler rollback <version>`). The owner: "Whichever are ready can go live and you can leverage Mac 2 to get things done faster". So two lessons are in work side by side (`handoff/MAC.md`).
+
 **The tracker of the owner:** a private page, made by `tools/board.py` and `tools/tracker.py` from git, the lanes and the live site; tasks, order, open questions and diary stand in `brief/stories/status/now.json`. Update and publish it each time that a film is ready or released.
 
-**Then the next core films, one at a time, in this order:** shard-01, txn-01, txn-02, dist-01, dist-05, msg-01, stream-02, derive-03.
+**Then the next core films, in this order (two side by side):** txn-01, dist-01, txn-02, dist-05, msg-01, stream-02, derive-03.
 **After them, the eight films of decision A.** The owner decided the split and the seven boxes (see above).
 
 What we learned with eight films:

@@ -121,7 +121,7 @@ Words = script of the film, page, diagram, notes. Scenes = the pictures of the f
 | txn-07 Atomic commit across machines: two-phase commit and XA | ready | ready |  |  |
 | txn-08 Transactions in NoSQL |  |  |  |  |
 | **Faults, time and truth** | | | | |
-| dist-01 Partial failure: networks that lose, delay and duplicate |  |  |  |  |
+| dist-01 Partial failure: networks that lose, delay and duplicate | in work |  |  |  |
 | dist-02 Detecting failure: timeouts, heartbeats and gray failure |  |  |  |  |
 | dist-03 Clocks you can't trust: wall clocks, monotonic clocks and NTP |  |  |  |  |
 | dist-04 Process pauses: when your own program stops the world |  |  |  |  |
