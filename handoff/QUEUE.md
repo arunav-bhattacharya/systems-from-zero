@@ -17,4 +17,4 @@ Change only the row of your lesson, and only the column of your side. A date, or
 | store-07 | 2027-01-01 | 2027-01-01 | 2027-01-01, record closed with the real times | 2027-01-01, looked at, second copy on Mac 2, on the preview | no: the owner looks first |
 | cache-06 | 2027-01-01 | 2027-01-01, a second voice for step 14 | 2027-01-01, record closed with the real times | 2027-01-01, looked at, second copy on Mac 2, on the preview | no: the owner looks first |
 | enc-03 | 2027-01-01 | 2027-01-01, a second voice for step 16 | 2027-01-01, record closed with the real times | 2027-01-01, looked at, second copy on Mac 2, on the preview | no: the owner looks first |
-| repl-03 | in work on the Mac | no | no | no | no |
+| repl-03 | 2027-01-01 | 2027-01-01, a second voice for steps 1, 13, 23 and 27 | 2027-01-01, record closed with the real times | in work | no: the owner looks first |
