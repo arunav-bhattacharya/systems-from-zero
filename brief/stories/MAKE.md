@@ -53,3 +53,23 @@ Shared files in `videos/films/` that each film loads (`cv.json`): `brands.js`, `
 ## The checker
 
 A helper who did not make the lesson. Read the script, then look at each slide with its sentence. Two questions: can it happen like this tomorrow, and does a beginner understand each word? Report only faults, with the place and the new text. The render starts after this check, and not before.
+
+## Faults that the readers and checkers found (store-04 and store-07)
+
+For the writer:
+- Measure the story first. In two lessons, PostgreSQL 18 did something else than the story said (it uses an index on a small table; with few customers it jumps through an index whose first column is missing). Then the story changes, and not the log.
+- Each thing on the screen has a beginning: who made this index, where does this test table come from? A counter in a later step must fit what the person did before.
+- Say why before the next number: a choice of the database needs its reason in the voice, not only in the limits.
+- A reader copies each command into a live service. Say what it stops there (`CREATE INDEX` and `CONCURRENTLY`).
+- Words with two meanings: "statement" (bank or SQL), "the right leaf" (correct or the side), "index entry" and "row".
+- Printed plans are copied from the log, line by line. A number with no log gets a log, a source, or goes out.
+
+For the drawer:
+- No green tick on a line that is the problem (a plan line "Seq Scan" with the one found row).
+- A marked thing stands at the place of its value: 4.2 million of 10 million is at 42% of a sorted row.
+- A way goes only to a page that a visible sign names.
+- No plate, sign or label over a face. Things that move go around each other in a bow.
+- What the voice cuts away gets grey at this word, and not one sentence later.
+- The last step shows the screen of the opening again, now with the cure.
+
+For the voice: read each line of the hearing test that is a technical word. Spoken forms in the key `say`: `"OFFSET": "offset"`, `"mmap": "M map"`, `"Seq Scan": "seek scan"`, `"ticket-b": "ticket B"`.
