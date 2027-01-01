@@ -53,3 +53,10 @@ In the cloud: Linux x86_64, JDK 21, 31 December 2026. Scripts and logs are in `b
 | coordinated omission | new | 16, 17 | 6 |
 | tail latency amplification | new, the name only on the page | 18 | 7 |
 | hedged request | new | 19 | 7 |
+
+## Film
+- Files: `scenes0.js` (opening: a hill of payments with a long flat foot, a monitor of the office, the flag), `scenes1.js` (2 to 10), `scenes2.js` (11 to 17), `scenes3.js` (18 to 23), `parts.js` (terminal, houses, signs, arrows), `signs.txt` (47 signs).
+- Drawn before the voice, with estimated word times. After `voice time`: `check empty scan`, look at all slides again, then `record`.
+- A fresh helper looked at all slides: 14 points, all repaired (the grid of 100 services, the monitor of the team, the scale of step 7, and others).
+- Sarah is `cu16` (place `cu3-market`), Helen is the developer.
+- After a change of a text that has a sign: change `signs.txt` and run `cv.py <film> signs` before `build look`. If not, the page stops while it loads, with no error text.

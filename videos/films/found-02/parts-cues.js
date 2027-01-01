@@ -7,7 +7,7 @@ KIT.cues = {"2": [[4, "green", "good", "209 ms", 0], [6, "eight", "bad", "8,000 
  "7": [[7, "front", "bad", "she waits", 1]],
  "8": [[4, "utilization", "look", "This number is the utilization", 0], [5, "free", "look", "Only 10 of 100 places are free", 0]],
  "9": [[5, "nine", "bad", "903 ms", 1], [6, "work", "look", "10 ms of work: the same in each row", 0]],
- "10": [[2, "gone", "good", "the queue is gone at once", 0], [5, "stays", "bad", "the queue stays, and it gets longer", 1], [6, "plan#2", "bad", "This is a plan for a queue", 1]],
+ "10": [[2, "gone", "good", "the queue is gone at once", 0], [5, "stays", "bad", "the queue stays, and it is long", 1], [6, "plan#2", "bad", "This is a plan for a queue", 1]],
  "11": [[4, "but", "bad", "No payment took 209 ms", 1]],
  "12": [[3, "p", "good", "This is p50", 0], [4, "this", "look", "This is p99", 0], [6, "shows", "good", "p99 shows Sarah", 1]],
  "13": [[3, "average", "bad", "average of the ten p99s:  113 ms", 0], [4, "real", "good", "p99 of all 100,000 requests: 900 ms", 0], [7, "never", "bad", "The average of p99 values", 1]],

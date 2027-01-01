@@ -24,7 +24,7 @@
 |---|---|---|---|
 | 1 | The average hides the slow ones |  | 40 s |
 | 2 | A green screen |  | 37 s |
-| 3 | Ten pizzas |  | 28 s |
+| 3 | Ten pizzas |  | 27 s |
 | 4 | The family in the middle |  | 20 s |
 | 5 | A question and an answer |  | 23 s |
 | 6 | Work and wait |  | 27 s |
@@ -46,7 +46,7 @@
 | 22 | Dos and don'ts |  | 34 s |
 | 23 | Sarah again, and your turn |  | 34 s |
 
-Total: about 12:04.
+Total: about 12:03.
 
 ### 1. The average hides the slow ones
 
@@ -78,10 +78,10 @@ Total: about 12:04.
 
 1. Think of a pizza shop. One evening, it makes ten deliveries.
 2. Nine families wait twenty minutes each.
-3. The last family waits two hours, and the pizza is cold.
+3. One family waits two hours, and its pizza is cold.
 4. The shop adds all the minutes and divides by ten. The average is thirty minutes.
 5. But no family waited thirty minutes. The average is the time of nobody.
-6. Is the shop too slow? The average says no, but the last family says yes.
+6. Is the shop too slow? The average says no, but this one family says yes.
 
 ### 4. The family in the middle
 

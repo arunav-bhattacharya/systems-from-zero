@@ -7,7 +7,11 @@
     var s = '', z = 36, X = 330, Y = 148, X2 = 840, i, x, y, slow = [];
     s += part(t.hl(80, 148, 200, 200) + '<rect class="sheet" x="80" y="148" width="200" height="200" rx="14"/>' + k.known('phone', 180, 206, 64) + text(180, 276, 'Start page', { a: 'middle', s: 'font-weight:650' }), KP({ on: 1, now: ['1@page', '3@page'], wait: '@start' }));
     s += t.arrow('M288,248 H318', 318, 248, 'r', { on: 1, wait: '@asks' });
-    for (i = 0; i < 100; i++) { x = X + (i % 10) * z; y = Y + Math.floor(i / 10) * z; s += part(t.box(x, y, 32, 32, 'blue', 6), { on: 1, cls: 'keep', wait: L(1, '@one#2', 0) + i * 7 }); if (i !== 64) s += part(t.box(x, y, 32, 32, 'ok', 6), { on: 2, cls: 'keep', wait: L(2, '@ninety', 0) + i * 6 }); else s += t.cell(x, y, 32, 32, '', { on: 3, now: ['3@last', '6@slow'], wait: '@last' }, 'bad'); }
+    for (i = 0; i < 100; i++) { x = X + (i % 10) * z; y = Y + Math.floor(i / 10) * z; s += part(t.box(x, y, 32, 32, 'blue', 6), { on: 1, cls: 'keep', wait: L(1, '@one#2', 0) + i * 7 }); if (i !== 64) s += part(t.box(x, y, 32, 32, 'ok', 6), { on: 3, cls: 'keep', wait: i * 12 }); else s += t.cell(x, y, 32, 32, '', { on: 3, now: ['3@last', '6@slow'], wait: '@last' }, 'bad'); }
+    // one service: one hundred questions, one of them is slow
+    s += t.sheet(X2 - 10, 148, 370, 190, { on: 2, off: 4, now: ['2@service'], wait: '@each' }) + t.tx(X2 + 14, 190, 'One service, 100 questions', { on: 2, off: 4, now: [], wait: '@each' }, B);
+    for (i = 0; i < 100; i++) s += part(t.box(X2 + 14 + (i % 20) * 16.2, 212 + Math.floor(i / 20) * 21, 13, 17, i === 73 ? 'bad' : 'ok', 3), { on: 2, off: 4, cls: 'keep', wait: L(2, '@ninety', 0) + i * 8 });
+    s += t.tx(X + 178, 524, 'one is slow this time', { on: 3, off: 5, now: [], wait: '@last' }, { a: 'middle', s: 'font-weight:650;fill:#8E4636' });
     s += t.tx(X + 178, 132, '100 small services', { on: 1, now: [], wait: '@services' }, { a: 'middle', s: 'font-weight:650' }) + t.tx(180, 322, 'it waits ...', { on: 3, now: [], wait: '@last' }, { a: 'middle', s: 'font-weight:650;fill:#8E4636' });
     for (i = 0; i < 100; i++) if ((i * 63) % 100 < 63) slow.push(i);
     for (i = 0; i < 100; i++) { x = X2 + (i % 10) * z; y = Y + Math.floor(i / 10) * z; s += part(t.box(x, y, 32, 32, slow.indexOf(i) < 0 ? 'ok' : 'bad', 6), { on: 6, cls: 'keep', wait: L(6, '@sixty', -200) + i * 8 }); }
@@ -39,9 +43,9 @@
     s += t.arrow('M256,176 H420', 420, 176, 'r', { on: 2, wait: '@request' }) + t.tx(338, 160, 'request', { on: 2, now: [], wait: '@request' }, { a: 'middle', s: 'font-weight:650' }) + t.arrow('M710,176 H930', 930, 176, 'r', { on: 3, wait: '@worker' });
     s += t.arrow('M1000,262 V340 H160 V304', 160, 304, 'u', { on: 3, wait: '@response' }, '#5C8A67') + t.cell(760, 318, 160, 44, 'response', { on: 3, now: ['3@response'], wait: '@response' }, 'ok');
     // the boxes
-    ['up to 100 ms', 'up to 1 second', 'more'].forEach(function (h, i) { var x = 80 + i * 190; s += t.cell(x, 412, 178, 56, ['195', '0', '5'][i], { on: i === 2 ? 1 : 1, now: i === 2 ? ['4@box'] : [], wait: 400 + i * 80 }, i === 2 ? 'bad' : i ? '' : 'blue') + t.tx(x + 89, 498, h, { on: 1, wait: 400 }, { a: 'middle', c: 'k' }); });
+    ['up to 100 ms', 'up to 1 second', 'more'].forEach(function (h, i) { var x = 80 + i * 190; s += t.cell(x, 412, 178, 56, ['195', '0', '5'][i], { on: 4, now: i === 2 ? ['4@box'] : [], wait: L(4, '@time', 0) + i * 80 }, i === 2 ? 'bad' : i ? '' : 'blue') + t.tx(x + 89, 498, h, { on: 4, wait: '@histogram' }, { a: 'middle', c: 'k' }); });
     s += t.tx(80, 394, 'Histogram: counts of full times', { on: 4, now: ['4@histogram'], wait: '@time' }, B);
-    s += t.duo(690, 380, 510, 'p50: the normal payment', 'Number 50 of 100', { on: 5, now: ['5@fifty'], wait: '@fifty' }, NAVY, { on: 5, wait: '@normal' }) + t.duo(690, 496, 510, 'p99: the slow one', 'Number 99 of 100', { on: 5, now: ['5@ninety'], wait: '@ninety' }, RED, { on: 5, wait: '@slow' });
+    s += t.duo(690, 380, 510, 'p50: the normal payment', 'Half of them took this time or less', { on: 5, now: ['5@fifty'], wait: '@fifty' }, NAVY, { on: 5, wait: '@normal' }) + t.duo(690, 496, 510, 'p99: the slow one', '99% of them took this time or less', { on: 5, now: ['5@ninety'], wait: '@ninety' }, RED, { on: 5, wait: '@slow' });
     s += t.duo(80, 530, 558, 'The full time = wait + work', 'From the request to the response', { on: 4, now: ['4@full'], wait: '@full' }, NAVY);
     return { s: s, dy: 2 };
   };
@@ -77,7 +81,7 @@
     s += t.line('M' + gx + ',354 L' + (gx + 120) + ',350 L' + (gx + 240) + ',355 L' + (gx + 300) + ',351', { on: 1, wait: '@p' }, '#2F7D55', 4) + t.line('M' + (gx + 300) + ',351 L' + (gx + 360) + ',290 L' + (gx + 410) + ',206 L' + (gx + 450) + ',198', { on: 2, wait: '@red' }, '#B24A31', 4) + t.line('M' + (gx + 450) + ',198 L' + (gx + 500) + ',300 L' + (gx + 540) + ',352 L' + (gx + 740) + ',350', { on: 4, wait: '@green' }, '#2F7D55', 4);
     s += t.cell(gx + 470, 174, 150, 44, 'Alarm', { on: 2, off: '4@green', now: ['2@red'], wait: '@red' }, 'bad') + t.cell(gx + 590, 290, 170, 44, 'Green again', { on: 4, now: ['4@green'], wait: '@green' }, 'ok');
     s += t.cell(X, 424, 430, 46, 'A new report', { on: 3, off: '4@moves', now: ['3@report'], wait: '@report' }, 'q') + [0, 1, 2, 3, 4, 5].map(function (i) { return t.cell(X + 446 + i * 76, 424, 66, 46, '', { on: 3, off: '4@moves', wait: L(3, '@payments#2', 0) + i * 90 }, 'bad'); }).join('');
-    s += t.duo(X, 424, 430, 'The report has its own worker', 'The payments have no queue', { on: 4, now: ['4@moves'], wait: '@moves' }, GREEN, { on: 4, wait: '@green' });
+    s += t.duo(X, 424, 430, 'The report has its own worker', 'No payment waits behind it', { on: 4, now: ['4@moves'], wait: '@moves' }, GREEN, { on: 4, wait: '@green' });
     s += t.duo(X + 450, 424, 450, 'Sarah: paid at once', 'She can leave', { on: 5, now: ['5@sarah'], wait: '@presses' }, GREEN, { on: 5, wait: '@leave' }, G) + W.who('cu16', 170, 486, 1.05, { on: 5, now: ['5@sarah'], wait: '@sarah' }, { who: 'cu16' }, 'Sarah');
     s += part(t.hl(X, 542, w, 84) + '<rect class="sheet" x="' + X + '" y="542" width="' + w + '" height="84" rx="12"/>' + k.known('dashboard', X + 46, 584, 50) + text(X + 86, 577, 'Your turn: open one graph of your service', B), KP({ on: 6, now: ['6@turn'], wait: '@turn' })) + t.tx(X + 86, 607, 'Only the average? Put p99 beside it', { on: 7, now: [], wait: '@average' }, { c: 'k' });
     return { s: s, dy: 0 };

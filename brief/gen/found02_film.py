@@ -30,10 +30,10 @@ step("Ten pizzas",
      "A pizza shop in soft 3D, an oven and a counter. Ten houses in a row, each one with its minutes: nine times 20, one time 120. The sum comes below: 180 + 120 = 300, divided by 10 = 30. No house has 30.",
      "Think of a pizza shop. One evening, it makes ten deliveries.",
      "Nine families wait twenty minutes each.",
-     "The last family waits two hours, and the pizza is cold.",
+     "One family waits two hours, and its pizza is cold.",
      "The shop adds all the minutes and divides by ten. The average is thirty minutes.",
      "But no family waited thirty minutes. The average is the time of nobody.",
-     "Is the shop too slow? The average says no, but the last family says yes.")
+     "Is the shop too slow? The average says no, but this one family says yes.")
 step("The family in the middle",
      "The same ten houses, sorted from the shortest wait to the longest. The house in the middle gets a blue mark, 20 minutes. The last one gets a red mark, 2 hours.",
      "Now put the ten families in a row, from the shortest wait to the longest.",
