@@ -125,7 +125,7 @@ Words = script of the film, page, diagram, notes. Scenes = the pictures of the f
 | dist-02 Detecting failure: timeouts, heartbeats and gray failure |  |  |  |  |
 | dist-03 Clocks you can't trust: wall clocks, monotonic clocks and NTP |  |  |  |  |
 | dist-04 Process pauses: when your own program stops the world |  |  |  |  |
-| dist-05 Leases, locks and fencing tokens |  |  |  |  |
+| dist-05 Leases, locks and fencing tokens | in work |  |  |  |
 | dist-06 Ordering without a shared clock: logical clocks and IDs |  |  |  |  |
 | dist-07 System models: crashes, lies, safety and liveness |  |  |  |  |
 | dist-08 Testing distributed systems: Jepsen, TLA+ and simulation |  |  |  |  |

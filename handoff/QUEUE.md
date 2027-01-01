@@ -23,3 +23,4 @@ Change only the row of your lesson, and only the column of your side. A date, or
 | txn-01 | 2027-01-01, 20 points repaired, READY words | 2027-01-01, 15:13 | 2027-01-01, 29 findings repaired, record closed | 2027-01-01, looked at, second copy on Mac 2, on the preview | no |
 | dist-01 | 2027-01-01, 30 points repaired, READY words | 2027-01-01, 14:52 | 2027-01-01, 27 findings worked through, record closed | 2027-01-01, looked at, second copy on Mac 2, on the preview | no |
 | txn-02 | 2027-01-01, 28 points repaired, READY words | 2027-01-01, 15:03, each sentence heard | 2027-01-01, 40 findings worked through, record closed | 2027-01-01, looked at, second copy on Mac 2, on the preview | no |
+| dist-05 | in work on the Mac | no | no | no | no |
