@@ -88,6 +88,8 @@ For the voice: "Serializable" needs the spoken form "serialyzable" (key `say` of
 
 For a change in a live service (shard-01): walk through each step and ask what happens to a payment that comes in between this step and the next one. In the first text, new payments went to the new place before anybody looked at the old one, so an invoice could be paid two times. And look at each size over the full film: a disk of 8 TB held 20 TB.
 
+For the pictures (dist-01): a typed query must be the query that ran: with one condition left out, it finds other rows than the film shows. A bracket "one transaction" needs BEGIN and COMMIT. A table changes only when the request has arrived, and a phone never shows an answer before it lands. Write the seconds down: sent, arrived, saved, answered.
+
 For the pictures (txn-01): look at the moments inside a sentence, and not only at its end. At the end of each sentence all balances were right, but for one second one account had changed and the other one not, and the film says that nobody ever sees this. Two things that change together in one COMMIT change in one frame. A cell with the word "measured" needs its own run. And a person who counts must come after the change, if the voice says so.
 
 For the pictures (shard-01): an example inside a step must not use a thing that a later step uses in another state (shop 42 moved to server 5 in step 21 and stood on server 1 again in step 22); a choice "of all" must not look like a choice of one (the best twenty stood in the row of server 1); a console that shows less than the log says "shortened" in its title; a clock on the wall must fit the time that the voice says.
