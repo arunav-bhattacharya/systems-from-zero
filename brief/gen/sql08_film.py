@@ -34,7 +34,7 @@ step("One person goes home",
      "But while the helper is in the kitchen, number five goes home, and all others move up.",
      "The old number twenty-one is number twenty now.",
      "The helper counts twenty heads, and starts after this person. So nobody asks this person at all.",
-     "A better way is simple: remember the last person, the one with the green hat. Then ask the next one.")
+     "A better way: remember the last person, the one with the green hat. Then ask the next one.")
 step("How an app cuts a list",
      "A list of 60 rows, sorted by time, the newest first. ORDER BY. LIMIT 20: a frame around rows 1 to 20. OFFSET 20: the frame is at 21 to 40. Page 3: OFFSET 40.",
      "Back to the app. Miriam has sixty payments, and the newest one is at the top.",

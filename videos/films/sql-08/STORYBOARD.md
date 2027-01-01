@@ -86,7 +86,7 @@ Total: about 9:22.
 1. But while the helper is in the kitchen, number five goes home, and all others move up.
 2. The old number twenty-one is number twenty now.
 3. The helper counts twenty heads, and starts after this person. So nobody asks this person at all.
-4. A better way is simple: remember the last person, the one with the green hat. Then ask the next one.
+4. A better way: remember the last person, the one with the green hat. Then ask the next one.
 
 ### 5. How an app cuts a list
 
