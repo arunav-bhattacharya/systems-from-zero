@@ -132,7 +132,7 @@ step("Step one: a new column",
      "And the way back? Delete the column. It is empty, so nothing is lost.")
 step("One millisecond, and nobody can read",
      "One clock for the full picture, from second -2 to 10; second 0 is the start of the report. A time line with three rows. Report: a long bar from 0 to 8. ALTER: asks at 1, a grey waiting bar until 8, then a thin green line. Readers: small green dots, and from 1 on they pile up behind the ALTER, in red. Beside it three people at one door: the report is in the room, ALTER stands at the door with a sign “alone”, the readers stand behind it. Below, on the same clock, the real bars of the pages that open in each second: -2: 87, -1: 107, 0: 110, 1: 9 (here ALTER comes), 2 to 7: 0, 8: 829, 9: 107, 10: 110.",
-     "So she sends it to the real database. For seven seconds, no customer page opens.",
+     "So she sends it to the real database. For seven seconds, nearly no customer page opens.",
      "You know a lock: who has it may work, and others wait. Readers share one, so all go in.",
      "But ALTER changes the columns of the table. So it needs the table alone.",
      "At this moment, a report read the same table. It took eight seconds, and kept its lock to the end.",
