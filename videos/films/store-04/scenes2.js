@@ -108,7 +108,9 @@
     s += t.line('M560,186 C560,260 350,250 350,' + (Y - 5), { on: 5, wait: '@makes' }) + t.page(470, 104, 340, 80, 'a page above', { on: 5, now: ['5@makes'], wait: '@makes' }, 'blue') + t.sg(470, 104, 340, 0, 'from 25: the new page', 0, { on: 5, now: ['5@sign'], wait: '@sign' }, 'ok') + t.line('M720,188 C720,262 930,250 930,' + (Y - 5), { on: 5, wait: '@from' }, OK, 5);
     s += t.cell(80, 584, 1120, 54, 'A page split', { on: 6, now: ['6@split'], wait: '@called' }, 'ok');
     var g = function (id, mv, w, z) { t.go(id, mv, [[0, [0, 0], 1], [L(3, w, 0), [0, 0], 1], [L(3, w, 700), z, 1]]); }, E = { k17a: [c(Z, 0) - c(A, 1) - 64, Y + 46 - 236], k17b: [c(Z, 1) - c(A, 2), 0], k17c: [c(Z, 2) - c(A, 3), 0] };
-    var go = { 3: function (mv) { g('k17a', mv, '@twenty#2', E.k17a); g('k17b', mv, '@thirty', E.k17b); g('k17c', mv, '@forty', E.k17c); } };
+    // 30 and 40 go together in a bow below the pages, so that no number runs through another one
+    var bow = function (id, mv, w, z) { t.go(id, mv, [[0, [0, 0], 1], [L(3, w, 0), [0, 0], 1], [L(3, w, 260), [z[0] * 0.22, 92], 1], [L(3, w, 640), [z[0] * 0.78, 92], 1], [L(3, w, 900), z, 1]]); };
+    var go = { 3: function (mv) { g('k17a', mv, '@twenty#2', E.k17a); bow('k17b', mv, '@thirty', E.k17b); bow('k17c', mv, '@thirty', E.k17c); } };
     [0, 1, 2, 4, 5, 6].forEach(function (j) { go[j] = function () { Object.keys(E).forEach(function (id) { k.fly(id, false, [[0, j < 3 ? [0, 0] : E[id], 1]]); }); }; });
     return { s: s, dy: -2, go: go };
   };
