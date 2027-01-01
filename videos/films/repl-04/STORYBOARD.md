@@ -17,8 +17,8 @@
 2. The clock in the consoles is the clock of the story. The databases of film.sh and promote.sh ran with a clock that was set to 14 December and 20 October 2026. How long things take was measured with the normal clock.
 3. The pauses of the people are the story: eight minutes in the night, and the hour and a half of the afternoon.
 4. All numbers are from PostgreSQL 18.7 in Docker on a Mac. All databases are on this one Mac, so the network between them costs nearly nothing. The twenty milliseconds of step 9 are an example, and the fifty payments are calculated: 1,000 : 20.
-5. In step 8, the process of the database was killed. A loss of power was not tested. The third place, the memory of the copy, is described from the documentation: it helps when the program of the copy stops, and not when its full computer loses power.
-6. In step 10, the cable to the copy was cut for the last payment, so that the loss is sure. With a good cable, 2 of 26,139 payments were lost in one of three tests (step 8).
+5. In step 8, the program of the database was killed. A loss of power was not tested. The third place, the memory of the copy, is described from the documentation: a payment there is lost if the main computer is gone, and the copy loses power before it writes the payment to its disk.
+6. In step 10, the cable to the copy was cut for the last payment, so that the loss is sure. With a good cable, 1 to 4 of about 25,000 payments were lost in eight of ten tests (step 8).
 7. The step from 9001 to 9034 is normal: PostgreSQL takes numbers in groups of about 32, and after such a change, the rest of the group is skipped.
 8. To lock out in step 12 was done with the access list of the database (pg_hba.conf). In real life, switch the computer off or close its network, because then no program can go around it.
 9. pg_rewind needs checksums in the data, and PostgreSQL 18 has them as its normal setting. If it fails, build a new copy.
@@ -33,36 +33,36 @@
 
 | Step | Title | View | About |
 |---|---|---|---|
-| 1 | The copy deleted them too |  | 36 s |
-| 2 | Zero, and zero |  | 36 s |
+| 1 | The copy deleted them too |  | 32 s |
+| 2 | Zero, and zero |  | 32 s |
 | 3 | The mirror and the album |  | 32 s |
 | 4 | The photo and the film |  | 36 s |
-| 5 | What the copy is for |  | 35 s |
-| 6 | The same change, two milliseconds later |  | 40 s |
+| 5 | What the copy is for |  | 32 s |
+| 6 | The same change, two milliseconds later |  | 35 s |
 | 7 | What does “saved” wait for? |  | 41 s |
-| 8 | What is lost in a crash |  | 35 s |
+| 8 | What is lost in a crash |  | 37 s |
 | 9 | The price of the wait |  | 30 s |
 | 10 | The main computer dies |  | 34 s |
-| 11 | Two main databases |  | 31 s |
+| 11 | Two main databases |  | 27 s |
 | 12 | Lock the old one out |  | 33 s |
-| 13 | Who wakes up at night? |  | 33 s |
-| 14 | The backup of last night |  | 34 s |
+| 13 | Who wakes up at night? |  | 28 s |
+| 14 | The backup of last night |  | 36 s |
 | 15 | The stored log |  | 35 s |
 | 16 | Which second? |  | 23 s |
 | 17 | One second before |  | 35 s |
 | 18 | One second too late |  | 27 s |
 | 19 | Only the lost rows go back |  | 38 s |
 | 20 | How long does it take? |  | 33 s |
-| 21 | A copy that is late on purpose |  | 32 s |
-| 22 | Try your backup |  | 32 s |
+| 21 | A copy that is late on purpose |  | 27 s |
+| 22 | Try your backup |  | 33 s |
 | 23 | BEGIN, look, ROLLBACK |  | 33 s |
 | 24 | Who may delete at all? |  | 38 s |
-| 25 | All parts in one picture |  | 30 s |
-| 26 | When you need no copy |  | 28 s |
+| 25 | All parts in one picture |  | 27 s |
+| 26 | When you need no copy |  | 24 s |
 | 27 | Dos and don’ts |  | 30 s |
 | 28 | Six o’clock |  | 32 s |
 
-Total: about 15:32.
+Total: about 15:01.
 
 ### 1. The copy deleted them too
 
@@ -70,12 +70,11 @@ Total: about 15:32.
 
 1. Mia wants to delete the bank account of one test shop.
 2. Her command has two lines, and she runs only the first one.
-3. The second line named the shop. So now, forty thousand bank accounts are gone.
+3. The other line named the shop. So now, forty thousand bank accounts are gone.
 4. No panic, says a colleague. We have a copy of the database!
 5. They look at the copy. It is empty too.
 6. And at six o’clock, a program must send each shop its money.
-7. The topic is the difference between a copy and a backup.
-8. In this video, you bring a table back to the second before a mistake.
+7. In this video, you bring a table back to the second before a mistake.
 
 ### 2. Zero, and zero
 
@@ -84,10 +83,9 @@ Total: about 15:32.
 1. Mia works at Fernpay. This company takes card payments for forty thousand shops.
 2. DELETE takes rows out of a table. The word WHERE says which rows.
 3. With no WHERE, it takes all rows. And this is what she ran.
-4. The database gives no error, because the command is correct.
-5. This is the main database. Each change goes there first.
-6. The copy is a second database on another computer, with the same rows. It says zero too.
-7. Why may Mia delete in the real database? She is on duty for repairs today. We come back to this.
+4. This is the main database. Each change goes there first.
+5. The copy is another database on another computer, with the same rows. It says zero too.
+6. Why may Mia delete in the real database? She is on duty for repairs today. We come back to this.
 
 ### 3. The mirror and the album
 
@@ -120,20 +118,18 @@ Total: about 15:32.
 3. So Mia put a second computer beside it, still empty. One command builds the copy.
 4. It takes all files over, and the main database goes on with its work.
 5. In the test, one and a half gigabytes needed three seconds.
-6. It also adds an empty file that says: you are a copy.
-7. And it writes down the address of the main database.
+6. The command also adds an empty file. Its name says: you are a copy.
 
 ### 6. The same change, two milliseconds later
 
-**Picture:** Two computers: main and copy. Main has a long paper strip, the log: small boxes one after the other, a new one comes at the end. The strip also runs over to the copy, and there a small worker makes each change. In the console “main database”: INSERT INTO shops VALUES (40001, 'Flower shop'); in the console “copy” the row appears; a stopwatch: 2 ms. Then on the copy: DELETE FROM shops WHERE id = 40001; ERROR: cannot execute DELETE in a read-only transaction. Then a red box “DELETE, 40,000 rows” goes along the strip; the table on the copy gets empty; the stopwatch: 16 ms. Beside it a human eye with “some seconds”.
+**Picture:** Two computers: main and copy. Main has a long paper strip, the log: small boxes one after the other, a new one comes at the end. The strip also runs over to the copy, and there a small worker makes each change. In the console “main database, a test”: INSERT INTO shops VALUES (40001, 'Flower shop'); in the console “copy” the row appears; a stopwatch: 2 ms. Then on the copy: DELETE FROM shops WHERE id = 40001; ERROR: cannot execute DELETE in a read-only transaction. Then a red box “DELETE, 40,000 rows” goes along the strip; the table on the copy gets empty; the stopwatch: 16 ms.
 
 1. New changes come in all the time, so the files alone are not enough.
 2. A database writes each change into its log: a list on the disk, and it grows at the end.
 3. The copy gets this log, and makes the same changes in the same order, for ever.
-4. Mia adds a flower shop to the main database. Two milliseconds later, the copy has it too.
+4. In a test, Mia adds a flower shop. Two milliseconds later, the copy has it too.
 5. The copy takes changes only from this log, and refuses all others.
 6. A DELETE goes the same way. In the test, all rows were gone there after sixteen milliseconds.
-7. A person needs some seconds to see a mistake, so the copy is always quicker.
 
 ### 7. What does “saved” wait for?
 
@@ -149,18 +145,19 @@ Total: about 15:32.
 
 ### 8. What is lost in a crash
 
-**Picture:** The console “test on a laptop”: four small programs send payments, a counter runs. A red flash: the main database is killed. Three rows of a table, one after the other. Row 1, flag at “memory of main”: the database starts again; 334, 2,153 and 1,617 payments are missing, red. Row 2, flag at “disk of main”: starts again; 0, 0, 0, green. Then the main computer goes up in smoke, and only the copy is left. Row 3, flag at “disk of main”, looked at on the copy: 0, 2, 0; the 2 is red. Row 4, flag at “disk of the copy”: 0, 0, 0, green.
+**Picture:** The console “test on a laptop”: four small programs send payments, a counter runs. A red flash: the main database is killed. Three rows of a table, one after the other. Row 1, flag at “memory of main”: the database starts again; 767, 1,863 and 3,694 payments are missing, red. Row 2, flag at “disk of main”: starts again; 0, 0, 0, green. Then the main computer goes up in smoke, and only the copy is left. Row 3, flag at “disk of main”, looked at on the copy, ten tests: 1, 3, 1, 2, 0, 1, 2, 0, 4, 4; all but the zeros are red. Row 4, flag at “disk of the copy”: 0, 0, 0, green.
 
 1. Mia tests it. Four programs pay without a pause, and she kills the main database in the middle.
-2. First, saved means: in its memory. The crash empties it, and up to two thousand payments are gone.
-3. Then, saved means: on its disk. After a new start, no payment is missing.
-4. But what if this computer is gone, and only the copy is left?
-5. In one of three tests, two payments were missing there. Saved came before they were sent.
-6. Last, saved means: also on the disk of the copy. Now, no payment is missing there.
+2. First, saved means: in its memory.
+3. The crash empties it. In the worst of three tests, over three thousand payments are gone.
+4. Then, saved means: on its disk. After a new start, no payment is missing.
+5. But what if this computer is gone, and only the copy is left?
+6. In eight of ten tests, some payments were missing there. Saved came before they were sent.
+7. Last, saved means: also on the disk of the copy. Now, no payment is missing there.
 
 ### 9. The price of the wait
 
-**Picture:** Two bars, “one payment”: 0.17 ms with the flag at the disk of main, 0.25 ms with the flag at the disk of the copy; a small label “both on one Mac”. Then two cities on a flat map with a cable: “there and back: 20 ms”. A row of 50 small boxes fills one second, and a card “one connection: 50 payments in a second”. Then the copy goes dark: the card machine turns and turns, a red hourglass. Then two copies; one is dark, the other one answers, green. Last, the sign of Fernpay: one copy, the flag at the disk of main, and a small yellow card “the last payments can be lost”.
+**Picture:** Two bars, “one payment”: 0.16 ms with the flag at the disk of main, 0.24 ms with the flag at the disk of the copy; a small label “both on one Mac”. Then two cities on a flat map with a cable: “there and back: 20 ms”. A row of 50 small boxes fills one second, and a card “one connection: 50 payments in a second”. Then the copy goes dark: the card machine turns and turns, a red hourglass. Then two copies; one is dark, the other one answers, green. Last, the sign of Fernpay: one copy, the flag at the disk of main, and a small yellow card “the last payments can be lost”.
 
 1. So why does not each team wait for the copy? Because it costs time.
 2. The copy can be in another city, for example twenty milliseconds there and back.
@@ -173,7 +170,7 @@ Total: about 15:32.
 
 **Picture:** Night, a clock: 03:12, 20 October. The table payments on main: 9001, shop 12, 30; then 9002, shop 300, 75 with the word “saved”. The entry of 9002 stands at the start of the cable and does not go. Then the main computer goes dark. The console “copy”: INSERT: ERROR: cannot execute INSERT in a read-only transaction. A phone rings on a bedside table; the clock goes to 03:20. Then the console: SELECT pg_promote(); t; Time: 103.504 ms. The sign “copy” turns into “new main database”. The next payment: 9034, shop 41, 20; a small label: “PostgreSQL skips some numbers here”. A bar of 8 minutes: nearly all of it is “a person”, a thin line is “the database”.
 
-1. One night in October, at twelve minutes past three, the main computer dies.
+1. One night in October, two months before the DELETE, the main computer dies.
 2. A shop just got the word saved, for seventy-five dollars. The copy does not have this payment.
 3. Now no shop can take a payment. The copy runs, but it refuses each change.
 4. The phone wakes Mia up. She needs eight minutes to be sure what happened.
@@ -189,7 +186,6 @@ Total: about 15:32.
 3. So it saves sixty dollars of shop eighty-eight, with the number ninety thirty-four.
 4. But the new main database used this number too, for twenty dollars of shop forty-one.
 5. One number, and two payments. Each database has its own log now, and no log has both.
-6. This is the worst moment of such a night.
 
 ### 12. Lock the old one out
 
@@ -204,20 +200,19 @@ Total: about 15:32.
 
 ### 13. Who wakes up at night?
 
-**Picture:** A small watcher program beside each database, and between them a key with a clock: 30 s. Main holds the key and winds the clock again and again. Main goes dark; the clock runs to 0; the copy takes the key and becomes main, green. The old computer comes back with no key: its gate stays closed. A card “Patroni, from its documentation”. Then a cloud with a plug: “managed database: built in”. Then the office of Fernpay in October: the team claps, a banner “We are safe”. At the last sentence, two cards: “a computer breaks”, a green tick; “a person makes a mistake”, a red cross.
+**Picture:** A small watcher program beside each database, and between them a key with a clock: 30 s. Main holds the key and winds the clock again and again. Main goes dark; the clock runs to 0; the copy takes the key and becomes main, green. The old computer comes back with no key: its gate stays closed. A card “Patroni, from its documentation”. Then the office of Fernpay in October: the team claps, a banner “We are safe”. At the last sentence, two cards: “a computer breaks”, a green tick; “a person makes a mistake”, a red cross.
 
 1. A program can do most of this alone. A known one is Patroni.
 2. The main database holds a key that lives for thirty seconds, and renews it all the time.
 3. If it dies, the key ends, and the copy takes it. With no key, no database may take changes.
-4. Many managed databases in the cloud have such a change built in.
-5. After that night, the team at Fernpay said: we have a copy, we are safe.
-6. They were safe from a broken computer, but not from a mistake.
+4. After that night, the team at Fernpay said: we have a copy, we are safe.
+5. They were safe from a broken computer, but not from a mistake.
 
 ### 14. The backup of last night
 
 **Picture:** The office again, the clock: 14:35, 14 December. Two consoles with 0, small. A moon with “02:00”: a program takes all files of main to a third computer, the store: a closed box with the sign “backup, 02:00”. The same command pg_basebackup as before, but no line goes on from main to this box. Then an empty computer, “restored database”: the files go in, it starts: SELECT count(*): 40000, green. Then the row of shop 12: DE9502800012. Beside it the clock 10:15 with the change of this morning: DE9900000012. The old account gets a red frame; an arrow with coins goes to a wrong bank.
 
-1. Back to the afternoon, and to zero bank accounts.
+1. Now back to December, to the afternoon of the DELETE. Mia has zero bank accounts.
 2. Each night at two, a program takes all files of the main database to another computer, the store.
 3. This is the backup. The command is the same as for the copy, but these files follow nobody.
 4. On an empty computer, Mia starts a database from these files. All accounts are there!
@@ -253,7 +248,7 @@ Total: about 15:32.
 2. Mia takes an empty computer, and puts the files of the backup there.
 3. An empty file says: restore. Two lines say where the stored log is, and when to stop.
 4. The database starts, and makes the changes of the stored log.
-5. Then the large transaction comes. Its COMMIT is later than the chosen second, so it stops.
+5. Then the large transaction comes. Its COMMIT is too late, so the database stops before it.
 6. Now it waits, and Mia can look. Forty thousand accounts!
 7. And shop twelve has its new account, from this morning.
 
@@ -283,7 +278,7 @@ Total: about 15:32.
 
 **Picture:** A stopwatch beside three boxes, the test on the Mac with 1.5 GB: “files: 1.2 s”, “stored log: 1.9 s”, “rows back: 0.3 s”. Then the real store of Fernpay: 90 GB, and a thin cable with “100 MB in a second”; the sum under it: 90,000 : 100 = 900 s = 15 min. Then a time line of the afternoon: 14:31 the DELETE, 14:55 the second is found, 15:00 to 15:15 the files, to 15:20 the stored log, 15:41 the rows are back. The 20 minutes of the computer are blue, the 50 minutes of people are grey. At 18:00, a small flag: “money to the shops”. Last, two empty cards with a question mark: “how long can we wait?”, “how much may we lose?”.
 
-1. In a test with one and a half gigabytes, all steps together need less than four seconds.
+1. In a test with one and a half gigabytes, files, log and rows need less than four seconds.
 2. But the real database has ninety gigabytes, and the files come through the network.
 3. With one hundred megabytes in a second, they need fifteen minutes.
 4. Then the stored log of the day needs five more minutes.
@@ -298,8 +293,7 @@ Total: about 15:32.
 2. It gets the log at once, but makes each change only one hour later.
 3. Nine minutes after the mistake, Mia looks there in a test. Still forty thousand accounts.
 4. She must stop this copy now. One hour after the mistake, it makes the same mistake.
-5. The price is one more computer, and somebody must see the mistake in time.
-6. So it helps quickly, but it does not replace the backup.
+5. It costs one more computer, and it does not replace the backup.
 
 ### 22. Try your backup
 
@@ -308,7 +302,7 @@ Total: about 15:32.
 1. Mia was lucky today. In two years, nobody at Fernpay ever tried a backup.
 2. In a test, she takes one piece of the stored log away, and restores.
 3. The files of the backup are right, but the restore stops with an error at the hole.
-4. Only a full restore shows such a hole. So now, a program does it each Monday.
+4. The check of the files did not see it. So now, a program does a full restore each Monday.
 5. It counts the bank accounts, looks for the newest payment, and writes down the time.
 6. If one of the three is wrong, it calls a person.
 
@@ -344,7 +338,6 @@ Total: about 15:32.
 3. The other way goes to the store with the backup, and waits there.
 4. A computer breaks: lock it out, and the copy takes over.
 5. A person makes a mistake: take the backup and the stored log, and stop one second before.
-6. Then only the lost rows go back.
 
 ### 26. When you need no copy
 
@@ -354,13 +347,12 @@ Total: about 15:32.
 2. But you always need a backup, also for the smallest database.
 3. A managed database makes backups for you, and has a button: restore to a point in time.
 4. It gives you a new database beside the old one. The lost rows, you bring back yourself.
-5. So press it one time before you need it.
 
 ### 27. Dos and don’ts
 
 **Picture:** Two cards: Do with three rows, and Do not with two rows.
 
-1. Do store the log beside the backup, because without it, you lose all changes since the night.
+1. Do send the log to the store too, because without it, you lose all changes since the night.
 2. Do restore a backup each week and count, because a hole is silent until you need it.
 3. Do lock the old computer out first, because two main databases cost more than a short pause.
 4. Do not call a copy a backup, because it makes each mistake a moment later.

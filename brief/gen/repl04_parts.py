@@ -10,7 +10,7 @@ DELETE FROM bank_accounts
 WHERE shop_id = 7;
 ```
 
-Most SQL editors run only the marked text, so this can happen to each of us. Without `WHERE`, the command takes all rows. The answer was `DELETE 40000`, and no error.
+Many SQL editors run only the marked text, so this can happen to each of us. Without `WHERE`, the command takes all rows. The answer was `DELETE 40000`, and no error.
 
 The two databases have these names:
 
@@ -38,7 +38,7 @@ Next action: run the box, and look at the copy after the `DELETE`."""
 
 P1 = """A copy needs two things: all files of the main database, and then its log for ever.
 
-This command runs on the new computer, with an empty folder:
+Only read this command. It runs on a new computer, in a folder that is empty, and the box of this part does not need it:
 
 ```bash
 pg_basebackup -h main -U sfz \\
@@ -65,8 +65,8 @@ Then you start PostgreSQL on the new computer. In the test, its first new change
 | What | Time in the test |
 |---|---|
 | All files, 1.5 GB | 3.2 s |
-| One new row is visible on the copy | 1 to 3 ms, one time 28 ms |
-| `DELETE` of 40,000 rows, until the copy is empty | 14 to 18 ms |
+| One new row is visible on the copy | 1.6 to 2.6 ms, and 25 ms for the first one |
+| `DELETE` of 40,000 rows, until the copy is empty | 14.7 to 18.0 ms, five tests |
 
 Both databases were on one Mac. Between two cities, the way through the network comes on top.
 
@@ -82,24 +82,24 @@ The setting is `synchronous_commit`. The values from `remote_write` on also need
 |---|---|---|
 | `off` | in the memory of the main database | a crash of this database |
 | `local` | on its disk | the loss of this computer |
-| `remote_write` | also in the memory of the copy | both computers lose power together |
+| `remote_write` | also in the memory of the copy | the loss of the main computer, and the copy loses power before it writes to its disk |
 | `on` | also on the disk of the copy | the loss of both disks |
 | `remote_apply` | also visible on the copy | the same as `on` |
 
 The line `remote_write` is from the documentation. The others were tested: four programs paid without a pause, and the main database was killed.
 
-| Saved means | We look at | Lost payments in three tests |
+| Saved means | We look at | Lost payments in each test |
 |---|---|---|
-| memory of main | main, after a new start | 334, 2,153, 1,617 |
+| memory of main | main, after a new start | 767, 1,863, 3,694 |
 | disk of main | main, after a new start | 0, 0, 0 |
-| disk of main | the copy | 0, 2, 0 |
+| disk of main | the copy | 1, 3, 1, 2, 0, 1, 2, 0, 4, 4 |
 | disk of the copy | the copy | 0, 0, 0 |
 
-Each test had 15,000 to 40,000 payments that got the word saved.
+Each test had about 17,000 to 47,000 payments that got the word saved. We stopped the program, and not the power. A loss of power was not tested.
 
-The price is time. One payment needed 0.17 ms with the disk of main, and 0.25 ms with the disk of the copy, both on one Mac. If the way to the copy and back takes 20 ms, one connection makes at most 1,000 : 20 = 50 payments in a second. Other connections can pay at the same time.
+The price is time. One payment needed 0.16 ms with the disk of main, and 0.24 ms with the disk of the copy, both on one Mac. If the way to the copy and back takes 20 ms, one connection makes at most 1,000 : 20 = 50 payments in a second. Other connections can pay at the same time.
 
-If the only named copy is off, each `COMMIT` waits for ever. The payment is saved on the main database already, so do not send it again. With two copies, write `ANY 1 (copy_a, copy_b)`: the quicker one is enough.
+If the only named copy is off, each `COMMIT` waits for ever. The payment is saved on the main database already, so do not send it again. With two copies, write `ANY 1 (copy_a, copy_b)`: the quicker one is enough. If main dies, take the copy with the most log, because only this one surely has all payments.
 
 You can also choose for one transaction: `SET LOCAL synchronous_commit = off` is fine for a click in a statistic, and wrong for a payment.
 
@@ -125,7 +125,9 @@ Mia did step 2 too late, and for some minutes, Fernpay had two main databases:
 
 9002 was saved, but the copy did not have it yet. 9034 is two different payments. Why not 9003? PostgreSQL takes such numbers in groups of 32, and a new main database skips the rest of a group.
 
-The repair has an order too. First compare both tables, and enter the two payments that only the old one has into the new one. Only then, make the old one a copy. This tool runs on the old computer, while its database is stopped:
+The repair has an order too. First compare all tables that take changes, and not only the payments. Look for new, changed and deleted rows.
+
+Mia found two payments that only the old one has, and entered them into the new one. Only then, make the old one a copy. Only read this command. It runs on the old computer, while its database is stopped:
 
 ```bash
 pg_rewind -D $PGDATA -R -P --source-server=\\
@@ -134,7 +136,9 @@ pg_rewind -D $PGDATA -R -P --source-server=\\
 
 `-D` is the folder of the old database, and `-R` writes the two marks of a copy. `-P` shows how far it is, and `--source-server` is the new main database.
 
-Be careful: `pg_rewind` throws away all changes that only the old database has. If you are not sure, leave the old one alone, and build a new copy on an empty computer.
+`pg_rewind` needs checksums in the data, or `wal_log_hints = on`. A new PostgreSQL 18 has checksums. An upgraded one perhaps has none: ask with `SHOW data_checksums;`.
+
+Be careful: the tool throws away all changes that only the old database has. If you are not sure, leave the old one alone, and build a new copy on an empty computer.
 
 The program Patroni does steps 1 to 3 alone. The main database holds a key, 30 seconds long in the normal setting, and renews it. If the key ends, a copy takes it, and a database without the key takes no changes.
 
@@ -161,7 +165,15 @@ archive_timeout = 60
 
 In the file, `archive_command` is one line. `%p` is the piece of the log with its folder, and `%f` only its name. `test ! -f` refuses to write over a piece that is there.
 
-A piece has 16 MB. `archive_timeout` closes a piece with changes after 60 seconds. So if all other computers burn, about one minute is lost. In real life, `/store` is on another computer.
+A piece has 16 MB. `archive_timeout` closes a piece with changes after 60 seconds. So if all other computers burn, about one minute is lost.
+
+In a live service, three things are different:
+
+- `/store` is on another computer, and a tool such as pgBackRest sends the pieces. `cp` is for a test.
+- A change of `archive_mode` needs a new start of the database.
+- If the command fails, main keeps all pieces, until its disk is full and it stops. In a test with a closed store, `failed_count` in `pg_stat_archiver` went from 0 to 12, and 6 pieces waited. So a growing `failed_count` must call a person.
+
+How long do you keep all this? Longer than your team needs to see a mistake, for example two weeks. Keep the stored log from the oldest backup on, with no hole: a backup without its log brings back only its own moment.
 
 Now the second. People remember "about half past two". The stored log is exact, and `pg_waldump` prints it:
 
@@ -212,7 +224,9 @@ The pause is the normal action at the target (`recovery_target_action`). You can
 | 14:31:07 | 40,000, and shop 12 is right | take the rows |
 | 14:31:09 | 0 | begin again with the files of the backup |
 
-`SELECT pg_wal_replay_resume();` ends the pause, and makes it a database of its own. Do this only when you need no later time.
+The stored log must have a `COMMIT` after the chosen time. If not, the restore ends with an error, because it cannot know that nothing is missing.
+
+`SELECT pg_wal_replay_resume();` ends the pause, and makes it a database of its own. Do this only when you need no later time. Be careful: the backup brings the settings of main with it. In a test, the new database wrote its own log into the same store. So write `archive_mode = off` into its settings before you start it.
 
 Why not make this one the new main database? After the mistake, 500 payments came in, and it does not have them. So only the lost rows go back, through an extra table on the main database:
 
@@ -251,7 +265,7 @@ What can be wrong with a backup?
 |---|---|
 | A file of the backup is broken | `pg_verifybackup` |
 | The main database cannot store a piece | `pg_stat_archiver`: `failed_count` grows, `last_archived_time` is old |
-| A piece is missing in the store | only a restore: `recovery ended before configured recovery target was reached` |
+| A piece is missing in the store | a look at the list of the pieces, or a restore: `recovery ended before configured recovery target was reached` |
 | Nobody knows the commands | only a restore |
 
 So let a program restore the last backup each week on an empty computer. It counts the rows of an important table, looks for the newest payment, writes down the time, and calls a person if something is wrong.

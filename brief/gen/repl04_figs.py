@@ -9,7 +9,7 @@ def same(wide):
          ("note", 2, ("0 rows, 16 ms later", "0 rows"), "acc"), ("call", 0, 2, ("how many rows?", "how many rows?")), ("reply", 2, 0, ("0", "0"))], wide=wide)
 
 
-SAME = figure("The mistake is on the copy before Mia can look", "One command and two databases, from the top to the bottom.", same(True), same(False), "Measured five times: the copy was empty 14 to 18 ms after the `COMMIT`.")
+SAME = figure("The mistake is on the copy before Mia can look", "One command and two databases, from the top to the bottom.", same(True), same(False), "Measured five times: the copy was empty 14.7 to 18.0 ms after the `COMMIT`.")
 
 
 def build(wide):
@@ -32,14 +32,14 @@ def payments(new):
     def draw(s, x, y):
         for a, b in rows:
             ry = y + 6 + {"9001": 0, "9002": 1, "9034": 2}[a] * 46
-            hue = ("acc" if not new else "peach") if a == "9034" else "peach" if a == "9002" else "stone"
-            s.card(x + 10, ry, 90, 36, a, hue); s.card(x + 112, ry, 196, 36, b, "peach" if a != "9001" else "stone")
+            hue = "peach" if a == "9034" else "stone"
+            s.card(x + 10, ry, 90, 36, a, hue); s.card(x + 112, ry, 196, 36, b, "acc" if a == "9002" else hue)
     return draw
 
 
 L3 = "The payments of two databases after the night. The old main database has 9001 of shop 12, 9002 of shop 300 and 9034 of shop 88. The new main database has 9001 of shop 12 and 9034 of shop 41. 9002 is missing on the new one, and 9034 stands for two different payments."
 V3 = [("Old main database", payments(False)), ("New main database", payments(True))]
-TWO = figure("Number 9034 is two payments, and 9002 is only on the old one", "The table of the payments at 03:45, in both databases.", compare(L3, 148, *V3), compare(L3, 148, *V3, wide=False), "From part 3 of `promote.log`. The clock of the test was set to the night of the story.")
+TWO = figure("Number 9034 is two payments, and 9002 is missing on the new one", "The table of the payments at 03:45, in both databases.", compare(L3, 148, *V3), compare(L3, 148, *V3, wide=False), "From part 3 of `promote.log`. The clock of the test was set to the night of the story.")
 
 
 def store(wide):

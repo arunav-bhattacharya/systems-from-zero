@@ -40,7 +40,7 @@ TRIES = {
   "steps": ["Open a terminal in the `labs` folder. Docker must be on. Keep this terminal for all boxes, and use these commands only here, and never in a real database.",
             "`up -d --wait` starts a main database and a copy in the background, and waits until both are ready. The containers have the names `primary` and `standby`.",
             "`db` is a short name for a long command. `main` and `copy` open the console `psql` in one of them, and `-c` runs one command.",
-            "`fresh` makes the three tables of Fernpay. Guess both counts after the `DELETE`."],
+            "`fresh` deletes the three tables of Fernpay in this lab, and makes them new. Guess both counts after the `DELETE`."],
   "code": sh(r"""
 db() {
   docker compose -f env/postgres-ha.yml "$@"
@@ -136,7 +136,8 @@ level '' on
 """)},
  "take": {"title": "Take over, and make two main databases", "minutes": 4,
   "steps": ["`kill` stops the main database without a goodbye. `pg_promote()` turns the copy into a main database.", "Then the old one starts again, and both take a payment.",
-            "`-At` prints only the values. Guess the numbers of the two payments.", "Never let this happen in a live service: there, lock the old computer out before you run `pg_promote()`."],
+            "`-At` prints only the values. Guess the numbers of the two payments.", "Never let this happen in a live service: there, lock the old computer out before you run `pg_promote()`.",
+            "The last line, `down -v`, stops both databases of this lab and deletes them with all their data."],
   "code": sh(r"""
 LAST="SELECT id, shop_id, amount FROM payments
   ORDER BY id DESC LIMIT 2"
@@ -156,8 +157,9 @@ db down -v
 """)},
  "backup": {"title": "Make a backup, a mistake, and find its second", "minutes": 5,
   "steps": ["The last box deleted both databases, so `fresh` builds new ones. Then `pg_basebackup` makes the backup. In this lab, the folder `/archive` is the store.",
-            "Shop 12 changes its account. `pg_switch_wal()` closes the piece of the log, so that it goes into the store at once.", "After the mistake, two more payments come.",
-            "`pg_waldump` prints the entries of the stored log. `uniq -c` counts the deletes of each transaction. Guess the largest count."],
+            "Shop 12 changes its account. `pg_switch_wal()` closes the piece of the log, so that it goes into the store at once.", "After the mistake, two more payments come. The restore of the next part needs them: it must see a `COMMIT` after the chosen second.",
+            "`pg_waldump` prints the entries of the stored log. `uniq -c` counts the deletes of each transaction. Guess the largest count.",
+            "A second run stops, because `/archive/base` is not empty. Then run `db --profile pitr down -v` first. It deletes all databases of this lab, the backup and the stored log."],
   "code": sh(r"""
 fresh
 on -u postgres primary pg_basebackup -U sfz \
@@ -189,7 +191,8 @@ echo "good:    $GOOD"
 """)},
  "restore": {"title": "Stop before the mistake, and bring the rows back", "minutes": 5,
   "steps": ["`back_to` starts a third database with the files of the backup and the stored log, up to one second. With another second, it deletes its own files and begins again. It never touches the main database.",
-            "First comes a second that is too late, and then the good one. Guess both counts.", "`COPY ... TO STDOUT` writes the rows into a file. On the main database, they go into the extra table `back`, and then only the lost ones go into `bank_accounts`.", "`ON CONFLICT (shop_id) DO NOTHING` leaves each row alone that is already there."],
+            "The first `INSERT` is for the two shops that type their account again before the repair.",
+            "First comes a second that is too late, and then the good one. Guess both counts.", "`COPY ... TO STDOUT` writes the rows into a file. On the main database, they go into the extra table `back`, and then only the lost ones go into `bank_accounts`. `DROP TABLE back` deletes the extra table at the end.", "`ON CONFLICT (shop_id) DO NOTHING` leaves each row alone that is already there."],
   "code": sh(r"""
 back_to() {
   TARGET_TIME="$1" db --profile pitr \
@@ -275,7 +278,7 @@ AFTER = {
  "take": "`pg_promote()` needs about a tenth of a second. Then both databases give out the same number for two different payments. PostgreSQL jumps over some numbers, because it takes them in groups.",
  "backup": "One transaction has 40,000 deletes. Its `COMMIT` has the time of the mistake, and the good second is one second earlier. Your times are different.",
  "restore": "One second after the mistake, the count is 0. One second before it, all accounts are there, and shop 12 has its new one. The rows of the shops 300 and 301 were there already, so 39,998 rows go back. The copy gets them through the log.",
- "hole": "The files of the backup are all right, so `pg_verifybackup` finds nothing. Only the restore stops at the hole. `failed_count` is 0 too: the main database stored this piece without an error, and it does not know that somebody took it away later.",
+ "hole": "The files of the backup are all right, so `pg_verifybackup` finds nothing. The restore stops at the hole. `failed_count` is 0 too: the main database stored this piece without an error, and it does not know that somebody took it away later.",
  "begin": "The script stops at 40,000 rows, and nothing is deleted. With the condition, it deletes one row. The table of the shops defends itself with its foreign keys.",
 }
 if (RUNS / "boxes.log").exists():      # the real output of each box, in the order of the page
@@ -337,9 +340,9 @@ L = {
    {"say": "These are three lines from the stored log of the film, made shorter. Each one has the number of a transaction, the time of its `COMMIT`, and what it did.", "lang": "text",
     "code": "810 14:31:05.456 1 payment\n811 14:31:08.124 40,000 rows\n812 14:45:00.115 2 accounts"},
    {"say": "A restore with a time makes each transaction whose `COMMIT` is at this time or earlier. With 14:31:07, this is 810, and not 811.", "lang": "text",
-    "code": "05.456 <= 07 : make it\n08.124 >  07 : stop before it"},
+    "code": "14:31:05.456 <= 14:31:07\n  make it\n14:31:08.124 >  14:31:07\n  stop before it"},
    {"say": "With 14:31:09, transaction 811 is earlier than the chosen time. So the restored database makes the mistake again, and stops before 812.", "lang": "text",
-    "code": "08.124 <= 09 : make it\n45:00  >  09 : stop"}
+    "code": "14:31:08.124 <= 14:31:09\n  make it\n14:45:00.115 >  14:31:09\n  stop before it"}
   ]
  },
  "lab": {
@@ -388,7 +391,7 @@ L = {
   {"q": "The main database does not wait for its copy. A payment gets the word saved, and then the computer burns. Is the payment on the copy?",
    "options": ["Yes, because saved means that all databases have it", "Perhaps not, if it was not sent yet", "Yes, because the copy asks for it later", "No, because a copy takes only full pieces of the log"],
    "answer": 1,
-   "why": "Saved means here: on the disk of the main database. In one of three tests, 2 of 26,139 payments were missing on the copy. With a wait for the disk of the copy, none was missing."},
+   "why": "Saved means here: on the disk of the main database. In eight of ten tests, one to four of about 25,000 payments were missing on the copy. With a wait for the disk of the copy, none was missing."},
   {"q": "At night, the copy took over. In the morning, somebody switches the old computer on, and its database starts. What is the danger?",
    "options": ["It deletes the new payments", "It takes payments too, and gives out the same numbers", "It slows the new main database down", "No danger, because it becomes a copy by itself"],
    "answer": 1,
@@ -411,7 +414,7 @@ L = {
  ],
  "explain_back": {
   "prompt": "A manager asks: \"We pay for a copy of the database that is always up to date. Why do we need a backup too?\" Explain it in some sentences.",
-  "answer": "The copy helps when a computer breaks: it has the same rows, and it can take over in a moment. But it makes each change of the main database, also a wrong one. If a person deletes all bank accounts, they are gone on the copy some milliseconds later. A backup stays as it was at night. Together with the stored log, it gets us to the second before the mistake. Then we bring only the lost rows back. And we must try this each week, because a hole in the stored log is silent until the bad day."
+  "answer": "The copy helps when a computer breaks: it has the same rows, and it can take over in a moment. But it makes each change of the main database, also a wrong one. If a person deletes all bank accounts, they are gone on the copy some milliseconds later. A backup stays as it was at night. Together with the stored log, it gets us to the second before the mistake. Then we bring only the lost rows back. And we must try this each week, because we often see a hole in the stored log only on the bad day."
  },
  "deeper": {
   "minutes": 6,

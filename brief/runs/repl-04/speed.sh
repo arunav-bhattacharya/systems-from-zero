@@ -24,8 +24,9 @@ crash() { # level, copy named or empty, where we look: pays with 4 clients, kill
   if [ $3 = main ]; then docker start $N-main > /dev/null; ready main; fi
   P $3 -At -c "SELECT id FROM payments" | sort -n > $W/have; A=$(wc -l < $W/ack); M=$(python3 -c "h=set(open('$W/have').read().split()); print(sum(x not in h for x in open('$W/ack').read().split()))"); echo "$1, named '$2': $A payments got the word saved, $M are missing on $3"
   [ $3 = main ] || { docker start $N-main > /dev/null; ready main; }; sleep 2; }
-say "5 the main computer dies in the middle of payments"
+say "4 the program of the main database is killed in the middle of payments"
 for r in 1 2 3; do crash off '' main; done
 for r in 1 2 3; do crash on '' main; done
-for r in 1 2 3; do crash on '' copy; done
+for r in 1 2 3 4 5 6 7 8 9 10; do crash on '' copy; done
 for r in 1 2 3; do crash on copy copy; done
+echo; echo "== end of speed.sh"
