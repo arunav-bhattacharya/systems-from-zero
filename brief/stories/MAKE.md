@@ -82,6 +82,8 @@ For the drawer:
 - A block of dots says how many people one dot is.
 - The last step shows the screen of the opening again, now with the cure.
 
+For a number that a store checks (dist-05): the new holder writes its number first, and only then it reads the state. If it reads first, an old holder can still write in between. And a repair must fit its own rule: the cancelled rows stay in the table, so the unique rule must not count them.
+
 For a second try (dist-01): ask at each step what the person does in the meantime. The app said "we do not know it yet", Frank can pay cash, and later the phone sends the old key again. So the app must cancel first.
 
 For the voice: "Serializable" needs the spoken form "serialyzable" (key `say` of the film, key `voice` in the diagram). Try the spellings of a hard word in one short run before the full voice.
