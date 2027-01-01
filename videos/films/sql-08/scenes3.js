@@ -24,7 +24,7 @@
   S[19] = function () {
     var s = '', col = function (x, name, good, rows) {
       var c = good ? ['#DCEFE4', '#2F6B49'] : ['#F4E2DD', '#8E4636'];
-      s += part('<rect class="sheet" x="' + x + '" y="112" width="548" height="330" rx="14"/><path d="M' + x + ',168 V126 a14,14 0 0 1 14,-14 h520 a14,14 0 0 1 14,14 V168 Z" fill="' + c[0] + '"/>' + text(x + 24, 149, name, { s: 'font-weight:650;fill:' + c[1] }), { on: 1, cls: 'keep', wait: 0 });
+      s += part('<rect class="sheet" x="' + x + '" y="112" width="548" height="330" rx="14"/><path d="M' + x + ',168 V126 a14,14 0 0 1 14,-14 h520 a14,14 0 0 1 14,14 V168 Z" fill="' + c[0] + '"/>' + text(x + 24, 149, name, { s: 'font-weight:650;fill:' + c[1] }), { on: good ? 4 : 1, cls: 'keep', wait: 0 });
       rows.forEach(function (r, i) { s += t.cell(x + 20, 190 + i * 80, 508, 62, r[0], { on: r[1], now: [r[1] + r[2]], wait: r[2] }, r[3]); });
     };
     col(80, 'Count: OFFSET', 0, [['a row is lost, or comes two times', 2, '@lost', 'bad'], ['each later page is slower', 3, '@slower', 'bad'], ['a jump to page 312 is possible', 5, '@each', '']]);

@@ -56,7 +56,7 @@
     s += list(700, 'The list after that', [[60, 'Shop 7'], [54, 'Shop 1'], [41, 'Pharmacy'], null, [39, 'Shop 4'], [38, 'Shop 3']], 3, '@move', '@move') + t.row(740, RY[3], 380, 40, 'Doctor', { on: 3, off: '4@doctor', now: ['3@twenty'], wait: '@doctor' }, 'blue') + t.row(740, RY[3], 380, 40, 'Doctor, skipped', { on: 4, now: ['4@doctor'], wait: '@doctor' }, 'bad');
     s += t.line('M536,' + (RY[4] + 22) + ' C620,' + (RY[4] + 22) + ' 610,' + (RY[3] + 22) + ' 690,' + (RY[3] + 22), { on: 3, wait: '@doctor' }, '#B4553F', 3.4);
     s += t.tx(1126, 128, 'OFFSET 20', { on: 4, now: ['4@skips'], wait: '@skips' }, Object.assign({ a: 'end' }, B));
-    s += t.duo(80, 526, 540, 'Page 1 on the phone', 'Without the doctor', { on: 5, now: ['5@page'], wait: '@page' }, NAVY, { on: 5, wait: '@without' }) + t.duo(660, 526, 540, 'Page 2 starts at Shop 4', 'Miriam never sees the doctor', { on: 4, now: ['5@never'], wait: '@page' }, RED, { on: 5, wait: '@never' }, R);
+    s += t.duo(80, 526, 540, 'Page 1 on the phone', 'Without the doctor', { on: 5, now: ['5@page'], wait: '@page' }, NAVY, { on: 5, wait: '@without' }) + t.duo(660, 526, 540, 'Page 2 starts at Shop 4', 'Miriam never sees the doctor', { on: 5, now: ['5@never'], wait: '@without' }, RED, { on: 5, wait: '@never' }, R);
     return { s: s, dy: 0 };
   };
   S[7] = function () {
