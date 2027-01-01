@@ -6,7 +6,7 @@
   S[2] = function () {
     var s = '', X = 300;
     s += W.who('Zoe', 176, 290, 1.6, { on: 0, now: ['1@zoe'] });
-    s += t.ter(X, 104, 900, 3, 'The end of the log', [['resizing photo 1692', { on: 1, now: ['2@number'], wait: '@last' }], ['resizing photo 1693', { on: 1, now: ['2@number'], wait: L(1, '@last', 150) }], ['resizing photo ' + t.red('...'), { on: 1, now: ['1@line', '2@missing'], wait: L(1, '@last', 300) }]], { on: 1, wait: '@looks' });
+    s += t.ter(X, 104, 900, 3, 'The end of the log', [['resizing photo 1692', { on: 1, now: ['2@number'], wait: '@last' }], ['resizing photo 1693', { on: 1, now: ['2@number'], wait: L(1, '@last', 150) }], ['resizing photo ' + t.red('(no number)'), { on: 1, now: ['1@line', '2@missing'], wait: L(1, '@last', 300) }]], { on: 1, wait: '@looks' });
     s += t.cell(X, 290, 440, 60, 'Memory for objects is full: an error', { on: 3, now: ['3@error'], wait: '@full' }, '') + t.cell(X + 460, 290, 440, 60, 'This log: no error', { on: 4, now: ['4@no'], wait: '@log' }, 'bad');
     s += t.duo(X, 400, 440, 'The test', '10 photos: ready', { on: 5, now: ['5@test'], wait: '@test' }, GREEN, { on: 5, wait: '@ten' }, G) + t.duo(X + 460, 400, 440, 'The night', '2,400 photos: gone', { on: 5, now: ['5@night'], wait: '@night' }, RED, { on: 5, wait: '@two' }, R);
     return { s: s, dy: 12 };
@@ -64,10 +64,10 @@
 
   S[8] = function () {
     var s = '', X = 290, i, x;
-    s += t.pr(80, 104, 440, '', 'The program', 'reads', { on: 1, now: ['1@programs', '3@both'], wait: 0 }, 'blue') + t.pr(760, 104, 440, '', 'Its copy', 'reads', { on: 1, off: '4@writes', now: ['1@programs', '3@both'], wait: 150 }, 'blue') + t.pr(760, 104, 440, '', 'Its copy', 'writes into page 3', { on: 4, now: ['4@copy', '4@writes'], wait: '@writes' }, 'bad');
+    s += t.pr(80, 104, 440, '', 'The program', 'reads', { on: 1, now: ['1@programs', '3@both'], wait: 0 }, 'blue') + t.pr(760, 104, 440, '', 'Its copy', 'reads', { on: 1, off: '4@writes', now: ['1@programs', '3@both'], wait: 150 }, 'blue') + t.pr(760, 104, 440, '', 'Its copy', 'writes into page 3', { on: 4, now: ['4@copy', '4@writes'], wait: '@writes' }, 'blue');
     for (i = 0; i < 5; i++) { x = X + i * 142; s += t.pg(x, 290, 'page ' + (i + 1), { on: 1, now: ['1@pages', '3@set'], wait: L(1, '@same', 0) + i * 80 }, 'ok', 130) + t.cell(x, 354, 130, 44, 'ask first', { on: 2, off: i === 2 ? '4@copies' : undefined, now: ['2@note'], wait: L(2, '@note', 0) + i * 80 }, ''); }
     s += t.line('M300,200 V244 H980 V200 M' + [0, 1, 2, 3, 4].map(function (i) { return (X + 65 + i * 142) + ',244 V280'; }).join(' M'), { on: 1, wait: '@look' });
-    s += t.pg(1050, 290, 'page 3', { on: 4, now: ['4@one', '5@changed'], wait: '@copies' }, 'bad', 150) + t.arrow('M1125,200 V276', 1125, 276, 'd', { on: 4, wait: '@copies' }, '#B4553F') + t.tx(1125, 384, 'its own', { on: 4, now: [], wait: '@copies' }, Object.assign({ a: 'middle' }, R));
+    s += t.pg(1050, 290, 'page 3', { on: 4, now: ['4@one', '5@changed'], wait: '@copies' }, 'blue', 150) + t.arrow('M1125,200 V276', 1125, 276, 'd', { on: 4, wait: '@copies' }) + t.tx(1125, 384, 'its own', { on: 4, now: [], wait: '@copies' }, Object.assign({ a: 'middle' }, B));
     s += t.duo(80, 466, 1120, 'Copy-on-write', 'Only a changed page is there two times', { on: 5, now: ['5@called'], wait: '@changed' }, NAVY, { on: 5, wait: '@only' });
     return { s: s, dy: 12 };
   };
@@ -76,8 +76,8 @@
   S[9] = function () {
     var s = '', X = 300, z = 880 / 1024, row = function (y, n, on, w) { return t.tx(80, y + 36, n, { on: on, now: [], wait: w }, B); };
     s += row(112, 'After fork', 1, 0) + t.cell(X, 112, 512 * z, 56, '512 MB shared', { on: 1, now: ['1@shared'], wait: '@all' }, 'ok');
-    s += row(192, 'After the writes', 2, 0) + t.cell(X, 192, 384 * z, 56, '384 shared', { on: 2, now: [], wait: '@writes' }, 'ok') + t.cell(X + 384 * z, 192, 128 * z, 56, '128', { on: 2, now: [], wait: '@writes' }, 'blue') + t.cell(X + 512 * z, 192, 128 * z, 56, '128', { on: 2, now: ['2@own'], wait: '@hundred' }, 'bad');
-    s += t.tx(X + 384 * z, 282, 'old pages', { on: 2, now: [], wait: '@writes' }, { c: 'k' }) + t.tx(X + 512 * z + 4, 282, 'new pages', { on: 2, now: [], wait: '@hundred' }, { c: 'k' });
+    s += row(192, 'After the writes', 2, 0) + t.cell(X, 192, 384 * z, 56, '384 shared', { on: 2, now: [], wait: '@writes' }, 'ok') + t.cell(X + 384 * z, 192, 128 * z, 56, '128', { on: 2, now: [], wait: '@writes' }, 'blue') + t.cell(X + 512 * z, 192, 128 * z, 56, '128', { on: 2, now: ['2@own'], wait: '@hundred' }, 'q');
+    s += t.tx(X + 512 * z - 8, 282, 'only the program’s', { on: 2, now: [], wait: '@writes' }, { a: 'end', c: 'k' }) + t.tx(X + 512 * z + 8, 282, 'only the copy’s', { on: 2, now: [], wait: '@hundred' }, { c: 'k' });
     s += t.line('M' + X + ',300 V318 H' + (X + 640 * z) + ' V300', { on: 3, wait: '@six' }) + t.tx(X + 320 * z, 350, '640 MB for both together', { on: 3, now: ['3@forty'], wait: '@forty' }, Object.assign({ a: 'middle' }, G));
     s += row(376, 'Two full copies', 3, '@not') + t.cell(X, 376, 1024 * z, 56, '1,024 MB', { on: 3, now: ['4@all'], wait: '@not' }, 'off');
     s += t.duo(80, 484, 1120, 'The promise is 1,024 MB', 'If one of them writes into each page, both together need it all', { on: 4, now: ['4@promise'], wait: '@promise' }, RED, { on: 4, wait: '@writes' });

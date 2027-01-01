@@ -10,3 +10,4 @@ Change only the row of your lesson, and only the column of your side. A date, or
 | net-01 | 2026-12-31 | no: can start now | no: drawn and checked on 2026-12-31 with estimated word times (`ready.py net-01 scenes`: READY). Left after the real times: `time`, `check empty scan`, slides, `record` | no | no |
 | net-12 | 2026-12-31 | no: can start now | no: drawn and checked on 2026-12-31 with estimated word times (`ready.py net-12 scenes`: READY). Left after the real times: `time`, `check empty scan`, slides, `record` | no | no |
 | os-02 | 2026-12-31 | no: can start now | no: drawn and checked on 2026-12-31 with estimated word times (`ready.py os-02 scenes`: READY). Left after the real times: `time`, `check empty scan`, slides, `record` | no | no |
+| os-07 | 2026-12-31 | no: can start now | no: drawn and checked on 2026-12-31 with estimated word times (`ready.py os-07 scenes`: READY). Left after the real times: `time`, `check empty scan`, slides, `record` | no | no |

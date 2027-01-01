@@ -49,7 +49,7 @@
 | 22 | Dos and don’ts |  | 37 s |
 | 23 | Two o’clock again, and your turn |  | 18 s |
 
-Total: about 10:58.
+Total: about 10:57.
 
 ### 1. The number 137
 
@@ -179,7 +179,7 @@ Total: about 10:58.
 1. Why does the program get no error?
 2. When it asked for the memory, all was well, and the answer was yes.
 3. Later, it only writes a number into a page. To such a line of code, nobody can say no.
-4. The limit is full, and a page is needed now. First, the kernel takes back pages of unchanged files.
+4. The limit is full, and a page is needed now. First, the kernel takes back unchanged file pages.
 5. If this is not enough, it must end a program. This part of the kernel is called the OOM killer.
 
 ### 14. Who must leave?

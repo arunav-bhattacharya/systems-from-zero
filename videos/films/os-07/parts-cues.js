@@ -1,5 +1,5 @@
 // signs on the things that the voice explains, made from signs.txt by cv.py DIR signs
-KIT.cues = {"2": [[2, "missing", "bad", "...", 1], [4, "no", "bad", "This log: no error", 0], [5, "night", "bad", "2,400 photos: gone", 0]],
+KIT.cues = {"2": [[2, "missing", "bad", "(no number)", 1], [4, "no", "bad", "This log: no error", 0], [5, "night", "bad", "2,400 photos: gone", 0]],
  "3": [[1, "tickets", "look", "110 tickets", 0], [2, "seat", "good", "100 people get a seat", 0], [3, "promise", "look", "A ticket is only a promise", 0]],
  "4": [[1, "ten", "bad", "10 too many", 1], [3, "most", "bad", "must stay", 1], [4, "large", "bad", "The promise was too large", 0]],
  "5": [[3, "kill", "bad", "no defence", 0], [5, "true", "bad", "true: OOM, out of memory", 0], [6, "who", "look", "Who was it?", 0]],
@@ -15,8 +15,8 @@ KIT.cues = {"2": [[2, "missing", "bad", "...", 1], [4, "no", "bad", "This log: n
  "15": [[4, "one", "look", "status 1", 0], [6, "no", "bad", "no error", 1]],
  "16": [[2, "calm", "good", "heap: 449 MB", 0], [3, "not", "bad", "The poster is outside the heap", 0], [4, "eight", "bad", "process: 879 MB", 0]],
  "17": [[5, "limit", "bad", "limit 1,024 MB", 1], [6, "green", "look", "MB: always green", 0]],
- "18": [[4, "lost", "bad", "lost", 1], [5, "sixteen", "bad", "Not the place of the fault", 0]],
+ "18": [[4, "lost", "bad", "lost", 1], [5, "two", "look", "The place of the fault", 0]],
  "19": [[1, "room", "good", "1,095 MB: the full need", 0], [2, "zero", "good", "2400 photos", 0]],
  "20": [[4, "nine", "bad", "Then: a 9 to the largest program", 0], [5, "nothing", "bad", "The program itself can say nothing", 0]],
- "21": [[1, "alive", "good", "stay alive", 0], [4, "more#3", "bad", "repair it", 0]],
+ "21": [[1, "alive", "good", "stay alive", 0], [3, "bad", "bad", "a bad end", 0], [4, "moves", "bad", "a later end", 0]],
  "23": [[1, "ready", "good", "The poster is ready", 0]]};
