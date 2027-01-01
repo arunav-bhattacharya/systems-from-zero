@@ -33,7 +33,7 @@ STAGE = {
         {"part": 1, "title": "Read a plan from the bottom", "show": ALL,
          "beats": [
              {"say": "Grace asks the database for the plan of a small question.", "mark": ["grace"], "move": [[GD, "req", 0]], "notes": [["left", "EXPLAIN ANALYZE", "sand"]]},
-             {"say": "The lowest step runs first. It goes down the index for one customer.", "mark": ["db", "index"], "move": [[DI, "back", 0, "back"]], "notes": [["right", "4 pages", "sand"]]},
+             {"say": "In this plan, the lowest step runs first. It goes down the index for one customer.", "mark": ["db", "index"], "move": [[DI, "back", 0, "back"]], "notes": [["right", "4 pages", "sand"]]},
              {"say": "It finds fourteen rows in the table, and the step above sorts them.", "mark": ["table"], "move": [[DL, "back", 0, "back"], [GD, "msg", 800, "back"]], "notes": [["table", "14 pages", "mint"]]},
          ]},
         {"part": 2, "title": "Four numbers show the fault", "show": ALL,
@@ -46,7 +46,7 @@ STAGE = {
          "beats": [
              {"say": "First try: the date in front. All shops are mixed in December.", "mark": ["index"], "move": [[GD, "write", 0], [DI, "write", 500]], "notes": [["right", "3,652 pages", "danger"]]},
              {"say": "Second try: the shop in front, and then the date.", "mark": ["grace", "index"], "move": [[GD, "write", 0], [DI, "write", 500]], "notes": [["right", "shop, then date", "sand"]]},
-             {"say": "Now December of this shop is one place in the index.", "mark": ["index", "shop"], "move": [[DI, "back", 0, "back"]], "notes": [["right", "400 pages", "mint"]]},
+             {"say": "Now December of this shop is one place in the index.", "mark": ["index", "shop"], "move": [[DI, "back", 0, "back"]], "notes": [["right", "5 pages", "mint"]]},
          ]},
         {"part": 4, "title": "Richer and smaller", "show": ALL,
          "beats": [
@@ -63,7 +63,7 @@ STAGE = {
         {"part": 6, "title": "The price, and the index that nobody uses", "show": ALL,
          "callout": ["insight", "Rule", "Equal columns first, then the range. Then read the plan, and count the pages."],
          "beats": [
-             {"say": "Each new payment goes into the table, and also into each index.", "mark": ["db"], "move": [[DL, "write", 0], [DI, "write", 400]], "notes": [["mid", "10 indexes: 19 s", "danger"]]},
+             {"say": "Each new payment goes into the table, and also into each of ten indexes.", "mark": ["db"], "move": [[DL, "write", 0], [DI, "write", 400]], "notes": [["mid", "1 million rows: 19 s", "danger"]]},
              {"say": "So Grace looks at the counters, and she removes an index that nobody uses.", "mark": ["grace"], "move": [[GD, "req", 0]], "notes": [["left", "0 uses", "sand"]]},
              {"say": "The shop has its statement at once.", "mark": ["shop"], "move": [[MD, "req", 0], [MD, "msg", 700, "back"]], "notes": [["shop", "400 payments", "mint"]]},
          ]},

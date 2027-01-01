@@ -18,7 +18,7 @@ SOL = f"{lab}/solution/resources/sfz/store/l07/"
 UP = "docker compose -f env/postgres.yml up -d --wait"
 DB = "docker compose -f env/postgres.yml exec db psql -U sfz"
 X = "EXPLAIN (ANALYZE, COSTS OFF)"
-STATEMENT = "SELECT paid_at, amount FROM payments\nWHERE shop_id = 1000 AND paid_at >= '2026-12-01' AND paid_at < '2027-01-01'\nORDER BY paid_at DESC;"
+STATEMENT = "SELECT paid_at, amount FROM payments\nWHERE shop_id = 1000\n  AND paid_at >= '2026-12-01' AND paid_at < '2027-01-01'\nORDER BY paid_at DESC;"
 
 
 def psql(src):
@@ -26,7 +26,7 @@ def psql(src):
 
 
 def sql(path):      # a solution file of the lab, without its comment lines
-    return "\n".join(l for l in (ROOT / path).read_text().splitlines() if not l.startswith("--")).strip() + "\n"
+    return "\n".join(l.split(" --")[0].rstrip() for l in (ROOT / path).read_text().splitlines() if not l.startswith("--") and l.split(" --")[0].strip()).strip() + "\n"
 
 
 def data():         # the same tables as in brief/runs/store-07/data.sql, without its comment lines
@@ -35,12 +35,14 @@ def data():         # the same tables as in brief/runs/store-07/data.sql, withou
 
 TRIES = {
  "make": {"title": "Make ten million payments, and look at the indexes", "minutes": 6,
-  "steps": [f"Open a terminal in the `labs` folder. Start PostgreSQL 18 with `{UP}`. You need 6 GB of free disk.", f"Open the SQL console with `{DB}`.",
+  "steps": [f"Open a terminal in the `labs` folder. Start PostgreSQL 18 with `{UP}`. You need 5 GB of free disk.", f"Open the SQL console with `{DB}`.",
             "Run the box. The tables need about one minute.", "Find the three columns of `payments_customer_idx`. Keep this console open for all boxes."],
   "code": psql(data() + f"""
 SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'payments';
 SELECT count(*) AS payments, count(DISTINCT customer_id) AS customers
-FROM payments WHERE shop_id = 1000 AND paid_at >= '2026-12-01' AND paid_at < '2027-01-01';
+FROM payments
+WHERE shop_id = 1000
+  AND paid_at >= '2026-12-01' AND paid_at < '2027-01-01';
 """)},
  "plan": {"title": "Read two small plans", "minutes": 4,
   "steps": ["The first line only wakes up the console: the first question of a new console has some pages more.", "In the first plan, begin at `Index Scan`. Then read the step above it.",
@@ -48,11 +50,13 @@ FROM payments WHERE shop_id = 1000 AND paid_at >= '2026-12-01' AND paid_at < '20
   "code": psql(f"""
 SELECT count(*) FROM payments WHERE customer_id = 4241;
 {X}
-SELECT paid_at, amount FROM payments WHERE customer_id = 4242 ORDER BY paid_at DESC;
+SELECT paid_at, amount FROM payments
+WHERE customer_id = 4242 ORDER BY paid_at DESC;
 {X}
 SELECT p.paid_at, p.amount, s.name
 FROM payments p JOIN shops s ON s.shop_id = p.shop_id
-WHERE p.customer_id = 4242 AND p.paid_at >= '2026-06-01' ORDER BY p.paid_at DESC;
+WHERE p.customer_id = 4242 AND p.paid_at >= '2026-06-01'
+ORDER BY p.paid_at DESC;
 """)},
  "slow": {"title": "Find the fault in the slow plan", "minutes": 4,
   "steps": ["The first plan is the statement of shop 1000. Multiply `rows` and `Rows Removed by Filter` by `loops`.", "`SET enable_seqscan = off` tells PostgreSQL to avoid a scan. This is only for a look, and not for a service.",
@@ -80,25 +84,33 @@ CREATE INDEX payments_shop_idx ON payments (shop_id, paid_at);
   "steps": ["The box makes the index again with the amount in it. Find the new name of the step, and the pages.", "Then it makes two indexes for the open payments, one with all rows and one with few. Guess the two sizes."],
   "code": psql(f"""
 DROP INDEX payments_shop_idx;
-CREATE INDEX payments_shop_idx ON payments (shop_id, paid_at) INCLUDE (amount);
+CREATE INDEX payments_shop_idx ON payments (shop_id, paid_at)
+  INCLUDE (amount);
 {X}
 {STATEMENT}
 CREATE INDEX payments_status_idx ON payments (status, paid_at);
-CREATE INDEX payments_open_idx ON payments (paid_at) WHERE status = 'open';
-SELECT relname, pg_size_pretty(pg_relation_size(oid)) AS size FROM pg_class
-WHERE relname IN ('payments_shop_idx', 'payments_status_idx', 'payments_open_idx') ORDER BY relname;
+CREATE INDEX payments_open_idx ON payments (paid_at)
+  WHERE status = 'open';
+SELECT relname, pg_size_pretty(pg_relation_size(oid)) AS size
+FROM pg_class
+WHERE relname IN ('payments_shop_idx', 'payments_status_idx',
+                  'payments_open_idx')
+ORDER BY relname;
 DROP INDEX payments_status_idx;
 {X}
-SELECT payment_no, paid_at, amount FROM payments WHERE status = 'open' ORDER BY paid_at LIMIT 20;
+SELECT payment_no, paid_at, amount FROM payments
+WHERE status = 'open' ORDER BY paid_at LIMIT 20;
 """)},
  "ignored": {"title": "Four questions that do not use their index", "minutes": 5,
   "steps": ["Each column of this box has an index. Guess for each plan: `Index Cond` or `Filter`?", "For the email, the box makes the right index, and asks again."],
   "code": psql(f"""
 {X}
-SELECT name FROM customers WHERE lower(email) = 'person4242@example.com';
+SELECT name FROM customers
+WHERE lower(email) = 'person4242@example.com';
 CREATE INDEX customers_lower_idx ON customers (lower(email));
 {X}
-SELECT name FROM customers WHERE lower(email) = 'person4242@example.com';
+SELECT name FROM customers
+WHERE lower(email) = 'person4242@example.com';
 {X}
 SELECT name FROM customers WHERE phone LIKE '%4242';
 {X}
@@ -145,7 +157,8 @@ REFS = {
           {"title": "PostgreSQL 18: Partial indexes", "url": PG + "indexes-partial.html", "kind": "docs"}],
  "ignored": [{"title": "PostgreSQL 18: Indexes on expressions", "url": PG + "indexes-expressional.html", "kind": "docs"},
              {"title": "PostgreSQL 18: Operator classes (text_pattern_ops)", "url": PG + "indexes-opclass.html", "kind": "docs"}],
- "price": [{"title": "PostgreSQL 18: The statistics views (pg_stat_user_indexes)", "url": PG + "monitoring-stats.html", "kind": "docs"},
+ "price": [{"title": "PostgreSQL 18: CREATE INDEX (CONCURRENTLY)", "url": PG + "sql-createindex.html", "kind": "docs"},
+           {"title": "PostgreSQL 18: The statistics views (pg_stat_user_indexes)", "url": PG + "monitoring-stats.html", "kind": "docs"},
            {"title": "PostgreSQL 18: Constraints (foreign keys)", "url": PG + "ddl-constraints.html", "kind": "docs"}],
 }
 FIGS = {"places": F.PLACES, "tree": F.TREE, "order": F.ORDER, "cover": F.COVER, "half": F.HALF, "price": F.PRICE}
@@ -189,11 +202,11 @@ L = {
    {"say": "Each shop sees its open payments, the oldest one first. Begin with the query, and mark the parts: two columns with `=`, one order, three columns to show.", "lang": "sql",
     "code": "SELECT payment_no, paid_at, amount FROM payments\nWHERE status = 'open' AND shop_id = 1000   -- two columns with =\nORDER BY paid_at;                          -- one order"},
    {"say": "Read the plan with the indexes that are there. PostgreSQL uses `payments_shop_idx` for the shop. But the status is not in this index, so it goes to the table for each of the 4,913 payments of the shop. It throws away 4,864 of them.", "lang": "text",
-    "code": "Sort (actual time=96.220..96.222 rows=49.00 loops=1)\n  Sort Key: paid_at\n  ->  Bitmap Heap Scan on payments (... rows=49.00 loops=1)\n        Recheck Cond: (shop_id = 1000)\n        Filter: (status = 'open'::text)\n        Rows Removed by Filter: 4864\n        Buffers: shared hit=229 read=4656"},
+    "code": "Sort (actual time=100.571..100.573 rows=49.00 loops=1)\n  Sort Key: paid_at\n  Buffers: shared hit=232 read=4653\n  ->  Bitmap Heap Scan on payments\n          (... rows=49.00 loops=1)\n        Recheck Cond: (shop_id = 1000)\n        Filter: (status = 'open'::text)\n        Rows Removed by Filter: 4864"},
    {"say": "Choose the columns. The shop has `=`, so it comes first. The time is the order, so it comes next. The status always has the same value, so make it the condition of a partial index. The other two columns are only shown.", "lang": "sql",
     "code": "CREATE INDEX payments_shop_open_idx ON payments (shop_id, paid_at)\n    INCLUDE (payment_no, amount) WHERE status = 'open';"},
    {"say": "Read the plan again. No row is removed, and no `Sort` is left: 10 pages, and not 4,885. The new index is small, because only one of 100 payments is open.", "lang": "text",
-    "code": "Index Only Scan using payments_shop_open_idx on payments\n    (actual time=0.004..0.008 rows=49.00 loops=1)\n  Index Cond: (shop_id = 1000)\n  Heap Fetches: 0\n  Buffers: shared hit=10\n\nsize of the index: 4864 kB"}
+    "code": "Index Only Scan using payments_shop_open_idx on payments\n    (actual time=0.005..0.012 rows=49.00 loops=1)\n  Index Cond: (shop_id = 1000)\n  Heap Fetches: 0\n  Buffers: shared hit=10\n\nsize of the index: 4864 kB"}
   ]
  },
  "lab": {
@@ -227,7 +240,7 @@ L = {
   "Look at four numbers: rows, loops, removed rows and pages. Rows and removed rows count for one loop, so multiply them.",
   "Put the columns with `=` first, and then the range. The shop first needs 400 pages, and the date first needs 3,652.",
   "`INCLUDE` saves the trips to the table, and a partial index holds only the rows that you ask for.",
-  "PostgreSQL ignores an index when its first column is missing, when a function hides the column, or when you ask for half of the table."
+  "An index is ignored when its first column is missing, or a function hides the column. It is also ignored for the end of a value, and for half of the table."
  ],
  "quiz": [
   {"q": "A plan shows `Index Scan`, both columns of the query behind `Index Cond`, and `Buffers: shared hit=3652` for 400 rows. What does it tell you?",
@@ -259,7 +272,7 @@ L = {
  "terms": [
   {"term": "Plan", "plain": "The list of steps that the database takes for a query. `EXPLAIN` shows it."},
   {"term": "Seq Scan", "plain": "To read each page of a table and test each row (sequential scan)."},
-  {"term": "Index Cond", "plain": "A condition that limits which part of the index is read."},
+  {"term": "Index Cond", "plain": "A condition that is tested on the entries of an index. The piece that is read is small only if the column order fits."},
   {"term": "Filter", "plain": "A condition that is tested after a row is read. The rows that fail are counted as removed."},
   {"term": "Buffers", "plain": "The count of 8 KB pages that a step used, with all steps below it."},
   {"term": "Covering index", "plain": "An index that holds all columns of a query, often with `INCLUDE`. The table is not read."},

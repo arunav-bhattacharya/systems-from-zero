@@ -40,7 +40,7 @@ What the words do:
 
 `ANALYZE` also runs an `UPDATE` or a `DELETE`. To look at such a plan, write `BEGIN` before it and `ROLLBACK` after it. `ROLLBACK` takes the change back.
 
-Each step begins with an arrow `->`, and a step gives its rows to the step above. If two steps stand on the same level under one step, this step uses both.
+Each step begins with an arrow `->`, and a step gives its rows to the step above. If two steps stand on the same level under one step, this step uses both. Under a `Nested Loop`, two steps stand equally far to the right. There, the upper one begins.
 
 The box has a plan with such a pair. The support team wants the payments of customer 4242 since June, with the names of the shops. A `Nested Loop` takes each row from its first child, and runs its second child one time for it.
 
@@ -62,23 +62,27 @@ The three loops come from three processes. For a large table, PostgreSQL starts 
 
 Two words look alike and mean different things:
 
-- `Index Cond`: this condition limits which part of the index is read.
+- `Index Cond`: this condition is tested on the entries of the index. It makes the piece that is read small only if the order of the columns fits.
 - `Filter`: this condition is tested after the row is read. The rows that fail are counted in `Rows Removed by Filter`.
 
-Why does the database not use `payments_customer_idx`? It compares two guesses. `EXPLAIN` without `COSTS OFF` shows them: about 296,000 for the scan and 325,000 for the index. The unit is not time. One page that is read in order counts as 1. The smaller guess wins.
+Why does the database not use `payments_customer_idx`? It compares two guesses. `EXPLAIN` without `COSTS OFF` shows them: about 296,000 for the scan and 325,000 for the index. One page that is read in order counts as 1, and a jump as 4. The smaller guess wins.
 
-With the scan switched off, the plan says `Index Scan`, and it uses about 49,700 pages. This is the whole index, and the 400 rows. So an index whose first column is missing can be used, but it is a long way.
+With the scan switched off, the plan says `Index Scan`, and it uses about 49,700 pages. This is the whole index, and the 400 rows.
 
-With few customers, it is a short way. PostgreSQL 18 then goes down the index one time for each customer, and the line `Index Searches` counts this:
+The number of customers decides. PostgreSQL 18 can go down the index one time for each customer. This is called a skip scan, and the line `Index Searches` counts it:
 
-| Customers in the table | Plan | `Index Searches` |
-|---|---|---|
-| 1, the test table with 1,000 rows | Index Scan | 2 |
-| 10 | Bitmap Index Scan | 12 |
-| 1,000 | Index Scan | 1,002 |
-| 10,000 | Index Scan | 10,002 |
-| 20,000 | Index Scan | 20,002 |
-| 50,000, 100,000 and 500,000 | Parallel Seq Scan | none |
+| Customers | Plan | `Index Searches` | Pages |
+|---|---|---|---|
+| 1, the test table with 1,000 rows | Index Scan | 2 | 7 |
+| 10 | Bitmap Index Scan | 12 | 457 |
+| 1,000 | Index Scan | 1,002 | 4,426 |
+| 10,000 | Index Scan | 10,002 | 40,422 |
+| 20,000 | Index Scan | 20,002 | 80,422 |
+| 50,000, 100,000 and 500,000 | Parallel Seq Scan | none | 222,272 |
+
+With 10 customers, this way is short. With 20,000, it uses more pages than the whole index has, because the upper pages are used again for each customer. With more, PostgreSQL leaves this way.
+
+Why 12 searches for 10 customers? The database does not know the customers before it looks. When the question named all ten, it made 10 searches. Without the names, it made two more.
 
 So a test with few customers does not show the fault.
 
@@ -150,7 +154,9 @@ The type hides in the program. In Java, `setBigDecimal` sends a `numeric`, and `
 
 `text_pattern_ops` sorts a text by its single letters, and not by the rules of a language. The normal order of this database follows a language. So even `phone LIKE '+155542%'` reads the table with the normal index. With `text_pattern_ops`, it used the index.
 
-A date from a time is a function too. `paid_at::date = '2026-12-24'` read 27,348 pages, and the range `paid_at >= '2026-12-24' AND paid_at < '2026-12-25'` read 79. An index on `paid_at::date` is not possible here. The day depends on the time zone of the console. But an index needs a function that always gives the same result.
+A date from a time is a function too. With an index on `(paid_at)`, the condition `paid_at::date = '2026-12-24'` read 27,348 pages. The range `paid_at >= '2026-12-24' AND paid_at < '2026-12-25'` read 79.
+
+An index on `paid_at::date` is not possible here. The day depends on the time zone of the console. But an index needs a function that always gives the same result.
 
 For the last line, PostgreSQL is right. The scan reads each page one time. With the index, the plan counts 5,045,509 looks at pages, because the rows with one amount lie everywhere.
 
@@ -178,6 +184,15 @@ Which indexes do you make first?
 1. The primary key has one already.
 2. A column that points to another table (a foreign key) has none. PostgreSQL does not make it for you. Without it, to delete a shop means to scan all payments.
 3. Add others only after you read a plan.
+
+In a live service, a plain `CREATE INDEX` stops each insert, update and delete on the table until the index is ready. Reading still works. `CREATE INDEX CONCURRENTLY` reads the table two times and takes longer, but new payments come in:
+
+| Two runs each | The index | One new payment meanwhile |
+|---|---|---|
+| `CREATE INDEX` | 4.8 and 5.9 s | 3.8 and 4.9 s |
+| `CREATE INDEX CONCURRENTLY` | 6.5 and 7.0 s | 1 and 3 ms |
+
+It cannot stand between `BEGIN` and `COMMIT`. If it fails, an index with the mark `INVALID` stays, and you remove it with `DROP INDEX`. The boxes of this page use the plain form, because nobody else works there.
 
 Three cases where you need no index: a table with 1,000 rows, a value that nearly all rows have, and a table that nobody searches.
 

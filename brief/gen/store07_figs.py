@@ -74,7 +74,7 @@ COVER = figure("With the amount in the index, 395 trips to the table are gone", 
 R5 = [("scan", 2.5, "2.5 s", "mint"), ("index", 73.7, "73.7 s", "peach")]
 L5 = "Bar chart of the time to read half of the table: 2.5 seconds with a scan, 73.7 seconds with the index on the amount."
 HALF = figure("For half of the table, the scan is the quick way", "Time to read all payments of 50 euros or more: 5,052,316 of 10,000,000 rows.",
-              bars(R5, 73.7, L5, 0), bars(R5, 73.7, L5, 0, wide=False), "One run each, with a disk of 500 MB in a second. For the second bar, the scan was switched off. An earlier run needed 79.6 s.")
+              bars(R5, 73.7, L5, 0), bars(R5, 73.7, L5, 0, wide=False), "One run each, with a disk of 500 MB in a second. For the second bar, the scan was switched off.")
 
 R6 = [("1 index", 0.94, "0.9 s", "mint"), ("10 indexes", 19.0, "19.0 s", "peach")]
 L6 = "Bar chart of the time to insert one million payments: 0.9 seconds with one index, 19.0 seconds with ten."

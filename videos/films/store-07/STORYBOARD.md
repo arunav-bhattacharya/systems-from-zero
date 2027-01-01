@@ -19,51 +19,53 @@
 3. The disk of the test is held at 500 MB in a second. Many disks in a cloud are slower, and the disk of a new computer is quicker. The times change from run to run.
 4. PostgreSQL 18 can also use an index without its first column. It jumps from value to value, and this helps when there are few values. With 500,000 customers, it reads the whole index.
 5. With narrow indexes, wide rows or other settings, PostgreSQL can choose to read the whole index and not the table. On this computer, this was quicker than the scan, but it was still about 50,000 pages.
-6. In steps 13 and 21, Grace switches off a kind of scan for one test. Do not do this in a service.
+6. In steps 13 and 21, Grace works in a copy of the database, and she switches off a kind of scan for one test. Do not do this in a service.
 7. An Index Only Scan still goes to the table for a row that changed a short time ago, until the database cleans up (VACUUM).
 8. One million new rows in step 22 go into an empty table with no limit for the disk.
-9. The six entries in steps 6 and 16 are an example. The names, the shops and the numbers are invented.
+9. With CONCURRENTLY, the index itself takes longer to make: about 7 seconds and not 5 in the test.
+10. The uses in step 23 come from a test with 278 questions.
+11. The six entries in steps 6 and 16 are an example. The names, the shops and the numbers are invented.
 
 ## Steps
 
 | Step | Title | View | About |
 |---|---|---|---|
-| 1 | The index is there, and nobody uses it |  | 43 s |
+| 1 | The index is there, and nobody uses it |  | 42 s |
 | 2 | The table and its index |  | 43 s |
 | 3 | A telephone book |  | 25 s |
 | 4 | All people with the name Anna |  | 25 s |
-| 5 | A second book |  | 28 s |
-| 6 | The shop is in many places |  | 39 s |
-| 7 | Ask the database |  | 34 s |
+| 5 | A second book |  | 23 s |
+| 6 | The shop is in many places |  | 43 s |
+| 7 | Ask the database |  | 28 s |
 | 8 | Read it from the bottom |  | 32 s |
 | 9 | Count the pages |  | 38 s |
 | 10 | Now the slow question |  | 27 s |
-| 11 | How many rows did it throw away? |  | 39 s |
+| 11 | How many rows did it throw away? |  | 35 s |
 | 12 | Four numbers for each step |  | 31 s |
-| 13 | Why the database says no |  | 39 s |
+| 13 | Why the database says no |  | 47 s |
 | 14 | First try: the date in front |  | 37 s |
 | 15 | The shop in front |  | 28 s |
-| 16 | What is equal comes first |  | 41 s |
+| 16 | What is equal comes first |  | 43 s |
 | 17 | Save the way to the table |  | 43 s |
 | 18 | An index for some rows |  | 37 s |
 | 19 | A function hides the column |  | 34 s |
-| 20 | The order starts at the front |  | 29 s |
-| 21 | Sometimes the database is right |  | 35 s |
+| 20 | The order starts at the front |  | 34 s |
+| 21 | Sometimes the database is right |  | 37 s |
 | 22 | An index for each question? |  | 30 s |
 | 23 | The index that nobody asks |  | 36 s |
-| 24 | From the question to the rows |  | 25 s |
+| 24 | From the question to the rows |  | 22 s |
 | 25 | When you need no index |  | 26 s |
 | 26 | Dos and don’ts |  | 34 s |
-| 27 | The statement is there, and your turn |  | 31 s |
+| 27 | The statement is there, and your turn |  | 35 s |
 
-Total: about 15:09.
+Total: about 15:16.
 
 ### 1. The index is there, and nobody uses it
 
-**Picture:** Grace at her desk in the office, a laptop in front of her. The window of the laptop: the statement of December for shop 1000, and a wheel that turns for nearly three seconds. Then a line: the index, with the shop and the date in it. Behind the scene: a wall with many small doors in exact rows, and 12 red doors spread over the full wall. A person with a list walks from one to the next. Expected: “400 rows, one place”. Wrong: “All rows read”. At the title, the 12 doors stand side by side in one short green row.
+**Picture:** Grace at her desk in the office, a laptop in front of her. The window of the laptop: the statement of December for shop 1000, and a wheel that turns for nearly three seconds. Then a line: the index, with the shop and the date in it. Behind the scene: a wall with many small doors in exact rows, and 12 red doors spread over the full wall. A person with a list walks from one to the next. Expected: “400 entries, one place”. Wrong: “All rows read”. At the title, the 12 doors stand side by side in one short green row.
 
-1. A shop asks for its statement of December. In the app, Grace waits nearly three seconds for it.
-2. She knows a cure: an index, a sorted list beside the table, with a quick way to each value.
+1. A shop asks for its December statement, a list of its payments. This takes nearly three seconds.
+2. Grace knows a cure: an index, a sorted list beside the table, with a quick way to each value.
 3. She looks, and an index is already there. The shop and the date are both in it.
 4. But each statement still takes nearly three seconds, and no error comes.
 5. In this index, the rows of one shop lie far apart. So the database reads the whole table.
@@ -109,7 +111,6 @@ Total: about 15:09.
 2. There, all the Annas stand one after the other, and you open only one place.
 3. But this book has a price. When a new person comes, you must write the name into both books.
 4. So you do not make a third book when nobody asks for it.
-5. Keep the telephone book in mind, because an index works in the same way.
 
 ### 6. The shop is in many places
 
@@ -120,19 +121,19 @@ Total: about 15:09.
 3. All payments of customer one stand side by side. This is what the other list needs.
 4. But shop one thousand is in line two, in line four, and in line six.
 5. In the real table, the four hundred payments come from four hundred different customers.
-6. So they lie in four hundred places of the index, and the question names no customer.
-7. This is only an idea. Now Grace wants a proof.
+6. So they lie in four hundred places of the index.
+7. But the question names no customer, so the database does not know where to begin.
+8. This is only an idea. Now Grace wants a proof.
 
 ### 7. Ask the database
 
-**Picture:** The terminal. Grace types EXPLAIN (ANALYZE, COSTS OFF) and the small query: SELECT paid_at, amount FROM payments WHERE customer_id = 4242 ORDER BY paid_at DESC. Three small cards come, each at its word: EXPLAIN: show the plan. ANALYZE: run it, and count. COSTS OFF: leave the guesses out.
+**Picture:** The terminal. Grace types EXPLAIN (ANALYZE, COSTS OFF) and the small query: SELECT paid_at, amount FROM payments WHERE customer_id = 4242 ORDER BY paid_at DESC. Two small cards come, each at its word: EXPLAIN: show the plan. ANALYZE: run it, and count. COSTS OFF stays small and grey in the command, and the voice does not explain it.
 
 1. The database can tell you what it does. You write the word EXPLAIN before your query.
 2. Then you do not get the rows. You get the plan, with one part for each step.
 3. The word ANALYZE means: really run the query, and count the work of each step.
 4. So be careful with a query that changes rows. With this word, it really changes them.
-5. The last two words leave out the guesses of the database, so the plan is shorter.
-6. Grace begins with a quick question: all payments of customer forty-two forty-two.
+5. Grace begins with a quick question: all payments of customer forty-two forty-two.
 
 ### 8. Read it from the bottom
 
@@ -177,7 +178,6 @@ Total: about 15:09.
 4. The number of rows is the average for one of them. So multiply it by three: four hundred.
 5. Rows Removed by Filter says how many rows a step read and threw away.
 6. Each process threw away more than three million. Together, it is nearly ten million.
-7. So the database read ten million rows, and it kept four hundred.
 
 ### 12. Four numbers for each step
 
@@ -192,15 +192,16 @@ Total: about 15:09.
 
 ### 13. Why the database says no
 
-**Picture:** Left: the index as one long row of pages, with 400 red points spread over it. Below: the database goes through all of it: about 50,000 pages. Right: the test table with one customer: one short row, one green place. Between them the sentence: same question, same index.
+**Picture:** Left: the index as one long row of pages, with 400 red points spread over it. Below: the database goes through all of it: 49,674 pages. A small calculation: 1 page in order = 1, 1 jump = 4, so the guess is 325,000 for the index and 296,000 for the table. Then the real times: 0.3 s and 2.6 s. Right: the test table with one customer: one short row, one green place. Between them the sentence: same question, same index.
 
-1. Why does the database not take the index that is there? Grace forbids the scan, only to look.
+1. Why does the database not take the index that is there? In a copy, Grace forbids the Seq Scan.
 2. Now it uses the index, but it reads all of it, from the first page to the last one.
-3. These are about fifty thousand pages, for four hundred rows.
-4. And the database expected that it is even more work than to read the table.
-5. In the test of Grace, all payments come from one customer.
-6. There, the database jumps to this customer, then to the shop. One such jump is quick.
-7. For half a million customers, it is too much. So the test never showed the problem.
+3. These are about fifty thousand pages.
+4. Why not take this way? The database reads the table in order, but in the index it expects jumps.
+5. It counts a jump as four pages in order. So it guessed that the index is more work.
+6. In this test, the guess was wrong: the index was quicker. But fifty thousand pages are too many.
+7. Why did nobody see this before? The table for the tests has only one customer.
+8. There, the database goes to this customer, then to the shop, and it is quick.
 
 ### 14. First try: the date in front
 
@@ -232,14 +233,15 @@ Total: about 15:09.
 1. Why does this order work? Look at the six entries again, now without the customer.
 2. Sort them by the day. Then shop one thousand is in line two, four and six.
 3. Sort them by the shop. Now its three lines stand together, and their days are in order.
-4. The question has two parts. The shop is equal to one value. The date is in a range.
-5. One equal value gives one block. Inside this block, a range is one piece of it.
-6. But with the range in front, all shops of the month are mixed.
-7. So this is the rule: first the columns with one equal value, then the column with the range.
+4. The question has two parts. The shop is equal to one value.
+5. The date lies between two values: this is a range.
+6. One equal value gives one block. Inside this block, a range is one piece of it.
+7. But with the range in front, all shops of the month are mixed.
+8. So this is the rule: first the columns with one equal value, then the column with the range.
 
 ### 17. Save the way to the table
 
-**Picture:** One entry of the index: shop 1000, 31 December 21:58, address of the row. An arrow goes to the table to get the amount: 9401. Four hundred such arrows. Then the terminal: CREATE INDEX ... (shop_id, paid_at) INCLUDE (amount); The entry gets one more field: 9401. The arrows go away. The plan: Index Only Scan, 7 pages.
+**Picture:** One entry of the index: shop 1000, 31 December 21:58, address of the row. An arrow goes to the table to get the amount: 9401. Four hundred such arrows. Then the terminal: CREATE INDEX ... (shop_id, paid_at) INCLUDE (amount); The entry gets one more field: 9401. The arrows go away. The plan: Index Only Scan, Heap Fetches: 0, 7 pages. A small line: “a row that just changed still needs a trip to the table”.
 
 1. Of these four hundred pages, nearly all are pages of the table. Why does the database go there?
 2. The statement shows the time and the amount. The time is in the index, but the amount is not.
@@ -248,7 +250,7 @@ Total: about 15:09.
 5. The amount does not change the order. It only travels in each entry.
 6. Now the plan says Index Only Scan. All that the statement needs is in the index.
 7. It uses seven pages, and not four hundred.
-8. The price is room on the disk: the index gets nearly one third larger.
+8. The price is room on the disk: the index gets more than one quarter larger.
 
 ### 18. An index for some rows
 
@@ -259,7 +261,7 @@ Total: about 15:09.
 3. An index with all ten million rows helps, but ninety-nine of one hundred entries are for nothing.
 4. So Grace writes a condition behind the index: only the rows that are open.
 5. This is called a partial index. It has one hundred thousand entries, and not ten million.
-6. It needs two megabytes, and not three hundred. And the search needs as few pages as before.
+6. It needs two megabytes, not three hundred. The search needs as few pages as with the large one.
 7. But it answers only questions that name the same condition.
 
 ### 19. A function hides the column
@@ -282,16 +284,17 @@ Total: about 15:09.
 3. The index on the phone number is sorted from the first digit on, like the names in the book.
 4. So the numbers with this end are in many places, and the database reads the whole table.
 5. If you often ask this, make an index on the number, written from the end to the front.
+6. Turn the digits of the question too. Forty-two forty-two becomes twenty-four twenty-four.
 
 ### 21. Sometimes the database is right
 
-**Picture:** The question: all payments of 50 euros or more: 5,052,316 rows, half of the table. Two ways on one scale: the scan: 222,272 pages, 2.5 s. The index, with the scan switched off: 5,045,509 pages, 74 s. The scan gets the green tick.
+**Picture:** The question: all payments of 50 euros or more: 5,052,316 rows, half of the table. Two ways on one scale: the scan: 222,272 pages, 2.5 s. The index, with the scan switched off in the copy: 5,045,509 looks at pages, 74 s. The scan gets the green tick.
 
 1. The fourth reason is a good one. Grace wants a list of all payments of fifty euros or more.
-2. The amount has an index. But the plan says Seq Scan. Is the database wrong?
+2. Grace makes an index on the amount. But the plan still says Seq Scan. Is the database wrong?
 3. Half of all payments are that large. So each page of the table has many of them.
 4. The scan reads each page one time. It needs less than three seconds.
-5. Grace tries the index too. It goes to the table five million times, for more than one minute.
+5. In the copy, Grace forces the index. It goes to the table five million times, for over one minute.
 6. An index is for a few rows out of many. So the database was right.
 
 ### 22. An index for each question?
@@ -307,24 +310,23 @@ Total: about 15:09.
 
 ### 23. The index that nobody asks
 
-**Picture:** The terminal: SELECT indexrelname, idx_scan FROM pg_stat_user_indexes ... The result as a table with the name and the number of uses. The line payments_amount_idx has 0 and gets red; the others have 5, 50, 100 and 120. A calendar: wait some weeks. A paper with three small marks: primary key, unique, other servers.
+**Picture:** The terminal: SELECT indexrelname, idx_scan FROM pg_stat_user_indexes ... The result as a table with the name and the number of uses. The line payments_amount_idx has 0 and gets red; the others have 5, 50, 100 and 120. A small line: “example: 278 questions from a test”. A calendar: wait some weeks. A paper with three small marks: primary key, unique, other servers.
 
 1. Some indexes are there for years, and no question uses them. But each new row pays for them.
 2. How do you find them? The database counts how many times it uses each index.
-3. Grace looks at these numbers after some weeks. The index on the amount has the number zero.
+3. In the real database, she looks after some weeks. The index on the amount has the number zero.
 4. The list of large payments always reads the whole table, and no other question needs it.
 5. Before you remove one, wait for the end of a month, because some reports run only then.
 6. And keep each index that guards a rule, such as: no number comes two times.
 
 ### 24. From the question to the rows
 
-**Picture:** One picture with four stations from the left to the right: the question (shop 1000, December), the plan (three lines, read from the bottom), the index (shop, date, amount), the rows (400, one green block). A small loop goes back from the plan to the index: change, and read again.
+**Picture:** One picture with four stations from the left to the right: the question (shop 1000, December), the plan (three lines, read from the bottom), the index (shop, date, amount), the entries (400, one green block). A small loop goes back from the plan to the index: change, and read again.
 
-1. Look at the whole way in one picture. A question is slow.
-2. You ask for its plan, and you read it from the bottom.
-3. You look for many removed rows, and for many pages.
-4. Then you choose the columns: first the equal one, and then the range.
-5. You make the index, and you read the plan again. Now the rows lie in one place.
+1. You ask for the plan of a slow question, and you read it from the bottom.
+2. You look for many removed rows, and for many pages.
+3. Then you choose the columns: first the equal one, and then the range.
+4. You make the index, and you read the plan again. Now the entries of your rows stand side by side.
 
 ### 25. When you need no index
 
@@ -332,7 +334,7 @@ Total: about 15:09.
 
 1. Sometimes the right answer is: no index.
 2. With one thousand rows, a scan takes less than one millisecond. Nobody sees a difference.
-3. For a value that nearly all rows have, such as done, an index does not save a page.
+3. For a list of all done payments, an index does not help, because nearly all rows are done.
 4. And when nobody searches in a table, such as a log, each index only costs time.
 5. So begin with few indexes. Add one when a plan shows you why.
 
@@ -349,11 +351,12 @@ Total: about 15:09.
 
 ### 27. The statement is there, and your turn
 
-**Picture:** Grace opens the statement of December: 400 rows, the newest one on top: 31 December, 21:58, 94.01 euros. The wall of step 1: the 12 doors stand side by side in green. The plan: Index Only Scan, 7 pages, less than 1 ms. Your turn: EXPLAIN ANALYZE, and the line “Rows Removed by Filter”.
+**Picture:** First one line of the terminal: CREATE INDEX CONCURRENTLY payments_shop_idx ON payments (shop_id, paid_at) INCLUDE (amount); Then the statement of December: 400 rows, the newest one on top: 31 December, 21:58, 94.01 euros. The wall of step 1: the 12 doors stand side by side in green. The plan: Index Only Scan, 7 pages, less than 1 ms. Your turn: EXPLAIN ANALYZE, and the line “Rows Removed by Filter”.
 
-1. The new index is live. Grace opens the statement of December, and it is there at once.
-2. The plan says seven pages, and less than one millisecond. Before, it was the whole table.
-3. Now it is your turn. Take the slowest query of your app.
-4. Ask for its plan with EXPLAIN ANALYZE, if the query only reads.
-5. Begin at the bottom, and look for the words Rows Removed by Filter.
-6. If this number is large, you know where to look first.
+1. Grace makes the index in the real database, with the word CONCURRENTLY, so payments need not wait.
+2. She opens the December statement, and it is there at once.
+3. The plan says seven pages, and less than one millisecond. Before, it was the whole table.
+4. Now it is your turn. Take the slowest query of your app.
+5. Ask for its plan with EXPLAIN ANALYZE, if the query only reads.
+6. Begin at the bottom, and look for the words Rows Removed by Filter.
+7. If this number is large, you know where to look first.
