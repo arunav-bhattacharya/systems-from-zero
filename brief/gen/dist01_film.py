@@ -291,6 +291,8 @@ SELECT a.id AS first, b.id AS later, a.account, a.paid_to,
 FROM payments a JOIN payments b
   ON  b.account = a.account AND b.paid_to = a.paid_to
   AND b.amount = a.amount   AND b.id > a.id
-  AND b.at - a.at < interval '5 minutes';
+  AND b.at - a.at < interval '5 minutes'
+WHERE a.state = 'paid' AND b.state = 'paid'
+ORDER BY a.id;
 """)
 print(N, "steps,", sum(len(l.split()) for s in S for l in s["lines"]), "words", V)
