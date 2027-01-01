@@ -95,8 +95,11 @@ public class SaleDemo {
                 String me = name + "-" + UUID.randomUUID();
                 if (redis.set(LOCK, me, SetParams.setParams().nx().px(5_000)) != null) {
                     Thread.startVirtualThread(() -> {
-                        if (redis.pttl(PAGE) < 10_000) loadAndPut();       // somebody was quicker?
-                        redis.delex(LOCK, CompareCondition.valueEq(me));
+                        try {
+                            if (redis.pttl(PAGE) < 10_000) loadAndPut();   // somebody was quicker?
+                        } finally {
+                            redis.delex(LOCK, CompareCondition.valueEq(me));
+                        }
                     });
                 }
             }
@@ -111,7 +114,7 @@ public class SaleDemo {
                 String page = load.get();
                 mine.complete(page);
                 return page;
-            } catch (RuntimeException e) {
+            } catch (RuntimeException | Error e) {
                 mine.completeExceptionally(e);                 // the others must not wait for ever
                 throw e;
             } finally {

@@ -1,4 +1,4 @@
-"""Lesson cache-06, the page of the film "One entry ends, and 5,000 phones ask" (brief/FILM.md). Run: python3 brief/gen/cache06.py
+"""Lesson cache-06, the page of the film "One copy ends, and 5,000 phones ask" (brief/FILM.md). Run: python3 brief/gen/cache06.py
 
 The running example is the one of the film: the page of concert 7 in a shop for tickets. The lab uses the merchants of the course (labs/redis).
 Each output is from a run with Redis 8.10.3 in Docker on a Mac (Apple M2 Max), 1 January 2027 (brief/runs/cache-06), or from arithmetic, or from a
@@ -69,13 +69,13 @@ sale "plain 100 1"
 sale "plain 5000 4"
 """)},
  "server": {"title": "One load in each server", "minutes": 3,
-  "steps": ["`server` means: a map in each server. Guess the count for one server and for four.", "Look at the slowest answer: is it one load, or more?"],
+  "steps": ["`server` means: a list in each server. Guess the count for one server and for four.", "Look at the slowest answer: is it one load, or more?"],
   "code": sh("""
 sale "server 100 1"
 sale "server 5000 4"
 """)},
  "lock": {"title": "Be two servers, and then four", "minutes": 5,
-  "steps": ["Guess the answer of each line before you run the box.", "After `sleep 5`, server 3 is too late. What does `DELEX` say to it, and who has the lock?", "The last line runs the shop with the map and the lock."],
+  "steps": ["Guess the answer of each line before you run the box.", "After `sleep 5`, server 3 is too late. What does `DELEX` say to it, and who has the lock?", "The last line runs the shop with the list and the lock."],
   "code": sh("""
 r SET lock:concert:7 server-3 NX PX 5000
 r SET lock:concert:7 server-1 NX PX 5000
@@ -161,7 +161,7 @@ DRILL_J = """V load(String key, Supplier<V> loader) {
         V value = loader.get();
         mine.complete(value);
         return value;
-    } catch (RuntimeException e) {
+    } catch (RuntimeException | Error e) {
         mine.completeExceptionally(e);
         throw e;
     } finally {
@@ -210,18 +210,20 @@ L = {
  },
  "sections": sections(FIGS, TRIES, REFS, str(HEAVY)),
  "analogy": ANALOGY,
- "in_your_world": "Look for the busiest keys of your app, and for their ends. Redis can show the busy keys with `redis-cli --hotkeys`, if its rule for a full memory is one of the LFU rules. Without it, look into the log of your app. In a Spring service, search for `@Cacheable` without `sync = true`. Then look at the graph of the database: a high, thin peak at each full hour often is a group of copies that end together.",
+ "in_your_world": "Look for the busiest keys of your app, and for their ends. Since version 8.6, Redis can count them: `HOTKEYS START METRICS 1 CPU COUNT 10` begins, `HOTKEYS GET` shows the ten keys with the most work, and `HOTKEYS STOP` ends it. With an older version, count the keys in the log of your app. In a Spring service, search for `@Cacheable` without `sync = true`. Then look at the graph of the database: a high, thin peak at each full hour often is a group of copies that end together.",
  "mistake": "The usual mistake is a test with one user. One phone misses, loads the page, and all is right. The fault needs many requests in the time of one load. So test the moment after the end, with at least a hundred equal requests at once, and count the questions to the database. The time alone does not show it, because a small test is quick in any case.",
  "compare": {
   "title": "The read of the lab, with a random end and a sign for nothing",
   "java": {"title": "MerchantCache.java", "src": """public Merchant get(String id) {
     String key = "merchant:" + id;
     String copy = redis.get(key);
-    if (copy != null) {               // a row, or the sign
+    // a row, or the sign
+    if (copy != null) {
         return MISSING.equals(copy)
             ? null : Merchant.decode(copy);
     }
-    Merchant m = repository.find(id); // the slow part
+    // the slow part
+    Merchant m = repository.find(id);
     if (m == null) {
         redis.set(key, MISSING,
             SetParams.setParams().ex(60));
@@ -234,11 +236,13 @@ L = {
 }"""},
   "kotlin": {"title": "MerchantCache.kt", "src": """fun get(id: String): Merchant? {
     val key = "merchant:$id"
-    redis.get(key)?.let { copy ->     // a row, or the sign
+    // a row, or the sign
+    redis.get(key)?.let { copy ->
         return if (copy == MISSING) null
                else Merchant.decode(copy)
     }
-    val m = repository.find(id)       // the slow part
+    // the slow part
+    val m = repository.find(id)
     if (m == null) {
         redis.set(key, MISSING,
             SetParams.setParams().ex(60))
@@ -249,7 +253,7 @@ L = {
     }
     return m
 }"""},
-  "note": "Both do the same: one `GET`, and after a miss one `SET` with an end. In Kotlin, the type `Merchant?` says that the answer can be nothing. Neither of them stops a stampede. In the lab, you put the map of part 4 in front of the slow part."
+  "note": "Both do the same: one `GET`, and after a miss one `SET` with an end. In Kotlin, the type `Merchant?` says that the answer can be nothing. Neither of them stops a stampede. In the lab, you put the list of part 4 in front of the slow part."
  },
  "worked": {
   "title": "A lock in Redis, line by line",
@@ -261,9 +265,9 @@ L = {
     "code": "if (mine) {\n    try {\n        String again = redis.get(\"concert:7\");\n        return again != null ? again : loadAndPut();\n    } finally {\n        redis.delex(\"lock:concert:7\",\n            CompareCondition.valueEq(me));\n    }\n}",
     "alt_lang": "kotlin", "alt_code": "if (mine) {\n    try {\n        return redis.get(\"concert:7\") ?: loadAndPut()\n    } finally {\n        redis.delex(\"lock:concert:7\",\n            CompareCondition.valueEq(me))\n    }\n}"},
    {"say": "Without the lock, wait for 50 ms and look for the page. If it is not there, begin again with the lock. So a crashed server stops the others for 5 seconds at most.", "lang": "java",
-    "code": "Thread.sleep(50);\nString page = redis.get(\"concert:7\");\nif (page != null) return page;\n// not there: try to get the lock again",
+    "code": "Thread.sleep(50);\npage = redis.get(\"concert:7\");\nif (page != null) return page;\n// not there: try to get the lock again",
     "alt_lang": "kotlin", "alt_code": "Thread.sleep(50)\nredis.get(\"concert:7\")?.let { return it }\n// not there: try to get the lock again"},
-   {"say": "Put the map of each server in front of this. Then only one request of each server asks for the lock, and not all 5,000. A limit for the full wait is also needed in a real service, for the case that the database gives no answer. The complete program is `SaleDemo`.", "lang": "", "code": ""}
+   {"say": "Put the list of each server in front of this. Then only one request of each server asks for the lock, and not all 5,000. A limit for the full wait is also needed in a real service, for the case that the database gives no answer. The complete program is `SaleDemo`.", "lang": "", "code": ""}
   ]
  },
  "lab": {
@@ -296,7 +300,7 @@ L = {
  "recap": [
   "Cache-aside: ask the cache, load from the database after a miss, and put a copy with an end into the cache.",
   "A stampede: all requests that come in the time of one load ask the database. 5,000 phones made 5,000 questions.",
-  "A map in each server makes one question for each server. With a lock in Redis (`SET ... NX PX`), the whole shop makes one.",
+  "A list in each server makes one question for each server. With a lock in Redis (`SET ... NX PX`), the whole shop makes one.",
   "A lock needs an end, and each server deletes only its own. It saves work, and it does not guard money.",
   "Load before the end, give each copy a random end, and keep \"nothing\" for about a minute.",
   "After a change, write the database, and then delete the copy."
@@ -309,15 +313,15 @@ L = {
   {"q": "An app has 20 servers, and each one lets one request load for all others in this server. A busy copy ends, and each server gets 100 requests at once. How many questions does the database get?",
    "options": ["2,000", "100", "1", "20"],
    "answer": 3,
-   "why": "The map lives in the memory of one server. So each of the 20 servers loads one time. To get 1, the servers need something that all can see, such as a lock in Redis."},
+   "why": "The list lives in the memory of one server. So each of the 20 servers loads one time. To get 1, the servers need something that all can see, such as a lock in Redis."},
   {"q": "Server 3 has the lock for 5 seconds, and its load takes 6. Then it sends `DELEX lock:concert:7 IFEQ` with its own name. Server 1 got the lock one second before. What happens?",
    "options": ["The answer is 0, and server 1 keeps the lock", "The lock of server 1 is deleted", "Redis waits until server 1 is ready", "Server 3 gets the lock back"],
    "answer": 0,
    "why": "`IFEQ` compares the value first. It is now the name of server 1, so nothing is deleted. A plain `DEL` deletes the lock of server 1, and then a third server begins to load."},
-  {"q": "People ask for 50 concerts that do not exist, each 100 times in a second. The shop stores a sign for \"nothing\" with an end of 60 seconds. About how many questions does the database get in one minute?",
+  {"q": "People ask for 50 concerts that do not exist, each 100 times in a second. The shop lets one request load for all, and it stores a sign for \"nothing\" with an end of 60 seconds. About how many questions does the database get in one minute?",
    "options": ["About 50", "About 300,000", "About 5,000", "0"],
    "answer": 0,
-   "why": "Each of the 50 misses one time, and then the sign answers for 60 seconds. Without the sign, it is 50 x 100 x 60 = 300,000. It is not 0, because the sign ends, and a new concert must be seen."},
+   "why": "For each of the 50, one request asks the database, and then the sign answers for 60 seconds. Without the sign, it is 50 x 100 x 60 = 300,000. It is not 0, because the sign ends, and a new concert must be seen."},
   {"q": "A restart loaded 50,000 copies in one minute, all with `EX 3600`. What extra work does Redis itself have one hour later?",
    "options": ["None: another thread deletes the ended keys", "It deletes 50,000 keys on the thread that also runs the commands, in many short rounds",
                "It throws 50,000 other keys out", "It stops all clients until the keys are gone"],
@@ -337,7 +341,7 @@ L = {
  ],
  "explain_back": {
   "prompt": "The database of a shop has a high peak at each full hour, one hour after each start of the servers. Explain the cause to a colleague, and two cures.",
-  "answer": "At the start, the servers load all copies in about one minute, each with an end after 3,600 seconds. So all of them end together one hour later, and each reader in this minute goes to the database. For a busy page, it is worse: all requests that come in the time of one load ask the same question. First cure: a random end, for example between 54 and 66 minutes, so that the loads spread. Second cure: one request loads for all, with a map in each server, and with a lock in Redis if one load is very expensive."
+  "answer": "At the start, the servers load all copies in about one minute, each with an end after 3,600 seconds. So all of them end together one hour later, and each reader in this minute goes to the database. For a busy page, it is worse: all requests that come in the time of one load ask the same question. First cure: a random end, for example between 54 and 66 minutes, so that the loads spread. Second cure: one request loads for all, with a list in each server, and with a lock in Redis if one load is very expensive."
  },
  "deeper": {
   "minutes": 6,

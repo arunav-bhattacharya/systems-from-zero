@@ -19,9 +19,9 @@ The servers borrow their connections to the database from a pool. A pool is a fi
 50 rounds x 200 ms    = 10 s
 ```
 
-The test needed 10.4 s. The first phone had the page after 0.2 s, and the last one after ten seconds.
+The test needed a bit more than 10 s. The first phone had the page after 0.2 s, and the last one after ten seconds.
 
-Only the page is a copy. The number of free tickets never comes from the cache. An old number promises seats that are gone. So at each tap on Buy, the server asks the database.
+Only the page is a copy. The number of free tickets never comes from the cache. An old number promises seats that are gone. So at each tap on Buy, the server asks the database. This question reads one row by its key: 5,000 of them took less than 0.2 s in PostgreSQL 18. The slow work is to put the whole page together.
 
 A copy in Redis has an end. After this time, Redis answers as if the copy was never there.
 
@@ -32,20 +32,26 @@ Next action: start Redis, and look at a value with an end of two seconds."""
 P1 = """Your program does three things: it asks Redis, it loads from the database on a miss, and it puts the copy into Redis. This is cache-aside.
 
 ```java
-String page = redis.get("concert:7");            // ask
+// ask
+String page = redis.get("concert:7");
 if (page == null) {
-    page = askDatabase("concert:7");             // load
-    redis.set("concert:7", page,                 // put
+    // load
+    page = askDatabase("concert:7");
+    // put
+    redis.set("concert:7", page,
         SetParams.setParams().ex(3_600));
 }
 return page;
 ```
 
 ```kotlin
-var page = redis.get("concert:7")                // ask
+// ask
+var page = redis.get("concert:7")
 if (page == null) {
-    page = askDatabase("concert:7")              // load
-    redis.set("concert:7", page,                 // put
+    // load
+    page = askDatabase("concert:7")
+    // put
+    redis.set("concert:7", page,
         SetParams.setParams().ex(3_600))
 }
 return page
@@ -58,7 +64,7 @@ return page
 | `SET key value EX 3600` | Stores a value that ends after 3,600 seconds | `OK` |
 | `SET key value PX 5000` | The same, in milliseconds | `OK` |
 | `GET key` | Reads the value | the value, or `(nil)` |
-| `TTL key` | Shows the seconds that are left (time to live) | a number, or `-2` if the key is gone |
+| `TTL key` | Shows the seconds that are left (time to live) | a number, `-1` if the key has no end, or `-2` if it is gone |
 
 A `SET` with no `EX` takes the old end away: the copy then stays for ever. So write the end each time.
 
@@ -97,21 +103,25 @@ Next action: send 100 phones, and then 5,000. Guess both counts before."""
 
 P3 = """Let the first request load, and let the others wait for its result. Inside one program, this is called single-flight.
 
-The program keeps a map in its own memory: key, and the load that runs now. In Java, `putIfAbsent` looks and writes in one step, so exactly one request is the first:
+The program keeps a list in its own memory: which pages do I load now? In Java, this list is a map: the key, and the load that runs. `putIfAbsent` looks and writes in one step, so exactly one request is the first:
 
 ```java
 var mine = new CompletableFuture<String>();
-var first = loading.putIfAbsent("concert:7", mine);
-if (first != null) return first.join();     // wait for the first one
+var first = loading
+    .putIfAbsent("concert:7", mine);
+// wait for the first one
+if (first != null) return first.join();
 ```
 
 ```kotlin
 val mine = CompletableFuture<String>()
-val first = loading.putIfAbsent("concert:7", mine)
-if (first != null) return first.join()      // wait for the first one
+val first = loading
+    .putIfAbsent("concert:7", mine)
+// wait for the first one
+if (first != null) return first.join()
 ```
 
-A `CompletableFuture` is a place for a result that comes later, and `join()` waits for it. The first request fills this place with the page, or with its error. Without this, the others wait for ever. Then it takes the key out of the map.
+A `CompletableFuture` is a place for a result that comes later, and `join()` waits for it. The first request fills this place with the page, or with its error. Without this, the others wait for ever. Then it takes the key off the list.
 
 Before you write it, look at your library:
 
@@ -122,14 +132,14 @@ Before you write it, look at your library:
 | nginx, as a cache in front of servers | Only with `proxy_cache_lock on`. The normal setting is `off` |
 | Redis | No. It does not know your database |
 
-This map lives in one server. Four servers have four maps, so they make four questions:
+This list lives in one server. Four servers have four lists, so they make four questions:
 
 | 5,000 phones, four servers | Questions | Slowest phone, five runs |
 |---|---|---|
-| no protection | 5,000 | 10.3 to 10.4 s |
-| a map in each server | 4 | 0.25 to 0.31 s |
+| no protection | 5,000 | 10.3 s |
+| a list in each server | 4 | 0.23 to 0.31 s |
 
-For most pages, this is enough. Go on to a lock only if one load is very expensive, or if you have very many servers.
+For most pages, this is enough. Caffeine also lives in one server: each server then has a copy of its own, with its own end. Go on to a lock only if one load is very expensive, or if you have very many servers.
 
 Next action: run the two lines of the box, and compare the counts."""
 
@@ -142,20 +152,21 @@ P4 = """Write a note into Redis that all servers can see: `SET lock:concert:7 se
 | `NX` | Only if this key is not there. If it is there, the answer is `(nil)` |
 | `PX 5000` | The note ends by itself after 5,000 ms |
 
-The server with the lock does four things:
+The server with the lock does three things:
 
 1. It asks Redis again for the page. Another server can be ready just before, with its lock already gone. In a test without this look, the page was loaded two times.
 2. It loads the page, and puts it into Redis.
 3. It deletes the lock, but only its own.
-4. The others ask Redis for the page every 50 ms. If it is not there, they try to get the lock.
 
-Why only its own lock? Here, a server needs 6 seconds and gets an error, and its lock ends after 5:
+The other servers ask Redis for the page every 50 ms. If it is not there, they try to get the lock. So after a crash, one of them goes on.
 
-| Time | `DEL lock:concert:7` | `DELEX lock:concert:7 IFEQ server-1` |
+Why only its own lock? Here, server 3 needs 6 seconds and gets an error, and its lock ends after 5:
+
+| Time | `DEL lock:concert:7` | `DELEX lock:concert:7 IFEQ server-3` |
 |---|---|---|
-| 0 s | server 1 loads | server 1 loads |
-| 5 s | the lock ends, server 2 loads | the lock ends, server 2 loads |
-| 6 s | server 1 deletes the lock of server 2, and server 3 loads too | the answer is 0, and the lock stays |
+| 0 s | server 3 loads | server 3 loads |
+| 5 s | the lock ends, server 1 loads | the lock ends, server 1 loads |
+| 6 s | server 3 deletes the lock of server 1, and server 2 loads too | the answer is 0, and the lock stays |
 | all | 3 loads | 2 loads |
 
 `DELEX ... IFEQ` compares the value and deletes the key in one step. Redis has it since version 8.4. For an older version, its documentation has a short script that does the same. `GET` and then `DEL` are two steps: between them, the lock can end and get a new owner.
@@ -173,7 +184,7 @@ First, load before the end. With the lock, all phones at eight still wait for 20
 - If nobody asks in the last ten seconds, the copy ends as before. So you still need the lock.
 - Take a time that is much longer than one load. Here, it is 10 s for a load of 0.2 s.
 
-Second, a random end. After a restart with an empty Redis, the servers load 10,000 pages in one minute. With `EX 3600`, all of them end in the same minute, one hour later. This is about 167 questions in a second. Each page is different, so a lock does not help.
+Second, a random end. After a restart with an empty Redis, the servers load 10,000 pages in one minute. With `EX 3600`, all of them end in the same minute, one hour later. This is about 167 questions in a second. The database can answer 500, and its normal work comes on top. Each page is different, so a lock does not help.
 
 With a random end between 54 and 66 minutes, about 830 end in each minute. This is 14 in a second. Draw a new random end at each load, so that the copies stay apart.
 
@@ -185,7 +196,7 @@ Third, nothing. Concert 999 does not exist. Redis has no copy, and the database 
 | `"<no such concert>"` | we looked, and it does not exist | answer: not found |
 | another text | the page | show it |
 
-Why only 60 seconds? If somebody adds concert 999, people must see it soon. This is called negative caching. You saw it in the lesson on DNS, the names on the internet.
+Why only 60 seconds? If somebody adds concert 999, people must see it soon. When your program adds a concert, let it also delete the sign. This is called negative caching. You saw it in the lesson on DNS.
 
 If anybody can ask for any number, each new number still costs one question. Then also limit how often one person may ask.
 

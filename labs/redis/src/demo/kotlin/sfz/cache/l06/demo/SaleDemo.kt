@@ -75,8 +75,11 @@ private class SaleServer(number: Int) {
             val me = "$name-${UUID.randomUUID()}"
             if (redis.set(LOCK, me, SetParams.setParams().nx().px(5_000)) != null) {
                 Thread.startVirtualThread {
-                    if (redis.pttl(PAGE) < 10_000) loadAndPut()            // somebody was quicker?
-                    redis.delex(LOCK, CompareCondition.valueEq(me))
+                    try {
+                        if (redis.pttl(PAGE) < 10_000) loadAndPut()        // somebody was quicker?
+                    } finally {
+                        redis.delex(LOCK, CompareCondition.valueEq(me))
+                    }
                 }
             }
         }
@@ -88,7 +91,7 @@ private class SaleServer(number: Int) {
         loading.putIfAbsent(PAGE, mine)?.let { return it.join() }   // somebody loads already: wait for the result
         try {
             return load().also { mine.complete(it) }
-        } catch (e: RuntimeException) {
+        } catch (e: Throwable) {
             mine.completeExceptionally(e)                      // the others must not wait for ever
             throw e
         } finally {

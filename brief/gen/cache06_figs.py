@@ -15,7 +15,7 @@ def aside(wide):
          ("call", 0, 1, ("SET concert:7 page EX 3600", "SET EX 3600")), ("call", 0, 1, ("GET concert:7", "GET")), ("reply*", 1, 0, ("the page, about 1 ms: a hit", "hit, 1 ms"))], wide=wide)
 
 
-ASIDE = figure("Ask, load, put: only the first read needs the database", "Two reads of one page, from the top to the bottom.", aside(True), aside(False), "`PageDemo` on the test Mac: the first read took 205 to 217 ms, and the others 0.6 to 1.9 ms.")
+ASIDE = figure("Ask, load, put: only the first read needs the database", "Two reads of one page, from the top to the bottom.", aside(True), aside(False), "`PageDemo` on the test Mac: the first read took about 209 to 216 ms, and the others 0.3 to 2.1 ms.")
 
 
 def late(wide):
@@ -27,9 +27,9 @@ def late(wide):
 
 LATE = figure("Request 2 looked too early, and it does not look again", "Two of the 5,000 requests, from the top to the bottom.", late(True), late(False), "The order of the steps. The copy is in Redis when request 2 asks the database, but request 2 does not know it.")
 
-R3 = [("no protection", 10.35, "10.4 s", "peach"), ("a list in each server", 0.27, "0.27 s", "mint"), ("a list and a lock", 0.34, "0.34 s", "mint")]
-L3 = "Bar chart of the slowest answer for 5,000 phones: 10.4 seconds with no protection, 0.27 seconds with a list in each server, 0.34 seconds with a list and a lock in Redis."
-WAIT = figure("The large step is from 5,000 questions to 4", "Time of the slowest of 5,000 phones, with four servers.", bars(R3, 10.35, L3, 1), bars(R3, 10.35, L3, 1, wide=False),
+R3 = [("no protection", 10.31, "10.3 s", "peach"), ("a list in each server", 0.27, "0.27 s", "mint"), ("a list and a lock", 0.30, "0.30 s", "mint")]
+L3 = "Bar chart of the slowest answer for 5,000 phones: 10.3 seconds with no protection, 0.27 seconds with a list in each server, 0.30 seconds with a list and a lock in Redis."
+WAIT = figure("The large step is from 5,000 questions to 4", "Time of the slowest of 5,000 phones, with four servers.", bars(R3, 10.31, L3, 1), bars(R3, 10.31, L3, 1, wide=False),
               "The middle one of five runs on the test Mac. The questions to the database: 5,000, then 4, then 1.")
 
 
@@ -41,7 +41,7 @@ def lock(wide):
          ("reply*", 2, 1, ("the page, with no question", "page"))], wide=wide)
 
 
-LOCK = figure("One server loads, and the others wait for Redis", "Two of the four servers, from the top to the bottom.", lock(True), lock(False), "`SaleDemo` with `lock`: 1 question to the database in each of five runs with 5,000 phones.")
+LOCK = figure("One server loads, and the others wait for Redis", "Two of the four servers, from the top to the bottom.", lock(True), lock(False), "Not in the drawing: server 3 looks for the page again before it asks the database. `SaleDemo` with `lock`: 1 question to the database in each of five runs with 5,000 phones.")
 
 SAME = ("same end: minute 60", 10000, "10,000", "peach")
 

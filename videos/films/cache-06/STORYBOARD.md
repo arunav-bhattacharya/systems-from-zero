@@ -22,7 +22,7 @@
 5. The numbers of the evening in step 6 are from the test with 5,000 phones.
 6. An app that gives up after five seconds and asks again gets the page at once, because its second try looks into Redis. But the database still works on all old questions until the end.
 7. All tickets can also be gone with a quick page. The cure gives all people the same chance, and not a ticket.
-8. The tickets of step 27 are an example: a server asks the database for the free seats at each tap on Buy.
+8. The question for the free tickets is one row by its key. In PostgreSQL 18, 5,000 such questions with 100 connections took less than 0.2 seconds together. To sell a seat also needs a change in the database, and another lesson builds this up.
 9. The names of the servers in the lock are short here. In a real program, each try needs a name of its own, for example with a random part.
 10. DELEX came with Redis 8.4. With an older version, a small script in Redis does the same.
 11. To delete the copy after a change still leaves a small gap. The lesson “Keeping a cache honest” closes it.
@@ -32,51 +32,52 @@
 
 | Step | Title | View | About |
 |---|---|---|---|
-| 1 | One entry ends, and 5,000 phones ask |  | 39 s |
-| 2 | Between the phone and the database |  | 40 s |
+| 1 | One copy ends, and 5,000 phones ask |  | 44 s |
+| 2 | Between the phone and the database |  | 45 s |
 | 3 | A full pot of coffee |  | 25 s |
 | 4 | Ten people and an empty pot |  | 32 s |
 | 5 | A note at the machine |  | 30 s |
 | 6 | What the database saw |  | 38 s |
 | 7 | Ask, load, put |  | 36 s |
-| 8 | Slow one time, then quick |  | 22 s |
+| 8 | Slow one time, then quick |  | 18 s |
 | 9 | Each copy has an end |  | 36 s |
 | 10 | One phone, and then a hundred |  | 31 s |
 | 11 | Why the first copy does not help |  | 36 s |
-| 12 | The first one loads, the others wait |  | 40 s |
+| 12 | The first one loads, the others wait |  | 36 s |
 | 13 | Four servers, four questions |  | 35 s |
 | 14 | A note that all servers can read |  | 43 s |
-| 15 | One question for the whole shop |  | 33 s |
+| 15 | One question for the whole shop |  | 29 s |
 | 16 | The server with the lock stops |  | 33 s |
 | 17 | The server with the lock is too slow |  | 45 s |
 | 18 | Load new before the end |  | 34 s |
-| 19 | Ten thousand ends in one minute |  | 40 s |
+| 19 | Ten thousand ends in one minute |  | 47 s |
 | 20 | Keep the word “nothing” too |  | 34 s |
-| 21 | The price changes |  | 33 s |
+| 21 | The price changes |  | 34 s |
 | 22 | Who loads, and who writes? |  | 38 s |
-| 23 | Eight o’clock again |  | 27 s |
+| 23 | Eight o’clock again |  | 21 s |
 | 24 | Ask, load, lock, spread |  | 23 s |
-| 25 | When you need nothing of this |  | 30 s |
+| 25 | When you need nothing of this |  | 26 s |
 | 26 | Dos and don’ts |  | 36 s |
-| 27 | Eight o’clock, and the page is there |  | 35 s |
+| 27 | Eight o’clock, and the page is there |  | 36 s |
 
-Total: about 15:22.
+Total: about 15:19.
 
-### 1. One entry ends, and 5,000 phones ask
+### 1. One copy ends, and 5,000 phones ask
 
-**Picture:** David on the steps of his university, the phone in his hand. The clock on the building shows eight. The screen of the phone: “Concert 7, City Hall”, and a wheel that turns; a small counter goes from 0 to 10 seconds. Then the page opens: “Sold out”. Behind the scene: one wall socket, and from it a hundred cables go to a hundred kettles in straight rows. The fuse beside it is out, in red. Expected: “One question”. Wrong: “5,000 questions”. At the title, one kettle is on, in green, and ninety-nine cups stand in a line and wait for it.
+**Picture:** David on the steps of his university, the phone in his hand. The clock on the building shows eight. The screen of the phone: “Concert 7, City Hall”, and a wheel that turns; a small counter goes from 0 to 10 seconds. Then the page opens: “Sold out”. Behind the scene: a large hall from above. One single line of people with empty cups goes through the full hall in many bends, like a snake between ropes, all the way to one small coffee machine, in red. Expected: “One question”. Wrong: “5,000 questions”. At the title, the ropes are gone: one large full pot stands in the middle, in green, and the cups stand around it in a closed ring.
 
 1. David wants two tickets for a concert. The sale starts at eight o’clock, so he taps at eight.
 2. Five thousand other people do the same. The page turns for ten seconds.
 3. Then it opens, and all tickets are gone.
 4. The shop keeps a copy of this page in a cache: a quick place in front of a slow one.
-5. At eight, this copy ended. So all phones asked the slow database for the same page.
-6. The topic is a cache stampede: many requests load the same thing at the same moment.
-7. In this video, you build a cache, you break it, and one request loads for all.
+5. At eight, this copy was too old, and the cache deleted it. We say: the copy ended.
+6. So all phones asked the slow database for the same page.
+7. The topic is a cache stampede: many requests load the same thing at the same moment.
+8. In this video, you build a cache, you break it, and one request loads for all.
 
 ### 2. Between the phone and the database
 
-**Picture:** Victor, a round portrait with his name. Then the way of a request from the left to the right, each part at its word: a phone, four servers (server 1 to server 4), the database (sign of a database, 200 ms), and above the way Redis (its logo, 1 ms). A small card “Concert 7, City Hall, 45 euros” lies in the database, and a copy of it flies into Redis. Last: a second card “free tickets: 212” stays at the database, and a red cross stands on its way to Redis.
+**Picture:** Victor, a round portrait with his name. Then the way of a request from the left to the right, each part at its word: a phone, four servers (server 1 to server 4), the database (sign of a database, 200 ms), and above the way Redis (its logo, 1 ms). A small card “Concert 7, City Hall, 45 euros” lies in the database, and a copy of it flies into Redis. Then a second card “free tickets: 212” stays at the database, and a red cross stands on its way to Redis. Last, two bars for one question: the whole page, 200 ms, and the free tickets, less than 1 ms.
 
 1. Victor is a developer at Ticketbox, the shop for the tickets.
 2. A phone asks one of four servers. A server is a computer that runs the program of the shop.
@@ -85,6 +86,7 @@ Total: about 15:22.
 5. So the servers keep a copy in Redis, a program with its data in memory. It needs one millisecond.
 6. One number never comes from the copy: how many tickets are free.
 7. An old copy promises seats that are gone. So at each tap on Buy, a server asks the database.
+8. That question is small and quick. To put the whole page together is the slow work.
 
 ### 3. A full pot of coffee
 
@@ -108,7 +110,7 @@ Total: about 15:22.
 
 ### 5. A note at the machine
 
-**Picture:** The same kitchen, the same ten people. The first one puts a yellow note on the machine: “I make it”. The nine others read it and sit down. The clock: 5 minutes. One pot, ten full cups, green. Then the first person gets a phone call and leaves through the door; the note stays, and the others look at it. At the end, the note gets a second line: “until 8:10”.
+**Picture:** The same kitchen, the same ten people. The first one puts a yellow note on the machine: “I make it”. The nine others read it and sit down. The clock: 5 minutes. One pot, ten full cups, green. Then the first person puts on a coat, takes a bag, and goes home through the door; the note stays, and the others look at it. At the end, the note gets a second line: “until 8:10”.
 
 1. A small note helps. The first person writes: I make it. And the note goes on the machine.
 2. The others read it. They do not start a second pot, and they wait.
@@ -118,7 +120,7 @@ Total: about 15:22.
 
 ### 6. What the database saw
 
-**Picture:** Victor, the round portrait, at his screen: a dashboard with the title “Questions to the database: page of concert 7”. Ten bars, one for each second from 8:00:00 on, each about 500 high. Before eight the line is flat at 0. Then the pool: four servers with 25 small cables each to the database, together 100. Last, a calculation, one line at a time: 5,000 / 100 = 50 rounds. 50 x 200 ms = 10 seconds.
+**Picture:** Victor, the round portrait, at his screen: a dashboard with the title “Questions to the database: page of concert 7”. Eleven bars, one for each second from 8:00:00 on, with these heights: 400, 500, 500, 500, 400, 500, 500, 500, 500, 402, 298. Before eight the row is flat at 0. Then the pool: four servers with 25 small cables each to the database, together 100. Last, a calculation, one line at a time: 5,000 / 100 = 50 rounds. 50 x 200 ms = 10 seconds.
 
 1. Victor looks at the evening. From seven to eight, the database got one question for this page.
 2. At eight, the same question came five thousand times.
@@ -142,13 +144,12 @@ Total: about 15:22.
 
 ### 8. Slow one time, then quick
 
-**Picture:** The terminal. Victor types ./gradlew :redis:demo -Pmain=sfz.cache.l06.demo.PageDemo. The real output: read 1: 205.7 ms, questions to the database: 1. read 2: 1.9 ms ... 1. read 3: 0.6 ms ... 1. read 4: 0.6 ms ... 1. Two bars on one true scale: 206 ms, and a bar that you nearly do not see.
+**Picture:** The terminal. Victor types ./gradlew :redis:demo -Pmain=sfz.cache.l06.demo.PageDemo. The real output: read 1: 208.5 ms, questions to the database: 1. read 2: 1.2 ms ... 1. read 3: 0.4 ms ... 1. read 4: 0.3 ms ... 1. Two bars on one true scale: 209 ms, and a bar that you nearly do not see.
 
 1. Victor tests it with four reads, one after the other.
 2. The first read finds nothing in Redis. It takes a bit more than two hundred milliseconds.
 3. The second one finds the copy. It takes about one millisecond.
 4. After four reads, the database has only one question.
-5. On a normal day, nearly all phones find the copy.
 
 ### 9. Each copy has an end
 
@@ -159,11 +160,11 @@ Total: about 15:22.
 3. This is one hour. After that, Redis says nil. This word means: nothing.
 4. The command TTL shows how many seconds are left. The letters mean: time to live.
 5. At seven, the shop sent a mail about the concert, and the first reader put the page into Redis.
-6. So the copy ended one hour later, exactly at eight. This is when the sale starts.
+6. So the copy ended one hour later, at eight. This is when the sale starts.
 
 ### 10. One phone, and then a hundred
 
-**Picture:** First one phone: a request to Redis (nil), to the database, and back into Redis. Count: 1, green. Then the terminal: SaleDemo with -Pargs="plain 100 1", and the sentence “guess”. The real line: plain, 100 phones, 1 servers: 100 questions, slowest answer 837 ms. Beside it 100 small phones and 100 arrows to the database, in four groups of 25: 200, 400, 600, 800 ms.
+**Picture:** First one phone: a request to Redis (nil), to the database, and back into Redis. Count: 1, green. Then the terminal: SaleDemo with -Pargs="plain 100 1", and the sentence “guess”. The real line: plain, 100 phones, 1 servers: 100 questions, slowest answer 836 ms. Beside it 100 small phones and 100 arrows to the database, in four groups of 25: 200, 400, 600, 800 ms.
 
 1. What happens when one phone asks after the end? A miss, one question, and the copy is there again.
 2. Now Victor sends one hundred phones at the same moment, all to one server.
@@ -185,19 +186,18 @@ Total: about 15:22.
 
 ### 12. The first one loads, the others wait
 
-**Picture:** One server as a large card. Inside it a small list with the title “I load now”. Request 1 finds the list empty, writes “concert:7” on it, and goes to the database. Requests 2 to 100 find the line, and sit down in front of it. The page comes back: 100 copies go out, and the line on the list goes away. Then the terminal line: server, 100 phones, 1 servers: 1 questions, slowest answer 231 ms.
+**Picture:** One server as a large card. Inside it a small list with the title “I load now”. Request 1 finds the list empty, writes “concert:7” on it, and goes to the database. Requests 2 to 100 find “concert:7” on the list, and sit down in front of it. The page comes back: 100 copies go out, and “concert:7” goes off the list. Then the terminal line: server, 100 phones, 1 servers: 1 questions, slowest answer 237 ms.
 
-1. The cure is the note at the machine. Victor begins inside one server.
-2. The server gets a list in its own memory: which pages do I load at this moment?
-3. The first request finds no line for concert seven. So it writes one, and it loads the page.
-4. The second request finds this line. It does not ask the database, and it waits for the first one.
-5. Two requests can look at the same moment. So to look and to write must be one step.
-6. When the page is there, all of them get it, and the line goes away.
-7. One hundred phones, and one question. This is called single-flight.
+1. Victor begins inside one server. It gets a list in its memory: which pages do I load now?
+2. The first request does not find concert seven in the list. So it writes it there, and loads.
+3. The second request finds it there. It does not ask the database, and waits for the first one.
+4. Two requests can look at the same moment. So to look and to write must be one step.
+5. When the page is there, all of them get it, and concert seven goes off the list.
+6. One hundred phones, and one question. This is called single-flight.
 
 ### 13. Four servers, four questions
 
-**Picture:** Four server cards side by side, each with its own small list. In each list, one line “concert:7”, and one arrow to the database. Count: 4. Then two bars for 5,000 phones: “no list: 5,000 questions, 10 s” and “a list in each server: 4 questions, 0.3 s”. A small card with a green tick: Caffeine, cache.get(key, load).
+**Picture:** Four server cards side by side, each with its own small list. In each list stands “concert:7”, and one arrow goes to the database. Count: 4. Then two bars for 5,000 phones: “no list: 5,000 questions, 10 s” and “a list in each server: 4 questions, 0.3 s”. A small card with a green tick: Caffeine, cache.get(key, load).
 
 1. But the shop has four servers, and no server can see the list of another one.
 2. So each server loads the page one time: four questions, and not one.
@@ -220,14 +220,13 @@ Total: about 15:22.
 
 ### 15. One question for the whole shop
 
-**Picture:** The same four servers. Server 3 has the lock, in blue. Its four small steps come one after the other: look again, load, put, delete the lock. Servers 1, 2 and 4 look into Redis every 50 ms: nil, nil, nil, page. Inside each server, the list of step 12 holds the other phones. Last, the terminal line: lock, 5000 phones, 4 servers: 1 questions, slowest answer 334 ms.
+**Picture:** The same four servers. Server 3 has the lock, in blue. Its four small steps come one after the other: look again, load, put, delete the lock. Servers 1, 2 and 4 look into Redis every 50 ms: nil, nil, nil, page. Inside each server, the list of step 12 holds the other phones. Last, the terminal line: lock, 5000 phones, 4 servers: 1 questions, slowest answer 302 ms.
 
 1. Server three has the lock. First, it looks into Redis one more time. Why?
 2. Maybe another server was ready a moment ago, and its lock is already gone. Then the page is there.
 3. If not, server three loads the page, puts it into Redis, and deletes the lock.
-4. The other servers look into Redis every fifty milliseconds, until they find the page.
+4. The others look into Redis every fifty milliseconds: is the page there, or is the lock free?
 5. In each server, the list still works. So only four requests ask for the lock.
-6. Victor tests it with five thousand phones. The database gets one question.
 
 ### 16. The server with the lock stops
 
@@ -255,33 +254,34 @@ Total: about 15:22.
 
 ### 18. Load new before the end
 
-**Picture:** The time line of step 9 again, now only the last ten seconds before 8:00. At 7:59:52 a phone comes: the page is there, 8 seconds left. One request takes the lock and loads beside it; the old page still goes to all phones, green. The new page comes into Redis, and the hourglass is full again. The terminal line: early, 5000 phones, 4 servers: 1 questions, slowest answer 319 ms. Beside the time, small: “the line at Redis”.
+**Picture:** The time line of step 9 again, now only the last ten seconds before 8:00. At 7:59:52 a phone comes: the page is there, 8 seconds left. One request takes the lock and loads beside it; the old page still goes to all phones, green. The new page comes into Redis, and the hourglass is full again. The terminal line: early, 5000 phones, 4 servers: 1 questions, slowest answer 300 ms. Beside the time, small: “the line at Redis”.
 
 1. Now the database gets only one question. But at eight, all phones still wait for the answer.
 2. Can a new copy come before the old one ends? Victor adds one rule.
 3. Are fewer than ten seconds left? Then one request takes the lock, and loads the page again.
-4. It does this beside its work. All phones get the copy that is still there.
-5. In the test, five thousand phones came at this time. None waited for the database.
+4. It does this beside its work. All five thousand phones get the copy that is still there.
+5. None waited for the database. Their time is only the line at Redis.
 6. And when nobody asks in these ten seconds? Then the lock helps as before.
 
 ### 19. Ten thousand ends in one minute
 
 **Picture:** A calendar page of one hour with 60 small boxes. At the start, 10,000 pages fall into Redis in one minute. One hour later, one single red column: minute 60, 10,000. Calculation: 10,000 / 60 = 167 each second. Then the command part EX 3600 changes: a random number from 3,240 to 3,960. The red column falls apart into twelve green ones of about 830, minute 54 to 65.
 
-1. The second trap: one evening, Redis starts again, and it is empty.
+1. The next trap: one evening, Redis starts again, and it is empty.
 2. In one minute, the servers load ten thousand pages, and each one ends after one hour.
 3. So one hour later, all of them end in the same minute.
 4. The lock does not help here. These are different pages, and each one needs its own question.
 5. Ten thousand in a minute are about one hundred seventy questions in each second.
-6. So Victor adds a random part to each end: between fifty-four and sixty-six minutes.
-7. Now about eight hundred thirty end in each minute, and this is fourteen in a second.
-8. Such a random part is called jitter.
+6. This is a third of all that the database can do, and its normal work comes on top.
+7. So Victor adds a random part to each end: between fifty-four and sixty-six minutes.
+8. The ends now lie in twelve minutes: about eight hundred thirty in each, or fourteen in a second.
+9. Such a random part is called jitter.
 
 ### 20. Keep the word “nothing” too
 
 **Picture:** An old mail with a link to concert 999. Three phones tap on it, one after the other. Each time: Redis nil, database “no row”, and the place in Redis stays empty, red. Then the terminal: SET concert:999 "<no such concert>" EX 60, OK. The next phone gets this answer from Redis, green. A small clock: 60 seconds.
 
-1. The third trap: an old mail has a link to concert nine nine nine, and it does not exist.
+1. One more trap: an old mail has a link to concert nine nine nine, and it does not exist.
 2. Redis has nothing. The database has nothing. So the program puts nothing into Redis.
 3. So each tap on this link is a question to the database.
 4. So Victor stores a small sign for this key: no such concert.
@@ -297,7 +297,7 @@ Total: about 15:22.
 3. The next phone finds nothing, loads the page, and sees the new price.
 4. Why not write the new price into Redis too? Two changes can arrive there in the wrong order.
 5. Then the old price stays there for up to an hour.
-6. To delete is safer: after two deletes, the place is empty, whichever came first.
+6. To delete is safer: after two deletes, the place is empty. A small gap stays, for another lesson.
 
 ### 22. Who loads, and who writes?
 
@@ -309,17 +309,16 @@ Total: about 15:22.
 4. To write, you have three. Your program writes the database, and deletes the copy.
 5. Or the cache writes the database first, and then says OK. This is write-through.
 6. Or the cache says OK at once, and writes the database later. This is write-behind.
-7. This is quick. But if the cache crashes before, the change is lost. So never use it for money.
+7. This is quick. But if the cache crashes before it writes, the change is lost. Not for money!
 
 ### 23. Eight o’clock again
 
 **Picture:** Three rows, one for each way, with two columns: questions to the database, and the slowest phone. Nothing: 5,000 and 10 s, red. A list in each server: 4 and 0.3 s. The list and a lock: 1 and 0.3 s, green. Above them 5,000 small dots as a block, which get the page: in the first row slowly, in the last row at once. Below: “before the end: 1, and nobody waits for the database”.
 
 1. Victor plays eight o’clock again, with five thousand phones.
-2. Without a note, the database gets five thousand questions, and the last phone waits ten seconds.
+2. With nothing, the database gets five thousand questions, and the last phone waits ten seconds.
 3. With a list in each server, it gets four. With the lock too, it gets one.
 4. Both times, all phones have the page after about a third of a second.
-5. So the large step is from five thousand to four, and not from four to one.
 
 ### 24. Ask, load, lock, spread
 
@@ -332,13 +331,12 @@ Total: about 15:22.
 
 ### 25. When you need nothing of this
 
-**Picture:** Three cards. A page that is asked for one time in a minute: one phone, one question, a grey lock with no work. A calendar with a mark at 7:55: “load now, end at nine”. The page “My tickets” with the name David: one phone asks for it, and not 5,000.
+**Picture:** Two cards. A page that is asked for one time in a minute: one phone, one question, a grey lock with no work. A calendar with a mark at 7:55: “load now, end at nine”.
 
 1. Does one phone ask for a page in a minute? Then you need no lock, because nobody else waits.
 2. And do you know the busy moment? Then you have an even simpler way.
 3. Load the page at five minutes to eight, and set its end to nine. Then nothing ends at eight.
-4. A page for one person, such as my tickets, also needs no lock.
-5. So begin with ask, load and put. Add a lock only where many ask for the same page.
+4. So begin with ask, load and put. Add a lock only where many ask for the same page.
 
 ### 26. Dos and don’ts
 
@@ -353,11 +351,11 @@ Total: about 15:22.
 
 ### 27. Eight o’clock, and the page is there
 
-**Picture:** David on the steps again. The clock shows eight. He taps, and the page is there: “Concert 7, City Hall, 45 euros”. The kettle of step 1 is on, in green, and the cups stand in a line. A small sign: “1 question”. He taps on Buy; the server asks the database, and the phone shows two tickets. Your turn: TTL, and a clock with a full hour.
+**Picture:** David on the steps again. The clock shows eight. He taps, and the page is there: “Concert 7, City Hall, 45 euros”. The full pot of step 1 stands in the middle, in green, and the cups stand around it. A small sign: “1 question”. He taps on Buy; the server asks the database, and the phone shows two tickets. Your turn: a clock with a full hour, and the line of Java: cache.get(key, load).
 
 1. The next sale starts. David taps at eight, and the page is there in less than half a second.
-2. All other phones have it too, and the database got one question.
+2. All other phones have it too, and the database got one question for this page.
 3. He taps on Buy. Now the server asks the database, and not the copy: two seats are free.
 4. Now it is your turn. Which copy in your app do all people ask for?
 5. Look at its end. Can it fall on a busy moment, such as a full hour?
-6. Then add some random seconds to this end today. It is one line of code.
+6. Then let one request load it for all. In Java, the library Caffeine does this for you.
