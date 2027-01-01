@@ -59,13 +59,13 @@
 | 26 | Dos and don’ts |  | 32 s |
 | 27 | Ivo on the platform again |  | 31 s |
 
-Total: about 15:10.
+Total: about 15:11.
 
 ### 1. 50 dollars, and the page says zero
 
 **Picture:** Ivo on the platform, the phone and his travel card in his hands. The screen: “Paid: 50 dollars”, green. He taps on “My card”: “Balance: 0 dollars”. He loads 50 again: “Paid”. The train comes; in the train the screen says “Balance: 100 dollars”. Behind the scene: two round station clocks side by side. The left one jumps to a new time. The right one still shows the time from before, in red. Expected: “50 dollars”. Wrong: “0 dollars”. At the title, a small ticket with the number 41 lies before the right clock. The clock turns until it shows 41 too, and the ticket gets green.
 
-1. Ivo stands on a platform, and his train comes in two minutes.
+1. Ivo stands on a platform, and his train leaves in two minutes.
 2. He loads fifty dollars on his travel card, and the app says: paid.
 3. He opens the page of his card. The balance is zero.
 4. So he loads fifty dollars again. In the train, the page says one hundred.
@@ -353,6 +353,6 @@ Total: about 15:10.
 
 1. Some weeks later, the card of Ivo is empty again. He loads fifty dollars on the platform. Paid.
 2. He opens the page of his card. The copy is behind, so the page waits for a moment.
-3. Then it says fifty dollars. He puts the phone away, and his train comes.
+3. Then it says fifty dollars. He puts the phone away, and gets on his train.
 4. Now it is your turn. List the pages that people open right after they save something.
 5. For each page, look which database it reads. Is it a copy? Then this page needs the token.

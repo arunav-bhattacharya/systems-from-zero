@@ -8,7 +8,7 @@ def step(title, picture, *lines, **k): S.append({"title": title, "picture": pict
 
 step("50 dollars, and the page says zero",
      "Ivo on the platform, the phone and his travel card in his hands. The screen: “Paid: 50 dollars”, green. He taps on “My card”: “Balance: 0 dollars”. He loads 50 again: “Paid”. The train comes; in the train the screen says “Balance: 100 dollars”. Behind the scene: two round station clocks side by side. The left one jumps to a new time. The right one still shows the time from before, in red. Expected: “50 dollars”. Wrong: “0 dollars”. At the title, a small ticket with the number 41 lies before the right clock. The clock turns until it shows 41 too, and the ticket gets green.",
-     "Ivo stands on a platform, and his train comes in two minutes.",
+     "Ivo stands on a platform, and his train leaves in two minutes.",
      "He loads fifty dollars on his travel card, and the app says: paid.",
      "He opens the page of his card. The balance is zero.",
      "So he loads fifty dollars again. In the train, the page says one hundred.",
@@ -220,7 +220,7 @@ step("Ivo on the platform again",
      "The platform of step 1. First the old page: “Balance: 0 dollars”, after some weeks of trips. Ivo taps: “Paid: 50 dollars”; the small ticket 41 lies in the corner of the screen. He opens “My card”. The right station clock shows 38, turns to 41, the ticket gets green. The screen: “Balance: 50 dollars”, green. The train comes, and he gets in. Below, small, the result of the program of step 18: token: 0 old balances. Your turn: an app with three buttons “Save”, and behind each one the next page with a question: main or copy?",
      "Some weeks later, the card of Ivo is empty again. He loads fifty dollars on the platform. Paid.",
      "He opens the page of his card. The copy is behind, so the page waits for a moment.",
-     "Then it says fifty dollars. He puts the phone away, and his train comes.",
+     "Then it says fifty dollars. He puts the phone away, and gets on his train.",
      "Now it is your turn. List the pages that people open right after they save something.",
      "For each page, look which database it reads. Is it a copy? Then this page needs the token.")
 
