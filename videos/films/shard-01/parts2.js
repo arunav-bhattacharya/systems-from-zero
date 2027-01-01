@@ -28,6 +28,7 @@
   var dl = function (p) { var c = p[1]; return c < 'G' ? 0 : c < 'M' ? 1 : c < 'S' ? 2 : 3; }, dd = function (p) { return Math.floor(+p[2] / 25); };
   var line = function (f, gap) { var n = [0, 0, 0, 0]; return PA.map(function (p) { var d = f(p); return [DU[d], DV - 24 - (n[d]++) * gap]; }); };
   var HALL = [[-120, 34], [-60, 40], [-4, 30], [52, 38], [-88, 6], [-30, 4], [26, 0], [84, 8], [-118, -28], [-58, -34], [0, -30], [60, -32], [-86, -66], [-26, -70], [32, -66], [94, -40]];
+  HALL = HALL.map(function (q, i) { return (i >> 2) % 2 ? [q[0] + 15, q[1] + 15] : q; });      // the rows stand in the gaps of each other, so no plate lies on a face
   t.PLACE = { hall: HALL, letter: line(dl, 17), digits: line(dd, 24) }; t.PA = PA;
   if (line(dd, 24).filter(function (q) { return q[1] < DV - 24 - 72; }).length) throw new Error('the four queues are not equal');
   // ABC (the first three parents) step out of their queue

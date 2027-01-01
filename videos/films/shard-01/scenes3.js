@@ -12,12 +12,12 @@
     var s = boxes(O(0, 0)), i, D = t.pal('hash', 'c14', { 0: [nw(t.pile('date'))], 1: [nw(t.pile('hash')), L(1, '@four', -350), 190, 560, [6001, 6010, 6011, 6012, 6002, 6005, 6004, 6006, 6007, 6003, 6008, 6009]] }), c = t.BY.hash.map(function (l) { return l.length; }), g1, g2;
     s += t.tray(4, O(0, 0, '1@four'), 'bad') + t.cntr(4, 12, O(0, 0, '1@four'), 'bad') + D.s + [['@four', 1200], ['@two', 300], ['@three', 300], ['@three', 800]].map(function (q, i) { return t.cntr(i + 1, c[i], O(1, L(1, q[0], q[1]))); }).join('');
     s += t.cell(80, 104, 550, 52, 'the twelve cards, by hash', O(1, '@twelve', 2, ['1@twelve']), 'blue');
-    g1 = t.gr(80, 104, 550, 320, '10,000 payments, by hash', 3200, O(2, '@ten', 4, ['2@ten'])); g2 = t.gr(650, 104, 550, 320, 'load test, today: of 100 new', 40, O(3, '@load', 4, ['3@load']));
+    g1 = t.gr(80, 104, 550, 320, '10,000 payments, by hash', 3200, O(2, '@ten', 4, ['2@ten'])); g2 = t.gr(650, 104, 550, 320, 'load test: of 100 new', 40, O(3, '@load', 4, ['3@load']));
     s += t.cell(650, 104, 550, 52, '4, 2, 3, 3: not quite equal', O(2, '@not', 3, ['2@equal']), '') + g1.s + g2.s; for (i = 1; i < 5; i++) s += g1.bar(i, [2532, 2452, 2479, 2537][i - 1], ['2,532', '2,452', '2,479', '2,537'][i - 1], O(2, L(2, '@gets', (i - 1) * 130), 4)) + g2.bar(i, [24.9, 25.2, 24.9, 25.0][i - 1], ['24.9', '25.2', '24.9', '25.0'][i - 1], O(3, L(3, '@each', (i - 1) * 130), 4));
-    s += t.cell(700, 434, 300, 40, 'no queue: 18 wait', O(3, '@no', 4, ['3@queue']), 'ok', t.S(22, 'ok'));
+    s += t.cell(984, 114, 200, 38, 'no queue: 18 wait', O(3, '@no', 4, ['3@queue']), 'ok', t.S(21, 'ok'));
     // the number itself
     var sh = function (x, title, ns, kind, b, w) { return t.sheet(x, 104, 550, 300, O(b, w)) + t.tx(x + 24, 142, title, O(b, w), t.S(23)) + ns.map(function (n, i) { var y = 160 + i * 46, o = O(b, L(b, w, 300 + i * 220)), l = n % 4; return t.cell(x + 24, y, 140, 38, n, o, '', t.S(22)) + t.cell(x + 180, y, 150, 38, 'left: ' + l, O(b, L(b, b === 4 ? w : '@same', 300 + i * (b === 4 ? 220 : 110))), 'blue', t.S(22, 'blue')) + t.cell(x + 346, y, 180, 38, 'server ' + (l + 1), O(b, L(b, b === 4 ? w : '@go', b === 4 ? 420 + i * 220 : i * 90)), kind, t.S(22, kind)); }).join(''); };
-    s += sh(80, 'the payment number, with no hash', [6001, 6002, 6003, 6004], '', 4, '@divide') + t.cell(104, 352, 502, 38, 'equal, if all numbers are used', O(4, '@works', 0, ['4@all']), 'ok', t.S(22, 'ok')) + sh(650, 'numbers in steps of four', [6004, 6008, 6012, 6016], 'bad', 5, '@numbers') + t.cell(674, 352, 502, 38, 'all go to server 1', O(5, '@server', 0, ['5@one']), 'bad', t.S(22, 'bad'));
+    s += sh(80, 'the payment number, with no hash', [6001, 6002, 6003, 6004], '', 4, '@divide') + t.cell(104, 352, 502, 38, 'equal, if all numbers are used', O(4, '@works', 0, ['4@all']), 'ok', t.S(22, 'ok')) + sh(650, 'numbers in steps of four', [6004, 6008, 6012, 6016], 'bad', 5, '@numbers') + t.cell(674, 352, 502, 38, 'all go to server 1', O(5, '@server', 0, ['5@one']), 'bad', t.S(22, 'bad')) + t.cell(650, 414, 550, 38, 'with the hash: servers 3, 4, 1, 2', O(5, L(5, '@one', 380)), 'ok', t.S(22, 'ok'));      // hashes of 6004, 6008, 6012, 6016: 25454, 22175, 19532, 22841
     return t.end(s, 5, [D.go]);
   };
 
@@ -25,29 +25,31 @@
     var s = '', F = t.flights('s15'), i, H = 130, PX = 640, PY = 326, SB = 234, LQ = {}, a = {}, b = {}, to = { 2004: 1, 2003: 2, 2002: 3, 2001: 4 };
     for (i = 1; i < 5; i++) s += t.srv(i, H, O(0, 0, 0, i === 3 ? ['4@three'] : []));
     t.OLD.forEach(function (n, i) { if (t.HOW.hash(n) !== to[n]) throw new Error('old card ' + n); LQ[n] = t.chipG(n, 84, 'old'); a[n] = [X(1) + 78 + (i % 2) * 104, 168 + (i > 1 ? 36 : 0)]; b[n] = [X(to[n]) + 62, 178]; });
-    var D = t.deck('q15', LQ, { 0: [a], 1: [b, L(1, '@now'), 200, 620, [2004, 2003, 2002, 2001]] }); s += D.s;
+    var D = t.deck('q15', LQ, { 0: [a], 1: [b, L(1, '@now'), 200, 620, [2004, 2003, 2002, 2001]], 5: [a, L(5, '@date'), 60, 520], 6: [b, L(6, '@hash'), 60, 520] }); s += D.s;
+    // why each one goes to another server: its hash, until the console comes
+    t.OLD.forEach(function (n) { var i = to[n], x = X(i), h = t.CARD[n][1], o = O(1, L(1, '@now', (i - 1) * 200 + 300), 4); s += t.sheet(x, 456, 265, 174, o) + t.tx(x + 20, 494, 'payment ' + n, o, B) + t.tx(x + 20, 532, 'hash: ' + h.toLocaleString('en-US'), o, t.S(23)) + t.cell(x + 20, 552, 106, 54, 'left: ' + h % 4, o, 'blue', t.S(22, 'blue')) + t.cell(x + 139, 552, 106, 54, 'server ' + i, o, '', t.S(22)); });
     s += t.cell(80, 262, 550, 48, 'the payments of 3 March: all on server 1', O(1, '@payments', '1@now', ['1@march']), '') + t.cell(650, 262, 550, 48, 'each one on another server', O(1, '@another', 2, ['1@another']), 'bad');
     s += t.prog(365, PY, 550, 108, 'the program', O(2, '@program', 0, ['2@program'])) + t.cell(389, PY + 52, 502, 44, 'all payments of 3 March?', O(2, '@program', 0, ['2@ask']), 'blue');
     s += t.two(80, PY, 265, 108, 'hash of 2001: 53,499', 'no March in it', O(2, '@nothing', 0, ['2@march']), 'bad', [21.5, 24]);
-    [1, 2, 3, 4].forEach(function (i) { s += t.way(i, PX, PY - 2, SB, O(2, L(2, '@all', (i - 1) * 60), '5@not'), '#4F7FCB') + t.way(i, PX, PY - 2, SB, O(6, '@needs'), '#4F7FCB'); F.add(3, L(3, '@asks', 0), t.qd('blue'), t.wayD(i, PX, PY - 2, SB), 560); if (i !== 3) F.add(3, L(3, '@adds', 0), t.qd(''), t.wayB(i, PX, PY - 2, SB), 560); });
+    [1, 2, 3, 4].forEach(function (i) { s += t.way(i, PX, PY - 2, SB, O(2, L(2, '@all', (i - 1) * 60), '5@date'), '#4F7FCB') + t.way(i, PX, PY - 2, SB, O(6, '@hash'), '#4F7FCB'); F.add(3, L(3, '@asks', 0), t.qd('blue'), t.wayD(i, PX, PY - 2, SB), 560); if (i !== 3) F.add(3, L(3, '@adds', 0), t.qd(''), t.wayB(i, PX, PY - 2, SB), 560); });
     F.add(3, L(3, '@last', -100), t.qd('bad'), t.wayB(3, PX, PY - 2, SB), 600);
     s += t.two(935, PY, 265, 108, 'adds up the answers', 'waits for the last one', O(3, '@waits', 0, ['3@waits']), 'blue', [22, 22]);
     s += t.cell(X(3) + 116, 162, 136, 32, 'late', O(4, '@late', 0, ['4@late']), 'bad', t.S(21, 'bad')) + t.lbl(MX(3), 222, '+ 200 ms, on purpose', O(4, '@hundred'), 'bad');
-    s += t.way(1, PX, PY - 2, SB, O(5, '@not', '6@needs'), '#3F8F5F') + t.cell(650, 262, 400, 44, 'by date: only server 1', O(5, '@not', '6@needs', []), 'ok');
+    s += t.way(1, PX, PY - 2, SB, O(5, '@date', '6@hash'), '#3F8F5F') + t.cell(650, 262, 400, 44, 'by date: only server 1', O(5, '@date', '6@hash', []), 'ok');
     // the real lines
     k.dir = ''; var q = function (x, h, o) { return W.cmd(x, 584, 380, h, o); };
-    s += t.ter(80, 452, 1120, 2, 'test on a laptop: server 3 waits 200 ms', [['$ java Ask 20 10 200', O(4, 0)]], O(4, 0), 30) + W.cmd(92, 548, 340, 'all shops, 3 March', O(4, '@test')) + W.cmd(440, 548, 340, t.green('by_date  1 server   0.7 ms'), O(5, '@answer', 0, ['5@one'])) + W.cmd(800, 548, 388, t.red('by_hash  4 servers  211.0 ms'), O(6, '@answer', 0, ['6@hundred']));
+    s += t.ter(80, 452, 1120, 2, 'test on a laptop: server 3 waits 200 ms, shortened', [['$ java Ask 20 10 200', O(4, 0)]], O(4, 0), 30) + W.cmd(92, 548, 340, 'all shops, 3 March', O(4, '@test')) + W.cmd(440, 548, 340, t.green('by_date  1 server   0.7 ms'), O(5, '@answer', 0, ['5@one'])) + W.cmd(800, 548, 388, t.red('by_hash  4 servers  211.0 ms'), O(6, '@answer', 0, ['6@hundred']));
     s += t.cell(430, 586, 350, 46, 'does not need server 3', O(5, '@not', 0, ['5@not']), 'ok') + t.cell(800, 586, 400, 46, 'the slowest server decides', O(6, '@slowest', 0, ['6@slowest']), 'bad');
     return t.end(s, 6, [D.go], F);
   };
 
   // the card machine, its invoice, and two taps
-  var taps = function (F, b, w) { [0, 1].forEach(function (i) { F.add(b, L(b, w, 200 + i * 520), t.fingerG(0, 0, 1), 'M478,372 L466,352', 240); }); };
+  var taps = function (F, b, w) { [0, 1].forEach(function (i) { F.add(b, L(b, w, i * 700), t.fingerG(0, 0, 1.75), 'M492,372 L450,328', 400); }); };
   S[16] = function () {
     var s = '', F = t.flights('s16'), i, c4 = 250, c1 = 410;
     for (i = 1; i < 5; i++) s += t.srv(i, 104, O(0, 0, 0, i === 4 ? ['4@four'] : i === 1 ? ['4@one#2'] : [])) + t.tx20(X(i) + 20, 187, 'its own rows', O(0, 0, i === 4 ? '4@four' : i === 1 ? '4@one#2' : 0));
     s += t.cell(80, 240, 440, 50, 'a split by hash breaks a rule', O(1, '@breaks', 2, ['1@rule']), 'bad');
-    s += p(t.hl(80, 240, 290, 118) + t.flG(80, 240, 290, 118, '') + text(102, 276, 'invoice 1007', { s: 'font-size:25px;font-weight:650' }) + text(102, 308, 'shop 42', t.S(22)) + text(102, 338, '50 dollars', t.S(22)), O(2, '@invoice', 0, ['2@invoice'])) + t.cm(450, 306, 1.35, '', O(2, '@shop', '3@two')) + t.cm(450, 306, 1.35, 'ok', O(3, '@two', 0, ['3@taps']));
+    s += p(t.hl(80, 240, 290, 118) + t.flG(80, 240, 290, 118, '') + text(102, 276, 'invoice 1007', { s: 'font-size:25px;font-weight:650' }) + text(102, 308, 'shop 42', t.S(22)) + text(102, 338, '50 dollars', t.S(22)), O(2, '@invoice', 0, ['2@invoice'])) + t.cm(450, 306, 1.35, '', O(2, '@shop')) + t.cm(450, 306, 1.35, 'ok', O(3, L(3, '@taps', 640), 0, ['3@taps']));
     s += t.cell(80, 376, 440, 44, 'can be paid only one time', O(2, '@only', 0, ['2@only']), 'blue') + t.cell(80, 428, 440, 44, 'the database checks this', O(2, '@checks', 0, ['2@database']), '');
     taps(F, 3, '@taps'); s += t.chip(162, 502, 'payment 6013', 156, O(3, L(3, '@payments')), 'blue') + t.chip(332, 502, 'payment 6014', 156, O(3, L(3, '@payments', 300)), 'blue');
     F.add(4, L(4, '@one', 100), t.chipG('6013', 66, 'blue'), 'M240,536 H500 Q513,536 513,520 V236 Q513,224 530,224 H980 Q995,224 995,200', 820); F.add(4, L(4, '@other', 200), t.chipG('6014', 66, 'blue'), 'M420,502 H500 Q513,502 513,488 V236 Q513,224 500,224 H155 Q140,224 140,200', 820);
@@ -55,7 +57,7 @@
     var con = function (y, n, v, id, b, at, r) { var T = L(b, at, 60); return t.ter(540, y, 660, 3, n, [[INS, O(b, at), 0, null, id + 'a', T, 28], [v, O(b, T + 51 * 28 + 80), 0, null, id + 'b', T + 51 * 28 + 120, 28], ['INSERT 0 1', O(5, r, 0, ['5@saved'])]], O(b, at), 27); };
     s += con(c4, 'server 4, a test', V13, 'ty16', 4, '@four', '@saved') + con(c1, 'server 1, a test', V14, 'tz16', 5, '@each', '@saved');
     s += t.cell(930, c4 + 102, 256, 34, 'no 1007 in my rows', O(5, '@finds', 0, ['5@own']), 'warn', t.S(21, 'warn')) + t.cell(930, c1 + 102, 256, 34, 'no 1007 in my rows', O(5, L(5, '@finds', 200), 0, ['5@own']), 'warn', t.S(21, 'warn'));
-    s += p(t.bankG(540, 566 - 4, '').replace('height="132"', 'height="70"').replace('v7 ', 'v7 ').replace(/M560,666 h96/, 'M640,596 h60'), O(6, '@customer')) + t.cell(806, 562, 180, 32, '- 50 dollars', O(6, '@pays'), 'bad', t.S(21, 'bad')) + t.cell(806, 600, 180, 32, '- 50 dollars', O(6, '@two', 0, ['6@two']), 'bad', t.S(21, 'bad')) + t.cell(1004, 562, 196, 70, 'no error', O(6, '@no', 0, ['6@error']), 'bad');
+    s += p(t.bankG(540, 566 - 4, '').replace('height="132"', 'height="70"').replace('v7 ', 'v7 ').replace(/M560,666 h96/, 'M640,596 h60'), O(6, '@customer')) + t.cell(806, 562, 180, 32, '- 50 dollars', O(6, '@pays'), '', t.S(21)) + t.cell(806, 600, 180, 32, '- 50 dollars', O(6, '@two', 0, ['6@two']), 'bad', t.S(21, 'bad')) + t.cell(1034, 562, 166, 70, 'no error', O(6, '@no', 0, ['6@error']), 'bad');
     return k.typed(t.end(s, 6, [], F), 6);
   };
 
@@ -81,35 +83,35 @@
     s += t.cell(80, 256, 550, 50, 'all 9 questions about shop 42', O(4, '@nine', 5, ['4@questions']), 'blue') + t.cell(80, 320, 550, 50, 'only server 1', O(4, '@one', 5, ['4@one']), 'ok') + p('<path class="own" d="M212,376 V444" stroke="#3F8F5F" stroke-width="3.400" stroke-dasharray="8 7"/><path class="own" d="M204,436 L212,446 L220,436" fill="none" stroke="#3F8F5F" stroke-width="3.400" stroke-linecap="round" stroke-linejoin="round"/>', O(4, '@one', 5));
     s += p('<rect class="own" x="' + (X(1) + 2) + '" y="480" width="261" height="92" rx="9" fill="none" stroke="#3F8F5F" stroke-width="3.400"/>', O(4, '@one', 5));
     // the two taps again
-    s += t.ter(80, 244, 690, 6, 'server 1, a test', [[t.sql(INS), O(5, '@taps')], [t.sql(V13), O(5, '@taps')], [t.green('INSERT 0 1'), O(5, '@one')], [t.sql(INS), O(5, '@server')], [t.sql(V14), O(5, '@server')], [t.red('ERROR:  duplicate key value violates unique constraint'), O(5, '@refuses', 0, [])]], O(5, 0), 25);
-    s += t.cm(820, 300, 1.15, 'ok', O(5, 0)) + t.cell(880, 256, 320, 44, 'shop 42, invoice 1007', O(5, '@customer'), '', t.S(22)) + t.cell(880, 310, 320, 44, 'the later one: refused', O(5, '@later', 0, ['5@later']), 'ok', t.S(22, 'ok')) + t.cell(880, 364, 320, 44, 'paid one time: - 50 dollars', O(5, L(5, '@later', 500)), 'ok', t.S(22, 'ok'));
-    F.add(5, L(5, '@two', 0), t.fingerG(0, 0, .9), 'M848,362 L834,342', 220); F.add(5, L(5, '@taps', 200), t.fingerG(0, 0, .9), 'M848,362 L834,342', 220);
+    s += t.ter(80, 244, 690, 6, 'server 1, a test, shortened', [[t.sql(INS), O(5, '@taps')], [t.sql(V13), O(5, '@taps')], [t.green('INSERT 0 1'), O(5, '@one')], [t.sql(INS), O(5, '@server')], [t.sql(V14), O(5, '@server')], [t.red('ERROR:  duplicate key value violates unique constraint'), O(5, '@refuses', 0, [])]], O(5, 0), 25);
+    s += t.cm(820, 300, 1.15, '', O(5, 0)) + t.cm(820, 300, 1.15, 'ok', O(5, L(5, '@two', 560))) + t.cell(880, 256, 320, 44, 'shop 42, invoice 1007', O(5, '@customer'), '', t.S(22)) + t.cell(880, 310, 320, 44, 'the later one: refused', O(5, '@later', 0, ['5@later']), 'ok', t.S(22, 'ok')) + t.cell(880, 364, 320, 44, 'paid one time: - 50 dollars', O(5, L(5, '@later', 500)), 'ok', t.S(22, 'ok'));
+    [0, 1].forEach(function (i) { F.add(5, L(5, '@two', i * 660), t.fingerG(0, 0, 1.5), 'M850,362 L820,319', 400); });
     return t.end(s, 5, [D.go], F);
   };
 
   S[19] = function () {
     var s = '', F = t.flights('s19'), i, H = 150, SB = 254, PX = 640, PY = 336, g = function (x, c) { var d = ''; for (var i = 0; i < 20; i++) d += '<rect x="' + (x + (i % 10) * 22) + '" y="' + (158 + Math.floor(i / 10) * 28) + '" width="18" height="22" rx="3" fill="' + c + '"/>'; return '<g class="own">' + d + '</g>'; };
     for (i = 1; i < 5; i++) s += t.srv(i, H, O(0, 0, i === 3 ? '4@stops' : 0, i === 3 ? ['3@three'] : i === 1 ? ['3@one'] : [])); s += t.srv(3, H, O(4, '@stops', '5@twenty', ['4@stops']), 'bad') + t.srv(3, H, O(5, '@twenty'));
-    s += t.prog(365, PY, 550, 104, 'the program', O(0, 0)) + t.cell(389, PY + 50, 502, 42, 'the bank: all payments of one day', O(1, 0, 3, ['1@question']), 'blue', t.S(23, 'blue'));
-    for (i = 1; i < 5; i++) { s += t.way(i, PX, PY - 2, SB, O(1, L(1, '@all', (i - 1) * 60), 3), '#4F7FCB') + t.cell(X(i) + 20, 162, 225, 44, 'its sum', O(1, L(1, '@four', (i - 1) * 100), 3), 'old', t.S(22, 'old')); F.add(1, L(1, '@four', 200 + i * 60), t.qd(''), t.wayB(i, PX, PY - 2, SB), 560); }
-    s += t.sheet(80, PY, 265, 104, O(1, '@night', 3, ['1@night'])) + t.moon(114, PY + 52, 1.1, O(1, '@night', 3)) + t.tx(146, PY + 46, 'at night,', O(1, '@night', 3), t.S(22)) + t.tx(146, PY + 76, 'one time', O(1, '@time', 3), t.S(22)) + t.cell(935, PY, 265, 104, 'this is fine', O(1, '@fine', 3, ['1@fine']), 'ok');
+    s += t.prog(365, PY, 550, 104, 'the program', O(0, 0)) + t.cell(389, PY + 50, 502, 42, 'the bank: all payments of one day', O(1, 0, '2@each', ['1@question']), 'blue', t.S(23, 'blue'));
+    for (i = 1; i < 5; i++) { s += t.way(i, PX, PY - 2, SB, O(1, L(1, '@all', (i - 1) * 60), '2@each'), '#4F7FCB') + t.cell(X(i) + 20, 162, 225, 44, 'its sum', O(1, L(1, '@four', (i - 1) * 100), '2@each'), 'old', t.S(22, 'old')); F.add(1, L(1, '@four', 200 + i * 60), t.qd(''), t.wayB(i, PX, PY - 2, SB), 560); }
+    s += t.sheet(80, PY, 265, 104, O(1, '@night', '2@each', ['1@night'])) + t.moon(114, PY + 52, 1.1, O(1, '@night', '2@each')) + t.tx(146, PY + 46, 'at night,', O(1, '@night', '2@each'), t.S(22)) + t.tx(146, PY + 76, 'one time', O(1, '@time', '2@each'), t.S(22)) + t.cell(935, PY, 265, 104, 'this is fine', O(1, '@fine', '2@each', ['1@fine']), 'ok');
     s += t.cell(80, 468, 1120, 50, 'hard: rows from two servers', O(2, '@hard', '5@largest', ['2@two']), 'bad') + t.cell(80, 468, 1120, 50, 'hard: rows from four servers', O(5, '@largest', 0, ['5@largest']), 'bad');
+    s += [1, 3].map(function (i) { return t.ring(X(i), 104, t.SW, H, O(2, '@two', 3), '#3F7BD8') + t.cell(X(i) + 20, 166, 225, 50, 'a row', O(2, '@two', 3), 'blue'); }).join('');
     // money from shop 12 to shop 42
     s += t.cell(389, PY + 50, 502, 42, 'shop 12 sends $100 to shop 42', O(3, 0, 5, ['3@money']), 'blue', t.S(23, 'blue')) + t.two(X(3) + 20, 160, 225, 76, 'shop 12', '- $100', O(3, '@three', 5), '', [21, 25]) + t.two(X(1) + 20, 160, 225, 76, 'shop 42', '+ $100', O(3, '@one', '4@half'), '', [21, 25]) + t.way(3, PX, PY - 2, SB, O(3, '@three', 5), '#4F7FCB') + t.way(1, PX, PY - 2, SB, O(3, '@one', 5), '#4F7FCB');
     s += t.cell(X(3) + 16, 156, 233, 84, 'stopped', O(4, '@stops', 5, ['4@stops']), 'bad') + t.two(X(1) + 20, 160, 225, 76, 'shop 42: + $100', 'saved', O(4, '@half', 5), 'ok', [21, 25]) + t.cell(80, 534, 550, 48, 'only half is done', O(4, '@half', 5, ['4@half']), 'bad') + t.cell(650, 534, 550, 48, 'both agree first: two-phase commit', O(4, '@agree', 5, ['4@agree']), 'blue');
     // the twenty largest of all shops
     s += t.cell(389, PY + 50, 502, 42, 'the 20 largest payments of all shops?', O(5, 0, 0, ['5@largest']), 'blue', t.S(23, 'blue'));
     for (i = 1; i < 5; i++) { var at = L(5, '@twenty#2', (i - 1) * 90); s += p(g(X(i) + 24, '#8FB0EA'), O(5, at)) + t.lbl(MX(i), 236, 'its own 20', O(5, at), 'blue') + t.way(i, PX, PY - 2, SB, O(5, '@gives'), '#4F7FCB'); F.add(6, i * 50, t.chipG('20', 44, 'blue'), t.wayB(i, PX, PY - 2, SB), 560); }
-    var dd = function (x, n, c, o) { var d = ''; for (var i = 0; i < n; i++) d += '<rect x="' + (x + (i % 20) * 18) + '" y="' + (546 + Math.floor(i / 20) * 21) + '" width="14" height="17" rx="3" fill="' + c + '"/>'; return p('<g class="own">' + d + '</g>', o); };
-    s += dd(84, 80, '#C3CCDA', O(6, 700 / 1)) + dd(84, 20, '#3F8F5F', O(6, '@chooses')) + t.tx(470, 594, '4 x 20 = 80', O(6, 700), t.S(27)) + p('<path class="own" d="M640,586 H744" stroke="#3F8F5F" stroke-width="3.600" stroke-linecap="round"/><path class="own" d="M735,577 L745,586 L735,595" fill="none" stroke="#3F8F5F" stroke-width="3.600" stroke-linecap="round" stroke-linejoin="round"/>', O(6, '@chooses')) + t.cell(766, 556, 434, 60, 'the program keeps the best 20', O(6, '@best', 0, ['6@twenty']), 'ok');
+    var BEST = { 0: [0, 2, 5, 9, 12, 17], 1: [1, 8, 14], 2: [0, 3, 6, 7, 11, 15, 18], 3: [2, 4, 10, 16] }, dd = function (x, n, c, o) { var d = '', best = n < 80; for (var i = 0; i < 80; i++) if (!best || BEST[Math.floor(i / 20)].indexOf(i % 20) > -1) d += '<rect x="' + (x + (i % 20) * 18) + '" y="' + (546 + Math.floor(i / 20) * 21) + '" width="14" height="17" rx="3" fill="' + c + '"/>'; return p('<g class="own">' + d + '</g>', o); };
+    s += dd(84, 80, '#C3CCDA', O(6, 150)) + dd(84, 20, '#3F8F5F', O(6, L(6, '@chooses', 300))) + t.tx(470, 594, '4 x 20 = 80', O(6, 300), t.S(27)) + p('<path class="own" d="M640,586 H744" stroke="#3F8F5F" stroke-width="3.600" stroke-linecap="round"/><path class="own" d="M735,577 L745,586 L735,595" fill="none" stroke="#3F8F5F" stroke-width="3.600" stroke-linecap="round" stroke-linejoin="round"/>', O(6, '@chooses')) + t.cell(766, 556, 434, 60, 'the program keeps the best 20', O(6, '@best', 0, ['6@twenty']), 'ok');
     return t.end(s, 6, [], F);
   };
 
   S[20] = function () {
     var s = '', i, H = 150, V = ['30.5', '19.8', '23.3', '26.4'], N = [239, 255, 254, 252];
-    for (i = 1; i < 5; i++) s += t.srv(i, H, O(0, 0, 0, i === 1 ? ['1@server'] : i === 2 ? ['2@server'] : [])) + t.load(i, V[i - 1], O(i === 2 ? 2 : 1, i === 1 ? '@thirty' : i === 2 ? '@twenty' : '@new'), '', 148);
-    s += t.tx20(X(2) + 20, 184, 'of 100 new: ?', O(1, '@new', '2@twenty'));
-    k.dir = ''; s += t.ter(80, 276, 550, 6, 'test on a laptop, by shop', [['$ java Load by_shop today 15000 10', O(1, 0)], [' server      of 100 new', O(1, '@looks')], [' 1                 30.5', O(1, '@thirty', 0, ['1@thirty'])], [' 2                 19.8', O(2, '@twenty', 0, ['2@twenty'])], [' 3                 23.3', O(2, '@twenty')], [' 4                 26.4', O(2, '@twenty')]], O(1, 0), 26);
+    for (i = 1; i < 5; i++) s += t.srv(i, H, O(0, 0, 0, i === 1 ? ['1@server'] : i === 2 ? ['2@server'] : [])) + t.load(i, V[i - 1], O(i > 1 ? 2 : 1, i === 1 ? '@thirty' : '@twenty'), '', 148) + (i > 1 ? t.tx20(X(i) + 20, 184, 'of 100 new: ?', O(1, '@new', '2@twenty')) : '');
+    k.dir = ''; s += t.ter(80, 276, 550, 6, 'test on a laptop, by shop, shortened', [['$ java Load by_shop today 15000 10', O(1, 0)], [' server      of 100 new', O(1, '@looks')], [' 1                 30.5', O(1, '@thirty', 0, ['1@thirty'])], [' 2                 19.8', O(2, '@twenty', 0, ['2@twenty'])], [' 3                 23.3', O(2, '@twenty')], [' 4                 26.4', O(2, '@twenty')]], O(1, 0), 26);
     s += t.cell(650, 276, 550, 50, 'why?', O(2, '@why', 3, ['2@why']), 'blue');
     // the shops of server 1: first all equal, then at their true size
     s += t.sheet(650, 276, 550, 358, O(3, 0)) + t.tx(674, 314, 'server 1: 239 shops', O(3, 0), B);
@@ -118,7 +120,7 @@
     // area: shop 42 has 13.4 of the 30.5 parts, the other 238 shops have 17.1
     s += p(t.hl(676, 336, 200, 252) + '<rect class="own" x="676" y="336" width="200" height="252" rx="8" fill="#4F7FCB"/>' + text(776, 448, 'shop 42', { a: 'middle', s: 'font-size:27px;font-weight:700;fill:#fff' }) + text(776, 486, '13.4 of 100', { a: 'middle', s: 'font-size:23px;font-weight:600;fill:#fff' }), O(4, '@largest', 0, ['4@thirteen'])) + p(gr(892, 336, 238, 16, 13, 3.9, '#8FB0EA'), O(4, '@largest')) + t.lbl(1027, 612, '238 other shops: 17.1', O(4, '@alone'));
     s += t.cell(674, 592, 502, 32, 'about 250 shops on each server', O(3, '@fifty', 4, ['3@fifty']), '', t.S(21));
-    var line = function (y, name, v, c, o, mx) { return t.tx(104, y, name, o, t.S(21)) + v.map(function (n, i) { return t.hbar(224 + i * 98, y - 22, 90, 32, n / mx, String(n), o, c); }).join(''); };
+    var line = function (y, name, v, c, o, mx) { return t.tx(104, y, name, o, t.S(21)) + v.map(function (n, i) { return t.hbar(240 + i * 94, y - 22, 86, 32, n / mx, String(n), o, c); }).join(''); };
     s += t.sheet(80, 510, 550, 124, O(5, 0)) + line(550, 'shops', N, '#BFD0EE', O(5, '@number', 0, ['5@equal']), 300) + line(606, 'payments', [30.5, 19.8, 23.3, 26.4], t.WORK, O(5, '@work', 0, ['5@work']), 36);
     return t.end(s, 5, []);
   };
