@@ -5,6 +5,25 @@ Read in this order: this file, `rules/OWNER-PROMPT.md`, `SKILLS.md`, `../brief/F
 
 ## START HERE: state at the pause of the cloud, 31 December 2026, evening
 
+**Decided by the owner on 31 December 2026 (evening), for the Mac.** Two points that were open:
+
+A. Split the eight long films like this:
+
+| Lesson | Keep | Move |
+|---|---|---|
+| found-01 | The rest | "Operational and analytical work" and "data warehouse" go to store-11 |
+| found-03 | The rest | "Annualized failure rate" goes to a box on the page |
+| found-06 | The rest | "Expand and contract" and "feature flag" go to enc-03 |
+| sql-10 | The rest | "SQL injection", "transaction" and "migration" get a film of their own |
+| store-08 | The word search and the search by meaning | Time and places go out. The place is open: ask the owner |
+| shard-07 | The vote and the repeat | The key and the balancer get their own film |
+| batch-09 | The bad rows | "VARIANT", "Spark Connect" and the own function go out. The place is open: ask the owner |
+| derive-06 | The delete | The fair model gets its own film |
+
+B. The seven gaps (field `missing` in `brief/stories/g*.json`) become short boxes on a page, not new lessons.
+
+Also: the release of `txn-07` has a yes, and only this one. Each other film is shown to the owner first. No commit of `web/`.
+
 **Only one side works on this branch at a time.** The owner has paused the cloud (Duet) and gives the work to Claude Code on the Mac. The cloud does not touch the branch until the owner says so. While the Mac works alone, it does both columns of the table in section 0: also the words, the drawings and the checks.
 
 | Lesson | Words | Pictures | Voice, times, record, render, release |
@@ -47,7 +66,7 @@ What we learned with eight films:
 - On a Mac now: the release of `txn-07` (`QUEUE.md`, `MAC.md` job 2, step 4).
 - Tested: four fresh helpers read all stories (two for cause and numbers, two as beginners), about 150 repairs. Each concept is new in one lesson only. `brief/stories/CONCEPTS.md` has the concept list, the 25 core lessons (approved) and the lessons for an interactive diagram (proposal).
 - Not done: no command of a story was run, no number was measured.
-- Open for the owner (do not start these eight before the answer): split of eight films with two subjects (found-01, found-03, found-06, sql-10, store-08, shard-07, batch-09, derive-06), seven gaps (field `missing`).
+- The split of eight films and the seven gaps are decided: see the top of this file. These eight come after the core films.
 
 ## 0. Who does what
 
@@ -206,7 +225,8 @@ Ask the owner about: money, Higgsfield credits, a new host or Worker, downloads 
 |---|---|---|
 | The sample "Two-phase commit" | Answered: yes on 31 December 2026. The yes to the list came too. It is not live yet | Release it now from the Mac, as the first lesson |
 | The list of all stories (STOP 2) | Answered: yes on 31 December 2026 | – |
-| Split eight long films? Seven gaps: short boxes or new lessons? | Asked, not answered | Split them, because each one has two subjects. Boxes for the gaps |
+| Split eight long films? Seven gaps: short boxes or new lessons? | Answered on 31 December 2026: split, and boxes. The details are at the top of this file | – |
+| Where do the moved parts of store-08 (time, places) and batch-09 (VARIANT, Spark Connect, own function) go? | To ask | Comes with the work on the stories |
 | 67 finished pictures for 158 lessons, so each one comes two or three times, at least 20 lessons apart | Not asked yet. Ask at STOP 2 | Yes, with no new pictures and no credits |
 | Which lessons are the 20 to 25 core lessons? | Comes out of the stories (key `core`). Ask at STOP 2 | The proposal of item 4 |
 | May the copies of the skills stay in this public repository? | Asked on 31 December 2026 | Yes while the move runs, then take `handoff/skills/` out. Do not make the repository private: the live site gets the older videos from its public release `videos` |
