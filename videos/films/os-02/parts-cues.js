@@ -6,7 +6,7 @@ KIT.cues = {"2": [[2, "ends", "bad", "(the log ends here)", 1], [3, "ten", "bad"
  "6": [[2, "parent", "look", "reads her commands", 0], [4, "tree", "look", "a tree", 0]],
  "7": [[3, "stays", "good", "Its number 68 stays", 0], [4, "fork", "look", "1. fork", 0], [5, "waits", "look", "It waits for the end of its child", 0]],
  "8": [[2, "not", "look", "the screen", 0], [3, "open", "look", "opens list.txt", 0], [5, "stay", "good", "The number and the open files stay", 0]],
- "9": [[2, "zero", "good", "[pid 59 exited with status 0]", 0], [4, "stops", "bad", "Step 2: 1", 1]],
+ "9": [[2, "zero", "good", "[pid 59 exited with status 0]", 0], [4, "stops", "bad", "Step 2: status 1", 1]],
  "10": [[2, "wait", "look", "status 7", 0], [3, "zombie", "bad", "it has ended", 1], [4, "asks", "good", "now it asks", 0], [5, "thousands", "bad", "Thousands can use all numbers", 0]],
  "11": [[3, "save", "good", "The program saves its work, then it ends", 0], [4, "away", "bad", "The program is gone", 1], [5, "cannot", "bad", "No program can stop a 9", 0]],
  "12": [[2, "hears", "good", "it hears the 15", 0], [3, "hundred", "look", "143", 0]],
