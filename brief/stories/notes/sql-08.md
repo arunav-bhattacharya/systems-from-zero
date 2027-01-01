@@ -54,3 +54,8 @@ Nothing is left.
 | index as a sorted list | new | 14, 15 | 5 |
 | top rows for each shop (LATERAL) | new | 17, 18 | 6 |
 | EXPLAIN | known from sql-05 | 12 | 4 |
+
+## Film
+- Files: `scenes0.js` (opening: a list with fixed places, one row leaves), `scenes1.js` (2 to 10), `scenes2.js` (11 to 16), `scenes3.js` (17 to 22), `parts.js` (helpers `KIT.tl`; `t.row` is a row, `t.pl` its place, `t.hat` the green hat), `signs.txt` (49 signs).
+- A fresh helper looked at all slides: 12 points, all repaired but one (step 19 begins with two empty cards). The phone shows only complete pages, the cure is drawn in step 4, and the bars have one true scale.
+- Miriam is `cu18` (`cu5-waiting`), the helper of the bakery `cu9`, the person with the green hat `cu16`.

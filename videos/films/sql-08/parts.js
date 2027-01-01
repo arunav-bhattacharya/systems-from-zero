@@ -26,5 +26,7 @@
   // one row of the list: its place outside on the left, its number, its text
   t.pl = function (x, y, n, o, w) { return t.tx(x - 14, y + 30, '' + n, Object.assign({ now: [] }, o), { a: 'end', c: 'k' }); };
   t.row = function (x, y, w, id, name, o, kind) { var c = C[kind || '']; return part(t.hl(x, y, w, 44) + t.box(x, y, w, 44, kind) + text(x + 18, y + 30, '' + id, { s: 'font-weight:650;fill:' + c[2] }) + text(x + 76, y + 30, name, { s: 'fill:' + c[2] }), KP(o)); };
+  // a green hat: the person whom the helper remembers
+  t.hat = function (x, y, z, o) { return part('<path d="M' + (x - 13 * z) + ',' + y + ' v' + (-7 * z) + ' a13,11 0 0 1 ' + 26 * z + ',0 v' + 7 * z + ' z" fill="#3F8F5F"/><path d="M' + (x - 21 * z) + ',' + y + ' h' + 42 * z + '" stroke="#2C6B46" stroke-width="' + 5 * z + '" stroke-linecap="round"/>', Object.assign({ cls: 'keep' }, o)); };
   k.tl = t;
 })();

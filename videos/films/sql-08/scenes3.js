@@ -52,9 +52,9 @@
   S[22] = function () {
     var s = '', Q = 300;
     s += W.who('cu18', 170, 226, 1.5, { on: 0, now: ['1@miriam'] }, { who: 'cu18' }, 'Miriam');
-    s += t.cell(Q, 112, 440, 56, 'Hotel, gone', { on: 1, now: ['1@hotel'], wait: '@cancels' }, 'off') + t.cell(Q + 460, 112, 440, 56, 'Page 2', { on: 1, now: ['1@page'], wait: '@opens' }, 'blue') + t.cell(Q + 460, 180, 440, 64, 'Doctor, 40 euros', { on: 2, now: ['2@doctor'], wait: '@first' }, 'ok') + t.cell(Q, 180, 440, 64, 'The reception sees the proof', { on: 2, now: ['2@proof'], wait: '@reception' }, 'ok');
-    s += part(label(0, 318, 'Your turn', null, { left: 80 }), { on: 3, now: ['3@turn'], wait: '@turn' }) + t.cell(80, 350, 1120, 64, 'Search for OFFSET in a program of your own', { on: 3, now: ['3@search'], wait: '@search' }, 'blue');
-    s += t.duo(80, 462, 540, 'Can this list move?', 'Then a row can be lost', { on: 4, now: ['4@move'], wait: '@can' }, NAVY, { on: 4, wait: '@move' }) + t.duo(660, 462, 540, 'How slow is its last page?', 'Open it, and look at the time', { on: 4, now: ['4@last'], wait: '@how' }, NAVY, { on: 4, wait: '@last' });
+    s += t.cell(Q, 140, 200, 72, 'Hotel, gone', { on: 1, now: ['1@hotel'], wait: '@cancels' }, 'off') + t.arrow('M508,176 H534', 534, 176, 'r', { on: 1, wait: '@opens' }) + t.cell(546, 140, 330, 72, 'Page 2', { on: 1, off: '2@first', now: ['1@page'], wait: '@opens' }, 'blue') + t.cell(546, 140, 330, 72, 'Page 2: Doctor, 40 euros', { on: 2, now: ['2@doctor'], wait: '@first' }, 'ok') + t.arrow('M884,176 H910', 910, 176, 'r', { on: 2, wait: '@reception' }) + t.cell(922, 140, 278, 72, 'The proof is there', { on: 2, now: ['2@proof'], wait: '@reception' }, 'ok');
+    s += part(label(0, 336, 'Your turn', null, { left: 80 }), { on: 3, now: ['3@turn'], wait: '@turn' }) + t.cell(80, 368, 1120, 64, 'Search for OFFSET in a program of your own', { on: 3, now: ['3@search'], wait: '@search' }, 'blue');
+    s += t.duo(80, 474, 540, 'Can this list move?', 'Then a row can be lost', { on: 4, now: ['4@move'], wait: '@can' }, NAVY, { on: 4, wait: '@move' }) + t.duo(660, 474, 540, 'How slow is its last page?', 'Open it, and look at the time', { on: 4, now: ['4@last'], wait: '@how' }, NAVY, { on: 4, wait: '@last' });
     return { s: s, dy: 14 };
   };
 })();

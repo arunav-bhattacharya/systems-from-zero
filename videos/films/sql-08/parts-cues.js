@@ -11,11 +11,11 @@ KIT.cues = {"2": [[2, "forty", "good", "Doctor", 0], [4, "fault", "bad", "The do
  "11": [[2, "skip", "bad", "99,980 rows to skip", 0], [3, "throws", "bad", "throw away", 0], [4, "hundred", "bad", "Read: 100,000 rows", 0]],
  "12": [[2, "four", "good", "0.04 ms", 0], [4, "eleven", "bad", "11 ms", 0], [5, "pays", "bad", "It pays this price each time", 0]],
  "13": [[4, "million", "bad", "With OFFSET: 2,505,000 rows read", 0], [5, "ten", "good", "With a cursor: 10,000 rows read", 0]],
- "14": [[2, "january", "good", "21 Jan##2", 0], [3, "no", "bad", "“row 100,000?” No entry says it", 0], [4, "down", "good", "One way down, then 20 rows", 0]],
+ "14": [[2, "january", "good", "21 Jan##2", 0], [3, "no", "bad", "“Row 100,000?” No entry", 0], [4, "down", "good", "One way down, then 20 rows", 0]],
  "15": [[2, "twenty", "good", "0.1 ms, 20 rows read", 0], [4, "same", "look", "paid_at, id", 0]],
  "16": [[1, "cannot", "bad", "no jump to page 312", 1], [4, "enough", "good", "more##2", 0]],
  "17": [[2, "read", "bad", "read 1,000,000 rows", 0], [4, "lateral", "look", "Ask the small question again for each shop", 0]],
  "18": [[2, "eighteen", "good", "18 ms", 0], [3, "whole", "bad", "28 ms for one shop: the whole table", 0], [4, "seventy", "bad", "2,500 x 28 ms = 70 seconds", 1]],
  "19": [[2, "lost", "bad", "a row is lost, or comes two times", 0], [3, "slower", "bad", "each later page is slower", 0], [4, "one", "good", "each row that stays comes one time", 0], [5, "same", "good", "each page takes about the same time", 0]],
  "20": [[1, "right", "look", "OFFSET is right", 0], [3, "cursor", "good", "use a cursor", 0]],
- "22": [[2, "proof", "good", "The reception sees the proof", 0]]};
+ "22": [[2, "proof", "good", "The proof is there", 0]]};

@@ -2,13 +2,13 @@
 
 **Claim:** Do not count the rows that you skip, because the list moves. Remember the last row, and go on after it.
 
-**The idea:** A payment is in the table, and on no page of the app. The line at a bakery shows one time, in steps 3 and 4, how counting fails when one person goes home, and how a red hat helps. Then the film shows LIMIT and OFFSET, a row that leaves and a row that comes, the cursor with time and number, and the cost to skip: 100,000 rows read to show 20. At the end, the same idea gives the three largest payments of each shop, with LATERAL and the right index.
+**The idea:** A payment is in the table, and on no page of the app. The line at a bakery shows one time, in steps 3 and 4, how counting fails when one person goes home, and how a green hat helps. Then the film shows LIMIT and OFFSET, a row that leaves and a row that comes, the cursor with time and number, and the cost to skip: 100,000 rows read to show 20. At the end, the same idea gives the three largest payments of each shop, with LATERAL and the right index.
 
 | Real thing | In the story |
 |---|---|
 | The list of payments | The line of people |
 | OFFSET 20 | Count twenty heads from the front |
-| The cursor | The person with the red hat |
+| The cursor | The person with the green hat |
 | A row that leaves | A person who goes home |
 
 ## Where the comparison stops
@@ -81,12 +81,12 @@ Total: about 9:22.
 
 ### 4. One person goes home
 
-**Picture:** The same line. Number 5 goes home. All others move up by one. The old number 21 is number 20 now. The helper counts 20 heads, and jumps over this person. Then the cure: the helper remembers the last person, a woman with a red hat, and asks the next one.
+**Picture:** The same line. Number 5 goes home. All others move up by one. The old number 21 is number 20 now. The helper counts 20 heads, and jumps over this person. Then the cure: the helper remembers the last person, a woman with a green hat, and asks the next one.
 
 1. But while the helper is in the kitchen, number five goes home, and all others move up.
 2. The old number twenty-one is number twenty now.
 3. The helper counts twenty heads, and starts after this person. So nobody asks this person at all.
-4. A better way is simple: remember the last person, the one with the red hat. Then ask the next one.
+4. A better way is simple: remember the last person, the one with the green hat. Then ask the next one.
 
 ### 5. How an app cuts a list
 
@@ -125,7 +125,7 @@ Total: about 9:22.
 2. The row itself. Its time and its payment number stay the same when another row leaves.
 3. So the app remembers the last row that it showed: the pharmacy, number forty-one.
 4. Then it asks: give me twenty rows after this one.
-5. This remembered row is called a cursor. It is the person with the red hat.
+5. This remembered row is called a cursor. It is the person with the green hat.
 
 ### 9. The question in SQL
 
