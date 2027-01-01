@@ -84,6 +84,8 @@ For the drawer:
 
 For a change in a live service (shard-01): walk through each step and ask what happens to a payment that comes in between this step and the next one. In the first text, new payments went to the new place before anybody looked at the old one, so an invoice could be paid two times. And look at each size over the full film: a disk of 8 TB held 20 TB.
 
+For the pictures (shard-01): an example inside a step must not use a thing that a later step uses in another state (shop 42 moved to server 5 in step 21 and stood on server 1 again in step 22); a choice "of all" must not look like a choice of one (the best twenty stood in the row of server 1); a console that shows less than the log says "shortened" in its title; a clock on the wall must fit the time that the voice says.
+
 For the pictures (repl-04): a tick of a colleague on a code that has the mistake of the film; a proof that stands on the screen before the change that it proves (the count of 40,000 before the DELETE); two logs that must be equal and are not; a red cross on the rule that is the cure; a backup that flies out of a table that is already empty. So ask at each console and each log: what was the state at this moment?
 
 For each log: look at its last line before you use its numbers. In repl-04 the log of the crash test stopped in the middle, and the page had numbers of an earlier run that nobody can check.
