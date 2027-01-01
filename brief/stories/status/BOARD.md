@@ -2,7 +2,7 @@
 
 Words = script of the film, page, diagram, notes. Scenes = the pictures of the film. Check = a fresh checker looked at all of it. This file is made by `tools/board.py`.
 
-**Ready of 158: words 13, scenes 12, check 12.** The voices and the films: `python3 tools/filmq.py status`.
+**Ready of 158: words 13, scenes 13, check 12.** The voices and the films: `python3 tools/filmq.py status`.
 
 | Lesson | Words | Scenes | Check | Open |
 |---|---|---|---|---|
@@ -89,13 +89,13 @@ Words = script of the film, page, diagram, notes. Scenes = the pictures of the f
 | **Encoding, APIs and workflows** | | | | |
 | enc-01 From objects to bytes: JSON, binary formats and serializers |  |  |  |  |
 | enc-02 Schemas that evolve: Protobuf, Avro and compatibility |  |  |  |  |
-| enc-03 Data outlives code: rolling upgrades and migrations | ready | in work | ready | 1 to run later (notes) |
+| enc-03 Data outlives code: rolling upgrades and migrations | ready | ready | ready | 1 to run later (notes) |
 | enc-04 Calling other services: REST, RPC and gRPC |  |  |  |  |
 | enc-05 Durable execution: workflows that survive crashes |  |  |  |  |
 | **Replication** | | | | |
 | repl-01 One leader, many followers: sync, async and failover |  |  |  |  |
 | repl-02 Replication logs: statements, WAL and logical rows |  |  |  |  |
-| repl-03 When followers lag: read-your-writes, monotonic reads and consistent prefix |  |  |  |  |
+| repl-03 When followers lag: read-your-writes, monotonic reads and consistent prefix | in work |  |  |  |
 | repl-04 PostgreSQL replication, backups and failover |  |  |  |  |
 | repl-05 Many leaders: geo-distribution and write conflicts |  |  |  |  |
 | repl-06 Local-first software and sync engines |  |  |  |  |
