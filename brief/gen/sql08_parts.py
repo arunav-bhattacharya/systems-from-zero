@@ -141,7 +141,7 @@ A count such as "page 3 of 51,231" has its own cost, because the database must c
 Next action: copy a list in parts of 20 with the loop of the box, then search for `OFFSET` in a program of your own."""
 
 ANALOGY = ("A helper at a bakery asks the first 20 people of a line for their order. The helper comes back, counts 20 heads from the front, and asks number 21 (`OFFSET 20`). "
-           "But one person went home, and all others moved up. So nobody asks the old number 21. The cure is to remember the last person, the one with the red hat (the cursor).\n\n"
+           "But one person went home, and all others moved up. So nobody asks the old number 21. The cure is to remember the last person, the one with the green hat (the cursor).\n\n"
            "The picture stops here. A person in a line calls out when nobody asks them. A row that is on no page says nothing.")
 
 

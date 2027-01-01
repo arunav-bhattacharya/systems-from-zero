@@ -30,7 +30,7 @@ L2 = "Bar chart of the rows that the database reads for one page of 20 rows: pag
 SKIP = figure("The database reads 100,000 rows to give the 20 rows of page 5,000", "Rows read for one page of 20 rows with `OFFSET`.",
               bars(R2, 100000, L2, 0), bars(R2, 100000, L2, 0, wide=False), "From `EXPLAIN ANALYZE` on 1,000,000 payments.")
 
-R3 = [("window, no index", 610, "610 ms", "peach"), ("window, with index", 133, "133 ms", "stone"), ("LATERAL, with index", 15, "15 ms", "mint")]
-L3 = "Bar chart of three ways to the three largest payments of 2,500 shops: a window with no index 610 milliseconds, a window with the index 133, LATERAL with the index 15."
+R3 = [("window, no index", 646, "646 ms", "peach"), ("window, with index", 147, "147 ms", "stone"), ("LATERAL, with index", 18, "18 ms", "mint")]
+L3 = "Bar chart of three ways to the three largest payments of 2,500 shops: a window with no index 646 milliseconds, a window with the index 147, LATERAL with the index 18."
 TOP = figure("With the right index, LATERAL reads three rows for each shop", "Time for the three largest payments of 2,500 shops.",
-             bars(R3, 610, L3, 0), bars(R3, 610, L3, 0, wide=False), "From `EXPLAIN ANALYZE`, the best of three runs. `LATERAL` with no index is not here: 70 seconds, calculated.")
+             bars(R3, 646, L3, 0), bars(R3, 646, L3, 0, wide=False), "From `EXPLAIN ANALYZE`, the middle one of three runs. `LATERAL` with no index is not here: 70 seconds, calculated.")

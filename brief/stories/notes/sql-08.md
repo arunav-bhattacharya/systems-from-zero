@@ -4,7 +4,7 @@ Film: "The payment that is on no page", 22 steps. Page: `brief/gen/sql08.py`, 7 
 
 ## What changed against the story
 - New database `lists` (`labs/env/postgres/lists.sql`): 60 payments of one person, and 1,000,000 payments of 2,500 shops.
-- The analogy is a line at a bakery, and not a printed list: a person who goes home is exactly the row that leaves. The red hat is the cursor.
+- The analogy is a line at a bakery, and not a printed list: a person who goes home is exactly the row that leaves. The green hat is the cursor.
 - The fault (a lost row) comes before the cost. The opening does not say that the pages are slow, because 60 payments are never slow.
 - The pharmacy (41) and the doctor (40) have the same second. So the same two rows show why the time alone is not enough.
 - "Each page is as quick as page 1" is measured: 0.04 and 0.08 ms. Page 5,000 with OFFSET: 11 ms.
@@ -14,7 +14,7 @@ Film: "The payment that is on no page", 22 steps. Page: `brief/gen/sql08.py`, 7 
 - The doctor is one card with the same look in steps 2, 6, 7, 8, 9, 10 and 22. The cut between two pages is one dashed line.
 - Times of steps 12, 15 and 18 each have one scale of their own.
 - Typed commands: 9.3 (the query with the cursor). All others appear.
-- Miriam is `cu18`. The helper of the bakery is `cu9`, the person who goes home `cu12`, the jumped person `cu7`, the red hat `cu16`.
+- Miriam is `cu18`. The helper of the bakery is `cu9`, the person who goes home `cu12`, the jumped person `cu7`, the green hat `cu16`.
 
 ## Measured
 In the cloud: Linux x86_64, PostgreSQL 18 in Docker, 31 December 2026. Scripts and logs are in `brief/runs/sql-08/`.

@@ -40,14 +40,14 @@
 | 14 | An index knows the order |  | 27 s |
 | 15 | Page five thousand in no time |  | 22 s |
 | 16 | The price |  | 22 s |
-| 17 | Three rows for each shop |  | 30 s |
+| 17 | Three rows for each shop |  | 29 s |
 | 18 | It needs the right index |  | 21 s |
 | 19 | Count, or remember |  | 22 s |
 | 20 | When is counting fine? |  | 20 s |
 | 21 | Dos and don’ts |  | 35 s |
 | 22 | The proof, and your turn |  | 22 s |
 
-Total: about 9:23.
+Total: about 9:22.
 
 ### 1. The payment that is on no page
 
@@ -121,7 +121,7 @@ Total: about 9:23.
 
 **Picture:** A number: “row 20” with a cross, because it moves. A row: “13 March, 8:00, number 41” with a tick. The next question: give me 20 rows after this one.
 
-1. So a position, such as row twenty, is a bad place in a list that moves. What is a good one?
+1. So a position, such as row twenty, is a bad place, because it moves. What is a good one?
 2. The row itself. Its time and its payment number stay the same when another row leaves.
 3. So the app remembers the last row that it showed: the pharmacy, number forty-one.
 4. Then it asks: give me twenty rows after this one.
@@ -208,7 +208,7 @@ Total: about 9:23.
 **Picture:** A new wish: the three largest payments of each of 2,500 shops. Way 1: read all, sort all, keep three. Way 2: for each shop go into the index and take three.
 
 1. The same idea helps with another question: show the three largest payments of each shop.
-2. Fernpay has two thousand five hundred shops. One way: read and sort all rows, and keep three for each.
+2. Fernpay has two thousand five hundred shops. One way: read and sort all, and keep three for each.
 3. The second way: take one shop, go into an index, and take three rows. Then take the next shop.
 4. The word for this in SQL is LATERAL: ask this small question again for each shop.
 5. For this, the index has the shop first, and then the amount.

@@ -30,11 +30,11 @@ step("A line at the bakery",
      "To find the place, the helper counts twenty heads from the front, and asks number twenty-one.",
      "This works as long as the line stands still.")
 step("One person goes home",
-     "The same line. Number 5 goes home. All others move up by one. The old number 21 is number 20 now. The helper counts 20 heads, and jumps over this person. Then the cure: the helper remembers the last person, a woman with a red hat, and asks the next one.",
+     "The same line. Number 5 goes home. All others move up by one. The old number 21 is number 20 now. The helper counts 20 heads, and jumps over this person. Then the cure: the helper remembers the last person, a woman with a green hat, and asks the next one.",
      "But while the helper is in the kitchen, number five goes home, and all others move up.",
      "The old number twenty-one is number twenty now.",
      "The helper counts twenty heads, and starts after this person. So nobody asks this person at all.",
-     "A better way is simple: remember the last person, the one with the red hat. Then ask the next one.")
+     "A better way is simple: remember the last person, the one with the green hat. Then ask the next one.")
 step("How an app cuts a list",
      "A list of 60 rows, sorted by time, the newest first. ORDER BY. LIMIT 20: a frame around rows 1 to 20. OFFSET 20: the frame is at 21 to 40. Page 3: OFFSET 40.",
      "Back to the app. Miriam has sixty payments, and the newest one is at the top.",
@@ -57,11 +57,11 @@ step("One row comes two times",
      "On a phone, this is only ugly. For a program that adds up money, it is an error.")
 step("Remember the row",
      "A number: “row 20” with a cross, because it moves. A row: “13 March, 8:00, number 41” with a tick. The next question: give me 20 rows after this one.",
-     "So a position, such as row twenty, is a bad place in a list that moves. What is a good one?",
+     "So a position, such as row twenty, is a bad place, because it moves. What is a good one?",
      "The row itself. Its time and its payment number stay the same when another row leaves.",
      "So the app remembers the last row that it showed: the pharmacy, number forty-one.",
      "Then it asks: give me twenty rows after this one.",
-     "This remembered row is called a cursor. It is the person with the red hat.")
+     "This remembered row is called a cursor. It is the person with the green hat.")
 step("The question in SQL",
      "The terminal: SELECT id, text FROM payments WHERE (paid_at, id) < ('2026-03-13 08:00', 41) ORDER BY paid_at DESC, id DESC LIMIT 20. The result: 40 Doctor, 39 Shop 4, 38 Shop 3.",
      "In SQL, the question has no OFFSET. It has the time and the number of the last row.",
@@ -117,7 +117,7 @@ step("The price",
 step("Three rows for each shop",
      "A new wish: the three largest payments of each of 2,500 shops. Way 1: read all, sort all, keep three. Way 2: for each shop go into the index and take three.",
      "The same idea helps with another question: show the three largest payments of each shop.",
-     "Fernpay has two thousand five hundred shops. One way: read and sort all rows, and keep three for each.",
+     "Fernpay has two thousand five hundred shops. One way: read and sort all, and keep three for each.",
      "The second way: take one shop, go into an index, and take three rows. Then take the next shop.",
      "The word for this in SQL is LATERAL: ask this small question again for each shop.",
      "For this, the index has the shop first, and then the amount.")
@@ -157,8 +157,8 @@ step("The proof, and your turn",
 story = {
  "slug": "sql-08", "lesson": "sql-08", "title": "Pages of a long list", "style": 2,
  "claim": "Do not count the rows that you skip, because the list moves. Remember the last row, and go on after it.",
- "idea": "A payment is in the table, and on no page of the app. The line at a bakery shows one time, in steps 3 and 4, how counting fails when one person goes home, and how a red hat helps. Then the film shows LIMIT and OFFSET, a row that leaves and a row that comes, the cursor with time and number, and the cost to skip: 100,000 rows read to show 20. At the end, the same idea gives the three largest payments of each shop, with LATERAL and the right index.",
- "map": [["The list of payments", "The line of people"], ["OFFSET 20", "Count twenty heads from the front"], ["The cursor", "The person with the red hat"], ["A row that leaves", "A person who goes home"]],
+ "idea": "A payment is in the table, and on no page of the app. The line at a bakery shows one time, in steps 3 and 4, how counting fails when one person goes home, and how a green hat helps. Then the film shows LIMIT and OFFSET, a row that leaves and a row that comes, the cursor with time and number, and the cost to skip: 100,000 rows read to show 20. At the end, the same idea gives the three largest payments of each shop, with LATERAL and the right index.",
+ "map": [["The list of payments", "The line of people"], ["OFFSET 20", "Count twenty heads from the front"], ["The cursor", "The person with the green hat"], ["A row that leaves", "A person who goes home"]],
  "limits": [
   "In a line, the person who was forgotten can call out. A row that is on no page says nothing.",
   "The list of Miriam has 60 payments, and the list of the support team has 1,000,000. Both are made for this lesson, and all outputs are real runs in PostgreSQL 18 on Linux.",
