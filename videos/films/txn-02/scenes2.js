@@ -22,6 +22,7 @@
     s += t.con(2, 236, 8, C2, [[Q.begin, O(4, '@begin')], [Q.sel, O(4, '@look')], [t.val(10), O(4, '@ten#2', 0, ['4@ten#2']), 'g'], [t.up('8'), O(5, '@wants')], [['UPDATE 1'], O(6, '@goes'), 'g'], [Q.commit, O(6, '@writes')], [['COMMIT'], O(6, E8), 'g']], O(4, 0, 0, ['5@second', '6@goes']), H) + t.ask(2, 236, O(4, 0, '4@begin'));
     s += t.saw(1, 'saw 10', O(4, '@ten#2', '6@goes')) + t.saw(2, 'saw 10', O(4, '@ten#2')) + t.pen(7, 1, O(5, '@seven', CM)) + t.lock(1, O(5, '@seven', CM)) + t.pen(8, 2, O(6, '@goes', '6@eight')) + t.lock(2, O(6, '@commit', '6@eight')) + t.wait(2, 236, CH, O(5, '@waits', CM));
     s += t.four(542, O(4, '@ten#2'), 0, [O(4, '@ten#2'), O(5, '@eight'), O(6, '@commit'), O(6, '@goes')], [['7@ready'], ['7@ready'], ['7@late'], []]) + t.cell(80, 604, 1120, 36, 'the eight was ready before the lock', O(7, '@eight', 0, ['7@before']), 'warn', SZ(22, 'warn'));
+    s += t.wrong(O(0, 0, '4@ten')) + t.wrong(O(6, '@eight'));
     return { s: s, dy: 0 };
   };
 
@@ -38,6 +39,7 @@
     // the page stays, the server changes
     var y = 476; s += t.sheet(80, y, 330, 160, O(5, 0, 0, ['5@page'])) + t.tx(104, y + 38, 'the page: as before', O(5, 0), SZ(23)) + t.cell(104, y + 54, 282, 42, 'sold: 3', O(5, 0), '', SZ(22)) + t.cell(104, y + 104, 282, 42, 'new number: 7', O(5, 0), '', SZ(22)) + t.arrow('M420,' + (y + 80) + ' H522', 530, y + 80, 'r', O(5, '@is'));
     s += t.sheet(540, y, 660, 160, O(5, '@server', 0, ['5@server'])) + p(k.known('source', 572, y + 30, 32) + text(598, y + 38, 'the server', SZ(23)), O(5, '@server')) + t.cell(564, y + 54, 300, 42, 'sold: 3', O(5, '@server', 0, ['5@three']), 'ok', SZ(22, 'ok')) + t.cell(564, y + 104, 300, 42, 'new number: 7', O(5, '@server', '5@not'), '', SZ(22)) + t.cell(564, y + 104, 300, 42, 'new number: 7', O(5, '@not'), 'off', SZ(22, 'off')) + p('<path class="own" d="M630,' + (y + 125) + ' H798" stroke="#7C89A3" stroke-width="3" stroke-linecap="round"/>', O(5, '@not')) + t.tx(884, y + 83, 'takes n - 3', O(5, '@three'), SZ(23, 'ok')) + t.tx(884, y + 133, 'does not use it', O(5, '@seven'), { s: 'font-size:22px;font-weight:600;fill:#7C89A3' });
+    s += t.wrong(O(0, 0, '2@ten'));
     return k.typed(F.out({ s: s, dy: 0 }, 5), 5);
   };
 
@@ -57,8 +59,8 @@
   };
 
   S[11] = function () {
-    var s = '', CO = 'the program of the server, shortened', H = 27, CH = 62 + 27 * 6, CM = '8@and';
-    s += t.stage(O(0, 0), []) + t.nr(5, O(0, 0, CM, ['1@five'])) + t.nr(2, O(8, '@and', 0, ['8@and'])) + left(O(0, 0, '8@three')) + left(O(8, '@and'));
+    var s = '', CO = 'the program of the server, shortened', H = 27, CH = 62 + 27 * 6, CM = '8@gets#2';
+    s += t.stage(O(0, 0), []) + t.nr(5, O(0, 0, CM, ['1@five'])) + t.nr(2, O(8, '@gets#2', 0, ['8@gets#2'])) + left(O(0, 0, '8@three')) + left(O(8, '@gets#2+260'));
     // a customer wants six
     s += t.face(1136, 330, .98, 'cu6', O(1, '@customer', 7)) + t.says2(812, 262, 246, 'six, please', O(1, '@six', 7));
     s += t.cell(650, 356, 550, 52, '5 - 6 = -1', O(1, '@six', '2@gets', []), 'bad', SZ(27, 'bad')) + t.cell(650, 356, 550, 52, 'change it only if n is 6 or more', O(2, '@condition', 7, ['2@condition']), 'blue', SZ(24));
@@ -66,13 +68,13 @@
     s += t.cell(80, 452, 550, 52, 'no row was changed, and no error', O(3, '@no', 7, ['3@no#2']), 'warn', SZ(24, 'warn')) + t.cell(80, 452, .1, .1, '', O(9)).replace(/^[\s\S]*$/, '');
     s += t.cell(650, 424, 550, 52, 'the program looks at the number of rows', O(4, '@program', 7, ['4@look']), 'blue', SZ(24)) + t.cell(650, 492, 550, 46, 'or it sells plants that are not there', O(4, '@not', 5, ['4@sells']), 'bad', SZ(23, 'bad'));
     s += t.sheet(650, 492, 265, 144, O(5, 0, 7, ['5@customer'])) + p(t.phG(692, 566, 1.5, ''), O(5, 0, 7)) + t.tx(732, 534, '0 rows:', O(5, 0, 7), SZ(23)) + t.tx(732, 568, 'only 5', O(5, '@only', 7), SZ(23)) + t.tx(732, 598, 'are left', O(5, '@only', 7), SZ(23));
-    s += t.sheet(935, 492, 265, 144, O(6, 0, 7, ['6@transaction'])) + t.tx(976, 524, '1 row:', O(6, 0, 7), SZ(22)) + t.brk(956, 546, 620, O(6, '@same', 7)) + t.cell(980, 536, 206, 42, 'the UPDATE', O(6, '@one', 7), 'ok', SZ(21, 'ok')) + t.cell(980, 586, 206, 42, 'the sale, a row', O(6, '@saves', 7), 'ok', SZ(21, 'ok'));
+    s += t.sheet(935, 492, 265, 144, O(6, 0, 7, ['6@transaction'])) + t.tx(980, 522, '1 row:  BEGIN', O(6, 0, 7), SZ(21)) + t.brk(956, 514, 619, O(6, '@same', 7)) + t.tx(980, 626, 'COMMIT', O(6, '@same', 7), SZ(21)) + t.cell(980, 530, 206, 34, 'the UPDATE', O(6, '@one', 7), 'ok', SZ(21, 'ok')) + t.cell(980, 570, 206, 34, 'the sale, a row', O(6, '@saves', 7), 'ok', SZ(21, 'ok'));
     s += t.cell(80, 520, 550, 52, 'BEGIN ... COMMIT: both count, or none', O(6, '@both', 7, ['6@none']), 'blue', SZ(24));
     s += p(t.tableG(680, 540, 490, 46) + [0, 1, 2, 3, 4].map(function (i) { return t.roseG(741 + i * 92, 540, .92); }).join(''), O(1, 0, 4)) + t.tx(925, 626, 'only five plants stand there', O(1, '@left', 4), SM(23));
     // two customers, three each
     var U = t.upc('n - 3', 'n &gt;= 3');
-    s += t.con(1, 236, 6, 'first console: customer one, shortened', [[Q.begin, O(7, 0)], [U, O(8, 0)], [['UPDATE 1'], O(8, '@three'), 'g'], [Q.commit, O(8, '@and')]], O(7, 0, 0, ['8@one']), H) + t.con(2, 236, 6, 'second console: customer two, shortened', [[U, O(8, '@other')], [['UPDATE 0'], O(8, '@zero', 0, ['8@zero']), 'out']], O(7, 0, 0, ['8@other']), H) + t.ask(2, 236, O(7, 0, '8@other'));
-    s += t.pen(2, 1, O(8, '@three', CM)) + t.lock(1, O(8, '@three', CM)) + t.wait(2, 236, CH, O(8, '@waits', CM));
+    s += t.con(1, 236, 6, 'first console: customer one, shortened', [[Q.begin, O(7, 0)], [U, O(8, 0)], [['UPDATE 1'], O(8, '@three'), 'g'], [Q.commit, O(8, '@gets#2')]], O(7, 0, 0, ['8@one']), H) + t.con(2, 236, 6, 'second console: customer two, shortened', [[U, O(8, '@other')], [['UPDATE 0'], O(8, '@zero', 0, ['8@zero']), 'out']], O(7, 0, 0, ['8@other']), H) + t.ask(2, 236, O(7, 0, '8@other'));
+    s += t.pen(2, 1, O(8, '@three', CM)) + t.lock(1, O(8, '@three', CM)) + t.wait(2, 236, CH, O(8, L(8, '@other', 200), CM));
     s += t.face(124, 590, .95, 'cu6', O(7, 0)) + t.says2(182, 508, 300, 'three, please', O(7, '@three'), 1) + t.face(1156, 590, .95, 'cu5', O(7, 0)) + t.says2(798, 508, 300, 'three, please', O(7, '@three'));
     s += t.cell(182, 574, 300, 50, 'gets three', O(8, '@three', 0, ['8@gets']), 'ok', SZ(24, 'ok')) + t.cell(798, 574, 300, 50, 'only 2 are left', O(8, '@zero', 0, ['8@zero']), 'warn', SZ(24, 'warn'));
     return { s: s, dy: 0 };
@@ -100,15 +102,15 @@
   };
 
   S[13] = function () {
-    var s = '', rows, H = 25, CH = 62 + 25 * 7, CM = '4@and';
-    s += t.stage(O(0, 0), []) + t.nr(10, O(0, 0, CM, ['1@ten'])) + t.nr(7, O(4, '@and', '4@eight')) + t.nr(8, O(4, '@eight')) + t.lock(1, O(1, '@lock', CM, ['1@lock'])) + left(O(0, 0, 4)) + left(O(4, '@eight'));
+    var s = '', rows, H = 25, CH = 62 + 25 * 7, CM = '4@and-250';
+    s += t.stage(O(0, 0), []) + t.nr(10, O(0, 0, CM, ['1@ten'])) + t.nr(7, O(4, '@and-250', '4@eight')) + t.nr(8, O(4, '@eight')) + t.lock(1, O(1, '@lock', CM, ['1@lock'])) + left(O(0, 0, 4)) + left(O(4, '@eight'));
     // who waits at the lock
-    rows = [[1, '@who', 'UPDATE plants SET n = n - 2 WHERE id = 7;', 'waits', 'warn', '@needs'], [1, L(1, '@who', 300), 'SELECT n FROM plants WHERE id = 7 FOR UPDATE;', 'waits', 'warn', '@too'], [2, '@plain', 'SELECT n FROM plants WHERE id = 7;', 'sees 10, at once', 'ok', '@sees'], [3, 0, 'UPDATE plants SET n = n - 1 WHERE id = 8;', 'row 8: its own lock', 'ok', '@own']];
+    rows = [[1, '@who', 'UPDATE plants SET n = n - 2 WHERE id = 7;', 'waits', 'warn', '@needs'], [1, L(1, '@who', 300), 'SELECT n FROM plants WHERE id = 7 FOR UPDATE;', 'waits', 'warn', '@too'], [2, '@plain', 'SELECT n FROM plants WHERE id = 7;', 'sees 10, at once', 'ok', '@sees'], [3, 0, 'UPDATE plants SET n = n - 1 WHERE id = 8;', 'another plant: its own lock', 'ok', '@own']];
     rows.forEach(function (q, i) { var y = 242 + i * 88, o = O(q[0], q[1], 4); s += t.sheet(80, y, 1120, 74, o) + p(t.pg(116, y + 38, 1.45), o) + strip(150, y + 13, 580, q[2], o) + t.cell(806, y + 13, 370, 48, q[3], O(q[0], q[5], 4, [q[0] + q[5]]), q[4], SZ(23, q[4])) + (q[3] === 'waits' ? p(t.glass(832, y + 37, .95, '#6B5417'), O(q[0], q[5], 4)) : '') + t.arrow('M738,' + (y + 37) + ' H786', 794, y + 37, 'r', O(q[0], q[5], 4)); });
     // an old program
-    k.dir = ''; s += t.con(1, 236, 7, C1, [[Q.begin, O(4, 0)], [Q.forup, O(4, 0)], [t.val(10), O(4, 0), 'g'], [t.up('7'), O(4, '@update')], [Q.commit, O(4, '@and')]], O(4, 0), H);
-    s += t.con(2, 236, 7, 'second console: old program, shortened', [[Q.sel, O(4, '@looks')], [t.val(10), O(4, L(4, '@looks', 250)), 'g'], [t.up('8'), O(4, '@waits')], [['UPDATE 1'], O(4, '@eight'), 'g']], O(4, 0, 0, ['4@old']), H) + t.ask(2, 236, O(4, 0, '4@looks')) + t.wait(2, 236, CH, O(4, L(4, '@waits', 200), CM));
-    s += t.saw(2, 'saw 10', O(4, L(4, '@looks', 400), 0, [])) + t.pen(7, 1, O(4, '@update', CM)) + t.lock(2, O(4, '@and', '4@eight'));
+    k.dir = ''; s += t.con(1, 236, 7, C1, [[Q.begin, O(4, 0)], [Q.forup, O(4, 0)], [t.val(10), O(4, 0), 'g'], [t.up('7'), O(4, '@update-500')], [Q.commit, O(4, '@and-250')]], O(4, 0), H);
+    s += t.con(2, 236, 7, 'second console: old program, shortened', [[Q.sel, O(4, '@looks')], [t.val(10), O(4, L(4, '@looks', 250)), 'g'], [t.up('8'), O(4, '@waits')], [['UPDATE 1'], O(4, '@eight'), 'g']], O(4, 0, 0, ['4@old']), H) + t.ask(2, 236, O(4, 0, '4@looks')) + t.wait(2, 236, CH, O(4, L(4, '@waits', 60), CM));
+    s += t.saw(2, 'saw 10', O(4, L(4, '@looks', 400), 0, [])) + t.pen(7, 1, O(4, '@update-500', CM)) + t.lock(2, O(4, '@and-250', '4@eight')) + t.wrong(O(4, '@eight')) + t.cell(80, 488, 550, 44, 'the 7 is lost', O(4, '@eight', 5), 'bad', SZ(22, 'bad'));
     s += t.cell(650, 488, 550, 44, 'it never asked for the lock', O(4, '@no', 0, []), 'bad', SZ(22, 'bad')) + t.cell(80, 488, 550, 44, 'each program: one of the four ways', O(5, '@each', 0, ['5@must']), 'blue', SZ(22)) ;
     s += [1, 2, 3, 4].map(function (n) { return p('<circle class="own" cx="' + (606 - (4 - n) * 0) + '" cy="0" r="0"/>', O(9)).replace(/^[\s\S]*$/, ''); }).join('');
     // be quick

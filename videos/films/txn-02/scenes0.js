@@ -20,7 +20,7 @@
     s += big('b0', '10', y + 30, 66, '#FFFFFF') + T.svg(d.line('M' + (m - 70) + ' ' + (y + 112) + 'H' + (m + 70), '#8FB0A6', 2.4));
     // the fault: the 7, and the 8 over it
     s += T.g('n7', T.svg(seven('#FFFFFF')), m, y + 240) + T.g('p7', T.svg(seven('#6F8F86')), m, y + 240) + T.g('n8', T.row(x + 46, y + 142, 209, '8', 190, { b: 2, c: '#F2A893', w: w - 80, al: 'center' }), m, y + 240);
-    s += T.g('k1', T.svg(chalk(d, m - 62, y + 236, -1, '#DCE7FA')) + T.row(x + 30, y + 258, 30, 'Oskar', 23, { b: 1, c: '#DCE7FA' })) + T.g('k2', T.svg(chalk(d, m + 66, y + 236, 1, '#F0DFC2')) + T.row(x + w - 130, y + 258, 30, 'Mila', 23, { b: 1, c: '#F0DFC2', w: 100, al: 'right' }));
+    s += T.g('k1', T.svg(chalk(d, m - 62, y + 236, -1, '#DCE7FA')) + T.row(x + 30, y + 258, 30, 'Oskar', 23, { b: 1, c: '#DCE7FA' }) + T.row(x + 30, y + 288, 30, '10 - 3', 23, { b: 1, c: '#DCE7FA' })) + T.g('k2', T.svg(chalk(d, m + 66, y + 236, 1, '#F0DFC2')) + T.row(x + w - 130, y + 258, 30, 'Mila', 23, { b: 1, c: '#F0DFC2', w: 100, al: 'right' }) + T.row(x + w - 130, y + 288, 30, '10 - 2', 23, { b: 1, c: '#F0DFC2', w: 100, al: 'right' }));
     // the cure
     s += T.g('c3', T.svg(chalk(d, m - 62, y + 168, -1, '#DCE7FA')) + T.row(x + 40, y + 132, 66, '- 3', 62, { b: 2, c: '#DCE7FA', w: w - 80, al: 'center' })) + T.g('c2', T.svg(chalk(d, m + 62, y + 244, 1, '#F0DFC2')) + T.row(x + 40, y + 208, 66, '- 2', 62, { b: 2, c: '#F0DFC2', w: w - 80, al: 'center' }));
     return s + T.g('c5', T.svg(d.line('M' + (m - 70) + ' ' + (y + 288) + 'H' + (m + 70), '#8FB0A6', 2.4) + T.box(m - 62, y + 302, 124, 92, 12, '#CFE8DF', 2.4, '#2F7D55')) + T.row(m - 62, y + 302, 92, '5', 78, { b: 2, c: OK, w: 124, al: 'center' }), m, y + 348);
@@ -32,11 +32,11 @@
   sc.play('o2', { o: 0 }, [[5, '@both', { o: 1 }, 200, -60]]); sc.play('m2', { o: 0 }, [[5, '@both', { o: 1 }, 200, -60]]);
   sc.play('cu', { o: 0 }, [[4, '@customer', { o: 1 }, 220]]); sc.play('ye', { o: 0 }, [[4, '@yes', { o: 1 }, 220]]); sc.play('ne', { o: 0 }, [[5, '@error', { o: 1 }, 220]]);
   // the board
-  sc.play('k1', { o: 0 }, [[2, '@mila', { o: 1 }, 220], [6, '@video', { o: 0 }, 160]]); sc.play('n7', { o: 0 }, [[2, '@sells#2', { o: 1 }, 260], [3, '@app', { o: 0 }, 200]]); sc.play('p7', { o: 0 }, [[3, '@app', { o: 1 }, 200], [6, '@video', { o: 0 }, 160]]);
-  sc.play('k2', { o: 0 }, [[2, '@two', { o: 1 }, 220], [6, '@video', { o: 0 }, 160]]); sc.play('n8', { o: 0, s: 1.1 }, [[3, '@eight', { o: 1, s: 1 }, 260], [6, '@video', { o: 0 }, 160]]);
+  sc.play('k1', { o: 0 }, [[2, '@time', { o: 1 }, 220], [6, '@video', { o: 0 }, 160]]); sc.play('n7', { o: 0 }, [[2, '@time', { o: 1 }, 260], [3, '@app', { o: 0 }, 200]]); sc.play('p7', { o: 0 }, [[3, '@app', { o: 1 }, 200], [6, '@video', { o: 0 }, 160]]);
+  sc.play('k2', { o: 0 }, [[2, '@mila', { o: 1 }, 220], [6, '@video', { o: 0 }, 160]]); sc.play('n8', { o: 0, s: 1.1 }, [[3, '@eight', { o: 1, s: 1 }, 260], [6, '@video', { o: 0 }, 160]]);
   sc.play('h1', {}, [[3, '@eight', { o: 0 }, 160, 60]]); sc.play('h2', { o: 0 }, [[3, '@eight', { o: 1 }, 220, -140], [6, '@video', { o: 0 }, 10, 60]]); sc.play('h3', { o: 0 }, [[6, '@video', { o: 1 }, 10, 60]]);
   sc.play('c3', { o: 0 }, [[6, '@stop', { o: 1 }, 240]]); sc.play('c2', { o: 0 }, [[6, '@change', { o: 1 }, 240]]); sc.play('c5', { o: 0, s: .8 }, [[6, '@four', { o: 1, s: 1 }, 260]]);
   S[1] = function () {
-    return { bare: 1, go: sc.all(6), s: t.light() + sc.html + t.name(84, 92, ['Lost changes'], ['And four ways to stop them.'], { on: 6, wait: '@video+800' }, '@video+1000', 88) + t.promise(92, 380, [['Lose a change on purpose', '@lost'], ['Stop it in four ways', '@four'], ['Many workers, one list of jobs', '@ways']], 6) };
+    return { bare: 1, go: sc.all(6), s: t.light() + sc.html.replace(/9:41/g, '10:16') + t.name(84, 92, ['Lost changes'], ['And four ways to stop them.'], { on: 6, wait: '@video+800' }, '@video+1000', 88) + t.promise(92, 380, [['Lose a change on purpose', '@lost'], ['Stop it in four ways', '@four'], ['Many workers, one list of jobs', '@ways']], 6) };
   };
 })();

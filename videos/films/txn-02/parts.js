@@ -22,7 +22,7 @@
   };
   t.tx = function (x, y, s, o, f) { return part(text(x, y, s, f), KP(o)); };
   t.ter = function (x, y, w, rows, title, lines, o, H) { H = H || 29; return W.term(x, y, w, 62 + rows * H, title, o).replace(/<text class="onb k"[^>]*>zsh<\/text>/, '') + lines.map(function (l, i) { var v = y + 66 + (l[3] === undefined || l[3] === null ? i : l[3]) * H; return l[4] ? W.typ(l[4], x + 12, v, w - 24, l[0], l[1], l[5], l[6] || 44) : W.cmd(x + 12, v, l[1] && l[1].bw || w - 24, l[0], l[1], l[2]); }).join(''); };
-  t.green = function (x) { return '<tspan fill="#9FE0B4">' + x + '</tspan>'; }; t.red = function (x) { return '<tspan fill="#FFA79C">' + x + '</tspan>'; };
+  t.green = function (x) { return '<tspan fill="#9FE0B4">' + x + '</tspan>'; }; t.yel = function (x) { return '<tspan fill="#F2DC8C">' + x + '</tspan>'; }; t.red = function (x) { return '<tspan fill="#FFA79C">' + x + '</tspan>'; };
   t.box = function (x, y, w, h, kind, r) { var c = C[kind || '']; return '<rect class="own" x="' + x + '" y="' + y + '" width="' + w + '" height="' + h + '" rx="' + (r === undefined ? 9 : r) + '" fill="' + c[0] + '" stroke="' + c[1] + '" stroke-width="1.7"' + (kind === 'off' ? ' stroke-dasharray="7 6"' : '') + '/>'; };
   t.hl = function (x, y, w, h) { return '<rect class="hl" x="' + (x - 6) + '" y="' + (y - 6) + '" width="' + (w + 12) + '" height="' + (h + 12) + '" rx="14"/>'; };
   // a text with its size against its card: each one that is too wide is named
@@ -80,7 +80,7 @@
 
   // ---- the film
   C.c1 = C.blue; C.c2 = ['#F3EADB', '#B7975F', '#5E4A2C']; C.job = ['#ECE5F4', '#8E78A8', '#4A3A66']; C.rose = ['#DFEFE2', '#6E9F7C', '#1F4F33'];
-  var DISC = t.DISC = { 1: '#3F6FBF', 2: '#8A6A38', 3: '#6B5688' }, O = k.O3 = function (on, wait, off, now) { var o = { on: on, now: now || [], wait: wait === undefined ? 0 : wait }; if (off) o.off = off; return o; };
+  var DISC = t.DISC = { 1: '#3F6FBF', 2: '#8A6A38', 3: '#6B5688', 4: '#2F7F78' }, O = k.O3 = function (on, wait, off, now) { var o = { on: on, now: now || [], wait: wait === undefined ? 0 : wait }; if (off) o.off = off; return o; };
   // a rose in its pot, 60 wide and 92 high at size 1; (x, y) = the middle of its foot. kind 'broken' = the pot lies in pieces
   t.roseG = function (x, y, z, kind) {
     var bl = function (X, Y, r) { return '<circle cx="' + X + '" cy="' + Y + '" r="' + r + '" fill="#C9808A" stroke="#8C4A56" stroke-width="1.400"/><path d="M' + (X - r * .55) + ',' + (Y - r * .1) + ' a' + r * .55 + ',' + r * .55 + ' 0 0 1 ' + r * 1.1 + ',0 M' + (X - r * .3) + ',' + (Y + r * .2) + ' a' + r * .35 + ',' + r * .35 + ' 0 0 0 ' + r * .7 + ',-.1" fill="none" stroke="#8C4A56" stroke-width="1.400" stroke-linecap="round"/>'; };
@@ -109,6 +109,8 @@
   t.stage = function (o, now) { return t.oskar(o) + t.mila(o) + t.card(Object.assign({}, o, { now: now || [] })); };
   // what a console saw: a cloud over its console
   t.saw = function (side, s, o, kind) { var x = side === 1 ? 262 : 888, c = C[kind || 'q'], w = 130, hx = side === 1 ? x - 10 : x + w + 10; return part(t.hl(x, 126, w, 56) + '<g class="own"><rect x="' + x + '" y="126" width="' + w + '" height="56" rx="26" fill="' + (kind ? c[0] : '#F2F5FA') + '" stroke="' + c[1] + '" stroke-width="1.700"/><circle cx="' + hx + '" cy="176" r="5.500" fill="#F2F5FA" stroke="' + c[1] + '" stroke-width="1.500"/></g>' + text(x + w / 2, 162, s, { a: 'middle', s: 'font-size:24px;font-weight:650;fill:' + c[2] }), KP(t.now0(o))); };
+  // the number in the card is wrong: a red frame and a cross
+  t.wrong = function (o, x) { x = (x === undefined ? RX : x) + 12; var y = RY + 42; return part('<rect class="own" x="' + (x - 3) + '" y="' + (y - 3) + '" width="108" height="68" rx="11" fill="none" stroke="#B4553F" stroke-width="4"/>' + k.xmark(x + 105, y - 1), KP(t.now0(o))); };
   // the word "left" beside the number: it makes room for a number in pencil a moment before it comes
   t.left = function (o, x) { o = Object.assign({}, o); if (typeof o.off === 'string' && !/[+-]\d+$/.test(o.off)) o.off += '-260'; if (typeof o.wait === 'string' && !/[+-]\d+$/.test(o.wait)) o.wait += '+260'; return t.tx(x || 604, 180, 'left', o, t.S(24)); };
   // ---- the commands of the logs
