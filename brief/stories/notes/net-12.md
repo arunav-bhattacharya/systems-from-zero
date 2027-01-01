@@ -15,7 +15,26 @@ Film: "The first call after a quiet night", 23 steps. Page: `brief/gen/net12.py`
 - The lamp at the pool is green in step 11 and 12, also when the connection is dead: this is the point of the film.
 - The two clocks of step 16 and the line of step 20 use the same signs: pool, balancer, server.
 - Typed commands: 6.1 (curl), 13.3 (Caller), 18.1 (Timeouts). All others appear.
-- Numbers of step 13: 02:55:18, 02:55:20, 02:55:27. Forgotten at 02:55:25.
+- Numbers of step 13: 02:57:39, 02:57:41, 02:57:48. Forgotten at 02:57:46.
+
+## Measured
+In the cloud: Linux x86_64, Java 21, Docker, 31 December 2026 (the clock of the logs is UTC). Scripts and logs are in `brief/runs/net-12/`.
+
+| Fact | Log |
+|---|---|
+| Four curls: a, b, a, b. Four requests on one connection: L4 a, a, a, a and L7 a, b, a, b | `film.log` 1 to 3 |
+| ticket-b off: each second request gets an empty reply, and after two checks all four work | `film.log` 5 |
+| Balancer 5 s, pool 30 s: the ticket at 9 s gets a reset. As GET, Java sends it again | `film.log` 6, 7 |
+| Pool 4 s: three times 200. The Java pool can close the old connection late | `film.log` 8 |
+| Four calls with two limits of 1 s: 1.0, 1.0, 10.0, and 2.0 s with a deadline | `film.log` 9 |
+| The terminal boxes of the page, in one shell from the start to the end | `boxes.log` |
+| The 17 lab tests with the solution | `tests.log` |
+
+## From documentation
+- AWS, Network Load Balancers: 350 s by default for TCP, and a reset for the client. RFC 9110 for idempotent methods. The Google SRE book for the 10% and the one layer.
+
+## To run
+- The voice of the diagram: the page has the sound of the older diagram with 4 steps, and the new one has 7.
 
 ## Concepts
 | Concept | Known from, or new | Step of the film | Part of the page |

@@ -17,7 +17,7 @@ The boxes of this page use a small copy on your computer. Docker starts three co
 
 Next action: start the copy, and send four requests to one address."""
 
-P1 = """A load balancer gives many servers one address. It takes each request, and gives it to one server of its list.
+P1 = """A load balancer gives many servers one address. It gives each new connection or each request to one server of its list.
 
 Without it, the app needs the address of each server. DNS can give more than one address for a name. But each phone keeps the answer until its time ends, so a dead server stays in use.
 
@@ -26,9 +26,9 @@ The balancer in our box takes turns: first ticket-a, then ticket-b, then ticket-
 A dead server must leave the list. So the balancer sends a small question to each server at fixed times, here `GET /health` every 5 seconds:
 
 ```text
-02:55:02  lb: health check 10.10.2.20:8082: no answer, 1 of 2
-02:55:07  lb: health check 10.10.2.20:8082: no answer, 2 of 2, out of the list
-02:55:12  lb: health check 10.10.2.20:8082: answer 200, in the list again
+02:57:22  lb: health check 10.10.2.20:8082: no answer, 1 of 2
+02:57:27  lb: health check 10.10.2.20:8082: no answer, 2 of 2, out of the list
+02:57:32  lb: health check 10.10.2.20:8082: answer 200, in the list again
 ```
 
 Two numbers decide how long customers see the fault: the time between two questions, and the count of bad answers. With 5 seconds and 2 answers, a dead server gets requests for 5 to 10 seconds. A shorter time finds it earlier, but then one slow answer can take a good server out of the list.
@@ -48,10 +48,10 @@ The app of the box sends four requests on one connection. Behind L4, all four we
 
 So think about L4 when a program has few long connections. With four connections, it reaches at most four servers, also when twenty are in the list.
 
-Each ticket uses two connections: app to balancer, and balancer to server. So the log of ticket-a shows `10.10.2.2`, the address of the balancer, for each customer. The L7 balancer adds the real address in a header:
+Each ticket uses two connections: app to balancer, and balancer to server. So in our copy, the log of ticket-a shows `10.10.2.2`, the address of the balancer, for each customer. Some L4 balancers keep the address of the caller. A Network Load Balancer of AWS does this for some kinds of servers. The L7 balancer adds the real address in a header:
 
 ```text
-ticket-b GET /ticket from 10.10.2.2:39130, X-Forwarded-For: 203.0.113.7, 10.10.1.10
+ticket-b GET /ticket from 10.10.2.2:58068, X-Forwarded-For: 203.0.113.7, 10.10.1.10
 ```
 
 Read this line with care. The app wrote `203.0.113.7` itself, and it is false. The balancer added `10.10.1.10` at the end. So count from the right, and trust only the entries that your own balancers wrote.
@@ -79,7 +79,9 @@ Next action: run the short night, and find the two moments in the log of the bal
 
 P4 = """Two things make the first ticket of the morning work. The pool closes quiet connections before the balancer does, and a second try is safe.
 
-First the clock of the pool. Set it lower than the clock of the balancer. At Cityline this is 300 seconds against 350. In the box, it is 4 seconds against 5. The pool closes the connection itself, so it knows that the next ticket needs a new one. The cost is one new hello after a quiet time.
+First the clock of the pool. Set it lower than the clock of the balancer. At Cityline this is 300 seconds against 350. In the box, it is 4 seconds against 5.
+
+After 4 quiet seconds, the pool does not use the connection again, so the next ticket gets a new one. The pool can close the old one a little later. So leave a gap between the two clocks. The cost is one new hello after a quiet time.
 
 Then the second try. Before you send a request again, ask how far the first one came:
 
@@ -92,7 +94,7 @@ Then the second try. Before you send a request again, ask how far the first one 
 
 Idempotent means that two equal requests have the same effect as one. The standard of HTTP (RFC 9110) gives this name to `GET`, `HEAD`, `OPTIONS`, `TRACE`, `PUT` and `DELETE`. `POST` is not in the list.
 
-A purchase is a `POST`. A number for each purchase makes it safe, for example 7001. The app sends this number with each try. The server keeps a list of the numbers with their answers. This is an idempotency key.
+A purchase is a `POST`. A number for each purchase makes it safe, for example 7001. The app sends this number with each try. The servers keep the numbers and their answers in one shared database, because the second try can reach the other server. This is an idempotency key.
 
 The pool cannot remove each risk. A server can also close a connection in the same moment in which the app sends. So you need both: the right order of the clocks, and a safe second try.
 
@@ -107,13 +109,13 @@ P5 = """One limit is not enough, because one call has more than one wait. `Timeo
 | 3. An answer in 20 small pieces | 10.0 s | None |
 | 4. The same, with a deadline of 2 s | 2.0 s | Full call |
 
-The limit for the answer of the Java client ends when the first lines of the answer arrive. The body can take as long as it likes. So give the full call a limit too, a deadline.
+The limit for the answer of the Java client ends when the first lines of the answer arrive. The body can take as long as it likes. This is so up to Java 25. From Java 26, this limit also covers the body. So give the full call a limit too, a deadline.
 
 How long is each limit? Measure first:
 
 1. Connection: a few round trips. In one building, this is some milliseconds.
 2. Answer: a little more than the p99 of the server. With a p99 of 400 ms, 1 second is enough.
-3. Full call: the time that the customer still waits. With one more try this is 1 + 0.1 + 1 = 2.1 seconds.
+3. Full call: the time that the customer still waits. With one more try this is 1 + 0.1 + 1 = 2.1 seconds. The 1 second for the answer includes the time for the connection.
 
 A second try also makes more work. Three programs in a row with three tries each send 3 x 3 x 3 = 27 requests for one click. So only the program directly before the fault tries again. It waits a random time first, and it stops when more than about 10% of its requests are second tries. The book of Google about its operations gives the last two rules.
 

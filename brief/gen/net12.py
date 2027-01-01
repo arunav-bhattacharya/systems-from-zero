@@ -33,7 +33,7 @@ U=http://10.10.1.2:8080/ticket
 
 for i in 1 2 3 4; do app curl -s $U; done
 """),
-  "expect": "```text\nticket-a GET /ticket from 10.10.2.2:50458, X-Forwarded-For: (none)\nticket-b GET /ticket from 10.10.2.2:55060, X-Forwarded-For: (none)\nticket-a GET /ticket from 10.10.2.2:50460, X-Forwarded-For: (none)\nticket-b GET /ticket from 10.10.2.2:55068, X-Forwarded-For: (none)\n```\n\nEach answer says which server worked, and who called it. The last number of each address is a port, so yours is different. On Linux with Docker, the three computers can need one more setting: `sudo sysctl -w net.bridge.bridge-nf-call-iptables=0`."},
+  "expect": "```text\nticket-a GET /ticket from 10.10.2.2:47282, X-Forwarded-For: (none)\nticket-b GET /ticket from 10.10.2.2:35906, X-Forwarded-For: (none)\nticket-a GET /ticket from 10.10.2.2:47290, X-Forwarded-For: (none)\nticket-b GET /ticket from 10.10.2.2:35922, X-Forwarded-For: (none)\n```\n\nEach answer says which server worked, and who called it. The last number of each address is a port, so yours is different. On Linux with Docker, the three computers can need one more setting: `sudo sysctl -w net.bridge.bridge-nf-call-iptables=0`."},
  "health": {"title": "Stop one server", "minutes": 4,
   "steps": ["In the same terminal, stop ticket-b and send four requests at once.", "Wait ten seconds, and send four more.", "Start ticket-b again, and read the log of the balancer."],
   "code": sh("terminal", """
@@ -44,7 +44,7 @@ for i in 1 2 3 4; do app curl -sS $U; done
 bash env/net/morning.sh start-b
 sleep 6; docker compose -f env/net.yml exec -T router grep health /tmp/lb.log < /dev/null
 """),
-  "expect": "At first, each second request fails:\n\n```text\nticket-a GET /ticket from 10.10.2.2:51780, X-Forwarded-For: (none)\ncurl: (52) Empty reply from server\n```\n\nAfter ten seconds, all four answers come from ticket-a, and the log says why:\n\n```text\n02:55:02  lb: health check 10.10.2.20:8082: no answer, 1 of 2\n02:55:07  lb: health check 10.10.2.20:8082: no answer, 2 of 2, out of the list\n02:55:12  lb: health check 10.10.2.20:8082: answer 200, in the list again\n```"},
+  "expect": "At first, each second request fails:\n\n```text\nticket-a GET /ticket from 10.10.2.2:33754, X-Forwarded-For: (none)\ncurl: (52) Empty reply from server\n```\n\nAfter ten seconds, all four answers come from ticket-a, and the log says why:\n\n```text\n02:57:22  lb: health check 10.10.2.20:8082: no answer, 1 of 2\n02:57:27  lb: health check 10.10.2.20:8082: no answer, 2 of 2, out of the list\n02:57:32  lb: health check 10.10.2.20:8082: answer 200, in the list again\n```"},
  "kinds": {"title": "Four requests through L4 and L7", "minutes": 4,
   "steps": ["`Caller.java` keeps one connection open and sends four requests. Guess the servers behind L4.", "Start an L7 balancer in place of the L4 one, and run the same program.", "Send a request with a false address in the header."],
   "code": sh("terminal", """
@@ -54,7 +54,7 @@ bash env/net/morning.sh balancer l7
 app java $D/Caller.java $U GET 0,0.5,1,1.5
 app curl -s -H 'X-Forwarded-For: 203.0.113.7' $U
 """),
-  "expect": "Behind L4, four times `ticket-a` and the same port. Behind L7:\n\n```text\nt= 0.0 s  GET  200  ticket-a GET /ticket from 10.10.2.2:56054, X-Forwarded-For: 10.10.1.10\nt= 0.5 s  GET  200  ticket-b GET /ticket from 10.10.2.2:39130, X-Forwarded-For: 10.10.1.10\nt= 1.0 s  GET  200  ticket-a GET /ticket from 10.10.2.2:56054, X-Forwarded-For: 10.10.1.10\nt= 1.5 s  GET  200  ticket-b GET /ticket from 10.10.2.2:39130, X-Forwarded-For: 10.10.1.10\n```\n\nA time stands in front of each line. The ports 56054 and 39130 come back: the L7 balancer has open connections of its own. The false address comes first in the last answer, and the true one after it."},
+  "expect": "Behind L4, four times `ticket-a` and the same port. Behind L7:\n\n```text\nt= 0.0 s  GET  200  ticket-a GET /ticket from 10.10.2.2:33734, X-Forwarded-For: 10.10.1.10\nt= 0.5 s  GET  200  ticket-b GET /ticket from 10.10.2.2:58068, X-Forwarded-For: 10.10.1.10\nt= 1.0 s  GET  200  ticket-a GET /ticket from 10.10.2.2:33734, X-Forwarded-For: 10.10.1.10\nt= 1.5 s  GET  200  ticket-b GET /ticket from 10.10.2.2:58068, X-Forwarded-For: 10.10.1.10\n```\n\nA time stands in front of each line. The ports 33734 and 58068 come back: the L7 balancer has open connections of its own. The false address comes first in the last answer, and the true one after it."},
  "night": {"title": "A night of seven seconds", "minutes": 4,
   "steps": ["Start a balancer that forgets a connection after 5 quiet seconds.", "Send three tickets with `POST`, at 0, 2 and 9 seconds. Guess the third line.", "Read the log of the balancer. Then run the same with `GET`."],
   "code": sh("terminal", """
@@ -63,14 +63,14 @@ app java $D/Caller.java $U POST 0,2,9
 docker compose -f env/net.yml exec -T router cat /tmp/lb.log < /dev/null
 app java $D/Caller.java $U GET 0,2,9
 """),
-  "expect": "```text\n02:55:18  t= 0.0 s  POST  200  ticket-a POST /ticket from 10.10.2.2:55040, ...\n02:55:20  t= 2.0 s  POST  200  ticket-a POST /ticket from 10.10.2.2:55040, ...\n02:55:27  t= 9.0 s  POST  failed: IOException: HTTP/1.1 header parser received no bytes (SocketException: Connection reset)\n\n02:55:25  lb: connection 1: idle for 5 s, forgotten (backend side closed, client not told)\n02:55:27  lb: connection 1: data after the idle timeout, sending a reset\n```\n\nWith `GET`, all three lines say 200. But the third one has a new port: the Java client got the reset and sent the request again."},
+  "expect": "```text\n02:57:39  t= 0.0 s  POST  200  ticket-a POST /ticket from 10.10.2.2:54240, ...\n02:57:41  t= 2.0 s  POST  200  ticket-a POST /ticket from 10.10.2.2:54240, ...\n02:57:48  t= 9.0 s  POST  failed: IOException: HTTP/1.1 header parser received no bytes (SocketException: Connection reset)\n\n02:57:46  lb: connection 1: idle for 5 s, forgotten (backend side closed, client not told)\n02:57:48  lb: connection 1: data after the idle timeout, sending a reset\n```\n\nWith `GET`, all three lines say 200. But the third one has a new port: the Java client got the reset and sent the request again."},
  "pool": {"title": "The pool closes first", "minutes": 3,
   "steps": ["The property `jdk.httpclient.keepalive.timeout` is the clock of the pool in the Java client. It is 30 seconds by default.", "Set it to 4 seconds, and send the same three tickets."],
   "code": sh("terminal", """
 app java -Djdk.httpclient.keepalive.timeout=4 $D/Caller.java $U POST 0,2,9
 docker compose -f env/net.yml exec -T router tail -2 /tmp/lb.log < /dev/null
 """),
-  "expect": "```text\npool idle timeout: 4 s\nt= 0.0 s  POST  200  ticket-a POST /ticket from 10.10.2.2:55770, ...\nt= 2.0 s  POST  200  ticket-a POST /ticket from 10.10.2.2:55770, ...\nt= 9.0 s  POST  200  ticket-b POST /ticket from 10.10.2.2:59812, ...\n```\n\nThe third ticket has a new port, so it used a new connection. The log of the balancer shows this new connection, and no reset. The names of the servers can be the other way round."},
+  "expect": "```text\npool idle timeout: 4 s\nt= 0.0 s  POST  200  ticket-a POST /ticket from 10.10.2.2:55934, ...\nt= 2.0 s  POST  200  ticket-a POST /ticket from 10.10.2.2:55934, ...\nt= 9.0 s  POST  200  ticket-b POST /ticket from 10.10.2.2:39058, ...\n```\n\nThe third ticket has a new port, so it used a new connection. The log of the balancer shows this new connection, and no reset. It can also show `forgotten`, because the Java pool sometimes closes the old connection late. The names of the servers can be the other way round."},
  "limits": {"title": "Four calls, two limits", "minutes": 3,
   "steps": ["Each call has a limit of 1 second for the connection and 1 second for the answer. Guess the four times.", "Run the program. It takes about 15 seconds. `10.10.1.99` is an address with no computer."],
   "code": sh("terminal", """
@@ -83,7 +83,7 @@ app java $D/Timeouts.java 10.10.1.99
 app java $D/Jitter.java
 bash env/net/morning.sh down
 """),
-  "expect": "The output is the same in each run, because the program starts from a fixed number. The important lines:\n\n```text\nno jitter: wait min(1 s, 100 ms x 2^n)\n  answered 400 of 1000 clients, the last at 2500 ms; 5400 requests in all; busiest 10 ms: 1000 retries\n\nfull jitter: wait random(0, min(1 s, 100 ms x 2^n))\n  answered 1000 of 1000 clients, the last at 1128 ms; 4194 requests in all; busiest 10 ms: 155 retries\n```\n\nWith equal pauses, all clients come back in the same moment, again and again. With random pauses, they come one after the other."},
+  "expect": "The output is the same in each run, because the program starts from a fixed number. The important lines:\n\n```text\nno jitter: wait min(1 s, 100 ms x 2^n)\n  answered 400 of 1000 clients, the last at 2500 ms; 5400 requests in all; busiest 10 ms: 1000 retries\n\nfull jitter: wait random(0, min(1 s, 100 ms x 2^n))\n  answered 1000 of 1000 clients, the last at 1128 ms; 4194 requests in all; busiest 10 ms: 155 retries\n```\n\nWith equal pauses, all clients come back in the same moment, again and again. With random pauses, they spread out: at most 155 come in the same 10 ms."},
 }
 REFS = {
  "lb": [{"title": "AWS: Network Load Balancers", "url": AWS_NLB, "kind": "docs"}],
@@ -123,20 +123,20 @@ L = {
  "compare": {
   "title": "The same three tickets with two clocks in the pool",
   "a": {"label": "Pool 30 s, balancer 5 s", "lang": "text", "title": "the balancer is first",
-        "src": "t= 0.0 s  POST  200  from port 55040\nt= 2.0 s  POST  200  from port 55040\nt= 9.0 s  POST  failed: Connection reset\n\nlb: connection 1: idle for 5 s, forgotten\nlb: connection 1: data after the idle timeout,\n    sending a reset\n"},
+        "src": "t= 0.0 s  POST  200  from port 54240\nt= 2.0 s  POST  200  from port 54240\nt= 9.0 s  POST  failed: Connection reset\n\nlb: connection 1: idle for 5 s, forgotten\nlb: connection 1: data after the idle timeout,\n    sending a reset\n"},
   "b": {"label": "Pool 4 s, balancer 5 s", "lang": "text", "title": "the pool is first",
-        "src": "t= 0.0 s  POST  200  from port 55770\nt= 2.0 s  POST  200  from port 55770\nt= 9.0 s  POST  200  from port 59812\n\nthe pool closed the connection at 6 s,\nbefore the balancer forgets it at 7 s\n"},
-  "note": "Both are from the boxes of this page, and the lines are cut. The only change is `-Djdk.httpclient.keepalive.timeout=4`. When the pool closes first, the cost is one new hello. When the balancer is first, the next request fails."
+        "src": "t= 0.0 s  POST  200  from port 55934\nt= 2.0 s  POST  200  from port 55934\nt= 9.0 s  POST  200  from port 39058\n\nafter 4 quiet seconds,\nthe pool does not use the connection again\n"},
+  "note": "Both are from the boxes of this page, and the lines are cut. The only change is `-Djdk.httpclient.keepalive.timeout=4`. When the pool is first, the cost is one new hello. When the balancer is first, the next request fails."
  },
  "worked": {
   "title": "Read the log of the reset",
   "steps": [
    {"say": "Find the last good ticket on the connection. The server shows the same port for the first two tickets, so they used one connection.", "lang": "text",
-    "code": "02:55:18  t= 0.0 s  POST  200  from 10.10.2.2:55040\n02:55:20  t= 2.0 s  POST  200  from 10.10.2.2:55040\n\nquiet from 02:55:20"},
+    "code": "02:57:39  t= 0.0 s  POST  200  from 10.10.2.2:54240\n02:57:41  t= 2.0 s  POST  200  from 10.10.2.2:54240\n\nquiet from 02:57:41"},
    {"say": "Find the moment when the balancer forgot the connection: 5 quiet seconds after the last ticket.", "lang": "text",
-    "code": "02:55:25  lb: connection 1: idle for 5 s, forgotten (backend side closed, client not told)\n\n02:55:20 + 5 s = 02:55:25, which is t = 7 s for the app"},
+    "code": "02:57:46  lb: connection 1: idle for 5 s, forgotten (backend side closed, client not told)\n\n02:57:41 + 5 s = 02:57:46, which is t = 7 s for the app"},
    {"say": "Read the next ticket. It goes out on the same connection two seconds later, and the answer is a reset.", "lang": "text",
-    "code": "02:55:27  lb: connection 1: data after the idle timeout, sending a reset\n02:55:27  t= 9.0 s  POST  failed: ... (SocketException: Connection reset)\n\nclock of the pool: 30 s, clock of the balancer: 5 s"}
+    "code": "02:57:48  lb: connection 1: data after the idle timeout, sending a reset\n02:57:48  t= 9.0 s  POST  failed: ... (SocketException: Connection reset)\n\nclock of the pool: 30 s, clock of the balancer: 5 s"}
   ]
  },
  "lab": {
@@ -155,6 +155,7 @@ L = {
   ],
   "hints": [
    "`baseMs shl (retry - 1)` doubles the ceiling. Cap the shift at 30, take `min(capMs, ...)`, and multiply by `random()`.",
+   "A token is the right to one second try. Each call adds 0.1 of a token, and each second try costs 1.",
    "In `decide`, check the attempts, then `mayRetry`, and only then `budget.tryRetry()`. A refused retry must not use a token.",
    "Ten additions of 0.1 make 0.9999999999999999, so compare the tokens with `1.0 - 1e-9`.",
    "In the pool, throw out idle connections past the idle timeout or the maximum lifetime, then reuse the newest idle one.",
@@ -165,12 +166,12 @@ L = {
  "drill": {
   "title": "Sort five failures by hand",
   "minutes": 5,
-  "prompt": "Close the lesson, and say for each failure if the app may retry it: (1) `POST /authorize` with no key gets connection refused. (2) The same POST gets a reset after it was sent. (3) `GET /payments/42` gets a read timeout. (4) `PUT /cards/7` gets 400. (5) The same POST with an idempotency key gets a read timeout. Then compare with the answer.",
-  "answer": {"lang": "text", "src": "1. yes: the request never left\n2. no: it can be at the bank, and POST is not idempotent\n3. yes: GET is idempotent; wait a random time first\n4. no: the same request gets the same 400\n5. yes: the key makes the POST safe to send again\n"}
+  "prompt": "Close the lesson, and say for each failure if the app may send the request again. (1) `POST /ticket` with no number gets connection refused. (2) The same `POST` gets a reset after it was sent. (3) `GET /tickets/4711` gets no answer in time. (4) `PUT /seats/14` gets 400. (5) The same `POST` with a purchase number gets no answer in time.",
+  "answer": {"lang": "text", "src": "1. yes: the request never left\n2. no: a server can have it, and POST is not idempotent\n3. yes: GET is idempotent; make a random pause first\n4. no: the same request gets the same 400\n5. yes: the number makes the POST safe to send again\n"}
  },
  "recap": [
   "A load balancer gives many servers one address. A health check takes a dead server out of its list.",
-  "L4 shares connections and L7 shares requests. The server sees the address of the balancer, and only L7 can add `X-Forwarded-For`.",
+  "L4 shares connections and L7 shares requests. In our copy, the server sees the address of the balancer, and the L7 balancer adds the real one in `X-Forwarded-For`.",
   "Each wait needs its own limit, and the full call needs a deadline. Without it, a call with two limits of 1 second needed 10 seconds.",
   "The side that sends the next request closes a quiet connection first: pool, then balancer, then server.",
   "Send a request again only if it is idempotent, after a random pause, and in one place."
@@ -190,9 +191,9 @@ L = {
    "options": ["The request timeout, after 1 second", "The connect timeout", "Only a deadline on the whole call, such as `orTimeout`",
                "TCP keepalive"],
    "answer": 2,
-   "why": "The request timeout of the JDK client stops at the headers. In the lab, a 20-byte body that trickled in took 10.2 seconds with both 1-second timeouts. `orTimeout(2, SECONDS)` stopped the same call at 2.0 seconds."},
+   "why": "Up to Java 25, the request timeout of the JDK client stops at the headers. In the lab, a 20-byte body that trickled in took 10.0 seconds with both 1-second timeouts. `orTimeout(2, SECONDS)` stopped the same call at 2.0 seconds."},
   {"q": "`POST /authorize` with no idempotency key gets a read timeout after the request went out. What does the app do?",
-   "options": ["It retries at once", "It retries with full jitter", "It does not retry, and it finds out the result first",
+   "options": ["It retries at once", "It retries after a random pause", "It does not retry, and it finds out the result first",
                "It retries at each layer, so one of them succeeds"],
    "answer": 2,
    "why": "The request can be at the bank already, and POST is not idempotent, so a retry can charge the card two times. The app asks the bank for the state of the payment, or uses an idempotency key next time."},

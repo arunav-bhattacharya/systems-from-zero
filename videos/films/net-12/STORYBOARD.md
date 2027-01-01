@@ -16,8 +16,10 @@
 1. You hear when a telephone line is dead. A program sees it only when it sends something.
 2. The network of the film is a small copy in Docker (labs/env/net/morning.sh). Its balancer forgets after 5 seconds, as an example for 350. The outputs are real runs.
 3. 350 seconds is the default for TCP of a Network Load Balancer of AWS, which sends a reset at the next packet. Other computers on the way can send nothing, and then the request waits until its limit.
-4. The log of 30 days, the hours of the night, the p99 of 400 ms and the server with 400 seconds are examples.
-5. The pool of the film holds one connection. A larger pool can have more than one dead connection in the morning.
+4. The limit for the answer ends at the start of the answer in the HTTP client of Java up to version 25. Other clients can count in another way.
+5. Some L4 balancers keep the address of the caller. The one of the film does not.
+6. The log of 30 days, the hours of the night, the p99 of 400 ms and the server with 400 seconds are examples.
+7. The pool of the film holds one connection. A larger pool can have more than one dead connection in the morning.
 
 ## Steps
 
@@ -31,13 +33,13 @@
 | 6 | Emma sees it work |  | 20 s |
 | 7 | One server dies |  | 31 s |
 | 8 | Two kinds of balancers |  | 32 s |
-| 9 | Who is the caller? |  | 27 s |
+| 9 | Who is the caller? |  | 26 s |
 | 10 | The open connection |  | 22 s |
 | 11 | The quiet night |  | 33 s |
 | 12 | Half past five |  | 25 s |
 | 13 | A night of seven seconds |  | 31 s |
 | 14 | Try again. Is it safe? |  | 26 s |
-| 15 | A number for each purchase |  | 29 s |
+| 15 | A number for each purchase |  | 30 s |
 | 16 | The pool is first |  | 34 s |
 | 17 | Three waits in one call |  | 30 s |
 | 18 | Ten seconds, and no limit |  | 38 s |
@@ -47,7 +49,7 @@
 | 22 | Dos and don'ts |  | 32 s |
 | 23 | The next morning, and your turn |  | 26 s |
 
-Total: about 11:01.
+Total: about 11:02.
 
 ### 1. The first call after a quiet night
 
@@ -96,8 +98,8 @@ Total: about 11:01.
 
 1. With one server, each stop of this server is a stop for all customers.
 2. So Cityline has two: ticket-a and ticket-b. But the app knows only one address.
-3. A computer in the middle has this address. It takes each request, and gives it to one of the two.
-4. Request one goes to ticket-a, request two to ticket-b, and then it starts again.
+3. A computer in the middle has this address. It gives each new connection to one of the two.
+4. The first one goes to ticket-a, the second one to ticket-b, and then it starts again.
 5. This computer is called a load balancer, because it shares the load.
 
 ### 6. Emma sees it work
@@ -124,7 +126,7 @@ Total: about 11:01.
 
 **Picture:** Two lanes. Above, L4: one long connection from the app, and the requests 1 to 4 all go to ticket-a. Below, L7: the same connection, and each request goes to another server. Under each the real output of four lines.
 
-1. One thing is strange. The ticket program keeps one connection open, and sends four requests.
+1. Until now, each request had its own connection. Now the ticket program sends four on one.
 2. All four go to ticket-a. Why does ticket-b get nothing?
 3. This balancer chooses a server when a connection opens. After that, it only passes the bytes on.
 4. It is called a layer four balancer. It shares connections, and not requests.
@@ -136,7 +138,7 @@ Total: about 11:01.
 **Picture:** One ticket on its way: connection 1 from the app to the balancer, connection 2 from the balancer to the server. The log of ticket-a: from 10.10.2.2 in each line. The real address of the app: 10.10.1.10. Then a header: X-Forwarded-For: 10.10.1.10, in green.
 
 1. So one ticket needs two connections: app to balancer, and balancer to server.
-2. That is why the log of ticket-a shows the same caller in each line: the balancer.
+2. So here, the log of ticket-a shows the same caller in each line: the balancer.
 3. The real address of the app is not there.
 4. A layer seven balancer can help. It writes the address into a header of the request.
 5. The header is called X-Forwarded-For. A caller can write it too, so trust only your own balancer.
@@ -194,12 +196,12 @@ Total: about 11:01.
 
 ### 15. A number for each purchase
 
-**Picture:** The request with a number: purchase 7001. ticket-a writes it in a list and sells ticket 4711. The answer is lost, clay. The same request again with the same number. The server finds 7001 in its list and gives the same ticket 4711, green. Paid one time.
+**Picture:** The request with a number: purchase 7001. ticket-a writes it in a list that both servers use, and sells ticket 4711. The answer is lost, clay. The same request again with the same number. The server finds 7001 in its list and gives the same ticket 4711, green. Paid one time.
 
 1. As with the taxi, a number helps. The app gives each purchase its own number.
-2. The server writes the number into a list, and it sells the ticket.
+2. Both servers use one list. A server writes the number into it, and it sells the ticket.
 3. Then the answer gets lost. So the app sends the same request with the same number.
-4. The server finds the number in its list. So it sells nothing, and gives the same ticket.
+4. The next server finds the number in this list. So it sells nothing, and gives the same ticket.
 5. Now a second try is safe. But the best error is the one that does not come.
 
 ### 16. The pool is first
@@ -209,7 +211,7 @@ Total: about 11:01.
 1. The second idea is the real cure. The pool has a clock of its own.
 2. In the test, it kept a quiet connection for thirty seconds, and the balancer only for five.
 3. So the balancer was first, and the pool did not know.
-4. Emma sets the pool to four seconds. Now the pool closes the connection, and it knows it.
+4. Emma sets the pool to four seconds. After this, the pool never uses the connection again.
 5. The third ticket opens a new one. Three times two hundred, which means OK, and no reset.
 6. At Cityline, the balancer waits three hundred and fifty seconds. So the pool gets three hundred.
 
@@ -232,7 +234,7 @@ Total: about 11:01.
 3. A server that thinks for three seconds: the call stops after one second. Good.
 4. But the third call needs ten seconds, and no limit stops it. Why?
 5. The answer starts at once. Then it comes in twenty small pieces, one each half second.
-6. The limit for the answer ends when the answer starts. So nobody looks at the rest.
+6. In her client, this limit ends when the answer starts. So nobody looks at the rest.
 7. A limit for the full call stops it after two seconds. Such a limit is called a deadline.
 
 ### 19. Twenty-seven requests for one click
@@ -251,8 +253,8 @@ Total: about 11:01.
 **Picture:** One line with six clocks from the shortest to the longest: connect 0.3 s, answer 1 s, full call 2.1 s, then a gap, pool 300 s, balancer 350 s, server 400 s. Under the first three: one call. Under the last three: a quiet connection. The sum: 1 + 0.1 + 1 = 2.1.
 
 1. Now put all clocks on one line, from the shortest to the longest.
-2. For one call: the connection, then one answer, then the full call with one more try.
-3. One second, a pause of a tenth of a second, and one more second: two point one.
+2. For one call: first the connection, then one answer, and then the full call.
+3. The full call has two tries: one second, a short pause, one more second. So two point one.
 4. For a quiet connection: first the pool, then the balancer, and the server at the end.
 5. The side that sends the next request must close first. Then nobody sends into a dead line.
 
