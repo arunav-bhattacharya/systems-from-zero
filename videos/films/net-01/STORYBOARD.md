@@ -29,7 +29,7 @@
 | 5 | From a name to a number |  | 33 s |
 | 6 | Which program? |  | 28 s |
 | 7 | Small pieces |  | 36 s |
-| 8 | The way has more than one cable |  | 26 s |
+| 8 | The way has more than one cable |  | 27 s |
 | 9 | The number of a card |  | 29 s |
 | 10 | 156 bytes on the cable |  | 36 s |
 | 11 | What a router changes |  | 26 s |
@@ -130,7 +130,7 @@ Total: about 10:55.
 1. The phone and the server have no common cable. So how does a packet get there?
 2. Between them stands a computer that is a part of two networks.
 3. It takes the packet from one side, and gives it to the other side.
-4. Such a computer is called a router. On a real way, there can be ten or more.
+4. Such a computer is called a router. On a real way through the internet, there can be ten or more.
 5. Tom builds a small copy of the network, with one router.
 
 ### 9. The number of a card
@@ -204,7 +204,7 @@ Total: about 10:55.
 1. So count the trips of one click: the name, the connection, the key.
 2. And only then the request itself. This is trip number four.
 3. Four trips of five hundred milliseconds are two seconds. The work is only twenty milliseconds.
-4. This fits to the time that Tom measured on the platform.
+4. Tom measured almost the same time on the platform.
 5. In the office, four trips are forty-four milliseconds. So nobody sees the problem at the desk.
 6. The phone keeps the name for some minutes. So the next click can need one trip less, but not more.
 

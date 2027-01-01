@@ -54,3 +54,9 @@ In the cloud: Linux x86_64, Docker, 31 December 2026. `labs/env/net/cityline.sh`
 | encryption (TLS) | new | 14 | 5 |
 | four trips | new | 15, 16 | 6 |
 | keep-alive, client | new | 17, 18 | 7 |
+
+## Film
+- Files: `scenes0.js` (opening: a lane with three barriers in front of the server), `scenes1.js` (2 to 9), `scenes2.js` (10 to 16), `scenes3.js` (17 to 22), `parts.js` (helpers `KIT.tn`; `t.trip` is one round trip as a block), `signs.txt` (52 signs).
+- A fresh helper looked at all slides: 15 points, all repaired (order of the barriers, the filter of tcpdump, one lost packet, code that connects when the page opens).
+- Ivo is `cu21` (place `cu8-platform`), Tom is the developer, the shop in the telephone story is `cu17`.
+- After a change of the word of a sign, or of a sentence with a sign: make `parts-cues.js` empty with `(function(){})();`, then run `cv.py <film> signs`. If not, the page stops while it loads, with no error text. A command in a terminal must not have the letter `&`: the colours of commands do not find it.
