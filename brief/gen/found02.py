@@ -143,7 +143,7 @@ L = {
  "lead": "Sarah waits eight seconds for a payment, and the dashboard says 0.2 seconds on average. Both numbers are true. Ninety-eight quick payments hide the two slow ones.",
  "goal": "By the end, you can split a response time into work and wait, and read p50 and p99. You can also add the numbers of many servers, and catch a speed test that hides a pause.",
  "before": [
-  {"id": "found-01", "idea": "Operational work reads a few records by key, and the app needs each answer in milliseconds."}
+  {"id": "found-01", "idea": "Each record has a key. With an index, the program finds one record in much less than a millisecond."}
  ],
  "warmup": {
   "q": "One worker needs 10 ms of work for each payment. At 50% busy, a payment takes 20 ms on average, with the wait in the queue. At 90% busy, each payment still needs 10 ms of work. What is the mean time of a payment now?",
