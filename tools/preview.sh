@@ -11,3 +11,4 @@ python3 tools/uploadcheck.py
 mkdir -p build; cp web/_headers build/_headers.keep; trap 'cp build/_headers.keep web/_headers' EXIT
 printf '\n/*\n  X-Robots-Tag: noindex\n' >> web/_headers
 npx --yes wrangler versions upload --preview-alias sample --message "${1:-Preview}" 2>&1 | sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/<mail>/g' | grep -E "Uploaded|Success|Preview|ERROR|error" || { echo "the upload failed"; exit 1; }
+sleep 20   # the address can give the page from before for some seconds after the upload
