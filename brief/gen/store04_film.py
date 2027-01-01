@@ -143,7 +143,7 @@ step("The page is full",
      "The next number is twenty-five. The page is full, and a page cannot grow.",
      "So the database takes a new page, and it cuts the old one in two.",
      "Ten and twenty stay. Twenty-five, thirty and forty go to the new page. Both have room again.",
-     "But how does a search find the new page? It needs a sign. So the page above gets one.",
+     "But how does a search find the new page? It needs a sign. So a page above must get one.",
      "Here, no page is above yet. So the database makes one, with the sign: from twenty-five, new page.",
      "This is called a page split.")
 step("The tree grows at the top",
@@ -241,7 +241,10 @@ F = ROOT / "videos/films/store-04"
 F.mkdir(parents=True, exist_ok=True)
 (F / "story.json").write_text(json.dumps(story, ensure_ascii=False, indent=1) + "\n")
 (F / "commands.txt").write_text("""CREATE INDEX payments_no_idx ON payments (payment_no);
+
 EXPLAIN (ANALYZE, COSTS OFF) SELECT * FROM payments WHERE payment_no = 4242424;
+
 CREATE INDEX payments_shop_day ON payments (shop, day);
+
 CREATE INDEX payments_day_shop ON payments (day, shop);
 """)

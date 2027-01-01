@@ -240,7 +240,7 @@ Total: about 14:58.
 1. The next number is twenty-five. The page is full, and a page cannot grow.
 2. So the database takes a new page, and it cuts the old one in two.
 3. Ten and twenty stay. Twenty-five, thirty and forty go to the new page. Both have room again.
-4. But how does a search find the new page? It needs a sign. So the page above gets one.
+4. But how does a search find the new page? It needs a sign. So a page above must get one.
 5. Here, no page is above yet. So the database makes one, with the sign: from twenty-five, new page.
 6. This is called a page split.
 
