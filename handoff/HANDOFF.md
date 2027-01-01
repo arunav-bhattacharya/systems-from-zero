@@ -22,6 +22,8 @@ A. Split the eight long films like this:
 
 B. The seven gaps (field `missing` in `brief/stories/g*.json`) become short boxes on a page, not new lessons.
 
+In the stories since 31 December 2026: the second films of sql-10, shard-07 and derive-06 are in the field `second_film` (slugs sql-10b, shard-07b, derive-06b), the boxes in `boxes`, and what waits for an answer in `parked`. The tools know only one film for each lesson: a second film needs a small change in `tools/` and `site/film/` first.
+
 Also: the release of `txn-07` has a yes, and only this one. Each other film is shown to the owner first. No commit of `web/`.
 
 **Only one side works on this branch at a time.** The owner has paused the cloud (Duet) and gives the work to Claude Code on the Mac. The cloud does not touch the branch until the owner says so. While the Mac works alone, it does both columns of the table in section 0: also the words, the drawings and the checks.
@@ -226,7 +228,7 @@ Ask the owner about: money, Higgsfield credits, a new host or Worker, downloads 
 | The sample "Two-phase commit" | Answered: yes on 31 December 2026. The yes to the list came too. It is not live yet | Release it now from the Mac, as the first lesson |
 | The list of all stories (STOP 2) | Answered: yes on 31 December 2026 | – |
 | Split eight long films? Seven gaps: short boxes or new lessons? | Answered on 31 December 2026: split, and boxes. The details are at the top of this file | – |
-| Where do the moved parts of store-08 (time, places) and batch-09 (VARIANT, Spark Connect, own function) go? | To ask | Comes with the work on the stories |
+| Where do the moved parts of store-08 and batch-09 go? | Asked on 31 December 2026. In the stories they stand in the field `parked` | Time to batch-04, places to cache-04, the own function to batch-08, Spark Connect to batch-06, VARIANT as a box on the page of batch-05 |
 | 67 finished pictures for 158 lessons, so each one comes two or three times, at least 20 lessons apart | Not asked yet. Ask at STOP 2 | Yes, with no new pictures and no credits |
 | Which lessons are the 20 to 25 core lessons? | Comes out of the stories (key `core`). Ask at STOP 2 | The proposal of item 4 |
 | May the copies of the skills stay in this public repository? | Asked on 31 December 2026 | Yes while the move runs, then take `handoff/skills/` out. Do not make the repository private: the live site gets the older videos from its public release `videos` |

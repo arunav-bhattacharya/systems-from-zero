@@ -1,15 +1,15 @@
 # The concepts of the 157 stories
 
-Made by a script from g01.json to g26.json. 896 concepts, and each one is new in exactly one lesson. A later lesson uses the same name as "known".
+Made by a script from g01.json to g26.json. 890 concepts, and each one is new in exactly one lesson. A later lesson uses the same name as "known".
 
 ## Foundations
 
-- `found-01` What a data system is: records, derived data and two kinds of work: record; key; durable; scan; index; cache; system of record; derived data; rebuild by replay; operational work and analytical work; data warehouse
+- `found-01` What a data system is: records, derived data and two kinds of work: record; key; durable; scan; index; cache; system of record; derived data; rebuild by replay
 - `found-02` Latency, percentiles and the tail: request and response; response time; queue; utilization; percentile; histogram; load test; coordinated omission; tail latency amplification; hedged request
-- `found-03` Faults, failures and the people who run systems: fault and failure; redundancy; single point of failure; annualized failure rate; timeout; retry; goodput; retry storm (metastable failure); exponential backoff and jitter; retry budget; blameless review
+- `found-03` Faults, failures and the people who run systems: fault and failure; redundancy; single point of failure; timeout; retry; goodput; retry storm (metastable failure); exponential backoff and jitter; retry budget; blameless review
 - `found-04` Describing load: the home timeline: load parameter; peak and average; followers and follows; home timeline; fan-out on read; fan-out on write; celebrity problem; hybrid with a threshold
 - `found-05` Growing past one machine: shared-nothing, shared-disk and the cloud: core and worker; batch job; serial part; speed-up and Amdahl's law; coordination cost; scale up and scale out; cluster and node; shared-nothing and shared-disk; storage apart from compute; COST
-- `found-06` Systems people can live with: operability, simplicity and change: metric; alert on a symptom, not on a cause; service level objective (SLO); error budget; burn rate; page and ticket; runbook; expand and contract; feature flag
+- `found-06` Systems people can live with: operability, simplicity and change: metric; alert on a symptom, not on a cause; service level objective (SLO); error budget; burn rate; page and ticket; runbook
 
 ## Computer networking
 
@@ -52,7 +52,7 @@ Made by a script from g01.json to g26.json. 896 concepts, and each one is new in
 - `sql-07` Window frames and gaps-and-islands: frame; ROWS and RANGE; a tie-breaker; last seven days, not seven rows; island (gaps and islands)
 - `sql-08` LATERAL joins, top-N per group and keyset pagination: LIMIT and OFFSET; a list that moves; keyset (go on after the last row); index as a sorted list; top rows for each shop (LATERAL)
 - `sql-09` JSONB, upserts and MERGE: document in a column (jsonb); index into documents (GIN); insert or do nothing (ON CONFLICT); upsert with a condition; MERGE
-- `sql-10` SQL from the JVM: JDBC, pools, batching and migrations: JDBC and driver; cost of a database connection; right size of a pool; connection leak; parameter in place of text (SQL injection); batch; transaction (BEGIN, COMMIT); numbered migration
+- `sql-10` SQL from the JVM: JDBC, pools, batching and migrations: JDBC and driver; cost of a database connection; right size of a pool; connection leak; batch. **Second film** "Three safe habits of a program": parameter in place of text (SQL injection); transaction (BEGIN, COMMIT); numbered migration
 
 ## Data models beyond tables
 
@@ -75,10 +75,10 @@ Made by a script from g01.json to g26.json. 896 concepts, and each one is new in
 - `store-05` LSM trees, SSTables and Bloom filters: random keys and sorted keys; table in memory (memtable); sorted file that never changes (SSTable); read the newest first; Bloom filter; levels of merged files; three costs: write, read, space
 - `store-06` Write-ahead logging and crash recovery: two pages, one change; write-ahead log (WAL); position in the log (LSN); redo after a crash; checkpoint; half page and full copy (full-page write)
 - `store-07` Indexes and reading EXPLAIN: read a plan from the bottom; four numbers of a step; equal columns first, then the range; index only scan (covering index); index for some rows (partial index); reasons to ignore an index; price of an index
-- `store-08` Indexes for text, time and vectors: word index (inverted index); analyzer; chunk of time; index of boxes (R-tree); meaning as a point (embedding); graph of near neighbours (HNSW)
+- `store-08` Indexes for text, time and vectors: word index (inverted index); analyzer; meaning as a point (embedding); graph of near neighbours (HNSW)
 - `store-09` Query execution: iterators, joins and vectors: step that gives one row (iterator); step that needs all rows (pipeline breaker); nested loop join; hash join; merge join; batch of rows
 - `store-10` Query optimization and cardinality estimates: price of a plan (cost); statistics from a sample; guess for two conditions; guess beside the truth; statistics for columns that go together
-- `store-11` Column stores and compression: rows together or columns together; dictionary for a column; runs; few bits for small numbers (bit-packing); lowest and highest value of a part (zone map); order of the load
+- `store-11` Column stores and compression: operational work and analytical work; data warehouse; rows together or columns together; dictionary for a column; runs; few bits for small numbers (bit-packing); lowest and highest value of a part (zone map); order of the load
 - `store-12` Materialized views and data cubes: stored answer (materialized view); refresh; change by change (incremental); change that needs the old rows; data cube
 - `store-13` Inside Neo4j: native graph storage, memory and clustering: record with a fixed size; chain of links; two memories of a graph server; size of the graph in memory; majority of the servers (graph cluster)
 - `store-14` Running PostgreSQL: processes, configuration, roles and connections: memory of one connection (work_mem); pooler before the database; reload or restart; first line that fits (pg_hba.conf); role with the smallest rights
@@ -100,7 +100,7 @@ Made by a script from g01.json to g26.json. 896 concepts, and each one is new in
 
 - `enc-01` From objects to bytes: JSON, binary formats and serializers: from object to bytes (encoding); numbers in JSON; bytes that choose a class (Java serialization); JSON in fewer bytes (MessagePack, CBOR); same shape for both sides (schema)
 - `enc-02` Schemas that evolve: Protobuf, Avro and compatibility: field with a number (Protobuf); old program reads new data (forward compatible); new program reads old data (backward compatible); reserved number; no names and no numbers (Avro); guard for each new form (schema registry)
-- `enc-03` Data outlives code: rolling upgrades and migrations: two versions at the same time (rolling update); full record written back; change only your field; old rows get the new value (backfill); line behind a waiting ALTER; one meaning for each name
+- `enc-03` Data outlives code: rolling upgrades and migrations: two versions at the same time (rolling update); full record written back; feature flag; expand and contract; change only your field; old rows get the new value (backfill); line behind a waiting ALTER; one meaning for each name
 - `enc-04` Calling other services: REST, RPC and gRPC: call to another computer (RPC); contract of an API; one connection for all calls (gRPC channel); client chooses the server (round robin in the client); deadline that travels; REST and gRPC
 - `enc-05` Durable execution: workflows that survive crashes: progress outside the program (history); step that can fail (activity); play the code again (replay); same result each time (deterministic); step that takes back (saga); change the code while orders run (versioning)
 
@@ -123,7 +123,7 @@ Made by a script from g01.json to g26.json. 896 concepts, and each one is new in
 - `shard-04` Secondary indexes across shards: local and global: question without the key (scatter and gather); index beside the data (local index); index for all (global index); index that is late
 - `shard-05` Inside a Cassandra cluster: the token ring, gossip and failure detection: server that takes the question (coordinator); news from one to one (gossip); number of the start and of the news; how quiet is too quiet (phi); fill first, then answer (bootstrap)
 - `shard-06` Setting up and running a Cassandra cluster: end of the mark (gc_grace); row that comes back (zombie); repair on a fixed day; rows left behind (cleanup); way out in order (drain, decommission)
-- `shard-07` Running MongoDB: replica sets, sharding and the balancer: group with a vote (replica set); log of results (oplog); repeat inside the driver (retryable write); good key for the split (shard key); balancer moves data, not work
+- `shard-07` Running MongoDB: replica sets, sharding and the balancer: group with a vote (replica set); log of results (oplog); repeat inside the driver (retryable write). **Second film** "Even boxes, uneven work": good key for the split (shard key); balancer moves data, not work
 - `shard-08` DynamoDB under the hood: partitions, routers and capacity: way of a write in DynamoDB; limit of one part; part that cuts itself; reason of the refusal; pay for each request, or for a fixed amount
 - `shard-09` Inside a search cluster: OpenSearch nodes, shards and replicas: parts and copies of an index (primary and replica); size of a part; green, yellow, red; two rounds of a search (query, then fetch); price of page 1,000; not found at once (refresh)
 
@@ -193,7 +193,7 @@ Made by a script from g01.json to g26.json. 896 concepts, and each one is new in
 - `batch-06` The Spark execution model: plan now, work later (lazy); line that starts the work (action); one task for each piece; steps with no shuffle between (stage); list of steps for each piece (lineage)
 - `batch-07` The shuffle, partitioning and joins: what a shuffle costs (shuffle files); copy the small side (broadcast join); number of parts after the shuffle; hint
 - `batch-08` The optimizer, AQE, skew and caching: change the query before it runs (Catalyst); change the plan while it runs (AQE); see the giant part; keep a result (cache)
-- `batch-09` Spark 4 for JVM engineers: Connect, ANSI and VARIANT: stop at a bad value (ANSI mode); try and keep the reason (try_cast); rows in, rows out; free document with types (VARIANT); send only the plan (Spark Connect); own function is a black box
+- `batch-09` Spark 4 for JVM engineers: Connect, ANSI and VARIANT: stop at a bad value (ANSI mode); try and keep the reason (try_cast); rows in, rows out
 - `batch-10` Warehouses and dimensional models: OLAP and star schemas: long table of events (fact table); small tables around it (dimension, star schema); write over (type 1); new row with dates (type 2); own number for each row (surrogate key); one wide table
 - `batch-11` Lakehouse tables with Apache Iceberg: table as a list of files (table format, Iceberg); state of the table (snapshot in Iceberg); change in one moment (commit of the pointer); read an old state (time travel); columns with a number
 - `batch-12` Row-level changes, compaction and catalogs: copy the file with the change (copy-on-write); slip beside the file (merge-on-read); pack small files (compaction of a table); delete old states (expire snapshots); files that no list knows (orphan files)
@@ -208,7 +208,27 @@ Made by a script from g01.json to g26.json. 896 concepts, and each one is new in
 - `derive-03` The end-to-end argument: idempotence from client to storage: each guard has an end; check at the two ends (end-to-end argument); number from the first moment; how long to keep the numbers
 - `derive-04` Constraints without coordination: timeliness and integrity: one place for one name (single decider); one written wish, many effects; late or wrong (timeliness, integrity); rule that may be checked later
 - `derive-05` Trust, but verify: audits, checksums and silent corruption: compare line by line (reconciliation); number of a text (hash, SHA-256); tree of numbers (Merkle tree); chain of numbers (hash chain); number kept outside
-- `derive-06` Doing the right thing: bias, privacy, consent and the law: way of a delete for each copy; throw the key away (crypto-shredding); collect less; measure the faults for each group; a person who can change it
+- `derive-06` Doing the right thing: bias, privacy, consent and the law: way of a delete for each copy; throw the key away (crypto-shredding); collect less. **Second film** "Refused, and nobody knows why": measure the faults for each group; a person who can change it
+
+## Parked: the place waits for the owner
+
+- chunk of time (out of `store-08`). Suggestion: batch-04: there, each day has its own folder, and an old month goes away in one step. It is the same idea, first for a table of PostgreSQL.
+- index of boxes (R-tree) (out of `store-08`). Suggestion: cache-04: there, Bruno looks for shops that are near. The boxes of PostGIS and the short codes of Redis answer the same question.
+- own function is a black box (out of `batch-09`). Suggestion: batch-08: there, Spark changes the query before it runs. An own function is the place where it cannot look inside.
+- send only the plan (Spark Connect) (out of `batch-09`). Suggestion: batch-06: there, the viewer learns who plans and who works. Spark Connect moves only the planner out of the program.
+- free document with types (VARIANT) (out of `batch-09`). Suggestion: a short box on the page of batch-05, because VARIANT stores typed values inside a Parquet file.
+
+## Boxes on a page, not in a film (the seven gaps, and one of found-03)
+
+- `found-01` What is the folder "labs"?
+- `found-02` How does a real service count?
+- `found-03` How often does a disk break?
+- `found-05` Serverless
+- `found-05` Microservices
+- `found-06` The same alarm with a real tool
+- `net-03` What is a VPN?
+- `net-10` Where does a private key live?
+- `os-12` How is an image made?
 
 ## Core lessons (approved by the owner on 31 December 2026)
 
