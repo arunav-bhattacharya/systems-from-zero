@@ -30,3 +30,4 @@ The release stays on the Mac: the films are not in git, each deploy replaces all
 - After the voice: `tools/filmq.py time ID`, and not the engine directly. The render lane waits until this lane has marked the times. For shard-01 it waited 18 minutes for nothing.
 - Only one job for one film at a time, because `far.sh` copies the work folder of the film there and back.
 - Preview and release while other lessons are in work: `tools/relref.sh <live commit> <unfinished ids>`, then `SFZ_REF=$(cat build/release.ref) tools/preview.sh "..."` or `tools/ship.sh`. The live commit stands in `HANDOFF.md`.
+- After each render: `~/.cache/afz-redo/asr-venv/bin/python handoff/scripts/flash.py web/video/film/ID.mp4` (27 s) looks for a broken spot, for example a letter that is wrong in one picture. Look at each spot that it names: most are a dot that flies or a cursor. All 19 films were looked at on 1 January 2027, and none has a broken spot.
