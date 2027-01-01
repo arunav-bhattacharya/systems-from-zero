@@ -57,7 +57,7 @@ STAGE = {
          "beats": [
              {"say": "Docker sends the message only to number one, and this is the start script.", "mark": ["docker", "one"], "move": [[D1, "req", 0]], "notes": [["mid", "start.sh", "sand"]]},
              {"say": "The script has no plan for it, and it tells nobody.", "mark": ["one", "shop"], "notes": [["mid", "start.sh: dropped", "danger"]]},
-             {"say": "With the word exec, the shop itself is number one.", "mark": ["one", "shop"], "move": [[D1, "req", 0], [S1, "req", 600]], "notes": [["mid", "exec java", "mint"]]},
+             {"say": "With the word exec, the shop itself is number one.", "voice": "With the command exec, the shop itself is number one.", "mark": ["one", "shop"], "move": [[D1, "req", 0], [S1, "req", 600]], "notes": [["mid", "exec java", "mint"]]},
          ]},
         {"part": 6, "title": "Save what is open", "show": ALL,
          "callout": ["insight", "Rule", "exec brings the message, and the hook saves the work."],

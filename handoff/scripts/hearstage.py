@@ -12,7 +12,7 @@ for i in sys.argv[1:]:
         f = pathlib.Path(f"content/stage/{i}/{n}.mp3")
         if not f.exists(): print(i, n, "no voice"); continue
         x = np.frombuffer(subprocess.run(["ffmpeg", "-v", "error", "-i", str(f), "-f", "f32le", "-ac", "1", "-ar", "16000", "-"], capture_output=True).stdout, np.float32)
-        says = lambda o: ([o["say"]] if "say" in o else []) + [q for v in o.values() for q in says(v)] if isinstance(o, dict) else [q for v in o for q in says(v)] if isinstance(o, list) else []
+        says = lambda o: ([o.get("voice") or o["say"]] if "say" in o else []) + [q for v in o.values() for q in says(v)] if isinstance(o, dict) else [q for v in o for q in says(v)] if isinstance(o, list) else []
         a, b = w(" ".join(says(s))), w(" ".join(q.text for q in m.transcribe(x, beam_size=5, language="en")[0]))
         d = [f"{' '.join(a[p:q]) or '-'} -> {' '.join(b[r:t]) or '-'}" for k, p, q, r, t in difflib.SequenceMatcher(None, a, b, False).get_opcodes() if k != "equal"]
         d = [x for x in d if x.split(" -> ")[0].replace(" ", "") != x.split(" -> ")[1].replace(" ", "")]
