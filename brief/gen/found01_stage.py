@@ -30,7 +30,7 @@ STAGE = {
          "beats": [
              {"say": "Adam looks at the page Sales today: five hundred and twenty dollars.", "mark": ["page", "adam"], "notes": n(None, None, None, None, ("$520", S))},
              {"say": "The report of the same day says four hundred and eighty.", "mark": ["report"], "move": [[RR, "msg", 0]], "notes": n(None, None, None, ("$480", S), ("$520", D))},
-             {"say": "Both tell about the same four payments. So one way to the sum has a hole.", "mark": ["record"], "notes": n(None, ("4 payments", S), None, ("$480", S), ("$520", D))},
+             {"say": "Both programs had the same payments. So one of the two sums misses a payment.", "mark": ["record"], "notes": n(None, ("4 payments", S), None, ("$480", S), ("$520", D))},
          ]},
         {"part": 1, "title": "One line for each payment", "show": ["till", "record", "adam"],
          "beats": [
@@ -59,7 +59,7 @@ STAGE = {
          ]},
         {"part": 5, "title": "Build the page again", "show": ALL, "links": {PA: "hide"},
          "beats": [
-             {"say": "A person types the right sum. The next message gets lost, and the page is wrong again.", "mark": ["page"], "set": page("480", "bad"), "move": [[TP, "heavy", 0]], "notes": n(None, ("550", S), None, None, ("typed: 480", D))},
+             {"say": "In a test, a person types the right sum. The next message gets lost, and the page is wrong again.", "mark": ["page"], "set": page("480", "bad"), "move": [[TP, "heavy", 0]], "notes": n(None, ("550", S), None, None, ("typed: 480", D))},
              {"say": "So throw the sum away, and read the record again from the first line.", "mark": ["record", "page"], "set": page("550", "ok"), "move": [[RP, "msg", 0]], "notes": n(None, ("lines 1 to 5", M), None, None, ("550", M))},
              {"say": "From now on, the page counts only lines, and it looks by itself each minute.", "mark": ["page"], "set": page("550"), "move": [[RP, "msg", 0]], "notes": n(None, None, None, None, ("up to line 5", M))},
          ]},

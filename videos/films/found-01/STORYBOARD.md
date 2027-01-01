@@ -24,7 +24,7 @@
 9. In step 8, the last line is the worst case. For a line in the middle, the program reads half of the file. Measured: 35 to 37 ms in five runs, and about 40 is for the head.
 10. In step 9, two hundred questions in a second are an example. Here, one program answers one question after the other. Ten programs at the same time can do more, but each scan is still wasted work.
 11. In step 10, a character in this file is one byte. With letters such as é, a program counts the bytes.
-12. In step 11, the file was already in the memory of the Mac, because the program had just read it. A first read from the disk takes longer. Measured: 9 to 10 ms for 10,000 payments, and 102 to 109 ms to build the index.
+12. In step 11, the index is so large because our lines are short, and the key is their longest part. With longer lines, an index is small beside its file. And the file was already in the memory of the Mac, because the program had just read it. A first read from the disk takes longer. Measured: 9 to 10 ms for 10,000 payments, and 102 to 109 ms to build the index.
 13. In step 12, the index is saved in a file. An index that is only in memory is gone after a stop, and the program builds it again at the start.
 14. In step 13, an index from shop to lines also helps. But then the program still adds all lines of this shop each time.
 15. In step 15, the three tries in one second are a choice of Fernpay. In the test, all three got no answer.
@@ -33,7 +33,7 @@
 18. In step 20, 0.135 seconds for one day are measured (130 to 137 ms in five runs). A year is calculated: 365 x 0.135 = about 50 seconds.
 19. In step 21, the program must read only full lines. A line that the payment program is still writing has no end yet, so the program leaves it for the next look.
 20. In step 22, one minute is a choice. The clock of the test was two seconds.
-21. In step 23, in the real test the program stopped after the page and before the line. The page said 570, the record 500.
+21. In step 23, the sums are from the box of the page. The same test with two real programs began with pay-1 only, so its sums are others: page 570, record 500.
 22. In step 24, the table with 550 and 570 is an example. The page shows a small check program that runs.
 23. In step 25, both books are right for their own fact. If they do not agree, a person looks for the reason: for example, a payment that is still on its way to the bank.
 24. In step 26, a database writes the row and its index in one step that is complete or not there at all. Later videos show how.
@@ -44,35 +44,35 @@
 | Step | Title | View | About |
 |---|---|---|---|
 | 1 | Two sums for one day |  | 33 s |
-| 2 | Three programs |  | 42 s |
+| 2 | Three programs |  | 38 s |
 | 3 | The book at the town office |  | 41 s |
 | 4 | A copy that must follow |  | 29 s |
 | 5 | One line for each payment |  | 40 s |
-| 6 | Two payments of twenty dollars |  | 29 s |
-| 7 | Stop the program |  | 40 s |
+| 6 | Two payments of twenty dollars |  | 24 s |
+| 7 | Stop the program |  | 41 s |
 | 8 | Read from the top |  | 36 s |
-| 9 | Two hundred questions |  | 23 s |
-| 10 | Where does the line begin? |  | 40 s |
-| 11 | A thousand in one millisecond |  | 24 s |
-| 12 | Two writes |  | 26 s |
-| 13 | Keep the sum |  | 28 s |
-| 14 | A message for each payment |  | 28 s |
+| 9 | Two hundred questions |  | 20 s |
+| 10 | Where does the line begin? |  | 41 s |
+| 11 | A thousand in one millisecond |  | 18 s |
+| 12 | Two writes |  | 23 s |
+| 13 | Keep the sum |  | 35 s |
+| 14 | A message for each payment |  | 26 s |
 | 15 | A message gets lost |  | 36 s |
 | 16 | Can I get it back? |  | 35 s |
-| 17 | The record and its copies |  | 33 s |
+| 17 | The record and its copies |  | 28 s |
 | 18 | The pen again |  | 31 s |
 | 19 | Throw it away, and read again |  | 35 s |
 | 20 | The old sums stay until the end |  | 25 s |
 | 21 | A payment in the middle |  | 34 s |
-| 22 | The next lost message |  | 32 s |
+| 22 | The next lost message |  | 33 s |
 | 23 | First the record |  | 30 s |
 | 24 | Who sees it first? |  | 30 s |
-| 25 | One map |  | 30 s |
-| 26 | When the record is enough |  | 30 s |
-| 27 | Dos and don’ts |  | 32 s |
-| 28 | Adam again, and your turn |  | 32 s |
+| 25 | One map |  | 34 s |
+| 26 | When the record is enough |  | 32 s |
+| 27 | Dos and don’ts |  | 27 s |
+| 28 | Adam again, and your turn |  | 35 s |
 
-Total: about 15:02.
+Total: about 14:51.
 
 ### 1. Two sums for one day
 
@@ -90,13 +90,12 @@ Total: about 15:02.
 **Picture:** The name card of Nina, “developer at Fernpay”, and on her laptop the text of Adam: “40 dollars are missing”. A bank note line: “from Fernpay: $480”. Then a small book of accounts with 520 and a tax paper, the 40 between them in red. At the question, this goes away, and three programs come as three cards in a row, each at its sentence: “payment program” with a counter and a customer who waits, a small stopwatch; “page program” with the phone of Adam, “at each moment”; “report program” with a moon and a paper, “one time, in the evening”. At “report program”, two arrows go from it and from the page program to the same calendar day: 480 and 520.
 
 1. Nina is a developer at Fernpay. Adam wrote to her team: forty dollars are missing.
-2. Fernpay sends him only four hundred and eighty. He counts again, and he calls for help.
+2. Fernpay sends him only four hundred and eighty. He counts again, and he waits for an answer.
 3. With five hundred and twenty in his books, he pays tax for money that he never got.
 4. Where do the two sums come from? Three programs work here.
 5. The payment program takes a payment and writes it down. A customer waits, so it must be quick.
 6. The page program shows the sales of today, at each moment of the day.
 7. The report program goes through all payments, one time, in the evening.
-8. So two programs make a sum for the same day.
 
 ### 3. The book at the town office
 
@@ -114,7 +113,7 @@ Total: about 15:02.
 
 **Picture:** The two worlds side by side. Left the book and its photocopies, right Fernpay: a place with a question mark “the original”, and the phone page “Sales today” as “a copy”. Lines connect book and original, photocopy and page. Over the page, the hand of the developer with a pen, red. At “never changes”, the photocopy gets a small lock “never changes”. At “all day”, small payments fall one after the other into the original, and the page counts up each time; one payment does not arrive at the page, a small red gap. Last, all goes away, and an empty desk with one blank file stays.
 
-1. Fernpay is like this. One place has the original, and other places have only copies.
+1. Fernpay is like this: one place has the original, and other places have only copies.
 2. The page Sales today is a copy. And yesterday, the developer took a pen.
 3. One thing is different. A photocopy never changes, because your birthday never changes.
 4. But Adam sells all day. So the page must follow each new payment, and it can miss one.
@@ -128,20 +127,19 @@ Total: about 15:02.
 2. For each payment, the payment program writes one line at its end.
 3. In the morning, Adam sells a ladder: pay one, adam, five hundred.
 4. Then screws: pay two, adam, twenty. And Rosa, a baker, sells a cake: pay three, rosa, twenty.
-5. In the afternoon, a customer brings a drill back to Adam, and gets forty dollars.
+5. In the afternoon, a customer brings back a drill from an earlier day, and gets forty dollars.
 6. This is a new fact, so we change no old line. We add a new one: pay four, minus forty.
 7. So the file tells all that happened, in its order. Each day gets a new file.
 
 ### 6. Two payments of twenty dollars
 
-**Picture:** The console of Nina, “a test on her laptop”. She types grep -w 20 payments.txt; two lines come: pay-2 adam 20, pay-3 rosa 20 (`boxes.log`, box 2). Beside it a customer with a telephone and a question mark over both lines. Then the word adam lights up in three lines, a cross. Then the first word of each line lights up in blue: pay-1, pay-2, pay-3, pay-4, each one different. She types grep -w pay-3 payments.txt, and one line comes, a tick. At the last sentence, a small key sign comes to the blue column, with the word “key”.
+**Picture:** The console of Nina, “a test on her laptop”. She types grep -w 20 payments.txt; two lines come: pay-2 adam 20, pay-3 rosa 20 (`boxes.log`, box 2). Beside it a customer with a telephone and a question mark over both lines. Then the first word of each line lights up in blue: pay-1, pay-2, pay-3, pay-4, each one different. She types grep -w pay-3 payments.txt, and one line comes, a tick. At the last sentence, a small key sign comes to the blue column, with the word “key”.
 
 1. A customer calls: did my payment of twenty dollars work?
 2. Nina searches the file for twenty, and two lines come. Which one does the customer mean?
-3. The name of the shop does not help: adam is in three lines.
-4. So the program gives each payment a name of its own, for example pay three.
-5. It never gives this name to another payment. So pay three finds only one line.
-6. Such a name is called a key.
+3. So the program gives each payment a name of its own, for example pay three.
+4. It never gives this name to another payment. So pay three finds only one line.
+5. Such a name is called a key.
 
 ### 7. Stop the program
 
@@ -153,7 +151,7 @@ Total: about 15:02.
 4. Now it writes the line into the file on the disk. Stop, start: the line is still there.
 5. Data that is still there after a stop is called durable.
 6. One gap is left: if the power fails just after the write, the last lines can still be lost.
-7. The video Saved, but not on the disk closes it.
+7. A later video closes this gap. Its title is: Saved, but not on the disk.
 
 ### 8. Read from the top
 
@@ -175,48 +173,46 @@ Total: about 15:02.
 2. Two hundred times forty: this is eight thousand milliseconds, or eight seconds.
 3. So each second brings eight seconds of work.
 4. After one minute, the program got eight minutes of work, and it is seven minutes behind.
-5. It needs a shorter way to a line.
 
 ### 10. Where does the line begin?
 
-**Picture:** The file as one long strip of characters, the four lines one after the other, each character in a small box, a ruler under it with the positions 0, 15, 29 and 43. At its sentence, each line lifts up: “pay-1 adam 500” with its 14 characters and a box “end of line”: 15. Under the strip a small list grows, one row at its words: pay-1 0, pay-2 15, pay-3 29, pay-4 43 (`boxes.log`, box 3). The word “index” over the list, blue. Then the question “pay-4?”: a mark goes to the list, 43, and a jump in a bow over the strip lands at position 43; only this line lights up. Last, the same list as a map in an editor: index["pay-4"] gives 43.
+**Picture:** The file as one long strip of characters, the four lines one after the other, each character in a small box, a ruler under it with the positions 0, 15, 29 and 43. At its sentence, each line lifts up: “pay-1 adam 500” with its 14 characters and a box “end of line”: 15. Then line two with its 14: “15 + 14 = 29”, and line three: “29 + 14 = 43”. Under the strip a small list grows, one row at its words: pay-1 0, pay-2 15, pay-3 29, pay-4 43 (`boxes.log`, box 3). The word “index” over the list, blue. Then the question “pay-4?”: a mark goes to the list, 43, and a jump in a bow over the strip lands at position 43; only this line lights up. Last, the same list as a map in an editor: index["pay-4"] gives 43.
 
 1. The program reads so much because it does not know where a line begins.
 2. So it writes this down for each line. Pay one begins at the top, at position zero.
 3. This line has fifteen characters, with the end of the line. So pay two begins at position fifteen.
-4. Pay three begins at position twenty-nine, and pay four at forty-three.
+4. Line two has fourteen characters, so pay three begins at twenty-nine, and pay four at forty-three.
 5. Each key with the position of its line: this list is called an index.
 6. For pay four, the program looks into the index, jumps to forty-three, and reads one line.
 7. In your own code, this is a map: you give a key, and you get the position at once.
 
 ### 11. A thousand in one millisecond
 
-**Picture:** The console of Nina, “a test on her laptop”, goes on: “index: 109 ms, 21 MB”, then “look up 10,000: 9 ms” (`demos.log`, run 4, shortened). Beside it, at “one millisecond”, a bar of this time: with a scan, it holds one fortieth of a question; with the index, a block of 1,000 small dots (one dot is one payment), and 200 of them are blue: “the questions of one busy second”. Then two piles with one scale: file 26 MB, index 21 MB. At “our lines are short”, one line opens: the key pay-0000004 is the long part, the rest is short. Last, a long line (name, address, card) with the same small key.
+**Picture:** The console of Nina, “a test on her laptop”, goes on: “index: 109 ms, 21 MB”, then “look up 10,000: 9 ms” (`demos.log`, run 4, shortened). Beside it, at “one millisecond”, a bar of this time: with a scan, it holds one fortieth of a question; with the index, a block of 1,000 small dots (one dot is one payment), and 200 of them are blue: “the questions of one busy second”. Then two piles with one scale: file 26 MB, index 21 MB.
 
 1. Nina builds the index for the million lines. This needs a tenth of a second.
 2. Now the program finds about a thousand payments in one millisecond. Two hundred are easy.
 3. But the index is not free. The file has twenty-six million characters, and the index twenty-one.
-4. It is so large because our lines are short. With longer lines, an index is small beside the file.
 
 ### 12. Two writes
 
-**Picture:** The payment program between two places: the file on the left, the index on the right, here both saved on the disk. “pay-5 adam 70” comes. Write 1: the line goes into the file, tick. Then the program gets dark, “stops here”, before write 2. The console of Nina, “a test on her laptop”: grep -w pay-5 index.txt gives nothing; grep -w pay-5 payments.txt gives pay-5 adam 70 (`boxes.log`, box 3). A red mark “not equal” comes between file and index. Last, the same small picture beside the one of Adam: 520 and 480, the same red mark.
+**Picture:** The payment program between two places: the file on the left, the index on the right, here both saved on the disk. “pay-5 adam 70” comes. Write 1: the line goes into the file, tick. Then the program gets dark, “stops here”, before write 2. The console of Nina, “a test on her laptop”: grep -w pay-5 index.txt gives nothing; grep -w pay-5 payments.txt gives pay-5 adam 70 (`boxes.log`, box 3). A red mark “not equal” comes between file and index. At “do not agree”, a small picture of the phone with 520 and the report with 480 comes beside it, with the same red mark.
 
 1. And the index has another price. Each new payment now needs two writes: the line, and its key.
 2. What if the program stops between the two? Nina tries it with pay five.
 3. She asks the index: no pay five. She reads the file: pay five is there.
 4. So two places do not agree, only because the program stopped at a bad moment.
-5. Remember this picture. Adam has the same problem.
 
 ### 13. Keep the sum
 
-**Picture:** The file of the day, four lines. The question from the phone of Adam: “sales today?”. The reading mark goes through all lines; the lines of adam go into a sum, the line of rosa stays grey: 500, 520, 480. The console “a test on her laptop”: “sum: adam 480, 43 ms”, then “kept, 10,000 times: 0.3 ms” (`demos.log`, run 4, shortened). Then a block of phones, “20,000 shops”, one dot is 100 shops. Then the page program gets a small note: “adam 480”. The next question from the phone goes only to this note and comes back at once; the file does not move. The word “cache” at the note, blue. This is the sum of the full day; the clock in the corner says: evening.
+**Picture:** The file of the day, four lines. The question from the phone of Adam: “sales today?”. The reading mark goes through all lines; the lines of adam go into a sum, the line of rosa stays grey: 500, 520, 480. At “index”, the small index comes beside it: four keys and positions, no name of a shop, grey. The console “a test on her laptop”: “sum: adam 480, 43 ms”, then “kept, 10,000 times: 0.3 ms” (`demos.log`, run 4, shortened). Then a block of phones, “20,000 shops”, one dot is 100 shops. Then the page program gets a small note: “adam 480”. The next question from the phone goes only to this note and comes back at once; the file does not move. The word “cache” at the note, blue. This is the sum of the full day; the clock in the corner says: evening.
 
 1. Now the sum of Adam. The program must read all lines of the day, also those of other shops.
 2. It adds only the lines of Adam: five hundred, plus twenty, minus forty.
-3. This takes forty milliseconds each time, and twenty thousand shops ask.
-4. So the page program keeps each sum. The next time, it reads no line at all.
-5. An answer that you keep, so that nobody must calculate it again, is called a cache.
+3. The index does not help here: it knows the keys, and it does not know the shops.
+4. One such sum takes forty milliseconds, and twenty thousand shops ask for theirs.
+5. So the page program keeps each sum. The next time, it reads no line at all.
+6. An answer that you keep, so that nobody must calculate it again, is called a cache.
 
 ### 14. A message for each payment
 
@@ -224,9 +220,8 @@ Total: about 15:02.
 
 1. A cache has a weak point. When the file gets a new line, the kept sum knows nothing about it.
 2. So the payment program sends a message: some words that go from one program to another one.
-3. In the morning, the kept sum is zero. Pay one comes, with a message: plus five hundred.
-4. So the page says five hundred.
-5. Pay two comes, with the message plus twenty. The page says five hundred and twenty.
+3. Go back to the morning: the kept sum is zero. Pay one comes, with a message: plus five hundred.
+4. Pay two comes, with the message plus twenty. The page says five hundred and twenty.
 
 ### 15. A message gets lost
 
@@ -246,7 +241,7 @@ Total: about 15:02.
 1. Four places know something about Adam: the file, the index, the page, and the report.
 2. Which one is right? For each of them, Nina asks: if I delete it, can I get it back?
 3. In a test, she deletes the index. The program builds it again from the file.
-4. She deletes the sum of the page, and then the report. The programs add the lines again.
+4. She deletes the sum of the page, and then the report. She adds the lines of the file again.
 5. And the file? The sum says only four hundred and eighty. It does not know the payments.
 6. So nobody can make the lines again. This is the original.
 
@@ -254,12 +249,11 @@ Total: about 15:02.
 
 **Picture:** The file goes to the middle and gets a strong blue frame: “system of record”, below it in large letters “the record”. The index, the page and the report stand around it, with arrows from the record to each one, and the sign “derived data”, below it “copies”. At “do not agree”, the page 520 and the record with its four lines stand side by side; the line pay-4 adam -40 lights up, and 520 gets a red cross, the 480 of the report a green tick. Last, a second safe with the same file: “backup”.
 
-1. You cannot calculate the file from the other places.
-2. Such a place is called the system of record. In this video, we say: the record.
-3. The others are calculated from it. They are called derived data. We say: the copies.
-4. If a copy and the record do not agree, the record wins. A copy knows only what came from there.
-5. The record has the line minus forty. So four hundred and eighty is right.
-6. Nobody can calculate the record again. So save it in another building too, as a backup.
+1. Such an original is called the system of record. In this video, we say: the record.
+2. The others are calculated from it. They are called derived data. We say: the copies.
+3. If they do not agree, the record wins, because each payment is written there first.
+4. The record has the line minus forty. So four hundred and eighty is right.
+5. Nobody can calculate the record again. So save it in another building too, as a backup.
 
 ### 18. The pen again
 
@@ -281,7 +275,7 @@ Total: about 15:02.
 3. Line one: five hundred. Line two: five hundred and twenty.
 4. Line three belongs to Rosa, so nothing changes. Line four: minus forty. Four hundred and eighty!
 5. To read the record again from the first line, and make the copy new, is called a rebuild.
-6. Nina need not know which message was lost. And it repairs all other shops too.
+6. Nina need not know which message was lost. And the rebuild repairs all other shops too.
 
 ### 20. The old sums stay until the end
 
@@ -297,28 +291,28 @@ Total: about 15:02.
 **Picture:** The record with lines 1 to 4, the reading mark after line 2, the new sum 520. Now “pay-5 adam 70” comes: its line goes to the end of the record (line 5), and its envelope “+70” flies to the new sum. Way one, red: the envelope is added at once: 590; then the mark reads line 3, line 4 (550), and line 5: +70 again, 620; beside it “record 550”. Then back to the moment before. Way two: a cross on the envelope, “count lines only”. Under the sum a small field comes: “up to line 2”, it goes 3, 4, 5 with the mark: 520, 480, 550, green. The two real lines of RebuildDemo, part 3 (`demos.log`): “msg + line 620 550 WRONG” and “only lines 550 550” (head “page file”; msg is short for message).
 
 1. But shops sell all the time. The rebuild has read two lines, and now pay five comes.
-2. It adds line five to the record, and it sends a message.
-3. The program adds seventy from the message. Then it reads up to line five, and adds seventy again.
+2. The payment program adds line five to the record, and it sends a message.
+3. The page program adds seventy from the message. Then it reads up to line five: seventy again.
 4. So one payment counts two times, and the new sum is wrong too.
 5. Nina makes a rule: the sum counts only lines, and never messages.
 6. Beside the sums, the program notes how far it is: up to line five. So each line counts one time.
 
 ### 22. The next lost message
 
-**Picture:** The page program with its note: “550, up to line 5”. An envelope now has only two words on it: “new line”. Good case: it lands, the program goes to the record, reads what comes after its last line, and writes the sum and the line into one frame together. Then the lost case: “pay-6 adam 30” goes into the record as line 6, the envelope falls down. The phone says 550, yellow, “late”. A clock on the page program goes around one time: one minute. The program looks: line 6 is new, the sum goes to 580, up to line 6, green. The real lines of RebuildDemo, part 4 (`demos.log`). Last, two cards: “before: wrong until somebody sees it”, red, “now: late for a minute”, green.
+**Picture:** The page program with its note: “550, up to line 5”. An envelope now has only two words on it: “new line”. Good case: it lands, the program goes to the record, reads what comes after its last line, and writes the sum and the line into one frame together. Then the lost case: “pay-6 adam 30” goes into the record as line 6, the envelope falls down. The phone says 550, yellow, “late”. A clock on the page program goes around one time: one minute. The program looks: line 6 is new, the sum goes to 580, up to line 6, green. The real lines of RebuildDemo, part 4 (`demos.log`). Last, two cards: “before: wrong until somebody sees it”, red, “now: late for one minute at most”, green.
 
-1. Then what is the message for? It only says: the record has a new line.
+1. Then what is the message for? It makes the page quick: it says that a new line is there.
 2. The page program reads all lines after its last one. It saves the sum and the line in one step.
 3. Now a message gets lost again. The record has line six, and the page is only at line five.
 4. But the page program also looks by itself, each minute. It finds line six, and adds it.
-5. So a lost message makes the page late for a minute, and not wrong for ever.
+5. So a lost message makes the page late, for one minute at most, and not wrong for ever.
 
 ### 23. First the record
 
-**Picture:** Two lanes, one below the other. Lane one, “first the page”: the payment program gives +70 to the page: 570; then the program gets dark; the record has no line pay-5. A rebuild runs: the page goes back to 500, and the sale of 70 is gone, a question mark with a customer behind it. Red (`live.log`, 5: page 570, report 500, and 0 lines with pay-5). Lane two, “first the record”: the line pay-5 adam 70 goes into the record; the program gets dark before the message; the page says 480, yellow, “late”; one minute later: 550, green (`live.log`, 4). At the last sentence a strong arrow from the record to the copies, and a crossed thin arrow back.
+**Picture:** Two lanes, one below the other. Lane one, “first the page”: the page says 480, the payment program gives +70, and it says 550; then the payment program gets dark; the record has no line pay-5. A rebuild runs: the page goes back to 480, and the sale of 70 is gone, a question mark with a customer behind it. Red (`boxes.log`, box 7: page 550, record 480, then both 480). Lane two, “first the record”: the line pay-5 adam 70 goes into the record; the program gets dark before the message; the page says 480, yellow, “late”; one minute later: 550, green (`boxes.log`, box 7, and `live.log`, 4). At the last sentence a strong arrow from the record to the copies, and a crossed thin arrow back.
 
 1. What comes first, the record or the page? Try the page: plus seventy. Then the program stops.
-2. The customer paid, and the record has no line. The next rebuild even takes it off the page.
+2. The customer paid, and the record has no line. The next rebuild takes the seventy off the page.
 3. Now the record first. The line is there, and then the program stops, before the message.
 4. The page is late. One minute later, it reads the line.
 5. So write the record first. A copy can get a missing line from the record, and never the other way.
@@ -335,14 +329,15 @@ Total: about 15:02.
 
 ### 25. One map
 
-**Picture:** The map, drawn from the left to the right: the payment program, one arrow to the record in the middle (strong blue frame), a backup behind it. From the record three arrows to the copies: index (“what was pay-4?”), page “Sales today” (“what did I sell?”), report (“the full day”). Each copy gets its question at “one question” and a small clock “can be late”. The check program stands between record and page. At “the bank”, a bank comes on the far left with its own book: “the record of the moved money”. Between the two records a thin double arrow: “compare each day”. This map has all names of the film; it comes only here as a full picture.
+**Picture:** The map, drawn from the left to the right: the payment program, one arrow to the record in the middle (strong blue frame), a backup behind it. From the record three arrows to the copies: index (“what was pay-4?”), page “Sales today” (“what did I sell?”), report (“the full day”). At “data system”, one thin frame comes around all of them, with this name. Each copy gets its question at “one question” and a small clock “can be late”. The check program stands between record and page. At “the bank”, a bank comes on the far left with its own book: “the record of the moved money”. Between the two records a thin double arrow: “compare each day”. This map has all names of the film; it comes only here as a full picture.
 
 1. Now the full picture. The payment program writes into the record first.
 2. The copies come from the record: the index, the page and the report.
-3. Each copy answers one question quickly, and each one can be late.
-4. So know two things about each copy: where its record is, and how to build it again.
-5. And the bank? Its book is the record of the moved money. Our file is the record of the sales.
-6. Compare the two each day.
+3. All these places and programs together are called a data system.
+4. Each copy answers one question quickly, and each one can be late.
+5. So know two things about each copy: where its record is, and how to build it again.
+6. And the bank? Its book is the record of the moved money. Our file is the record of the sales.
+7. Compare the two each day.
 
 ### 26. When the record is enough
 
@@ -350,28 +345,28 @@ Total: about 15:02.
 
 1. Do you always need copies? No. Each copy is more work, and it can be wrong.
 2. A small shop has fifty payments in a day. You do not feel the time to read fifty lines.
-3. So begin with the record only: one file, or one table in a database.
-4. A database is a program that keeps data. It writes a line and its index in one step.
+3. So begin with the record only: one file, or a database. A database is a program that keeps data.
+4. It keeps the lines in a table, and it writes a line and its index in one step.
 5. Make a copy of your own only when you measured that a question is too slow.
 
 ### 27. Dos and don’ts
 
-**Picture:** The board with the dos on the left and the don’ts on the right, each line at its sentence with a small picture of the film. Do: one record for each fact (the blue file). Do: the record first (the strong arrow). Do: try the rebuild (the reading mark). Don’t: type over a copy (the pen). Don’t: delete the record (the empty dashed place). Don’t: make a copy with no need (the kiosk).
+**Picture:** The board with the dos on the left and the don’ts on the right, each line at its sentence with a small picture of the film. Do: one record for each fact (the blue file). Do: the record first (the strong arrow). Do: try the rebuild (the reading mark). Don’t: type over a copy (the pen). Don’t: delete the record (the empty dashed place).
 
 1. Do name one record for each fact. With two originals, nobody knows which one is right.
 2. Do write the record first, because each copy can follow later.
 3. Do keep a program for each rebuild, and try it before you need it.
 4. Do not type over a copy, because the next lost message makes it wrong again.
 5. Do not delete the record because a copy looks the same. No copy has all the facts.
-6. Do not make a copy with no need, because somebody must look after it.
 
 ### 28. Adam again, and your turn
 
-**Picture:** The shop of the opening in the evening. The phone: $520, then the page is built new: $480, green, and the report with $480 beside it, an equal sign. Then a small calendar goes on some days, a clock at 4:00, the page program is dark for “new version”, an envelope falls down. The program starts again and reads one line, as in `live.log`, 3: “start: line 4, pay-4 adam -40, sum 480” (here with no amounts, because this is another day). Adam puts his phone away and closes the shop. Then a card “Your turn” with two empty lines: “The record of this sum is: ...”, “I build it again with: ...”.
+**Picture:** The shop of the opening in the evening. On the laptop of Nina, the page program changes to “new version: counts lines”. The phone: $520, then the page is built new: $480, green, and the report with $480 beside it, an equal sign. Then a small calendar goes on some days, a clock at 4:00, the page program is dark for “new version”, an envelope falls down. The program starts again and reads one line, as in `live.log`, 3: “start: line 4, pay-4 adam -40, sum 480” (here with no amounts, because this is another day). Adam puts his phone away and closes the shop. Then a card “Your turn” with two empty lines: “The record of this sum is: ...”, “I build it again with: ...”.
 
-1. Nina starts the rebuild. Adam opens his page again: four hundred and eighty, as in the report.
-2. Some days later, the page program is off for a new version, and a message gets lost.
-3. It starts again, and reads the missing line. Nobody types, and Adam sees the right sum.
-4. Now it is your turn. Take one sum on a page of your own app.
-5. Write down where its record is, and how you build the sum again.
-6. Then do it one time with test data.
+1. Nina starts the new version of the page program, and then the rebuild.
+2. Adam opens his page again: four hundred and eighty, as in the report.
+3. Some days later, the page program is off again, and a message gets lost.
+4. It starts again, and reads the missing line. Nobody types, and Adam sees the right sum.
+5. Now it is your turn. Take one sum on a page of your own app.
+6. Write down where its record is, and how you build the sum again.
+7. Then do it one time with test data.

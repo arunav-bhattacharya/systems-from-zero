@@ -27,22 +27,28 @@ The words are ready. The film is not drawn, and no voice is recorded.
 - The four lines are always the same: `pay-1 adam 500`, `pay-2 adam 20`, `pay-3 rosa 20`, `pay-4 adam -40`.
 - The state of the day:
 
-| Steps | Lines in the file | Page of Adam | All lines of Adam |
+| Steps | Lines in the file | Page of Adam | All lines of Adam (this is what the report says) |
 |---|---|---|---|
-| 14 | 1, 2 | 0, 500, 520 | 500, 520 |
-| 15, 16, 17 | 1 to 4 | 520 | 480 |
+| 1, 2 (evening) | 1 to 4 | 520 | 480 |
+| 5 to 11 | 1 to 4 | not told yet | 480 |
+| 12 (test) | 1 to 4, then 5 (+70); the index has 1 to 4 | not used | not used |
+| 13 | 1 to 4 | not kept yet, then 480 as the kept sum of the full day | 480 |
+| 14 (morning) | 1, 2 | 0, 500, 520 | 500, 520 |
+| 15, 17 | 1 to 4 | 520 | 480 |
+| 16 (test) | 1 to 4, then no file, then the file again | 520, deleted, 480 | 480, deleted, 480 |
 | 18 (test) | 1 to 4, then 5 (+70) | 520, typed 480, 480 | 480, then 550 |
 | 19 | 1 to 4 | 0, 500, 520, 520, 480 | 480 |
 | 21 (test) | 1 to 4, then 5 | wrong: 520, 590, 590, 550, 620. Right: 520, 520, 480, 550 | 480, then 550 |
 | 22 (test) | 1 to 5, then 6 (+30) | 550, then 580 | 580 |
-| 23 (test) | first the page: only pay-1, and the page says 570. First the record: 1 to 5 | 570; 480, then 550 | 500; 550 |
-| 28 | 1 to 4 | 520, then 480 | 480 |
+| 23 (test) | first the page: 1 to 4. First the record: 1 to 5 | 480, 550, 480 after the rebuild; 480, then 550 | 480; 550 |
+| 20 | 1 to 4 | 520 until the change, then 480 | 480 |
+| 28 | 1 to 4 | 520, then 480 after the new version and the rebuild | 480 |
 
 - `pay-5` is used in step 12 (index), 18, 21, 22 and 23. Each of them is a test that begins with the four lines again. Say "a test" on each console.
 - Rosa: her line is always grey when the sum of Adam is calculated. In step 14, her message goes to her own sum; it is not told.
 - Red with a cross: a wrong sum. Yellow: a page that is late. Green: right. Blue: the explained thing.
 - Consoles: "a test on her laptop" in the steps 6, 7, 8, 11, 12, 13, 16, 18, 20, 21, 22. "the real payment program" in step 15.
-- Logs: steps 6, 7, 10, 12 `boxes.log`, boxes 2 and 3. Steps 8, 11, 13, 20 `demos.log`, OneFileDemo, run 4 (shortened: say so in the title of the console). Steps 14, 15 `live.log` 1. Step 16 `boxes.log`, box 5, and the time 0.1 s from `demos.log`. Steps 18, 19, 21, 22 `demos.log`, RebuildDemo. Step 23 `live.log` 4 and 5. Step 28 `live.log` 3.
+- Logs: steps 6, 7, 10, 12 `boxes.log`, boxes 2 and 3. Steps 8, 11, 13, 20 `demos.log`, OneFileDemo, run 4 (shortened: say so in the title of the console). Steps 14, 15 `live.log` 1. Step 16 `boxes.log`, box 5, and the time 0.1 s from `demos.log`. Steps 18, 19, 21, 22 `demos.log`, RebuildDemo. Step 23 `boxes.log`, box 7 (`live.log` 5 began with pay-1 only, so its sums are 570 and 500). Step 28 `live.log` 3.
 - Step 10: the strip has 15 + 14 + 14 + 15 characters. The last one of each line is the end of the line.
 - Step 24: the table with 550 and 570 is an example: 550 + 20 of Rosa.
 - Typed commands: the two `grep` of step 6, `OneFileDemo` in step 8. All others appear.
@@ -60,7 +66,8 @@ On the Mac (Apple M2 Max, macOS 27.0.1, JDK 25), 1 January 2027. Scripts and log
 | One million lines (26 MB): scan 35 to 37 ms, index 102 to 109 ms and 21 MB, 10,000 payments 9 to 10 ms, sum 38 to 43 ms, kept sum 10,000 times 0.3 ms, rebuild of 20,000 shops 130 to 137 ms. Five runs | `demos.log` |
 | Five million lines: scan 178 ms, rebuild 652 ms | `demos.log` |
 | The pen, the rebuild, a payment in the middle (620 and 550), the next lost message | `demos.log`, RebuildDemo |
-| The boxes of the page in one console, in zsh and in bash | `boxes.log`, `boxes-bash.log` |
+| The boxes of the page in one console, in zsh and in bash, and all of them a second time: the same output | `boxes.log`, `boxes-bash.log` |
+| A box that has not what it needs prints STOP and changes no file (new terminal, no folder, box 7 two times) | `guards.log` |
 | The lab tests with the solution: 10 of 10. Without it: 10 of 10 fail | `tests.log` |
 
 Calculated: 500 + 20 - 40 = 480; 200 x 40 ms = 8 s; 8 - 1 = 7 minutes; 365 x 0.135 s = about 50 s; the positions 15, 29, 43 (also in `boxes.log`).
@@ -98,6 +105,7 @@ Examples: all persons, Fernpay, the amounts, a million payments in a day, 200 qu
 | message between two programs | new | 14, 15 | 4 |
 | system of record (record) | new | 16, 17 | 5 |
 | derived data (copy) | new | 17 | 5 |
+| data system | new | 25 | 7 |
 | backup | new, one sentence | 17 | 5 |
 | rebuild by replay | new | 19 | 6 |
 | new copy beside the old one | new, the full topic is derive-01 | 20 | 6 |

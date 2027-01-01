@@ -23,10 +23,13 @@ def sh(src):
 
 TRIES = {
  "day": {"title": "Your first demo: the day of Adam", "minutes": 5,
-  "steps": ["Open a terminal and go into the folder `labs`. `cd` changes the folder, for example `cd systems-from-zero/labs`. Keep this terminal open: all boxes of this lesson use it, from the top to the bottom.",
+  "steps": ["Open a terminal. Type `cd` and a space, and do not press Enter yet. `cd` means: change the folder.",
+            "Now pull the folder `labs` from the Finder into the terminal window. Its full name comes after `cd`. Press Enter.",
+            "Keep this terminal open: all boxes of this lesson use it, from the top to the bottom.",
+            "The box shows an arrow and the name of the folder before each command (`➜ labs`). This is the prompt: the terminal shows it, and you do not type it. Your prompt can look different.",
             "Copy the box, paste it, and press Enter. `ls gradlew` looks for the file `gradlew`. If it prints \"No such file\", you are not in the folder `labs`.",
             "`LABS=$PWD` keeps the name of this folder in a variable of the terminal, so that a later box can come back. `$PWD` is the folder in which you are now.",
-            "`./gradlew` starts Gradle from this folder. `:sim:demo` means: start a demo of the part `sim`. `-Pmain=` names the program.",
+            "`./gradlew` starts Gradle from this folder. `:sim:demo` means: start a demo of the part `sim`. `-P main=` names the program.",
             "`--console=plain` and `-q` (quiet) hide the messages of Gradle. The `\\` at the end of a line means: the command goes on in the next line.",
             "The first start can take some minutes, because Gradle gets its parts from the internet. To stop a command, press Ctrl and C.",
             "Read the last two lines. Which payment is missing on the page?"],
@@ -34,7 +37,7 @@ TRIES = {
 ls gradlew
 LABS=$PWD
 ./gradlew :sim:demo --console=plain -q \
-  -Pmain=sfz.found.l01.demo.SalesDayDemoKt
+  -P main=sfz.found.l01.demo.SalesDayDemoKt
 """)},
  "file": {"title": "Write the day into a file", "minutes": 5,
   "steps": ["`mkdir -p` makes the folder `fernpay`, and gives no error if it is there. `~` is your own folder.",
@@ -59,14 +62,20 @@ sh -c 'echo "pay-1 adam 500" > test.txt'
 sh -c 'cat test.txt'
 """)},
  "index": {"title": "Build an index, and then one for a million lines", "minutes": 6,
-  "steps": ["`awk` is a small language for files with lines. It does the commands between `{ }` for each line, so it prints each key with its position.",
+  "steps": ["`if ! cd ~/fernpay` asks: did the change of the folder fail? `then` says what to do if yes: print STOP, and nothing else. `else` begins all other lines, and `fi` ends them.",
+            "`[ -z \"$LABS\" ]` asks if the name from box 1 is missing, and `||` means: or.",
+            "`awk` is a small language for files with lines. It does the commands between `{ }` for each line, so it prints each key with its position.",
             "In `awk`, `$1` is the first word, `$0` is the full line, and `length` counts its characters. The `+ 1` is the end of the line.",
+            "Before the first line, `position` is empty. `position + 0` makes a 0 of it, so that you see a number.",
             "`tail -c +44` prints the file from character 44 on, because `tail` counts from 1 and our position counts from 0. `|` gives this text to the next command. `head -n 1` keeps only the first line.",
             "Then `pay-5` comes, and the program stops before it changes the index. `echo` with no `>` only prints. Guess what the two `grep` find.",
             "Last, `cd \"$LABS\"` goes back to the labs, and `OneFileDemo` does the same with a million lines. It makes its own test file, and deletes it at the end. This needs about ten seconds.",
-            "Your times are different. `look up 10,000` is the time for 10,000 payments with the index. Compare it with one `scan`."],
+            "Your times are different. `look up 10,000` is the time for 10,000 payments with the index. Compare it with one `scan`.",
+            "To run this box again, run the box of part 2 first. It makes the file new."],
   "code": sh(r"""
-cd ~/fernpay
+if [ -z "$LABS" ] || ! cd ~/fernpay
+then echo "STOP: run the boxes of parts 1 and 2 first"
+else
 awk '{ print $1, position + 0
   position += length($0) + 1 }' \
   payments.txt > index.txt
@@ -79,16 +88,21 @@ echo "pay-5 in the file:"
 grep -w pay-5 payments.txt
 cd "$LABS"
 ./gradlew :sim:demo --console=plain -q \
-  -Pmain=sfz.found.l01.demo.OneFileDemoKt
+  -P main=sfz.found.l01.demo.OneFileDemoKt
+fi
 """)},
  "cache": {"title": "Keep the sum, and lose a message", "minutes": 5,
   "steps": ["The box makes three small commands of its own. A name with `() { ... }` is a function of the terminal. You call it with its name, and `$1`, `$2` and `$3` are the words after it.",
             "`total adam` reads all lines. In `awk`, `-v shop=` gives the name to the program, `$2 == shop` takes only the lines of this shop, and `END` comes after the last line.",
+            "`==` is two equal signs, typed one after the other. `sum + 0` prints a 0 if the shop has no line.",
             "`pay` writes a line into the file. `message` adds an amount to the sum of Adam in `page.txt`. `$(cat page.txt)` is the text of this file, and `$(( ))` calculates.",
+            "The new sum first goes into `new.txt`. Then `mv new.txt page.txt` gives this file the name `page.txt`. Be careful: the old `page.txt` is gone then.",
             "Be careful: `: > payments.txt` empties the file. The day begins again.",
             "The message of `pay-4` is missing in the box: it is lost. Rosa has a sum of her own, so her message is not here. Guess the last two numbers."],
   "code": sh(r"""
-cd ~/fernpay
+if ! cd ~/fernpay
+then echo "STOP: run the box of part 2 first"
+else
 total() {
   awk -v shop="$1" '
     $2 == shop { sum += $3 }
@@ -115,15 +129,21 @@ echo "page:"
 cat page.txt
 echo "all lines:"
 total adam
+fi
 """)},
  "delete": {"title": "Delete each place, and try to get it back", "minutes": 5,
   "steps": ["Be careful: `rm` deletes a file at once, and no command brings it back. Here these are only the files of this lesson.",
+            "New terminal? Run the boxes of parts 1, 2, 3 and 4 again first.",
+            "`type message` asks if the terminal knows the function of box 4. If not, the box stops and deletes nothing.",
             "`positions` is the `awk` command of the index again, now as a function.",
             "First the index goes, and comes back. Then the sum of the page goes, and `total` calculates it again.",
             "Before the file goes, `cp` saves it as `backup.txt`. Then look at what is left: can you make the four lines again from it?",
             "The last `cp` brings the file back. In real life, you have only the backup."],
   "code": sh(r"""
-cd ~/fernpay
+if ! type message > /dev/null 2>&1 \
+  || ! cd ~/fernpay
+then echo "STOP: run the boxes of parts 1 to 4 first"
+else
 positions() {
   awk '{ print $1, position + 0
     position += length($0) + 1 }' \
@@ -142,24 +162,33 @@ cat page.txt index.txt
 cp backup.txt payments.txt
 echo "from the backup:"
 cat payments.txt
+fi
 """)},
  "rebuild": {"title": "The pen, the rebuild, and a payment in the middle", "minutes": 4,
-  "steps": ["`RebuildDemo` plays the four cases of this part with a file of its own.",
+  "steps": ["`RebuildDemo` plays the four cases of this part with a file of its own. New terminal? Run the box of part 1 again first.",
             "Guess first: what does the page say in case 3, if it counts messages and lines?",
             "The demo prints the sum of the page beside the one of the file, the record. `msg` is short for message. In each line with `WRONG`, name the payment that is missing or counted two times."],
   "code": sh(r"""
+if [ -z "$LABS" ]
+then echo "STOP: run the box of part 1 first"
+else
 cd "$LABS"
 ./gradlew :sim:demo --console=plain -q \
-  -Pmain=sfz.found.l01.demo.RebuildDemoKt
+  -P main=sfz.found.l01.demo.RebuildDemoKt
+fi
 """)},
  "order": {"title": "Two orders, and a small check", "minutes": 5,
-  "steps": ["`check` is the small program of the night: it compares the page with all lines of the record. `if [ a = b ]` asks if two texts are equal, and `fi` ends the question.",
+  "steps": ["Be careful: the last command deletes the folder `fernpay` with all its files. `rm -r` takes a folder and everything in it. `cd` with no word goes to your own folder first.",
+            "New terminal? Run the boxes of parts 1, 2, 3 and 4 again first.",
+            "`check` is the small program of the night: it compares the page with all lines of the record. `if [ a = b ]` asks if two texts are equal. `then` prints the good answer, and `else` the bad one.",
             "The first case writes the page first: 480 + 70 = 550, and then the program stops. The record has no `pay-5`. Look at what the rebuild makes of it.",
             "The next case writes the record first, and then the program stops. Look at what the same rebuild makes now.",
-            "Be careful: the last line deletes the folder `fernpay` with all its files. `rm -r` takes a folder and everything in it. `cd` with no word goes to your own folder first.",
             "To run a box again after this, begin with the box of part 2."],
   "code": sh(r"""
-cd ~/fernpay
+if ! type message > /dev/null 2>&1 \
+  || ! cd ~/fernpay
+then echo "STOP: run the boxes of parts 1 to 4 first"
+else
 check() {
   page=$(cat page.txt)
   record=$(total adam)
@@ -180,6 +209,7 @@ total adam > page.txt
 check
 cd
 rm -r ~/fernpay
+fi
 """)},
 }
 AFTER = {
@@ -261,7 +291,7 @@ L = {
   "run": "./gradlew :sim:test --tests 'sfz.found.l01.*'",
   "steps": [
    "Go into the folder `labs` and run the tests. Before your work, all 10 fail with `NotImplementedError`.",
-   "Read `Log.kt`, which is finished. `PaymentLog` is the record: `append` adds a line, and `replay` reads all lines again.",
+   "Read `Log.kt`, which is finished. In its comments, a record is one line. `PaymentLog` is the record: `append` adds a line, and `replay` reads all lines again.",
    "`PaymentService` writes the record first, and the copies after it. In the lab, a copy has the name `View`.",
    "In `Views.kt`, write `PaymentIndex`, `DailyTotals` and `BalanceCache`. The text above each one says what it must do. This cache does not add: a new line makes it forget the sum of its shop, and the next question calculates it again.",
    "Write `rebuild`, and run the tests until all 10 pass. `RebuildPropertyTest` tries 40 random days."
@@ -326,11 +356,11 @@ L = {
  ],
  "terms": [
   {"term": "Record (system of record)", "plain": "The place where a fact is written first, also called the source of truth. It wins against each copy. In other texts, a record can also be one line."},
+  {"term": "Data system", "plain": "All places that keep data, and the programs between them: the record, its copies, and what writes and checks them."},
   {"term": "Derived data", "plain": "Everything that a program calculates from the record, such as an index or a kept sum. You can delete it and build it again."},
   {"term": "Key", "plain": "A name that belongs to only one thing, for example `pay-4` for one payment."},
   {"term": "Durable", "plain": "Still there after a stop, because it is on the disk and not only in memory."},
-  {"term": "Scan", "plain": "To read line after line from the top until you find what you need."},
-  {"term": "Index", "plain": "A list of keys, each one with the position of its line, so that a program can jump there."},
+  {"term": "Scan and index", "plain": "A scan reads line after line from the top. An index is a list of keys, each one with the position of its line, so that a program can jump there."},
   {"term": "Cache", "plain": "An answer that a program keeps, so that nobody must calculate it again. A new line can make it wrong."},
   {"term": "Rebuild", "plain": "To make a copy new from the first line of the record. To read the old lines again in their order is also called a replay."}
  ],

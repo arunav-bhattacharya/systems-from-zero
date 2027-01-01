@@ -18,15 +18,17 @@ And this is the day that we use in all parts:
 | `pay-1` | adam | 500 | a ladder |
 | `pay-2` | adam | 20 | screws |
 | `pay-3` | rosa | 20 | a cake, in the bakery of Rosa |
-| `pay-4` | adam | -40 | a customer brings a drill back |
+| `pay-4` | adam | -40 | a customer brings back a drill from an earlier day |
 
 The report says 500 + 20 - 40 = 480. The page says 520, so the 40 dollars are missing there. Adam gets 480 dollars from Fernpay. If he uses 520 for his tax, he pays too much.
 
 The box plays this day on your computer. It is the first box of the course, so here is what you need.
 
-What is the folder `labs`? The labs are small programs in the folder `labs` of this course. Gradle is the tool that builds and starts them. `./gradlew` is its command, and it gets all other parts by itself. The page "Set up the labs" says how you get the folder, and what to install first.
+What is the folder `labs`? The labs are small programs in the folder `labs` of this course. Gradle is the tool that builds and starts them. `./gradlew` is its command, and it gets all other parts by itself. The page "Set up the labs" says how you get the folder, and what to install first. For this lesson, you need only its parts 1 and 3.
 
-What is a terminal? It is a window in which you type commands. On a Mac, its name is Terminal. You type or paste a line and press Enter, the computer does the work, and then it prints an answer. Many commands have options: short words after the command that begin with `-`, and change what it does.
+What is a terminal? It is a window in which you type commands. On a Mac and on most Linux computers, its name is Terminal. You type or paste a line and press Enter, the computer does the work, and then it prints an answer. Many commands have options: short words after the command that begin with `-`, and change what it does.
+
+Under a figure, you often see the name of a log, for example `live.log`. This is the saved output of our test. All logs of this lesson are in the folder `brief/runs/found-01` of the course.
 
 Next action: open a terminal, go into the folder `labs`, and run the box."""
 
@@ -93,6 +95,8 @@ What we measured on a Mac:
 | size of the file | 26 MB (million characters) |
 | size of the index, saved in a file | 21 MB |
 
+The file was already in the memory of the Mac, because the program had just written it. A first read from the disk takes longer.
+
 The index is so large because our lines are short. A real line with name, time and address is much longer, and its key is not.
 
 The other price comes at each new payment: two writes, the line and its key. If the program stops between them, the file knows the payment and the index does not. Your box shows this.
@@ -147,7 +151,7 @@ The place that you cannot calculate from the others is the system of record. Som
 
 Everything that is calculated from it is derived data: the index, the sum, the report. We say: the copies.
 
-From this comes the rule for each fight between two places: the record wins. The copy knows only what came from the record, so it cannot know better. The page says 520, the record has the line with -40, so 480 is right.
+From this comes the rule for each fight between two places: the record wins. Each payment is written there first, and a copy can miss one. The page says 520, the record has the line with -40, so 480 is right.
 
 Two edges:
 
@@ -190,7 +194,7 @@ Why the note in step 2? Because a payment can come in the middle:
 
 Keep this rule also after the rebuild. The message then says only "a new line is there". The page program reads all lines after its last one. It saves the sums and the line together, in one step, because a stop between two saves makes them disagree. And it looks by itself each minute, also with no message.
 
-So a lost message does no harm for long: the page is late for one minute at most.
+So a lost message does no harm for long: the page is late for one minute at most. If the page program itself is off, it reads the missing lines when it starts again.
 
 Next action: run the box. It plays the four cases."""
 
@@ -207,7 +211,7 @@ Without a check, Adam sees a wrong copy first. So a small check program runs eac
 
 She looks for the fault in the program, repairs it, and only then starts a rebuild. In the other order, the old program makes the same fault again.
 
-These are all places of this lesson:
+All these places and the programs between them are together called a data system:
 
 | Place | Role | Its question |
 |---|---|---|
