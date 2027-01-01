@@ -11,6 +11,7 @@ The words are ready. The film is not drawn, and no voice is recorded.
 - Why 40 seconds: the limit was chosen when the job needed 15. 4,000 customers with 100 in a second are 40.
 - The stop is 60 seconds, from second 22. With the helper, the lock ends at second 50. Server one sends 100 letters after the stop, before it looks at the sign of its helper.
 - The number is checked in the row of the job ("up to customer 2,300"). This row is written again and again, so a late write can turn it back. The row and the invoices are in one transaction.
+- New: a new holder first writes its number into the row, and only then reads how far the job is. In the other order, 100 customers got two letters (`order.log`).
 - New: the number does not help a letter. So a key for each letter, and the state "open".
 - New: when Redis dies, the count is lost too. Two holders get the same number, and the database lets both write.
 - New: a rule and no lock (steps 20 and 21). This is the cure, and the last advice of the film.
@@ -28,21 +29,25 @@ The words are ready. The film is not drawn, and no voice is recorded.
   - Step 5: one 0 to 30 (dead since 22), two from 30.
   - Steps 6 and 7: one 0 to 30, two 30 to 40, then three for a moment. Two works until 70 with no lock.
   - Step 7, the test: one fails at 39, three has the lock 39 to 69. Two works until 70, three until 79.
+  - Step 11: another test, where the job of server one ends at second 30. 6f1e 0 to 30, 9c22 from 30, and nobody after the DEL. With the script, 9c22 stays.
   - Step 10: 6f1e 0 to 30, 9c22 30 to 60. One gets 0 at 40.
-  - Step 12: 6f1e 0 to 40, new at 10, 20, 30 and 40.
+  - Step 12: 6f1e 0 to 40, new at 10, 20, 30 and 40. In the small second picture: no answer to the message of 20 (at 25), a yes at 26 (`silent.log`).
   - Step 14: one 0 to 50 (last message at 20), two 50 to 90. One stands still from 22 to 82.
-  - Step 16: 33 from 0 to 50, 34 from 50 to 67. Two begins with customer 2,301. One comes back at 82 and gets UPDATE 0.
+  - Step 16: 33 from 0 to 50, 34 from 50 to 67. Two takes the lock at 50, writes 34 into the row, reads "up to 2,300", and begins with customer 2,301. One comes back at 82 and gets UPDATE 0.
 - Colours: blue = the explained thing, green = right, red = two at work, a wrong lock or a double letter, grey = a dead or stopped server. UPDATE 0 and a zero of a script are no fault: yellow or ink, never red.
 - Step 4: "done" is written before the DEL.
 - Step 9 and 28: the door of the room shows the highest code. 33 and 34 in step 9, 41 and 42 in step 28.
+- The invoices of Paula: 1500 from server one (this one counts, and she paid it) and 5500 from server two (cancelled). The same in the steps 1 and 26.
+- The rule on the screen always has its last line, WHERE state <> 'cancelled' (steps 20 and 26). Without it, the cancelled rows block it.
+- Step 19: each of the five has a clock of its own, because one clock can jump.
 - Consoles: "the real server one, log" in the steps 2 and 7; "a test, server one" in all others; "a copy of the real database" in step 26.
-- Logs: steps 2, 6, 7 `night.log`. Steps 4, 5, 10, 11, 15 `lock.log`. Steps 5, 10, 12, 13, 14, 16 `repairs.log` 1 to 8. Step 17 and 21 `rule.log` 5. Step 18 `redis.log` 2. Step 20 `rule.log` 2 and 3. Step 22 `database.log`. Step 26 `repair.log`.
+- Logs: steps 2, 6, 7 `night.log`. Steps 4, 5, 10, 11, 15 `lock.log`. Steps 5, 10, 12, 13, 14, 16 `repairs.log` 1 to 8. Step 17 and 21 `rule.log` 5. Step 12 `silent.log`. Step 16 `order.log` 2. Step 18 `redis.log` 2. Step 20 `rule.log` 2 and 3. Step 22 `database.log`. Step 26 `repair.log`.
 - The marks in `repairs.log` are different in each run. The film shows 6f1e and 9c22 as in `lock.log`.
 - Step 28 is an example in the form of step 16.
 - Typed commands: SET with NX (step 4), SET with PX (step 5), the UPDATE (step 16), the rule (step 20). All others appear.
 
 ## Check of the words
-The writer read the script one time as a beginner and one time as an engineer, with the logs beside it. A fresh reader has not read it yet.
+The writer read the script one time as a beginner and one time as an engineer, with the logs beside it. Then a fresh reader: 23 findings, all worked through (1 January 2027).
 
 ## Measured
 On the Mac (Apple M2 Max), Redis 8.10.3, PostgreSQL 18.7 and Python 3.14 in Docker, 1 January 2027. Scripts and logs are in `brief/runs/dist-05/`. `all.sh` runs all of them, and `down.sh` takes all away.
@@ -59,6 +64,8 @@ On the Mac (Apple M2 Max), Redis 8.10.3, PostgreSQL 18.7 and Python 3.14 in Dock
 | A stop of 60 seconds with the helper: two begins at 50, one sends 100 letters after the stop. 2,400 customers with two letters | `repairs.log`, 5 |
 | The same with the number: 33 gets UPDATE 0, one letter each | `repairs.log`, 6 |
 | A dead server with the number: the next one goes on | `repairs.log`, 7 |
+| The next holder reads first and writes its number later: the customers 2,301 to 2,400 get two letters. Number first: one letter each | `order.log` |
+| One message of the helper with no answer: it asks again at second 26, and the job goes on | `silent.log` |
 | Redis gives no answer for 40 seconds: the job stops | `repairs.log`, 8 |
 | Redis is killed, or its copy takes over: no lock, and the number 33 again | `redis.log` |
 | No lock and no rule: 12,000 letters. No lock and the rule: 4,000 | `rule.log`, 1, 2 |
@@ -66,7 +73,7 @@ On the Mac (Apple M2 Max), Redis 8.10.3, PostgreSQL 18.7 and Python 3.14 in Dock
 | The lock of PostgreSQL: a dead program, a stop, an ended connection, 7,200 seconds | `database.log` |
 | 4,000 pairs: none paid 1,360, one paid 2,500, both paid 140 (example). Repair, two runs, the rule | `repair.log` |
 | The helper of Redisson | `demos.log` |
-| The boxes of the page, in one console, in zsh and in bash | `boxes.log`, `boxes-bash.log` |
+| The boxes of the page, in one console, in zsh, in bash, and in the order 1, 6, 7, 2, 3, 5, 4, 8 | `boxes.log`, `boxes-bash.log`, `boxes-order.log` |
 | The lab tests with the solution: 13 of 13. Without it: 13 of 13 fail | `tests.log` |
 
 `night.log` and `repairs.log` ran with the real 30 and 40 seconds, `rule.log`, `repair.log` and the boxes ten times quicker.

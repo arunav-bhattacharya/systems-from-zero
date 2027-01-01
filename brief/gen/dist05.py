@@ -23,7 +23,7 @@ JEPSEN = "https://jepsen.io/analyses/etcd-3.4.3"
 REDISSON = "https://redisson.pro/docs/data-and-services/locks-and-synchronizers/"
 KERNEL = "https://docs.kernel.org/networking/ip-sysctl.html"
 STRIPE = "https://docs.stripe.com/api/idempotent_requests"
-for n in ("night", "lock", "repairs", "redis", "rule", "database", "repair"):
+for n in ("night", "lock", "repairs", "redis", "rule", "database", "repair", "order", "silent"):
     if "--draft" not in sys.argv: assert (RUNS / f"{n}.log").read_text().rstrip().endswith(f"== end of {n}.sh"), n
 
 
@@ -76,12 +76,14 @@ letters() {
       GROUP BY customer) c
     GROUP BY n ORDER BY n"
 }
+sql "DROP INDEX IF EXISTS one_invoice"
 night
 servers nolock
 letters
 """)},
  "lock": {"title": "Take the lock, and play the night", "minutes": 5,
-  "steps": ["`red` sends one command to Redis. `--no-raw` shows the kind of the answer, for example `(integer)` or `(nil)`.",
+  "steps": ["`DROP INDEX IF EXISTS`, also in the first box, takes the rule of part 7 away, if an earlier run made it. Do this only in this lab.",
+            "`red` sends one command to Redis. `--no-raw` shows the kind of the answer, for example `(integer)` or `(nil)`.",
             "`DEL` deletes the entry of this lab. `PTTL` shows how many milliseconds are left. -1 means no limit, and -2 means that the entry is not there.",
             "First a lock with no limit, and then one with two seconds. Guess the answer of each `SET`.",
             "Then the night of November, with no repair. `servers` with no word after it is the program of this night: a lock with a limit, and a simple `DEL` at the end.",
@@ -90,6 +92,7 @@ letters
 red() {
   dc exec -T redis redis-cli --no-raw "$@"
 }
+sql "DROP INDEX IF EXISTS one_invoice"
 red DEL lock:invoices
 red SET lock:invoices one NX
 red SET lock:invoices two NX
@@ -110,6 +113,7 @@ letters
             "`DELEX ... IFEQ` is the same in one command. It needs Redis 8.4 or newer.",
             "Then the night with the repair `mark`. Find the line in which server one deletes nothing."],
   "code": sh(r"""
+sql "DROP INDEX IF EXISTS one_invoice"
 red DEL lock:invoices
 red SET lock:invoices 6f1e NX PX 2000
 red GET lock:invoices
@@ -151,6 +155,7 @@ letters
             "The other night also has the repair `number`. Find `UPDATE 0`, and the customer with whom the next server begins.",
             "The last line shows the row of the job: month, how far it is, the highest number, and if it is done."],
   "code": sh(r"""
+sql "DROP INDEX IF EXISTS one_invoice"
 sleepy() {
   dc exec -T one sh -c 'sleep 5
     kill -STOP $(cat /tmp/pid); sleep 6
@@ -190,11 +195,15 @@ dc exec -T two python job.py two \
 letters
 """)},
  "rule": {"title": "No lock, and a lock in PostgreSQL", "minutes": 5,
-  "steps": ["First, all three servers begin at two o'clock, with no lock. Only the rule and the keys protect the customers. Guess the sum of the three numbers of invoices.",
+  "steps": ["The first command adds the rule, if it is not there (`IF NOT EXISTS`).",
+            "Then all three servers begin at two o'clock, with no lock. Only the rule and the keys protect the customers. Guess the sum of the three numbers of invoices.",
             "`save` tries to save the invoice of Paula one more time. With no `-q`, `psql` prints `INSERT 0 1` for a new row, and `INSERT 0 0` for none. The last number counts the rows.",
             "`dblock` takes the lock in PostgreSQL in place of Redis. `kill -KILL` ends the program of server one at about second 22.",
             "Look how long the lock stays after this."],
   "code": sh(r"""
+sql "CREATE UNIQUE INDEX IF NOT EXISTS
+  one_invoice ON invoices (customer, month)
+  WHERE state <> 'cancelled'"
 night
 servers nolock rule
 letters
@@ -222,7 +231,7 @@ letters
             "`back` gives the money for paid and cancelled invoices back. Its key lets each payment go back only one time. Both run two times.",
             "Be careful: the last line, `down -v`, stops all parts of this lab, and deletes them with all their data. To run a box again after this, begin with box 1."],
   "code": sh(r"""
-sql "DROP INDEX one_invoice"
+sql "DROP INDEX IF EXISTS one_invoice"
 night
 servers
 letters
@@ -268,14 +277,14 @@ dc down -v
 """)},
 }
 AFTER = {
- "start": "Three times the same work: each customer has three letters. The `OK` is the answer of `FLUSHALL`.",
+ "start": "Three times the same work: each customer has three letters. A line with `NOTICE` says that there was no rule to take away. The `OK` is the answer of `FLUSHALL`.",
  "lock": "With no limit, `PTTL` prints -1. After two seconds, the lock is gone, and `PTTL` prints -2. In the night, server two begins at second 30, and server one is still at work. Then `DEL` prints 1, and server three gets in. Who of the two waiting servers is first can change.",
  "mark": "The simple `DEL` prints 1, and the lock of server two is gone. The script and `DELEX` print 0, and `9c22` stays. In the night, server one gets a 0 too. But each customer still has two letters, because the job is longer than the limit.",
  "helper": "With the helper, each customer has one letter. In the other night, the job stops before the lock is gone, so not all customers have a letter. The next server can go on. Your seconds can be a little different.",
- "stop": "In the first night, the next server begins with customer 1, so about 2,100 customers get two letters. Server one can also send 100 more after its stop. In the other one, the next server goes on where server one stopped. The write with 1 gets `UPDATE 0`, because the row has the 2. The count begins with 1 here, because `night` empties Redis. Your customers can be a little different.",
+ "stop": "In the first night, the next server begins with customer 1, so about 2,100 customers get two letters. Server one can also send 100 more after its stop. In the other one, the next server goes on where server one stopped. The write with 1 gets `UPDATE 0`, because the row has a higher number.\n\nThe count begins with 1 here, because `night` empties Redis. The last line shows 3: the third holder wrote its number too, and then saw that the work was done. Your customers can be a little different.",
  "key": "100 invoices are open, and no new letter goes out: the print company knows the keys. At the end, each customer has one letter.",
  "rule": "The sum is 4,000, and each customer has one letter. One server can make all, or they share them. The invoice of Paula is there already, so `INSERT 0 0`. In the other night, server one dies, and another one gets the lock at once, with no wait for a limit.",
- "repair": "The rule can not go in first. The repair cancels 4,000 invoices and gives money back to 140 customers. The next run changes nothing, and then the rule goes in. The customer in the line `DETAIL` can be another one.",
+ "repair": "The rule cannot go in first. The repair cancels 4,000 invoices and gives money back to 140 customers. The next run changes nothing, and then the rule goes in. The customer in the line `DETAIL` can be another one.",
 }
 if (RUNS / "boxes.log").exists():      # the real output of each box, in the order of the page
     boxes = re.split(r"== box \d+\n", (RUNS / "boxes.log").read_text())[1:]
@@ -327,7 +336,8 @@ ACQ_K = """inline fun <T> RedisLock.withLock(
   try {
     return block(held)
   } finally {
-    release(held)   // only the own lock
+    // only the own lock
+    release(held)
   }
 }
 
@@ -521,7 +531,7 @@ L = {
  },
  "deeper": {
   "minutes": 8,
-  "body": "The same number has other names. Raft counts its leaders with a term. A Kafka producer with a fixed name gets a higher epoch when it starts again. Both let others refuse an old one.\n\netcd gives each change a revision, a number that only goes up. You can use the revision of the lock as the number of the holder. Jepsen tested the locks of etcd 3.4.3 in 2020, with limits of 1 to 3 seconds. Two holders were there at the same time, also in healthy clusters. In one test with stops, about 18% of the saved changes were lost. The advice is the one of this lesson: a number that the store checks.\n\nRedisson has `RFencedLock`, which gives a number with each lock. Its page calls the older `RedLock` deprecated, so do not use it for new work. `WatchdogDemo` in the lab shows the helper of Redisson with a limit of three seconds. Start Redis with `docker compose -f env/redis.yml up -d --wait`, and then run `./gradlew -q :redis:demo -Pmain=sfz.dist.l05.demo.WatchdogDemo`.\n\nIn PostgreSQL, a job can also be a row, \"taken until 10:15\". The lesson \"Lost updates\" shows it. This is a lock with a limit too, so it needs the same look at the end: is the job still mine?"
+  "body": "The same number has other names. Raft counts its leaders with a term. A Kafka producer with a fixed name gets a higher epoch when it starts again. Both let others refuse an old one.\n\netcd gives each change a revision, a number that only goes up. You can use the revision of the lock as the number of the holder. Jepsen tested the locks of etcd 3.4.3 in 2020, with limits of 1 to 3 seconds. Two holders were there at the same time, also in healthy clusters. In one test with stops, about 18% of the saved changes were lost. The advice is the one of this lesson: a number that the store checks.\n\nRedisson has `RFencedLock`, which gives a number with each lock. Its page calls the older `RedLock` deprecated, so do not use it for new work. `WatchdogDemo` in the lab shows the helper of Redisson with a limit of three seconds. Start Redis with `docker compose -f env/redis.yml up -d --wait`, and then run `./gradlew -q :redis:demo -Pmain=sfz.dist.l05.demo.WatchdogDemo`.\n\nIn PostgreSQL, a job can also be a row, \"taken until 10:15\". The lesson \"Lost updates\" shows it. This is a lock with a limit too, so its last write needs a condition: only if the job is still mine."
  },
  "sources": [
   {"title": "Distributed locks with Redis (Redis docs)", "url": REDIS_LOCKS},

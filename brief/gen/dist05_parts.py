@@ -116,7 +116,7 @@ end
 return 0
 ```
 
-`PEXPIRE` sets a new limit in milliseconds. The script changes only a lock with the own mark. Tom takes a limit of 30 seconds, and the helper runs each 10 seconds, a third of it. If one message gets lost at second 20, the lock from second 10 ends at second 40. The message at second 30 still comes in time.
+`PEXPIRE` sets a new limit in milliseconds. The script changes only a lock with the own mark. Tom takes a limit of 30 seconds, and the helper runs each 10 seconds, a third of it. If the message at second 20 gets no answer, the helper asks again at second 26. The job must stop only at second 30, and the lock ends at second 40.
 
 The night with a job of 40 seconds: server one had the lock for the full time, and each customer got one letter.
 
@@ -128,7 +128,7 @@ What does the helper do with the answer?
 | 0 | the lock is gone, or has another mark | stops before the next 100 letters |
 | no answer | nobody knows | stops 20 seconds after the last yes |
 
-The program counts from the moment when it sent the last message with a yes, and not from the answer. So it is never later than Redis. The 10 seconds from 20 to 30 are the time to stop. If one step of your job needs longer than this, the limit is too short.
+The program counts from the moment when it sent the last message with a yes, and not from the answer. So it is never later than Redis. Between this stop and the end of the lock are 10 seconds: the time to end the work. If one step of your job needs longer than this, the limit is too short.
 
 A stop is only a sign that the job looks at between two steps. Do not end the program in the middle of a step.
 
@@ -178,11 +178,20 @@ COMMIT;
 
 `BEGIN` and `COMMIT` make one transaction: the row and the invoices are both saved, or none. `<=` and not `<`, because the same holder writes many times.
 
-With the number, server two took 34, read `up_to`, and went on with customer 2,301. Server one came back with 33 and got `UPDATE 0`. Each customer got one letter.
+With the number, server two took 34, wrote it into the row, and only then read `up_to`. One command does both:
+
+```sql
+UPDATE jobs SET number = 34
+WHERE month = '2026-11'
+  AND number <= 34
+RETURNING done, up_to;
+```
+
+Zero rows mean: somebody with a higher number was here, so stop. Server two got `up_to` 2,300, and went on with customer 2,301. Server one came back with 33 and got `UPDATE 0`. Each customer got one letter.
 
 Two edges:
 
-- The database knows the 34 only after server two wrote it. So a new holder writes its number first. Until then, a write with 33 is still right.
+- The order is important, because the database knows the 34 only after this write. In a test, server two read first, and server one came back before the write. Then the customers 2,301 to 2,400 got two letters.
 - A program can stop inside its transaction. Then its lock on this row stays, and the next holder waits. `idle_in_transaction_session_timeout` in PostgreSQL ends such a transaction.
 
 Next action: run the box, and compare the letters of the two nights."""
@@ -228,7 +237,7 @@ ON invoices (customer, month)
 WHERE state <> 'cancelled';
 ```
 
-A unique index refuses a row with the same customer and month. A cancelled invoice does not count. On a large live table, take `CREATE UNIQUE INDEX CONCURRENTLY`, because the short form stops all writes until it is ready.
+A unique index refuses a row with the same customer and month. A cancelled invoice does not count. On a large live table, take `CREATE UNIQUE INDEX CONCURRENTLY`, because the short form stops all writes until it is ready. If the table has doubles, this long form fails too, and leaves an index that is marked invalid. Delete this index, repair the rows, and try again.
 
 Each server saves an invoice like this:
 
@@ -241,6 +250,8 @@ ON CONFLICT (customer, month)
   DO NOTHING
 RETURNING customer;
 ```
+
+The rule must be there first. With no such index, this command gives an error. So add the rule, and then start the new program.
 
 `ON CONFLICT ... DO NOTHING` means: if the invoice is there, do nothing and give no error. `RETURNING` gives a row back only for a new invoice. Three servers with no lock made 4,000 invoices and 4,000 letters. They only did the work of reading three times.
 
@@ -269,13 +280,13 @@ Next action: run the box."""
 
 P7 = """Repair the old data first, then add the rule. And let a monitor call if the job is not done.
 
-After the night, each of the 4,000 customers had two invoices. In the test, 2,500 had paid one, 140 had paid both, and 1,360 had paid none. The rule can not go in yet: `could not create unique index`. So Tom does this:
+After the night, each of the 4,000 customers had two invoices. In the test, 2,500 had paid one, 140 had paid both, and 1,360 had paid none. The rule cannot go in yet: `could not create unique index`. So Tom does this:
 
 1. Cancel one invoice of each pair, and keep a paid one. Do not delete it, because a customer can have its letter in the hand.
-2. Who paid both gets one payment back. Its key is `back-` and the invoice.
-3. Add the rule.
-4. Tell all customers: pay only one of the two.
-5. Run step 2 each day for some weeks, because somebody can still pay a cancelled invoice. With the key, each payment goes back one time.
+2. Tell each customer which invoice counts: "Invoice 1500 counts. Invoice 5500 is cancelled." Only "pay one of the two" is not enough, because then somebody pays the cancelled one.
+3. Who paid both gets one payment back. Its key is `back-` and the invoice.
+4. Add the rule.
+5. Run step 3 each day for some weeks, because somebody can still pay a cancelled invoice. With the key, each payment goes back one time.
 
 How long is the limit? With no helper, take two times the longest run, and look at it again each month. With a helper, the limit must be longer than a normal stop of your program, and short enough that the others can wait for it.
 
@@ -284,7 +295,7 @@ These signs call Tom at night:
 | Sign | Why |
 |---|---|
 | the job is not done at 02:10 | a job that never starts writes no error |
-| a helper got 0, or a write got `UPDATE 0` | two servers were there.: find the reason |
+| a helper got 0, or a write got `UPDATE 0` | two servers were at work: find the reason |
 
 And this is what each repair is for:
 

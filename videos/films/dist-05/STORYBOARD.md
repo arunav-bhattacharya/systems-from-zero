@@ -33,7 +33,7 @@
 18. Redis with its normal settings also forgets the lock when it is killed and starts again. Measured: the lock was gone, and the next holder got 33 again.
 19. In step 19, nothing is measured. The sources are the text of Martin Kleppmann and the answer of Salvatore Sanfilippo, both from 2016. Both say that a long stop is a problem of each lock with a limit. Today, the page about locks in the documentation of Redis names both texts, and asks for a higher number for each holder.
 20. With the unique rule, Tom does not need the number for the invoices. He keeps it for the row of the job, because this row is written again and again. A late write can turn it back.
-21. In step 20, the three servers made 4,000, 0 and 0 invoices in this run. Each run is different, and the sum is always 4,000.
+21. In step 20, the three servers made 2,400, 700 and 900 invoices in this run. Each run is different, and the sum is always 4,000.
 22. In step 21, a letter can also be on its way when the small job looks. With its key, this is harmless. If the other company takes no key, a person must compare the lists.
 23. In step 22, a computer that loses its power cannot end its connection. With the normal setting of Linux, the database asks the other side only after 7,200 seconds of silence, two hours. You can make this shorter.
 24. In step 23, the double time and ten past two are choices of Tom. Measure the stops of your own program before you choose a limit.
@@ -44,40 +44,40 @@
 
 | Step | Title | View | About |
 |---|---|---|---|
-| 1 | Two letters, one invoice |  | 40 s |
+| 1 | Two letters, one invoice |  | 36 s |
 | 2 | Two times done |  | 31 s |
 | 3 | Three timers |  | 34 s |
 | 4 | Only if nobody has it |  | 43 s |
 | 5 | The server dies |  | 35 s |
-| 6 | Forty seconds with a lock of thirty |  | 28 s |
+| 6 | Forty seconds with a lock of thirty |  | 32 s |
 | 7 | Whose lock is it? |  | 33 s |
 | 8 | A room for one hour |  | 38 s |
-| 9 | The old code |  | 37 s |
-| 10 | A mark in the lock |  | 27 s |
-| 11 | Look and delete in one step |  | 31 s |
-| 12 | Still at work |  | 34 s |
+| 9 | The old code |  | 34 s |
+| 10 | A mark in the lock |  | 22 s |
+| 11 | Look and delete in one step |  | 37 s |
+| 12 | Still at work |  | 29 s |
 | 13 | When the helper gets no yes |  | 23 s |
 | 14 | Sixty seconds that nobody notices |  | 37 s |
-| 15 | Each holder gets a number |  | 29 s |
-| 16 | The database says no |  | 38 s |
-| 17 | A letter does not come back |  | 34 s |
-| 18 | Redis dies too |  | 28 s |
+| 15 | Each holder gets a number |  | 22 s |
+| 16 | The database says no |  | 41 s |
+| 17 | A letter does not come back |  | 32 s |
+| 18 | Redis dies too |  | 29 s |
 | 19 | Five of them? |  | 29 s |
-| 20 | Double work, or double money? |  | 39 s |
+| 20 | Double work, or double money? |  | 40 s |
 | 21 | First save, then send |  | 34 s |
-| 22 | A lock in the database |  | 29 s |
-| 23 | When must somebody wake up? |  | 30 s |
-| 24 | Six faults, six repairs |  | 34 s |
-| 25 | All parts in one picture |  | 27 s |
-| 26 | The morning after |  | 29 s |
+| 22 | A lock in the database |  | 24 s |
+| 23 | When must somebody wake up? |  | 33 s |
+| 24 | Six faults, six repairs |  | 37 s |
+| 25 | All parts in one picture |  | 23 s |
+| 26 | The morning after |  | 34 s |
 | 27 | Dos and don’ts |  | 32 s |
 | 28 | One letter |  | 32 s |
 
-Total: about 15:13.
+Total: about 15:07.
 
 ### 1. Two letters, one invoice
 
-**Picture:** Paula in the hall of her house, at the letter boxes, a letter in her hands. Beside her two open letters, one under the other: “Fernpay, invoice for November, 310 dollars”, two times; only the date of arrival “today” stands over both. At the fourth sentence, a green tick “I pay this one” comes to the first letter, and a telephone sign to the other one. Behind the scene: a meeting room from above, a door with a sign “booked: 2 to 3”. Two teams stand in it at the same time, at one board, red. At the title, the door gets a small lock with digits; a team with the old code 33 stands outside before the closed door, a team with the code 34 works inside, green. Expected: “One invoice”. Wrong: “Two invoices”.
+**Picture:** Paula in the hall of her house, at the letter boxes, a letter in her hands. Beside her two open letters, one under the other: “Fernpay, invoice for November, 310 dollars”, two times; only the small invoice number is different: 1500 and 5500, as in `night.log`. “Today” stands over both. At the fourth sentence, a green tick “I pay this one” comes to the first letter, and a telephone sign to the other one. Behind the scene: a meeting room from above, a door with a sign “booked: 2 to 3”. Two teams stand in it at the same time, at one board, red. At the title, the door gets a small lock with digits; a team with the old code 33 stands outside before the closed door, a team with the code 34 works inside, green. Expected: “One invoice”. Wrong: “Two invoices”.
 
 1. Paula owns some canteens. Her guests pay with an app, and its name is Fernpay.
 2. Each month, Fernpay sends her an invoice for this service.
@@ -85,8 +85,7 @@ Total: about 15:13.
 4. She pays one, and she calls about the other one.
 5. A program makes these letters at night. Only one computer may run it, so it takes a lock.
 6. And still, two computers did it at the same time.
-7. The topic is a lock for many computers, and its faults.
-8. In this video, you build such a lock, you break it, and you make each break harmless.
+7. In this video, you build a lock for many computers, you break it, and you repair it.
 
 ### 2. Two times done
 
@@ -101,12 +100,12 @@ Total: about 15:13.
 
 ### 3. Three timers
 
-**Picture:** The three servers in a row, a small timer on each one, “02:00”. First only server one has a timer: it is dark, a cross, and the pile of letters stays empty, “no letter this month”. Then the two other timers come. Server one is dark again, and server two does the work, green. Then all three are bright, all three timers ring, and three equal letters go to one letter box, red: “3 letters for each customer”. Then a small box “taken = true” inside server one, and a wall between server one and server two. Last, an empty board comes over all three, with lines to each one: “who does it?”.
+**Picture:** The three servers in a row, a small timer on each one, “02:00”. First only server one has a timer: it is dark, a cross, and the pile of letters stays empty, “no letter this month”. Then the two other timers come. Server one is dark again, and server two does the work, green. Then all three are bright, with the sign “no lock”; all three timers ring, and three equal letters go to one letter box, red: “3 letters for each customer”. Then a small box “taken = true” inside server one, and a wall between server one and server two. Last, an empty board comes over all three, with lines to each one: “who does it?”.
 
 1. Why do two servers start the same job?
 2. At first, only server one had a timer. One night, this server was down, and no letter went out.
 3. So now all three have the same timer. If one is down, another one does the work.
-4. But on a normal night, all three begin, and each customer gets three letters.
+4. But with no lock, all three begin at two, and each customer gets three letters.
 5. So the first one must say: I do it. A variable in its program is not enough.
 6. The others cannot look into its memory. They need one place that all three can see.
 
@@ -129,7 +128,7 @@ Total: about 15:13.
 
 1. Now server one dies in the middle of its work. Who deletes its lock?
 2. Nobody. The others wait for ever, and no letter goes out.
-3. So the lock gets a limit: PX, and thirty thousand milliseconds. Then Redis deletes it.
+3. So the lock gets a limit: PX 30000, in milliseconds. After thirty seconds, Redis deletes it.
 4. Why in the same command? A server can die between two commands.
 5. Server one dies again, and at second thirty, server two gets the lock.
 6. It begins with the first customer, so some get two letters. Tom makes a note for later.
@@ -144,7 +143,8 @@ Total: about 15:13.
 3. In October, it needed twenty-eight seconds. In November, forty.
 4. At second thirty, server one is still at work. Redis deletes its lock, and tells nobody.
 5. Server two asks, gets OK, and begins too.
-6. Paula is customer fifteen hundred. Her letters came at second fifteen and at second forty-five.
+6. Each server makes one hundred letters in a second. Paula is customer fifteen hundred.
+7. So her letters came at second fifteen and at second forty-five.
 
 ### 7. Whose lock is it?
 
@@ -177,41 +177,39 @@ Total: about 15:13.
 2. You have thirty-three. The next team types thirty-four, and the door remembers it.
 3. You come back, and type thirty-three. This code is too old, and the door stays closed.
 4. The door does not ask if you are honest. It only compares two codes.
-5. Your hour in the room is the lock with its limit.
-6. The code is a number, and the door is the database.
-7. One thing is different. You see the closed door. A program must look at the answer.
+5. Your hour is the lock, the code is a number, and the door is the database.
+6. One thing is different. You see the closed door. A program must look at the answer.
 
 ### 10. A mark in the lock
 
 **Picture:** The card of the lock in Redis: name lock:invoices, value “one”. The value is crossed out, and a random text comes: 6f1e, in the colour of server one; the same text on a small paper in the hand of server one. Then a new start of server one: an old program and a new one on the same computer, both with the paper “one”, equal, with a question mark; then with 6f1e and b07d, and they are different. Then the line of time: at second 30, the card changes to 9c22, in the colour of server two. At second 40, server one compares its paper 6f1e with 9c22: not equal; its hand goes back, and the lock stays, green. Server three asks: nil.
 
-1. Tom begins with the lock. No server may delete the lock of another one.
-2. So each server writes its own mark into the lock: a random text, for example 6f1e.
-3. Why not its name? After a new start, an old program can still run beside the new one.
-4. At second thirty, server two writes its mark: 9c22.
-5. At second forty, server one looks. This is not its mark, so it deletes nothing.
+1. Tom begins with the lock. Each server writes its own mark into it, a random text: 6f1e.
+2. Why not its name? After a new start, an old program can still run beside the new one.
+3. At second thirty, server two writes its mark: 9c22.
+4. At second forty, server one looks. This is not its mark, so it deletes nothing.
 
 ### 11. Look and delete in one step
 
-**Picture:** A close look at the line of time, around second 30. Server one sends GET, the answer is 6f1e, a tick. Then a gap, and in it the clock of the lock goes to zero, and server two puts 9c22 there. Then the DEL of server one arrives, and 9c22 falls, red. Console “a test”: GET lock:invoices: "6f1e"; DEL lock:invoices: (integer) 1. Then the two commands move together into one frame, “script”; other commands wait before the frame. The editor with the script, line by line: if redis.call('GET', KEYS[1]) == ARGV[1] then / return redis.call('DEL', KEYS[1]) / end / return 0. At the words, each line lights up. Console “a test, server one”: (integer) 0, and the card 9c22 stays, green. Last, two servers still at work side by side, and two letters, red: “still open”.
+**Picture:** A new line of time, “another test”: here the job of server one ends at second 30. A close look at this second. Server one sends GET, the answer is 6f1e, a tick. Then a gap, and in it the clock of the lock goes to zero, and server two puts 9c22 there. Then the DEL of server one arrives, and 9c22 falls, red. Console “a test”: GET lock:invoices: "6f1e"; DEL lock:invoices: (integer) 1. Then the two commands move together into one frame, “script”; other commands wait before the frame. The editor with the script, line by line: if redis.call('GET', KEYS[1]) == ARGV[1] then / return redis.call('DEL', KEYS[1]) / end / return 0. At the words, each line lights up. Console “a test, server one”: (integer) 0, and the card 9c22 stays, green. Last, two servers still at work side by side, and two letters, red: “still open”.
 
 1. But to look and to delete are two commands, with a gap between them.
-2. Server one looks: its own mark. In this moment, the thirty seconds are over.
-3. Server two takes the lock. Then the delete arrives, and it hits the wrong lock again.
-4. So both go into a script. Redis does it as one step.
-5. Is the value my mark? Then delete the entry. If not, answer zero.
-6. Now the lock of server two stays. But two servers were still at work.
+2. In another test, the job ends at second thirty. Server one looks: its own mark.
+3. In this moment, the limit is over, and server two takes the lock.
+4. Then the delete of server one arrives, and it hits the wrong lock again.
+5. So both go into a script, a small program in Redis. Redis runs it as one step.
+6. Is the value my mark? Then delete the entry. If not, answer zero.
+7. Now the lock of server two stays. But two servers were still at work.
 
 ### 12. Still at work
 
-**Picture:** Two lines of time under each other. Above: a limit of 10 minutes; server one dies, and the others wait nearly ten minutes, grey. Below: a limit of 30 seconds. Then, inside server one, a small gear comes beside the large one: “helper”. At second 10, 20, 30 and 40, it sends a small blue message “still at work” to Redis; each time, the clock on the lock jumps back to 30. The script is the same as before, and only one line is different: PEXPIRE in place of DEL. The message at second 20 gets lost on the way (grey); the clock runs down to 10, and then the message at second 30 arrives in time. The full night: one lane for the lock, 6f1e from 0 to 40, and only server one is at work. Console “a test, all three servers”: letters: 4000, customers with a letter: 4000. Last, server one dies, its small gear stops too, and the clock runs down to zero.
+**Picture:** Two lines of time under each other. Above: a limit of 10 minutes; server one dies, and the others wait nearly ten minutes, grey. Below: a limit of 30 seconds. Then, inside server one, a small gear comes beside the large one: “helper”. At second 10, 20, 30 and 40, it sends a small blue message “still at work” to Redis; each time, the clock on the lock jumps back to 30. The script is the same as before, and only one line is different: PEXPIRE in place of DEL. In a small second picture, the message at second 20 gets no answer (grey, “no answer” at 25); at second 26 the helper asks again, the yes comes, and the clock jumps back to 30. The full night: one lane for the lock, 6f1e from 0 to 40, and only server one is at work. Console “a test, all three servers”: letters: 4000, customers with a letter: 4000.
 
 1. Is a limit of ten minutes better? Then all others wait for ten minutes if a server dies.
 2. Tom keeps thirty seconds, and adds a helper: a small part of the same program.
 3. Every ten seconds, it looks at the mark, and gives the lock thirty seconds again.
-4. Why ten? If one message gets lost, the next one still comes in time.
+4. Why ten? If one message gets no answer, the helper can still ask again in time.
 5. Now the job needs forty seconds, nobody else comes in, and each customer gets one letter.
-6. If the server dies, its helper dies too, and the lock soon ends.
 
 ### 13. When the helper gets no yes
 
@@ -236,36 +234,36 @@ Total: about 15:13.
 
 ### 15. Each holder gets a number
 
-**Picture:** Redis with two cards now: lock:invoices, and a new one, number:invoices, 32, with no clock on it. Server one takes the lock, and in the same frame the count goes from 32 to 33; server one gets a round plate 33. Later server two: 34. The editor with the script: if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', ARGV[2]) then / return redis.call('INCR', KEYS[2]) / end / return 0. INCR lights up at its word. Then the wrong form in two steps: server one takes the lock, stops, and gets its number only after server two; server one has 34, server two 33, red. Last, two small cards: “mark 6f1e or 9c22: which one is newer?” with a question mark, and “33 or 34: which one is newer?” with a tick at 34.
+**Picture:** Redis with two cards now: lock:invoices, and a new one, number:invoices, 32, with no clock on it. Server one takes the lock, and in the same frame the count goes from 32 to 33; server one gets a round plate 33. Later server two: 34. The editor with the script: if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', ARGV[2]) then / return redis.call('INCR', KEYS[2]) / end / return 0. INCR lights up at its word. Then the wrong form in two steps: server one takes the lock, stops, and gets its number only after server two; server one has 34, server two 33, red.
 
 1. Who has the lock is its holder. Now each new holder gets a number with the lock.
 2. Redis counts them in another entry. Server one gets thirty-three, the next one thirty-four.
-3. INCR means: one more. It stands in the script that takes the lock.
+3. INCR means: one more. Now one script takes the lock and counts.
 4. In two steps, a slow old holder can get a higher number than the new one.
-5. Why not use the mark? It says whose lock it is, but not which holder is newer.
 
 ### 16. The database says no
 
-**Picture:** The database with one row, “job: 2026-11”, and the fields “up to”, “number”, “done”. Server one writes: up to 2,300, number 33. The command, and its last line lights up: UPDATE jobs SET up_to = 2400, number = 33 WHERE month = '2026-11' AND number <= 33. Around the UPDATE and the INSERT of the 100 invoices, a bracket “one transaction: both, or none”. Then the line of time of step 14 again: server one stops at 22; server two takes the lock at 50 with 34, writes 34 into the row, and begins with customer 2,301. At 82, server one goes on and sends its write with 33; the row has 34. Console “a test, server one”: up to customer 2,400 with number 33: UPDATE 0; stops. No letter goes out. Console “a test”: letters: 4000, customers with a letter: 4000, green. The note of Tom from step 5 gets a tick.
+**Picture:** The database with one row, “job: 2026-11”, and the fields “up to”, “number”, “done”. Server one writes: up to 2,300, number 33. The command, and its last line lights up: UPDATE jobs SET up_to = 2400, number = 33 WHERE month = '2026-11' AND number <= 33. Around the UPDATE and the INSERT of the 100 invoices, a bracket “one transaction: both, or none”. Then the line of time of step 14 again: server one stops at 22; server two takes the lock at 50 with 34. First 34 goes into the row; only then the field “up to 2,300” lights up, and server two begins with customer 2,301. At 82, server one goes on and sends its write with 33; the row has 34. Console “a test, server one”: up to customer 2,400 with number 33: UPDATE 0; stops. No letter goes out. Console “a test”: letters: 4000, customers with a letter: 4000, green. The note of Tom from step 5 gets a tick.
 
 1. The database has a row for this job. Now the job also writes how far it is.
 2. So the next holder goes on from there.
 3. The row keeps the number too. Each write says: only if the row has no higher number than mine.
 4. The row and the invoices are in one transaction: both are saved, or none.
-5. The same stop again. Server two gets thirty-four, writes it into the row, and goes on.
-6. Server one comes back with thirty-three. The answer is UPDATE zero: no row was changed.
-7. This is no error, so the program must look at it, and stop.
+5. The same stop again. Server two gets thirty-four.
+6. It first writes its thirty-four into the row. Then it reads how far the job is.
+7. Server one comes back with thirty-three. The answer is UPDATE zero: no row was changed.
+8. This is no error, so the program must look at it, and stop.
 
 ### 17. A letter does not come back
 
-**Picture:** The server on the left, the database in the middle with a closed gate “34”, and on the right, outside of the gate, a print company with its own machine, and a post car. A letter on the way in the car; a hand cannot reach it. Then the moment between two steps: the row says “up to 2,300”, the server goes dark, and a pile of 100 letters is missing, a dotted outline, red. Then the other order: first the letters, then the crash, then the same 100 letters again, red. Then the cure: each letter gets a label: “2026-11-1500”, blue. The print company has a list; the letter of Paula comes two times; the label is on the list already, and the other one is not printed. Console “a test”: open: 100, new letters: 0, the print company knew the key already: 100. Last, a small bank with the same kind of list.
+**Picture:** The server on the left, the database in the middle with a closed gate “34”, and on the right, outside of the gate, a print company with its own machine, and a post car. A letter on the way in the car; a hand cannot reach it. Then the moment between two steps: the row says “up to 2,300”, the server goes dark, and a pile of 100 letters is missing, a dotted outline, red. Then the other order: first the letters, then the crash, then the same 100 letters again, red. Then the cure: each letter gets a label: “2026-11-1500”, blue. The print company has a list; the letter of Paula comes two times; the label is on the list already, and the other one is not printed. Last, a small bank with the same kind of list.
 
 1. But the letters go to a print company, and it knows no number.
 2. What if server one dies after the invoices are saved? Then a hundred letters are missing.
 3. First the letters, and then the invoices? Then a crash sends the same hundred again.
 4. So each letter gets a key: a short text for one piece of work. Here, it is customer and month.
 5. The print company keeps a list of the keys, and prints each one only one time.
-6. Now a letter can go out again, and it does no harm.
+6. So Tom can send a letter again.
 
 ### 18. Redis dies too
 
@@ -275,28 +273,28 @@ Total: about 15:13.
 2. Server one takes the lock, with thirty-three. Then Redis dies, before the copy knows it.
 3. The copy takes over. It has no lock, so server two also gets OK.
 4. And its number? Also thirty-three, because the count got lost too. The database lets both write.
-5. This is fine for double work, but not for money.
+5. This is fine if only work is done two times. For money, it is not enough.
 
 ### 19. Five of them?
 
-**Picture:** Five small Redis signs in a row, with no lines between them. Server one sends its mark to all five; three cards fill, and a counter says 3 of 5: OK. Server two gets only two: no. One of the five goes dark; 3 are still left. The name over it: Redlock. Then two papers side by side, each with its year, 2016. Left “Martin Kleppmann”: a clock that jumps, a pause sign, and “no number that grows”. Right “Salvatore Sanfilippo, who made Redis”: clocks that run at about the same speed, and “a pause breaks each lock with a limit”. Last, the stop of sixty seconds goes through all five cards; they all end, and a second holder stands there.
+**Picture:** Five small Redis signs in a row, each one with its own small clock, with no lines between them. Server one sends its mark to all five; three cards fill, and a counter says 3 of 5: OK. Server two gets only two: no. One of the five goes dark; 3 are still left. The name over it: Redlock. Then two papers side by side, each with its year, 2016. Left “Martin Kleppmann”: a clock that jumps, a pause sign, and “no number that grows”. Right “Salvatore Sanfilippo, who made Redis”: clocks that run at about the same speed, and “a pause breaks each lock with a limit”. Last, the stop of sixty seconds goes through all five cards; they all end, and a second holder stands there.
 
 1. Do more copies help? One known way has five Redis programs that do not know each other.
 2. A server has the lock only if three of five say yes. This way is called Redlock.
-3. Martin Kleppmann, a researcher, wrote: it depends on clocks, and it gives no higher number.
+3. Martin Kleppmann, a researcher, wrote: clocks can jump, and it gives no higher number.
 4. The maker of Redis answered: the clocks must only run at about the same speed.
 5. So five programs help when one of them dies, but not when your server stops.
 
 ### 20. Double work, or double money?
 
-**Picture:** Tom at his desk, a paper with one question: “What happens if two do it?”. Two ways: “double work” with a small lock, green; “double money” with a red sign. Then the table invoices with the columns customer, month, amount, state. The command comes line by line: CREATE UNIQUE INDEX one_invoice ON invoices (customer, month). A small guard sits down at the table: “one for each customer and month”. Then the lock is taken away, and all three servers begin at two o'clock. Server one saves 1500, 2026-11, 310: INSERT 0 1. Server two tries the same row: INSERT 0 0; the command has “ON CONFLICT DO NOTHING”, blue. Console “a test, three servers, no lock”: server one: 4,000 invoices made here; server two: 0; server three: 0. Invoices: 4,000. Letters: 4,000, green.
+**Picture:** Tom at his desk, a paper with one question: “What happens if two do it?”. Two ways: “double work” with a small lock, green; “double money” with a red sign. Then the table invoices with the columns customer, month, amount, state. The command comes line by line: CREATE UNIQUE INDEX one_invoice / ON invoices (customer, month) / WHERE state <> 'cancelled'. The last line gets a small note: “a cancelled invoice does not count”. A small guard sits down at the table: “one for each customer and month”. Then the lock is taken away, and all three servers begin at two o'clock. Server one saves 1500, 2026-11, 310: INSERT 0 1. Server two tries the same row: INSERT 0 0; the command has “ON CONFLICT DO NOTHING”, blue. Console “a test, three servers, no lock”: server one: 2,400 invoices made here; server two: 700; server three: 900. Invoices: 4,000. Letters: 4,000, green.
 
 1. Now Tom asks the first question of all. What if two servers do the job?
 2. Only double work? Then a simple lock is enough. But two invoices are double money.
 3. What must be true? One invoice for each customer and month.
 4. This can be a unique rule of the table: the database refuses the same customer and month again.
 5. Now all three servers start, with no lock at all. Server one saves the invoice of Paula.
-6. Server two tries the same, and gets zero rows. The command says: on conflict, do nothing.
+6. The command says: on conflict, do nothing. So server two tries the same, and gets zero rows.
 7. At the end, the table has four thousand invoices, and each customer has one letter.
 
 ### 21. First save, then send
@@ -312,35 +310,34 @@ Total: about 15:13.
 
 ### 22. A lock in the database
 
-**Picture:** The database PostgreSQL with a small lock on its side, and a line, “connection”, to server one. Console “a test, server one”: SELECT pg_try_advisory_lock(11); t. Server two: f. No clock on this lock. Then server one dies: its line goes away, and the lock with it, in the same moment; server two gets t. Console: 02:00:22 server one is killed; 02:00:23 server two: has the lock. Then the other side: server one gets grey, pause sign, its line stays, and the lock stays; server two: f, f, f; an hour glass. Then the database cuts the line; the lock is free, server two begins. Server one comes back, and its write runs into the cut line: error, red for server one, green for the table.
+**Picture:** The database PostgreSQL with a small lock on its side, and a line, “connection”, to server one. Console “a test, server one”: SELECT pg_try_advisory_lock(11); t. Server two: f. No clock on this lock. Then server one dies: its line goes away, and the lock with it, in the same moment; server two gets t. Console: 02:00:22 server one is killed; 02:00:23 server two: has the lock. Then the other side: server one gets grey, pause sign, its line stays, and the lock stays; server two: f, f, f; an hour glass.
 
 1. Do you want a lock too? PostgreSQL, the database of Fernpay, can give you one.
 2. This lock has no limit. It belongs to the connection between the server and the database.
 3. The program of server one dies? Its connection ends, and the lock is free at once.
 4. But a server that only stops keeps its connection and the lock, and all others wait.
-5. If the database ends this connection, the old server cannot write with it any more.
 
 ### 23. When must somebody wake up?
 
-**Picture:** A table “times of the job”: August 20 s, September 22 s, October 28 s, November 40 s. A line for the limit at 30 s. First way, “no helper”: the line goes up to 80, two times the longest bar. Other way, “with the helper”: the line stays at 30, and beside it a small bar “longest stop of the program: 2 s (an example)”. Then a telephone beside a bed, and two cards come, each one at its word: “10 past 2, and not done”; “a zero: for the helper, or from the database”. The first card gets a thick blue frame. Last, a dark server with no log at all, “errors: 0”, and the telephone rings all the same.
+**Picture:** A table “times of the job”: August 20 s, September 22 s, October 28 s, November 40 s. A line for the limit at 30 s. First way, “no helper”: the line goes up to 80, two times the longest bar. Other way, “with the helper”: the line stays at 30, and beside it a small bar “longest stop of the program: 2 s (an example)”. Then a telephone beside a bed, and three cards come, each one at its word: “10 past 2, and not done”; “helper: 0”; “the database: UPDATE 0”. The first card gets a thick blue frame, and beside it stands a dark server with no log at all, “errors: 0”; the telephone rings all the same.
 
 1. How long must your limit be? Tom now saves the time of each run.
 2. With no helper, he takes two times the longest run.
 3. With the helper, the limit must be longer than a normal stop of the program.
 4. A monitor is a program that watches the others. It calls Tom at night.
-5. It calls if the job is not done at ten past two, or if somebody got a zero.
-6. A job that never starts writes no error.
+5. It calls if the job is not done at ten past two. A job that never starts writes no error.
+6. It also calls if a helper gets a zero, or if the database refuses an old number.
 
 ### 24. Six faults, six repairs
 
 **Picture:** One table that fills row by row, three columns: “what goes wrong”, “what stops it”, “where”. 1: the server dies, and the lock stays | a limit, in the same command | Redis. 2: it deletes the lock of another one | a mark, and a script | Redis. 3: the job is longer than the limit | a helper | the server. 4: the server stops, and wakes up | a number | the database. 5: the lock itself gets lost | a unique rule | the database. 6: a crash between the invoice and the letter | the word open, and a key | the database and the print company. The rows 1 to 3 get a bracket “saves work”, the rows 4 to 6 a bracket “keeps it right”. Then a small way with two questions: “Does double work hurt nobody? No lock.” “Can a table check it? The rule first.”
 
-1. The server dies with the lock: a limit.
+1. Six faults, and what stops them. The server dies with the lock: a limit.
 2. It deletes the lock of another one: a mark, and one script.
 3. The job is longer than the limit: a helper.
 4. The server stops, and wakes up: a number that the database checks.
 5. The lock itself gets lost: a unique rule.
-6. A crash before the letter: the word open, and a key.
+6. A crash before or after the letter: the word open, and a key.
 7. And when do you need no lock? If double work is cheap, and harms nobody.
 8. Or if a table can check the rule. Then begin with the rule.
 
@@ -349,20 +346,20 @@ Total: about 15:13.
 **Picture:** One map. Left: three servers with their timers, and in server one the helper. Above the middle: Redis with two entries, lock:invoices with its clock and 9c22, and number:invoices 34. In the middle below: the database with the row of the job (up to, number 34) and the table invoices with its guard. Right: the print company with its list of keys. Ways light up at their words: timer to Redis; Redis to server (34); helper to Redis; server to the row and the table; server to the print company; a small job with a clock from the table to the print company. Last, server one comes back with 33: the row says no, red, and the map stays green.
 
 1. All parts in one picture. One server gets the lock and its number, and its helper keeps it.
-2. The server saves the invoices, and how far it is.
-3. The database refuses an old number, and an invoice that is there already.
-4. Then each letter goes out with its key, and a small job looks for what is still open.
-5. So the lock saves work. The database and the keys keep it right.
+2. The database refuses an old number, and an invoice that is there already.
+3. Then each letter goes out with its key, and a small job looks for what is still open.
+4. So the lock saves work. The database and the keys keep it right.
 
 ### 26. The morning after
 
-**Picture:** Console “a copy of the real database”. First the rule: CREATE UNIQUE INDEX ...; ERROR: could not create unique index, red. Then the search by customer and month: 4,000 customers with two invoices, and three groups: none paid 1,360; one paid 2,500; both paid 140. Paula stands at the group “one paid”: of her two rows, the paid one stays, and the other one gets “cancelled”, grey. Then the group of 140: 140 rows “back-...” go out, each with its money. The same program runs again: UPDATE 0, INSERT 0 0. Then a letter: “You got two letters for November. Please pay only one.” Then a late payment for a cancelled invoice comes, and one more row “back-...” goes out. Last, the rule again: CREATE INDEX, green.
+**Picture:** Console “a copy of the real database”. First the rule of step 20, with its last line WHERE state <> 'cancelled'; ERROR: could not create unique index, red. Then the search by customer and month: 4,000 customers with two invoices, and three groups: none paid 1,360; one paid 2,500; both paid 140. Paula stands at the group “one paid”: of her two rows, the paid one stays, and the other one gets “cancelled”, grey. Then the group of 140: 140 rows “back-...” go out, each with its money. The same program runs again: UPDATE 0, INSERT 0 0. Then a letter to Paula: “Invoice 1500 counts. Invoice 5500 is cancelled.” Then a late payment for a cancelled invoice comes, and one more row “back-...” goes out. Last, the same rule again, with WHERE state <> 'cancelled': CREATE INDEX, green; the cancelled rows stay in the table, grey.
 
 1. And the double invoices of November? Tom wants to add the rule, and the database says no.
 2. The table still has two invoices for each customer.
-3. He deletes nothing. He changes one of each pair to cancelled, and he keeps a paid one.
-4. One hundred and forty customers paid both. They get one payment back, and it has a key too.
-5. All customers get a message: please pay only one. And now the rule goes into the table.
+3. He deletes nothing. One of each pair gets the word cancelled, and the rule does not count it.
+4. Is one of the two paid? Then he keeps this one.
+5. One hundred and forty customers paid both. They get one payment back, and it has a key too.
+6. Each customer gets a message with the number of the invoice that counts. And now the rule goes in.
 
 ### 27. Dos and don’ts
 

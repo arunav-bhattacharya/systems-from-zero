@@ -12,6 +12,8 @@ Other words, for the tests:
   error    the print company refuses the last letters
   dies1    this program dies after it saved the invoices 1401 to 1500, and before their letters
   dies2    the same, after their letters
+  wait     waits three seconds after it read how far the job is
+  readfirst  with number: the wrong order. It reads how far the job is, and writes its number only later
 """
 import os, pathlib, sys, threading, time, uuid
 from pg import Db
@@ -118,9 +120,14 @@ def hundred(at):
 made = 0
 def work():
     db.run("INSERT INTO jobs VALUES ($1, 0, 0, false) ON CONFLICT DO NOTHING", MONTH)
-    done, at = db.run("SELECT done, up_to FROM jobs WHERE month = $1", MONTH)[0]; at = int(at)
+    if "number" in DO and "readfirst" not in DO:                # first our number into the row, and only then read how far the job is
+        row = db.run("UPDATE jobs SET number = $2::int WHERE month = $1 AND number <= $2::int RETURNING done, up_to", MONTH, number)
+        if not row: return say(f"number {number} into the row: UPDATE 0, stops")
+    else: row = db.run("SELECT done, up_to FROM jobs WHERE month = $1", MONTH)
+    done, at = row[0]; at = int(at)
     if done == "t": return say("November is done, so nothing to do")
     say(f"begins with customer {at + 1:,}")
+    if "wait" in DO: sleep(3)
     while at < ALL:
         began = time.time()
         if lost.is_set(): return say(f"stops before customer {at + 1:,}")

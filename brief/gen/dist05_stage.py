@@ -1,31 +1,32 @@
 """The stage of lesson dist-05: the map of the page. One step for each part, with the name of the part, and two or three beats for each.
-The things are those of the film (videos/films/dist-05): server one and server two behind, and in the middle the place where they meet: Redis with the lock in
-the parts 2 to 4, and the database in the others. In front: Redis on the left, the print company on the right, Paula in the first and the last part."""
+The things are those of the film (videos/films/dist-05): server one in front on the left, server two behind on the right, and in the middle the place where they meet: Redis with the lock in
+the parts 2 to 4, and the database in the others. Redis then stands behind on the left. The letters lie in front, on a way of their own from server one, because
+the server sends them. Paula stands on the right in the first and the last part."""
 
-OR, TR, OD, TD, DP = "or", "tr", "od", "td", "dp"
+OR, TR, OD, TD, OP = "or", "tr", "od", "td", "op"
 LOCK = ["one", "two", "redis"]
 DATA = ["one", "two", "db"]
-n = lambda left=None, mid=None, right=None, fl=None, fr=None: [[s, v[0], v[1]] for s, v in (("left", left), ("mid", mid), ("right", right), ("fl", fl), ("fr", fr)) if v]
+n = lambda left=None, mid=None, right=None, fl=None, fr=None, low=None: [[s, v[0], v[1]] for s, v in (("left", left), ("mid", mid), ("right", right), ("fl", fl), ("fr", fr), ("low", low)) if v]
 S, M, D = "sand", "mint", "danger"
 
 STAGE = {
     "labels": ["", "", ""],
-    "alt": "An isometric floor. Server one stands behind on the left, and server two behind on the right. In the middle stands Redis with the lock, or the database with the invoices. In some steps, Redis stands in front on the left, and the print company or Paula stands in front on the right.",
+    "alt": "An isometric floor. Server one stands in front on the left, and server two behind on the right. In the middle stands Redis with the lock, or the database with the invoices. In some steps, Redis stands behind on the left, and the letters lie in front, next to server one. Paula stands on the right in two steps.",
     "legend": [["asks for the lock", "req"], ["an answer", "msg"], ["a write or a letter", "write"], ["trouble", "heavy"]],
-    "view": {"wide": [-354, -176, 700, 410], "phone": [-170, -160, 340, 342]},
-    "slots": {"right": {"wide": [182, -142], "phone": [88, -138]}, "left": {"wide": [-182, -142], "phone": [-88, -138]}, "mid": {"wide": [0, 70], "phone": [0, -86]},
-              "fl": {"wide": [-182, 208], "phone": [-88, 166]}, "fr": {"wide": [182, 208], "phone": [88, 166]}},
+    "view": {"wide": [-354, -176, 700, 440], "phone": [-170, -160, 340, 372]},
+    "slots": {"right": {"wide": [182, -142], "phone": [88, -138]}, "left": {"wide": [-182, 166], "phone": [-98, 122]}, "mid": {"wide": [0, 70], "phone": [0, 62]},
+              "fl": {"wide": [-182, -142], "phone": [-98, -138]}, "fr": {"wide": [182, 208], "phone": [88, 166]}, "low": {"wide": [56, 166], "phone": [80, 128]}},
     "things": {
-        "one": {"kind": "Server", "at": [-13, 0], "phone": [-8, 1], "name": "Server one", "tag": "over"},
+        "one": {"kind": "Server", "at": [0, -13], "phone": [1, -8], "name": "Server one", "tag": "over"},
         "two": {"kind": "Server", "at": [0, 13], "phone": [-1, 8], "name": "Server two", "tag": "over"},
         "redis": {"kind": "Cylinder", "at": [0, 0], "phone": [0, 0], "name": "Redis", "tag": "over"},
         "db": {"kind": "Cylinder", "at": [0, 0], "phone": [0, 0], "name": "Database", "tag": "over"},
-        "count": {"kind": "Cylinder", "at": [0, -13], "phone": [0, -7], "name": "Redis"},
-        "print": {"kind": "Receipt", "at": [13, 0], "phone": [7, 0], "name": "Letters"},
+        "count": {"kind": "Cylinder", "at": [-13, 0], "phone": [-8, 1], "name": "Redis", "tag": "over"},
+        "print": {"kind": "Receipt", "at": [9, -13], "phone": [7, -8], "name": "Letters"},
         "paula": {"kind": "Person", "at": [13, 0], "phone": [7, 0], "name": "Paula",
                   "opts": {"role": "person", "shirt": "green", "face": "left", "hold": "none", "skin": "mid", "hair": "#3A2A22", "bun": True, "scale": 1.25}},
     },
-    "links": {OR: ["one", "redis", {"heads": "both"}], TR: ["two", "redis", {"heads": "both"}], OD: ["one", "db", {"heads": "both"}], TD: ["two", "db", {"heads": "both"}], DP: ["db", "print", {"heads": "end"}]},
+    "links": {OR: ["one", "redis", {"heads": "both"}], TR: ["two", "redis", {"heads": "both"}], OD: ["one", "db", {"heads": "both"}], TD: ["two", "db", {"heads": "both"}], OP: ["one", "print", {"heads": "end"}]},
     "steps": [
         {"part": 0, "title": "Two letters, one invoice", "show": DATA + ["paula"],
          "beats": [
@@ -58,13 +59,13 @@ STAGE = {
          ]},
         {"part": 5, "title": "Letters, and a lost lock", "show": DATA + ["count", "print"],
          "beats": [
-             {"say": "The print company knows no number. So each letter has a key, and a second copy is not printed.", "mark": ["print"], "move": [[DP, "write", 0], [DP, "write", 900]], "notes": n(None, None, None, None, ("2026-11-1500", M))},
+             {"say": "The print company knows no number. So each letter has a key, and a second copy is not printed.", "mark": ["print"], "move": [[OP, "write", 0], [OP, "write", 900]], "notes": n(None, None, None, None, None, ("2026-11-1500", M))},
              {"say": "Redis can die too. Its copy has no lock, and gives the same number to server two.", "mark": ["count"], "notes": n(("33", D), None, ("33", D), ("no lock", D), None)},
          ]},
         {"part": 6, "title": "A rule, and no lock", "show": DATA + ["print"],
          "beats": [
              {"say": "The table has a rule: one invoice for each customer and month. Now both servers start with no lock.", "mark": ["db"], "move": [[OD, "write", 0], [TD, "write", 300]], "notes": n(("1 row", M), ("4,000 rows", M), ("0 rows", S))},
-             {"say": "Only the server that saved the invoice sends the letter. Then it writes: sent.", "mark": ["print"], "move": [[DP, "write", 0]], "notes": n(("1 row", M), ("sent", M), ("no letter", S), None, ("4,000 letters", M))},
+             {"say": "Only the server that saved the invoice sends the letter. Then it writes: sent.", "mark": ["print"], "move": [[OP, "write", 0]], "notes": n(("1 row", M), ("sent", M), ("no letter", S), None, None, ("4,000 letters", M))},
          ]},
         {"part": 7, "title": "Repair November, and choose", "show": DATA + ["paula"],
          "callout": ["insight", "Rule", "Write down what must be true, and let the database check it. A lock only saves work."],
