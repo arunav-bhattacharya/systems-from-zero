@@ -115,3 +115,6 @@ Examples: all persons, Fernpay, the evening and its numbers.
 | retry budget | new | 18, 19 | 5 |
 | throw old requests away | new | 20, 21 | 6 |
 | blameless review | new | 23, 24 | 7 |
+
+## Check
+2027-01-01, on the Mac: all slides again with the real word times. The record is closed.
