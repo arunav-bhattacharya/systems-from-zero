@@ -39,7 +39,7 @@
     s += T.g('rp', T.svg(d.line('M' + (x + 4) + ' ' + (gy - 50) + 'Q' + (x + 52) + ' ' + (gy - 26) + ' ' + (cx - 62) + ' ' + (gy - 50) + 'M' + (cx + 62) + ' ' + (gy - 50) + 'Q' + (x + w - 52) + ' ' + (gy - 26) + ' ' + (x + w - 4) + ' ' + (gy - 50), '#2E5FB4', 6) + post(cx - 62) + post(cx + 62)));
     // the counter over the door
     var cnt = function (id, a, b2, fill, c, st) { return T.g(id, T.svg(d.box(x + 12, B.y + 96, w - 24, 44, 8, fill, 1.8, st)) + T.row(x + 12, B.y + 96, 44, a + ' come, ' + b2 + ' get an answer', 21, { b: 2, c: c, w: w - 24, al: 'center' })); };
-    s += cnt('c1', '3,200', '0', '#F6D5CB', T.CLAY, '#B24A31') + cnt('c2', '880', '800', '#CFE8DF', OK, '#2F7D55') + cnt('c0', '...', '...', '#F4F7FC', T.MUT, '#8EA3C6').replace('... come, ... get an answer', '800 come, 800 get an answer');
+    s += cnt('c1', '3,200', '0', '#F6D5CB', T.CLAY, '#B24A31') + cnt('c2', '800', '800', '#CFE8DF', OK, '#2F7D55') + cnt('c0', '...', '...', '#F4F7FC', T.MUT, '#8EA3C6').replace('... come, ... get an answer', '800 come, 800 get an answer');
     return s;
   };
   sc = k.scr({ id: 'f3', open: 1, pair: 'max-office', clean: 1, title: 'Fernpay', tag: 'Max, developer', sad: [3, '@no'], three: [5, '@cause'], off: [6, '@video'], ray: [1, '@max'], x: 566, wide: 340, panelWidth: 352,

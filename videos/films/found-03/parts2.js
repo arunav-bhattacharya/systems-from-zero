@@ -18,7 +18,7 @@
   t.who = function (x, y, who, name, job, o, nr) { return t.face(x + 38, y + 75, .84, who, o, nr) + p(text(x + 88, y + (job ? 34 : 46), name, { s: 'font-size:24px;font-weight:650' }) + (job ? text(x + 88, y + 62, job, t.GREY) : ''), Object.assign({}, o, { now: [] })); };
   // a small phone: idle | wait (blue) | paid (green, a tick) | gone (dark, it gave up)
   t.mph = function (x, y, z, kind) { var c = { idle: ['#fff', '#5F7FB8'], wait: ['#DCE7FA', '#2F62C4'], paid: ['#CFE8DA', '#2F7D55'], gone: ['#8A94A6', '#4A5670'] }[kind || 'idle']; return '<g class="own" transform="translate(' + x + ' ' + y + ') scale(' + z + ')"><rect x="-8" y="-15" width="16" height="30" rx="3.500" fill="' + c[0] + '" stroke="' + c[1] + '" stroke-width="2"/>' + (kind === 'paid' ? '<path d="M-4,0 l3,3.500 l5,-6.500" fill="none" stroke="#2F7D55" stroke-width="2.400" stroke-linecap="round" stroke-linejoin="round"/>' : kind === 'gone' ? '<path d="M-4,0 h8" stroke="#fff" stroke-width="2.400" stroke-linecap="round"/>' : kind === 'wait' ? '<path d="M3.500,-2 a4.200,4.200 0 1 0 .8,2.600" fill="none" stroke="#2F62C4" stroke-width="2" stroke-linecap="round"/>' : '<path d="M-3,10 h6" stroke="' + c[1] + '" stroke-width="1.600" stroke-linecap="round"/>') + '</g>'; };
-  t.row8 = function (x, y, kind, px, z) { var s = '', i; for (i = 0; i < 8; i++) s += t.mph(x + i * (px || 21), y, z || 1, typeof kind === 'string' ? kind : i < kind[0] ? kind[1] : kind[2]); return s; };
+  t.row8 = function (x, y, kind, px, z) { var s = '', i; for (i = 0; i < 8; i++) { var q = typeof kind === 'string' ? kind : i < kind[0] ? kind[1] : kind[2]; if (q) s += t.mph(x + i * (px || 21), y, z || 1, q); }; return s; };
   var head = t.head = function (q, name, kind) { var c = C[kind]; return t.hl(q.x, q.y, q.w, q.h) + '<rect class="sheet" x="' + q.x + '" y="' + q.y + '" width="' + q.w + '" height="' + q.h + '" rx="14"/><path class="own" d="M' + (q.x + 1) + ',' + (q.y + 34) + ' V' + (q.y + 14) + ' a13,13 0 0 1 13,-13 H' + (q.x + q.w - 14) + ' a13,13 0 0 1 13,13 V' + (q.y + 34) + ' Z" fill="' + c[0] + '"/>' + text(q.x + q.w / 2, q.y + 25, name, { a: 'middle', s: 'font-size:20.5px;font-weight:650;fill:' + c[2] }); };
   // ---- the phones
   t.phones = function (o) { return part(head(A, 'phones', 'blue'), KP(t.now0(o))); };
@@ -83,10 +83,15 @@
     c = Object.assign({ x: 584, y: 364, w: 616, H: 26, n: 8, title: 'Max: a simulation on his laptop, shortened' }, c); var A0 = c.at, T0 = c.tab, off = T0[0] + T0[1], l = ['$ ./gradlew :sim:demo --console=plain -q \\', '  -P main=sfz.found.l03.demo.' + (c.main || 'RetryStormDemoKt') + ' \\', '  -P args=' + c.arg], z = c.x + 12, w = c.w - 24, yy = function (i) { return c.y + 66 + i * c.H; }, s, E = c.off; k.dir = t.LA;
     if (c.main && !c.arg) { l = ['$ ./gradlew :sim:demo --console=plain -q \\', '  -P main=sfz.found.l03.demo.' + c.main]; }
     s = W.term(c.x, c.y, c.w, 62 + c.n * c.H, c.title, t.now0(O(A0[0], A0[1], E))).replace(/<text class="onb k"[^>]*>zsh<\/text>/, '');
-    l.forEach(function (q, i) { var o = O(A0[0], A0[1], off); if (c.typ && i) o = O(A0[0], L(A0[0], A0[1], 0) + [0, 1260, 2740][i] * (c.ms || 1) - 60, off); s += c.typ ? W.typ(c.typ + i, z, yy(i), w, q, o, L(A0[0], A0[1], 0) + [0, 1260, 2740][i] * (c.ms || 1), 30 * (c.ms || 1)) : W.cmd(z, yy(i), w, q, o); });
-    s += W.cmd(z, yy(0), w, l[l.length - 1], O(T0[0], T0[1], E)) + W.cmd(z, yy(1), w, '<tspan fill="#A9B0BD">' + (c.head || t.HEAD) + '</tspan>', O(T0[0], T0[1], E));
-    c.rows.forEach(function (r, i) { var o = Object.assign({}, r[1]); if (E && !o.off) o.off = E; s += W.cmd(z, yy(2 + i), w, r[0], o, r[2]); });
+    // the lines of the command: at the table they move up together, as in a terminal; the last one stays at the top. c.M = the movers of the step
+    var up = (l.length - 1) * c.H, t0 = L(T0[0], T0[1], 0), late = t0 + 360, out = t.off1(T0[0], late), cl = 'cl' + (t.ncon = (t.ncon || 0) + 1), g = '';
+    l.forEach(function (q, i) { var o = O(A0[0], A0[1], i < l.length - 1 ? out : E); if (c.typ && i) o.wait = L(A0[0], A0[1], 0) + [0, 1260, 2740][i] * (c.ms || 1) - 60; g += c.typ ? W.typ(c.typ + i, z, yy(i), w, q, o, L(A0[0], A0[1], 0) + [0, 1260, 2740][i] * (c.ms || 1), 30 * (c.ms || 1)) : W.cmd(z, yy(i), w, q, o); });
+    s += '<defs><clipPath id="' + cl + '"><rect x="' + c.x + '" y="' + (c.y + 46) + '" width="' + c.w + '" height="' + (c.n * c.H + 14) + '"/></clipPath></defs><g clip-path="url(#' + cl + ')">' + c.M.add(g.replace(/<rect class="hl[^>]*\/>/g, ''), [[0, 0, 0, 0, 10], [T0[0], t0, 0, -up, 340]]) + '</g>';
+    s += W.cmd(z, yy(1), w, '<tspan fill="#A9B0BD">' + (c.head || t.HEAD) + '</tspan>', O(T0[0], late, E));
+    c.rows.forEach(function (r, i) { var o = Object.assign({}, r[1]); if (E && !o.off) o.off = E; if (o.on === T0[0]) o.wait = Math.max(L(o.on, o.wait, 0), late + 60); s += W.cmd(z, yy(2 + i), w, r[0], o, r[2]); });
     return t.slim(s, c.H); };
+  // the moment ms in sentence b, as a text for `off`: counted from the first word of the sentence
+  t.off1 = function (b, ms) { return t.offAt(b, ms, '@' + TIMES[k.step - 1][b - 1][0][0]); };
   // one calculation in rows: [[text, o, kind], ...]
   t.calc = function (x, y, w, h, gap, rows, z) { return rows.map(function (r, i) { return t.cell(x, y + i * (h + gap), w, h, r[0], r[1], r[2] || '', SZ(z || 27, r[2] || '')); }).join(''); };
   // ---- small things: a glass jar with coins, a stamp, a basket, a parcel, a drive
