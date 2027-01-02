@@ -32,3 +32,10 @@ Colours: part 1 and the checks blue, part 2 and the reports lilac, last year gre
 
 ## Not looked at
 The voice and its real times; the full film; 4K. The opening check "panel" names "One gate, eight lanes" (-54): in the picture it lies inside the panel. All times are estimates.
+
+## Seen by the coordinator on the slides of steps 1 to 9 (not repaired yet; no fresh checker has looked)
+1. 2.6: the signs "paid" lie over the chairs and over the worker on core 2. Put them under the names of the cores.
+2. 5.1 to 5.7: the place of the machine is an empty dashed box for the full step. Show the closed machine, grey, from "the job" on.
+3. 8.1: the card "line 2" lies over the edge of the core. Let it go into the core, or stop before it.
+4. 2.1, 2.2: the lower half is nearly empty for about 11 seconds.
+5. 9.4: the four example rows and the list "rosa 540" belong to today; in the first days only the number of lines changes. Check that this does not confuse.

@@ -67,17 +67,17 @@ BRANCH: handoff/systems-from-zero. Work only on this branch.
 
 START
 1. Run git status. If something is not committed, keep it and tell me. Then pull the branch.
-2. Check with git log that you have the last commit of Duet: its message begins with "Handover of Duet".
+2. Check with git log that you have the last commit of Duet: its message begins with "Handover of Duet, final".
 3. Read in this order: handoff/HANDOFF.md from the top to section 1, above all "Notes of Duet"; handoff/QUEUE.md; handoff/MAC.md; handoff/rules/OWNER-PROMPT.md; handoff/briefs/README.md with the four briefs; brief/stories/MAKE.md.
 
 STATE
 - "Describing load: the home timeline" (found-04): words and all 25 scenes are ready and checked, with estimated word times. It has no voice and no film.
-- "Growing past one machine" (found-05): words are ready and checked. Its scenes: see "Notes of Duet".
+- "Growing past one machine" (found-05): words are ready and checked. Scenes: steps 1 to 9 of 27 are drawn, but no fresh checker looked at them. Steps 10 to 27 are empty. Read videos/films/found-05/STATE.md before you draw.
 - "Systems people can live with" (found-06) and all lessons after it: not begun.
 
 WORK, in this order
 1. found-04: do Job 1b in handoff/MAC.md: voice, hearing tests, real word times, all film checks again, a look at every slide, record, render, a look at the film, preview. Run its boxes one time in zsh: python3 brief/runs/found-04/boxes.py zsh
-2. found-05, at the same time on the other Mac if possible: first do "For the Mac" in brief/stories/notes/found-05.md (mac.sh and the boxes in zsh). Draw the scenes that are left (handoff/briefs/drawer.md), then a fresh checker, repairs, READY scenes. Then do Job 1b for it too.
+2. found-05, at the same time on the other Mac if possible: first do "For the Mac" in brief/stories/notes/found-05.md (mac.sh and the boxes in zsh). Repair the five points at the end of STATE.md, draw steps 10 to 27 (handoff/briefs/drawer.md), then a fresh checker for the full film, repairs, READY scenes. Then do Job 1b for it too.
 3. Then the next lessons in the order of the course, from found-06: story measured, words, fresh reader, scenes, fresh checker, voice, film. The list is in handoff/HANDOFF.md.
 
 RULES

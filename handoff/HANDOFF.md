@@ -59,15 +59,17 @@ Then update the artifact with `brief/stories/status/index.html`: first read its 
 
 ### Notes of Duet
 
-**State of 2 January 2027, 01:30 (Phoenix). Duet stops when its credit ends; from then on the Mac has all lessons.**
+**State of 2 January 2027, 02:00 (Phoenix). Duet has stopped. The Mac has all lessons and all steps, until the owner says something else.** The last commit of Duet begins with "Handover of Duet, final".
 
 | Lesson | Ready | Left |
 |---|---|---|
 | found-04, "Describing load: the home timeline" | READY words, READY scenes: 25 steps, 152 sentences, 2,284 words, 43 signs; 9 of 9 lab tests pass | Voice, real times, record, render, look, preview (Job 1b in `MAC.md`) |
-| found-05, "Growing past one machine: shared-nothing, shared-disk and the cloud" | READY words: 27 steps, 2,450 words (exactly the limit); 7 of 7 lab tests pass | The scenes (see "Exact next step"), a fresh checker, then as above |
+| found-05, "Growing past one machine: shared-nothing, shared-disk and the cloud" | READY words: 27 steps, 2,450 words (exactly the limit); 7 of 7 lab tests pass | Scenes: steps 1 to 9 are drawn and the coordinator looked at them, but no fresh checker did; steps 10 to 27 are empty (`scenes9.js`). Then a fresh checker for the full film, then as above |
 | found-06, "Systems people can live with: operability, simplicity and change" | Nothing | All. "Expand and contract" and "feature flag" do not belong here: they are in enc-03 |
 
-**Exact next step:** found-05, the scenes, with `briefs/drawer.md`, the Picture lines in its STORYBOARD.md and the state table in `brief/stories/notes/found-05.md`. Files and helpers to copy: `videos/films/found-04/` and `found-03/`.
+**Exact next step:** (1) found-04: Job 1b in `MAC.md`, from its step 1; the extra fresh look of its step 0 is done (two readers, two checkers). (2) found-05: read `videos/films/found-05/STATE.md` first. It has the helper functions, the places of the stage and the time bar, and five small faults that are still open. Then draw steps 10 to 27 with `briefs/drawer.md` and the Picture lines of STORYBOARD.md; take the number of each step out of the list in `scenes9.js` when it is drawn. The sentences 16.6, 18.2, 22.6 and 23.6 changed late: draw from the newest STORYBOARD.md.
+
+**The tracker:** Duet's mark "found-05 is in work: scenes" stands in `brief/stories/status/duet.json`. When its scenes are ready, take it away one time with `SFZ_SIDE=duet python3 tools/board.py found-05=`. Run `tools/board.py` before `tools/tracker.py`, or the numbers on the page are old.
 
 **For found-05 on the Mac, before its voice:** run `mac.sh` (the part "For the Mac" in its notes says which sentences use the numbers), and the boxes in zsh. For found-04 only the boxes in zsh: `python3 brief/runs/found-04/boxes.py zsh`.
 
