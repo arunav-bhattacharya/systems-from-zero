@@ -239,7 +239,7 @@ L = {
    "options": ["Both workers read it", "Nobody reads it", "Only the worker behind the cut reads it", "Only the worker before the cut reads it"],
    "answer": 2,
    "why": "The line begins behind the cut, so it belongs to the piece behind it. The worker before the cut stops, because its last line ended exactly at the cut. The worker behind looks at the one character before the cut. It is the end of a line, so this worker skips nothing. The rule asks only where a line begins, so each line has one reader, for each place of the cut."},
-  {"q": "A cluster gets four times as fast with each four times the nodes, up to 512 cores. With 512 cores, the job takes 10 seconds. One good program on one core takes 60 seconds. How many cores does the cluster need to win against this program?",
+  {"q": "A cluster gets four times as fast with each four times the cores, up to 512 cores. With 512 cores, the job takes 10 seconds. One good program on one core takes 60 seconds. How many cores does the cluster need to win against this program?",
    "options": ["86 cores", "512 cores", "6 cores", "1 core, because it grows so well"],
    "answer": 0,
    "why": "10 seconds x 512 cores = 5,120 seconds of work for one core. 5,120 / 60 = 85.3, so with 86 cores it needs under 60 seconds. This number is its COST. 60 / 10 = 6 compares the times and forgets how many cores the cluster used."},

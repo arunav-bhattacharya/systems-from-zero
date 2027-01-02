@@ -49,7 +49,7 @@ STAGE = {
          ]},
         {"part": 4, "title": "One hour, for the same money", "show": ALL,
          "beats": [
-             {"say": "With four full cores, the checks take forty minutes, and the reports twenty. The bank gets its list at two.", "mark": ["bank"], "move": [[W1, "req", 0], [W2, "req", 0], [MB, "msg", 900]], "notes": n(None, ("40 + 20 = 60", M), ("2:00", M))},
+             {"say": "With four full cores, the checks take forty minutes, and the reports twenty. So the list is ready at two, or a little later.", "mark": ["bank"], "move": [[W1, "req", 0], [W2, "req", 0], [MB, "msg", 900]], "notes": n(None, ("40 + 20 = 60", M), ("2:00", M))},
              {"say": "Four cores for one hour cost the same as one core for four hours.", "mark": ["machine"], "notes": n(None, ("20 cents", M), None, ("busy", M), ("busy", M))},
          ]},
         {"part": 5, "title": "More machines", "show": ALL,
@@ -61,8 +61,8 @@ STAGE = {
         {"part": 6, "title": "A machine stops", "show": ALL,
          "callout": ["warn", "Rule", "Only a full piece counts, and only one time."],
          "beats": [
-             {"say": "A node stops in the night. Another one reads its piece again, from the first line.", "mark": ["worker"], "dim": ["others"], "move": [[FM, "req", 0], [W1, "req", 500]], "notes": n(("piece 3 again", S), None, None, None, ("node 3 stopped", D))},
-             {"say": "This works only if the data is on other machines. The storage keeps six copies.", "mark": ["file"], "dim": ["others"], "notes": n(("6 copies, 3 zones", M))},
+             {"say": "A node stops in the night. Another one reads its piece again, from the first line.", "mark": ["worker"], "move": [[FM, "req", 0], [W1, "req", 500]], "notes": n(("piece 3 again", S), None, None, None, ("node 3 stopped", D))},
+             {"say": "This works only if the data is on other machines. The storage keeps six copies.", "mark": ["file"], "notes": n(("6 copies, 3 zones", M), None, None, None, ("node 3 stopped", D))},
          ]},
         {"part": 7, "title": "One good worker first", "show": ALL,
          "beats": [

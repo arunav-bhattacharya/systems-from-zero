@@ -41,7 +41,7 @@
     s += part('<defs><clipPath id="s25c"><rect x="80" y="104" width="490" height="536" rx="18"/></clipPath></defs><g clip-path="url(#s25c)"><image class="own" href="' + k.ink.src('cu8-campus-1') + '" x="78" y="86" width="1000" height="562.500"/></g>', KP(O(0, 0, E)));
     [[451, 426], [496, 420], [541, 426], [474, 484], [520, 484]].forEach(function (q, i) { s += p(k.draw('Figure', q[0], q[1], 1.95, { who: t.FRIENDS[i], nr: 1 }), O(2, L(2, '@come', i * 120), E)); });
     s += part(t.hl(594, 104, 295, 250) + t.postG(594, 104, 295, 250, 'cu14', 'the singer', 'singer', 0, '12:00:00'), KP(t.now0(O(1, '@singer', E, ['1@photo'])))) + part(t.hl(905, 104, 295, 250) + t.postG(905, 104, 295, 250, 'cu8', 'David', 'noodles', 'Come, we eat here!', '12:00:01'), KP(t.now0(O(1, '@david', E, ['1@his']))));
-    s += t.sheet(594, 370, 606, 270, O(1, '@david', E)) + t.tx(616, 408, 'five friends', O(1, '@david', E), SZ(23)) + t.cell(980, 384, 200, 40, 'in 1 second', O(2, '@second', E), 'ok', SZ(22, 'ok'));
+    s += t.sheet(594, 370, 606, 270, O(1, '@david', E)) + t.tx(616, 408, 'five friends', O(1, '@david', E), SZ(23)) + t.cell(946, 384, 234, 40, 'in the same second', O(2, '@second', E), 'ok', SZ(22, 'ok'));
     for (i = 0; i < 5; i++) { var x = 622 + i * 122; s += p(t.bigP(x, 436, 62, 112, ''), O(1, '@david', E)) + p(t.pic(x + 31, 494, 46, 31, 'noodles') + t.GOOD(x + 31, 528, 10), O(2, L(2, '@show', i * 70), E)) + t.face(x + 31, 626, .72, t.FRIENDS[i], O(1, '@david', '2@come')); }
     s += t.cell(618, 582, 558, 46, 'his friends come', O(2, '@come', E, ['2@friends']), 'ok', SZ(24, 'ok'));
     // your turn

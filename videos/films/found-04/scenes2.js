@@ -16,7 +16,7 @@
     s += part(t.hl(486, 300, 328, 42) + t.box(486, 300, 328, 42, 'blue', 20) + text(650, 328, 'rate = how many in one second', SM(21, 'blue')), KP(t.now0(O(4, '@rate', 0, ['4@rate']))));
     // the calculation
     s += t.who(80, 380, 'Emma', 'Emma', 'counts', O(2, 0, 5, ['2@emma'])) + part(t.hl(80, 364, 636, 276) + '<rect class="sheet" x="80" y="364" width="636" height="276" rx="14"/>' + text(104, 400, 'How many reads for one post?', SZ(23)), KP(O(5, 0))) + t.cell(104, 424, 320, 64, '2,000 / 20', O(5, '@thousand', '5@hundred'), '', SZ(30)) + t.cell(104, 424, 320, 64, '2,000 / 20 = 100', O(5, '@hundred', 0, ['5@hundred']), 'blue', SZ(30, 'blue')) + t.tx(200, 618, '1 post', O(5, '@post'), SM(21));
-    s += p(t.pic(200, 560, 66, 45, 'any'), O(5, '@post')) + t.arrow('M312,552 H440', 446, 552, 'r', O(5, '@reads'), '#4F7FCB') + t.tx(376, 586, '100 reads', O(5, '@reads'), SM(21)); g = ''; for (i = 0; i < 10; i++) for (j = 0; j < 10; j++) g += t.mph(472 + j * 24, 386 + i * 25.5, .66, 'wait'); s += p(g, O(5, '@hundred'));
+    s += p(t.pic(200, 560, 66, 45, 'any'), O(5, '@post')) + t.arrow('M312,552 H440', 446, 552, 'r', O(5, '@reads'), '#4F7FCB') + t.tx(376, 586, '100 reads', O(5, '@reads'), SM(21)); g = ''; for (i = 0; i < 10; i++) for (j = 0; j < 10; j++) g += t.mph(472 + j * 24, 382 + i * 23.4, .66, 'wait'); s += p(g, O(5, '@hundred')) + t.tx(580, 628, '1 phone = 1 read', O(5, '@hundred', 0, []), t.K20M);
     s += t.load(O(2, '@emma'), [O(2, '@twenty#2', 0, ['2@posts']), O(3, '@thousand', 0, ['3@read'])]);
     return { s: s, dy: 0 };
   };
@@ -27,7 +27,7 @@
     var lane = function (b, y, n, sz, kind, cap) { var g = ''; for (i = 0; i < 20; i++) g += t.pic(312 + i * 33, y + 70, 28, 38, kind); return t.sheet(80, y, 1120, 112, O(b, 0)) + t.cell(98, y + 34, 176, 44, '20 in a second', O(b, 0, 0, ['4@rate']), '', SZ(21)) + p(g, O(b, 0)) + t.tx(298, y + 36, n, O(b, sz), SZ(22)) + t.tx(1184, y + 36, cap[0], O(b, cap[1]), { a: 'end', s: 'font-size:22px;font-weight:650;fill:#22304F' }); };
     s += lane(2, 104, '20 texts, 200 bytes each', '@two', 'text', ['4,000 bytes', '@four']) + lane(3, 228, '20 photos, 2,000,000 bytes each', '@two', 'any', ['40,000,000 bytes', '@forty']);
     s += p(t.path('M980,174 H1118', '#4F7FCB', 4), O(2, '@four')) + p(t.mph(1152, 174, 1.3, 'idle'), O(2, '@phone')) + p(t.GOOD(1174, 192, 11), O(2, '@can'));
-    s += p('<rect class="own" x="980" y="272" width="204" height="58" rx="8" fill="#4F7FCB"/>', O(3, '@forty')) ;
+    s += p('<rect class="own" x="980" y="272" width="204" height="58" rx="8" fill="#4F7FCB"/>' + '<text class="own" x="1082" y="308" text-anchor="middle" style="font-size:21px;font-weight:650;fill:#fff">not to scale</text>', O(3, '@forty'));
     // one letter is one byte
     s += t.panel(80, 364, 636, 276, 'how a computer counts the size', O(1, '@computer', 2)); 'Good'.split('').forEach(function (c, i) { var o = O(1, L(1, '@letter', i * 110), 2); s += t.cell(124 + i * 140, 420, 120, 96, c, o, '', { s: 'font-size:52px;font-weight:650;fill:#22304F' }) + t.tx(184 + i * 140, 552, '1 byte', O(1, L(1, '@byte', i * 110 - 200), 2), SM(23, 'blue')); }); s += t.tx(398, 606, '4 letters = 4 bytes', O(1, '@byte', 2), SM(25, 'blue'));
     // the calculation
@@ -56,17 +56,17 @@
   };
 
   S[8] = function () {
-    var s = '', M = t.movers('s8m'), i, X0 = 112, PXX = 4.5, Y0 = 606, K8 = .33, P0 = [[1, 1], [50, 21], [90, 130], [99, 457]];
+    var s = '', M = t.movers('s8m'), i, X0 = 112, PXX = 4.5, Y0 = 594, K8 = .33, P0 = [[1, 1], [50, 21], [90, 130], [99, 457]];
     var f = function (n) { for (var j = 1; j < 4; j++) if (n <= P0[j][0]) { var a = P0[j - 1], b = P0[j], u = (n - a[0]) / (b[0] - a[0]); return a[1] * Math.pow(b[1] / a[1], u); } return 457; }, bar = function (i, n, c) { var h = Math.max(2, f(n) * K8); return 'M' + (X0 + i * PXX).toFixed(1) + ',' + Y0 + ' v-' + h.toFixed(1) + ' h3.4 V' + Y0 + ' Z '; };
     s += t.con({ M: M, main: 'TimelineCostDemoKt', x: 80, y: 104, w: 1120, H: 33, n: 5, at: [1, '@builds'], tab: [2, '@program'], typ: 's8c', title: 'Emma: a small network on her laptop, 100,000 people, shortened', head: 'load parameters of the network', rows: [['  users                  100,000', O(2, '@program+300')], ['  followers per account  mean 50.8   p50 21   p99 457   p99.9 2,733   max 67,725', O(2, '@counts+500', 0, ['2@fifty', '3@twenty', '4@four', '5@sixty'])]] });
     s += t.panel(80, 364, 636, 276, 'a sample: 100 people, one bar each', O(2, '@counts', 3)) + t.panel(80, 364, 636, 276, 'the same people, sorted by followers', O(3, 0));
     var d1 = '', d2 = '', rnd = function (v) { var q = Math.sin(v * 12.9898) * 43758.5453; return q - Math.floor(q); }, MIX = []; for (i = 1; i <= 99; i++) MIX.push(i); MIX.sort(function (a, b) { return rnd(a) - rnd(b); }); for (i = 1; i <= 99; i++) { d1 += bar(MIX.indexOf(i) + 1, i); d2 += bar(i, i); }
-    s += p('<path class="own" d="' + d1 + '" fill="#8FA3C4"/>', O(2, '@counts', '3@sorts')) + p('<path class="own" d="' + d2 + '" fill="#8FA3C4"/>', O(3, '@sorts')) + p(t.path('M104,' + Y0 + ' H704', '#8FA3C4', 2.4) + text(398, 630, 'drawn by eye, the named numbers are measured', t.K20M), O(2, '@counts'));
+    s += p('<path class="own" d="' + d1 + '" fill="#8FA3C4"/>', O(2, '@counts', '3@sorts')) + p('<path class="own" d="' + d2 + '" fill="#8FA3C4"/>', O(3, '@sorts')) + p(t.path('M104,' + Y0 + ' H704', '#8FA3C4', 2.4) + text(398, 624, 'the bars are a sketch, the numbers are measured', t.K20M), O(2, '@counts'));
     s += p(t.path('M104,' + (Y0 - 51 * K8) + ' H706', '#C98A2B', 2.4, '7 6') + text(706, Y0 - 51 * K8 - 10, 'average: 51', { a: 'end', s: 'font-size:20.5px;font-weight:650;fill:#7A5316' }), O(2, '@fifty', 0, ['2@fifty']));
     var mk = function (i, n, lab, x, y, o) { return part('<rect class="hl" x="' + (x - 76) + '" y="' + (y - 26) + '" width="152" height="36" rx="8"/>' + text(x, y, lab, SM(22, 'blue')), KP(t.now0(o))) + p('<path class="own" d="' + bar(i, n) + '" fill="#2F62C4" stroke="#2F62C4" stroke-width="2"/>' + t.path(n === 99 ? 'M522,462 H552' : 'M' + x + ',' + (y + 12) + ' L' + (X0 + i * PXX + 2) + ',' + (Y0 - f(n) * K8 - 8), '#2F62C4', 2), Object.assign({}, o, { now: [] })); };
     s += mk(50, 50, 'middle: 21', 339, 520, O(3, '@middle', 0, ['3@twenty'])) + mk(99, 99, 'p99: 457', 466, 470, O(4, '@four', 0, ['4@ninety#2']));
     s += p('<path class="own" d="M574,' + Y0 + ' V478 l16,-8 V' + Y0 + ' Z M574,462 l16,-8 V412 H574 Z" fill="#C4674F"/>' + text(706, 404, 'largest: 67,725', { a: 'end', s: 'font-size:23px;font-weight:700;fill:#8E4636' }), O(5, '@largest', 0));
-    s += t.load(ON, [ON, ON, ON, O(6, '@write')], { slots: [O(6, '@middle', 0, ['6@middle']), O(6, '@p', 0, ['6@p']), O(6, '@largest', 0, ['6@largest'])], empty: 1 });
+    s += t.load(ON, [ON, ON, ON, O(6, '@write')], { slots: [O(6, '@middle', 0, ['6@middle']), O(6, '@p', 0, ['6@p']), O(6, '@largest', 0, ['6@largest'])], empty: 1 }) + t.tx(t.LS.x + 20, t.loadY(4) + 24, 'numbers of Postly, not of the small network', O(6, '@write', 0, []), { s: 'font-size:20.5px;fill:#4A5670' });
     return k.typed(t.end(s, 6, [M.go]), 6);
   };
 

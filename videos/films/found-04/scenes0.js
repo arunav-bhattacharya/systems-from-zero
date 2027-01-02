@@ -13,7 +13,8 @@
     s += T.g('wk', T.svg(['cu22', 'cu15', 'cu20', 'cu21', 'cu25'].map(function (q, i) { return face(x + 28 + i * (w - 56) / 4, y + 358, .5, q); }).join('')) + T.row(x, y + 362, 30, 'already at another place', 21, { b: 1, c: T.CLAY, w: w, al: 'center' }));
     // beside the phone of the friend: Postly itself
     var ox = x - 262, oy = y + 150; s += T.g('ok', T.svg(d.box(ox, oy, 216, 132, 14, '#E7F5EC', 1.6, '#7FB59B') + T.tick(ox + 26, oy + 67, 10) + T.tick(ox + 26, oy + 105, 10)) + T.row(ox + 16, oy + 10, 34, 'Postly', 24, { b: 2 }) + T.row(ox + 46, oy + 51, 32, 'all parts work', 21, { b: 1, c: OK })) + T.g('ok2', T.row(ox + 46, oy + 89, 32, 'no error', 21, { b: 1, c: OK }));
-    s += post('ps', y + 94, 'cu14', 'a singer', '12:00:00', 'singer', 0, 'to 3,000,000 fans') + T.g('pd2', T.svg(d.box(x, y + 4, w, 80, 14, '#FFFFFF', 1.6, '#8EA3C6') + tl.pic(x + 50, y + 44, 76, 52, 'noodles')) + T.row(x + 100, y + 14, 30, 'David', 22, { b: 2 }) + T.row(x + 100, y + 44, 28, '12:00:01', 20.5, { c: T.MUT }));
+    var q0 = y + 108; s += T.g('ps', T.svg(d.box(x, q0, w, 288, 16, '#FFFFFF', 1.6, '#8EA3C6') + face(x + 36, q0 + 64, .6, 'cu14') + tl.pic(cx, q0 + 152, w - 24, 128, 'singer')) + T.row(x + 72, q0 + 8, 30, 'a singer', 23, { b: 2 }) + T.row(x + 72, q0 + 39, 38, '12:00:00', 31, { c: T.MUT }) + T.row(x, q0 + 226, 48, 'to 3,000,000 fans', 29, { b: 2, c: T.BLUE, w: w, al: 'center' }))
+      + T.g('pd2', T.svg(d.box(x, y + 4, w, 92, 14, '#FFFFFF', 1.6, '#8EA3C6') + tl.pic(x + 50, y + 50, 76, 52, 'noodles')) + T.row(x + 100, y + 13, 32, 'David', 23, { b: 2 }) + T.row(x + 100, y + 46, 40, '12:00:01', 31, { c: T.MUT }));
     return s;
   };
   var panel = function (B, T) {
@@ -26,7 +27,7 @@
     // the tray at the right, the five sheets of David, and the mountain in six layers that come one after the other
     var tw = w - mw - 2, base = floor - 8; s += T.svg(d.box(tx, base - 6, tw, 12, 3, c.mid, 1.5) + d.line('M' + (tx + tw - 18) + ' ' + (base + 6) + 'V' + (floor + 2), c.ink, 4));
     var five = function (top, fill, st, col) { return T.svg([0, 1, 2, 3, 4].map(function (q) { return d.box(tx + 12 + (q % 2) * 5, top + q * 13, tw - 32, 11, 1.5, fill, 1.5, st); }).join('')); };
-    s += T.g('dr', five(base - 72, c.clay, c.red) + T.svg(d.box(tx + 36, base - 54, tw - 80, 32, 7, '#FFFFFF', 1.6, c.red)) + T.row(tx + 36, base - 54, 32, 'David: 5', 21, { b: 2, c: T.CLAY, w: tw - 80, al: 'center' }));
+    s += T.g('dr', five(base - 72, c.clay, c.red) + T.svg(d.box(tx + 22, base - 71, tw - 50, 62, 7, '#FFFFFF', 1.6, c.red)) + T.row(tx + 22, base - 68, 30, 'David: 5,', 21, { b: 2, c: T.CLAY, w: tw - 50, al: 'center' }) + T.row(tx + 22, base - 40, 28, 'still waiting', 21, { b: 2, c: T.CLAY, w: tw - 50, al: 'center' }));
     for (j = 0; j < 6; j++) { var g = ''; for (i = 0; i < 9; i++) { var q = j * 9 + i, yy = base - 82 - q * 8.2, nar = Math.min(44, q * .9), off = (q * 7 % 5) * 2.4; g += d.box(tx + 4 + nar / 2 + off, yy, tw - 16 - nar, 6.4, 1, '#FFFFFF', 1.25, '#5F7FB8'); } s += T.g('m' + j, T.svg(g)); }
     s += T.g('ml', T.svg(d.box(tx + 18, B.y + 330, tw - 38, 66, 9, '#FFFFFF', 1.8, c.red)) + T.row(tx + 18, B.y + 334, 30, '3,000,000', 24, { b: 2, c: T.CLAY, w: tw - 38, al: 'center' }) + T.row(tx + 18, B.y + 362, 28, 'copies', 21, { b: 1, c: T.CLAY, w: tw - 38, al: 'center' }));
     // the board beside the machine with the one sheet; the five of David on top of the tray

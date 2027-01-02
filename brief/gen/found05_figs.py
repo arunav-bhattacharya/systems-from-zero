@@ -59,6 +59,6 @@ LS = "Two clusters of three nodes. With a shared disk, all nodes read and write 
 VS = [("Shared disk", nodes(True)), ("Shared nothing", nodes(False))]
 GSHARE = figure("They wait at the thing that they share", "The same three nodes in two designs. An arrow is a read, a write or a message.", compare(LS, 150, *VS), compare(LS, 150, *VS, wide=False), "Shared disk as Oracle describes RAC. Shared nothing as `ScalingDemo` works.")
 
-LT = "The way of a lost node: node 3 stops, its piece is still on the storage with six copies, a new node starts, and it reads piece 3 again from its first line."
-ST = [("node 3 stops", "sums are gone", "sky"), ("storage", "six copies", "lilac"), ("a new node", "starts empty", "mint"), ("piece 3", "read again", "acc")]
+LT = "The way of a lost node: node 3 stops, its piece is still on the storage with six copies, and node 1 takes piece 3 and reads it again from its first line."
+ST = [("node 3 stops", "sums are gone", "sky"), ("storage", "six copies", "lilac"), ("node 1", "takes the piece", "mint"), ("piece 3", "read again", "acc")]
 GSTORE = figure("The machine is gone, and the data is not", "Storage apart from compute: what happens after node 3 stops.", flow(LT, ST), flow(LT, ST, wide=False), "Six copies in three zones, as in the Aurora paper.")

@@ -53,9 +53,9 @@
   t.marks = function (list, q) { return t.seq(list, function (v, o, kind) { return v[0] || v[1] || v[2] ? part(t.fillG(v, q, kind), KP(o)) : ''; }); };
   // from one filling to another one in small steps during one sentence
   t.grow = function (b, w, a, z, ms, n) { var r = [], i; for (i = 1; i <= n; i++) r.push([b, w + '+' + Math.round(ms * (i - 1) / n), a.map(function (v, j) { return Math.round(v + (z[j] - v) * i / n); })]); return r; };
-  t.qname = function (o, s) { return p(text(Q.x + 10, 258, s || 'queue of copies', SZ(21)), o); };
-  t.legend = function (o, s) { return p(text(Q.x + 10, 286, s || '1 mark = 10,000 copies', { s: 'font-size:20px;fill:#4A5670' }), o); };
-  t.waits = function (list) { return t.seq(list, function (v, o, kind) { var z = v.length > 16 ? 20 : 22, w = Math.max(160, Math.ceil(k.tw2(v, z, 700)) + 6); return part('<rect class="hl' + (kind === 'bad' ? ' hbad' : '') + '" x="' + (Q.x + Q.w - w - 6) + '" y="104" width="' + (w + 10) + '" height="32" rx="9"/>' + text(Q.x + Q.w - 4, 129, v, { a: 'end', s: 'font-size:' + z + 'px;font-weight:700;fill:' + C[kind || ''][2] }), KP(o)); }); };
+  t.qname = function (o, s) { return p(text(Q.x + Q.w - 4, 258, s || 'queue of copies', Object.assign({ a: 'end' }, SZ(21))), o); };
+  t.legend = function (o, s) { return p(text(Q.x + Q.w - 4, 286, s || '1 mark = 10,000 copies', { a: 'end', s: 'font-size:20px;fill:#4A5670' }), o); };
+  t.waits = function (list, bare) { return t.seq(list, function (v, o, kind) { var z = v.length > 16 ? 20 : 22, w = Math.ceil(k.tw2(v, z, 700)) + 6; return part((bare ? '' : '<rect class="hl' + (kind === 'bad' ? ' hbad' : '') + '" x="' + (Q.x + Q.w - w - 6) + '" y="104" width="' + (w + 10) + '" height="32" rx="9"/>') + text(Q.x + Q.w - 4, 129, v, { a: 'end', s: 'font-size:' + z + 'px;font-weight:700;fill:' + C[kind || ''][2] }), KP(o)); }); };
   t.clock = function (list) { return t.seq(list, function (v, o) { var w = Math.ceil(k.tw2(v, 20.5, 650)) + 26; return part(t.hl(Q.x, 104, w, 34) + '<rect class="own" x="' + Q.x + '" y="104" width="' + w + '" height="34" rx="17" fill="#22304F"/><text class="own" x="' + (Q.x + w / 2) + '" y="128" text-anchor="middle" style="font-size:20.5px;font-weight:650;fill:#fff">' + v + '</text>', KP(o)); }); };
   // ---- the servers: 4, 5, 6 or 40 of them in the same frame
   t.servers = function (o) { return part(head(V, 'servers', 'q'), KP(t.now0(o))); };
@@ -74,16 +74,25 @@
   // look: the state of the five phones: idle | wait | paid (it has the photo) | gone
   t.look = function (list, N) { return t.seq(list, function (v, o) { return p([0, 1, 2, 3, 4].map(function (i) { return t.mph(N ? R.x + 26 : R.x + R.w / 2, RY(i), .92, typeof v === 'string' ? v : v[i]); }).join(''), o); }); };
   // ---- the ways. G = the stage is the collect design only, no middle
-  var c1 = '#5F7FB8', hz = function (a, b, o, c) { return t.arrow('M' + a + ',187 H' + (b - 5), b, 187, 'r', o, c || c1); };
-  t.w1 = function (o) { return hz(195, 214, o); }; t.w2 = function (o) { return hz(411, 428, o); }; t.w3 = function (o) { return hz(731, 748, o); }; t.w4 = function (o) { return hz(891, 908, o); }; t.w5 = function (o) { return hz(1075, 1092, o); };
-  var lx = function (i) { return i === 4 ? 424 : 434; }; // nm = 1: the phones stand beside names. The way starts at the phone in the first row, the one that reads
-  var px = function (nm) { return nm ? 1110 : 1136; };
-  t.lanePath = function (i, back, nm) { var y = RY(i); return back ? 'M414,' + y + ' H' + lx(i) + ' V' + LANE + ' H1103 V' + RY(0) + ' H' + px(nm) : 'M' + px(nm) + ',' + RY(0) + ' H1103 V' + LANE + ' H' + lx(i) + ' V' + y + ' H412'; };
-  t.lane = function (i, o, c, nm) { var y = RY(i); return t.arrow('M' + px(nm) + ',' + RY(0) + ' H1103 V' + LANE + ' H' + lx(i) + ' V' + y + ' H416', 411, y, 'l', o, c || '#4F7FCB'); };
+  var c1 = '#5F7FB8', hz = function (a, b, o, c, y) { y = y || 187; return t.arrow('M' + a + ',' + y + ' H' + (b - 5), b, y, 'r', o, c || c1); };
+  t.w1 = function (o) { return hz(195, 214, o); }; t.w2 = function (o) { return hz(411, 428, o); }; t.w3 = function (o) { return hz(731, 748, o); }; t.w4 = function (o) { return hz(891, 908, o); }; t.w5 = function (o, up) { return hz(1075, 1092, o, 0, up ? 146 : 0); }; // up: above the start of the lookup arrow, so that the two do not cross
+  var lx = function (i) { return i === 4 ? 424 : 434; }; // nm = 1: no home lists in the stage. The way starts at the left edge of the card "readers", in the first row, and goes down in the gap left of it
+  var GX = 1084, sy = function (nm) { return nm ? RY(0) : 164; };
+  t.lanePath = function (i, back, nm) { var y = RY(i); var q = [[R.x, sy(nm)], [GX, sy(nm)], [GX, LANE], [lx(i), LANE], [lx(i), y], [413, y]]; return back ? q.reverse() : q; };
+  t.lane = function (i, o, c, nm) { var y = RY(i); return t.arrow('M' + R.x + ',' + sy(nm) + ' H' + GX + ' V' + LANE + ' H' + lx(i) + ' V' + y + ' H416', 411, y, 'l', o, c || '#4F7FCB'); };
   t.rateW = function (o) { return part('<rect class="hl" x="76" y="328" width="206" height="30" rx="8"/>' + text(80, 348, '20 posts in a second', SZ(20.5)), KP(t.now0(o))); };
   t.rateR = function (o) { return part('<rect class="hl" x="962" y="328" width="242" height="30" rx="8"/>' + text(1200, 348, '2,000 reads in a second', { a: 'end', s: 'font-size:20.5px;font-weight:650;fill:#22304F' }), KP(t.now0(o))); };
   // the stage of the design "copy": all parts at once
-  t.stage = function (o, x) { x = x || {}; return t.writers(o) + t.w1(o) + t.posts(o) + t.w2(o) + t.queue(o) + t.qname(o) + t.w3(o) + t.servers(o) + t.w4(o) + (x.homes || t.homes(o, x.names)) + t.w5(o) + t.phones(o, x.named); };
+  // a flight with a list of points goes along straight lines, and each corner is a key: nothing cuts a corner
+  var fl0 = t.flights; t.flights = function (id) {
+    var F = fl0(id), add = F.add, out = F.out, Z = [], M = id + 'z';
+    F.add = function (b, at, html, d, ms) { if (typeof d === 'string') return add(b, at, html, d, ms); Z.push({ id: M + Z.length, b: b, at: at, h: html, d: d, ms: ms || 800 }); return at + 80 + (ms || 800); };
+    F.out = function (d, n) { d = out(d, n); var old = d.go, go = {}, j; for (j = 0; j <= n; j++) (function (j) { go[j] = function (mv) { old[j](mv); Z.forEach(function (q) { if (j !== q.b || !mv) { k.see(q.id, 0); return; }
+      var P = q.d, T = 0, K = [[0, P[0], 0], [q.at, P[0], 0], [q.at + 80, P[0], 1]], a = 0, S = P.map(function (v, i) { return i ? Math.abs(v[0] - P[i - 1][0]) + Math.abs(v[1] - P[i - 1][1]) : 0; }); S.forEach(function (v) { T += v; });
+      P.forEach(function (v, i) { if (!i) return; a += S[i]; K.push([q.at + 80 + q.ms * a / T, v, 1]); }); K.push([q.at + q.ms + 200, P[P.length - 1], 0]); k.fly(q.id, true, K); }); }; })(j);
+      d.go = go; d.s += Z.map(function (q) { return part('<g id="' + q.id + '">' + q.h + '</g>', { on: 0, cls: 'keep' }); }).join(''); return d; };
+    return F; };
+  t.stage = function (o, x) { x = x || {}; return t.writers(o) + t.w1(o) + t.posts(o) + t.w2(o) + t.queue(o) + t.qname(o) + t.w3(o) + t.servers(o) + t.w4(o) + (x.homes || t.homes(o, x.names)) + (x.w5 || t.w5(o)) + t.phones(o, x.named); };
   // ---- what moves: a post into its row, copies into the queue, copies into a home list ('5': the photo of David), a look and its answer
   t.write = function (F, b, at, i, kind, ms) { return F.add(b, at, t.pic(0, 0, 44, 30, kind), 'M102,' + RY(i) + ' H' + t.PX, ms || 700); };
   t.copyIn = function (F, b, at, i, s, kind, ms) { return F.add(b, at, t.numC(0, 0, s, kind), 'M' + t.PX + ',' + RY(i) + ' C420,' + RY(i) + ' 410,192 470,192', ms || 600); };

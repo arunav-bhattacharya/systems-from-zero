@@ -31,7 +31,7 @@ Film: "One post, three million copies", 25 steps. Page: `brief/gen/found04.py`, 
 | 14 | a day: average, evening, 31 December midnight; last, six servers with 15,000 | 20, 40, 60 | 4,000, 8,000, 10,000 of 12,000 | 0, 0, 2,000 more each second | copy all |
 | 15 | second 0 (12:00:00): the singer, 1 (12:00:01): David | 20 | 10,000 | 2,994,000 at 1; 2,280,005 at 120; 1,560,005 at 240; David at 299.4 | copy all |
 | 17, try 1 | the same noon | 20 | 100,000 | empty at 31; David 29 s | copy all, 40 servers |
-| 17, try 2 | the same noon | 20 | 10,000 | David at once; the last fan 500 s | copy all, small first |
+| 17, try 2 | the same noon | 20 | 10,000 | David at once; 1,560,005 at 240, then 6,000 fewer in each second (1,200,005 at 300, 840,005 at 360, 480,005 at 420, 120,005 at 480), 0 at 500: the last fan 500 s | copy all, small first |
 | 18 to 20 | the same noon | 20 | 4,001 and 4,000 | 0 | hybrid |
 | 22 | the map | - | - | - | hybrid |
 | 25 | some days later | 20 | 4,000 | 0 | hybrid |

@@ -27,7 +27,7 @@
     var s = '', i, g = '', F = t.flights('s11'), rn = function (i) { var q = Math.sin(i * 12.9898) * 43758.5453; return 14 + (q - Math.floor(q)) * 44; };
     s += t.writers(ON) + t.posts(ON) + t.w1(ON) + t.post(0, ON, 'sun') + t.post(1, ON, 'bike') + t.phones(ON, t.YOU) + t.look([[0, 0, 'idle'], [2, '@reads', 'wait'], [5, 0, 'idle']], 1) + t.rateW(ON) + t.rateR(O(2, '@thousand', 0, ['2@reads']));
     s += [0, 1].map(function (i) { return t.lane(i, O(2, '@lookups'), 0, 1); }).join('');
-    for (i = 0; i < 5; i++) { F.add(2, L(2, '@lookups', i * 150), t.qd('blue'), t.lanePath(i, 0, 1), 800); F.add(3, L(3, '@lookups', i * 150), t.qd('blue'), t.lanePath(i, 0, 1), 800); }
+    for (i = 0; i < 6; i++) { F.add(2, L(2, '@lookups', i * 170), t.qd('blue'), t.lanePath(i % 2, 0, 1), 1000); F.add(3, L(3, '@lookups', i * 170), t.qd('blue'), t.lanePath(i % 2, 0, 1), 1000); }
     s += t.design(460, 600, 'fan-out on read', 'collect at each read', O(0, 0, '3@makes')) + part(t.hl(460, 148, 600, 92) + t.box(460, 148, 600, 92, 'blue', 14) + text(760, 204, '400,000 lookups in a second', SM(31, 'blue')), KP(t.now0(O(3, '@four', 0, ['3@four']))));
     // the two sides of a follow
     s += t.sheet(80, 364, 1120, 276, O(1, 0, 2)) + t.face(220, 540, 1.3, 'cu20', O(1, 0, 2)) + t.face(1060, 540, 1.3, 'cu15', O(1, 0, 2)) + t.arrow('M298,484 H978', 984, 484, 'r', O(1, '@follow', 2), '#2F62C4') + t.tx(330, 462, 'follows', O(1, '@two', 2), SZ(26, 'blue')) + t.tx(950, 462, 'is followed', O(1, '@sides', 2), { a: 'end', s: 'font-size:26px;font-weight:650;fill:#22468F' }) + t.cell(330, 548, 620, 62, 'on average: 200 followers, follows 200', O(1, '@average', 2, ['1@hundred']), 'blue', SZ(27, 'blue'));
@@ -47,14 +47,17 @@
     s += t.homes(O(1, '@home', 0, ['1@home'])) + t.w5(O(1, '@ready'));
     t.write(F, 2, L(2, '@writes'), 1, 'bike', 700); s += t.post(1, O(2, '@writes+700', 0, ['3@stays']), 'bike', 1);
     var wy = function (i) { return 'M' + t.PX + ',' + RY(1) + ' C560,' + RY(1) + ' 760,' + RY(i) + ' ' + t.CX + ',' + RY(i); };
-    s += p([0, 1, 2, 3].map(function (i) { return t.path('M414,' + RY(1) + ' C560,' + RY(1) + ' 760,' + RY(i) + ' 904,' + RY(i), '#8FA9D6', 2.4, '3 9'); }).join(''), O(2, '@follower', '5@called')) + p([0, 1, 2, 3].map(function (i) { return t.path('M414,' + RY(1) + ' C560,' + RY(1) + ' 760,' + RY(i) + ' 904,' + RY(i), '#8FA9D6', 2.4, '3 9'); }).join(''), O(6, '@builds'));
-    for (i = 0; i < 4; i++) { F.add(2, L(2, '@gets', i * 170), t.pic(0, 0, 40, 27, 'bike'), wy(i), 850); s += p(t.pic(t.CX, RY(i), 38, 25, 'bike'), O(2, '@gets+' + (900 + i * 170), '3@number')) + t.chip(i, O(3, '@number', '6@lost', i ? [] : ['4@list'])); F.add(6, L(6, '@builds', i * 170), t.numC(0, 0, '812'), wy(i), 800); s += t.chip(i, O(6, '@builds+' + (860 + i * 170))); }
-    // the row "you": two posts from the start; the new one comes, the oldest one goes
-    s += p(t.pic(t.CX - 44, RY(0), 38, 25, 'any'), O(1, '@ready', '2@gets+600')) + p(t.pic(t.CX, RY(0), 38, 25, 'sun'), O(1, '@ready', '2@gets+600')) + p(t.pic(t.CX - 44, RY(0), 38, 25, 'sun'), O(2, '@gets+600', '3@number')) + p(t.numC(t.CX - 52, RY(0), '811'), O(3, '@number', '6@lost')) + p(t.numC(t.CX - 52, RY(0), '811'), O(6, '@builds+860'));
+    s += p([0, 1, 2, 3].map(function (i) { return t.path('M414,' + RY(1) + ' C560,' + RY(1) + ' 760,' + RY(i) + ' 904,' + RY(i), '#8FA9D6', 2.4, '3 9'); }).join(''), O(2, '@follower', '5@called'));
+    // the list "you" gets lost, and comes again out of the two rows of the record; the other lists do not change
+    var back = [[0, '811', t.CX - 52, RY(0) - 7], [1, '812', t.CX, RY(0) + 7]]; s += p(back.map(function (q) { return t.path('M414,' + RY(q[0]) + ' C560,' + RY(q[0]) + ' 760,' + q[3] + ' 904,' + q[3], '#8FA9D6', 2.8, '3 9'); }).join(''), O(6, '@builds'));
+    back.forEach(function (q, i) { F.add(6, L(6, '@builds', i * 260), t.numC(0, 0, q[1]), 'M' + t.PX + ',' + RY(q[0]) + ' C560,' + RY(q[0]) + ' 760,' + RY(0) + ' ' + q[2] + ',' + RY(0), 900); s += p(t.numC(q[2], RY(0), q[1]), O(6, '@builds+' + (960 + i * 260))); });
+    for (i = 0; i < 4; i++) { F.add(2, L(2, '@gets', i * 170), t.pic(0, 0, 40, 27, 'bike'), wy(i), 850); s += p(t.pic(t.CX, RY(i), 38, 25, 'bike'), O(2, '@gets+' + (900 + i * 170), '3@number')) + t.chip(i, O(3, '@number', i ? 0 : '6@lost', i ? [] : ['4@list'])); }
+    // the row "you": the post of Ana from the start; the one of Ben comes beside it
+    s += p(t.pic(t.CX - 48, RY(0), 38, 25, 'sun'), O(1, '@ready', '3@number')) + p(t.numC(t.CX - 52, RY(0), '811'), O(3, '@number', '6@lost'));
     s += t.cell(548, 272, 224, 36, 'Ben: 200 followers', O(2, '@follower', '5@called'), 'blue', SZ(20.5, 'blue'));
     t.readH(F, 4, L(4, '@needs'), 0, 500);
     s += t.design(450, 420, 'fan-out on write', 'copy at each post', O(5, '@called', '6@builds', ['5@called']));
-    s += p('<rect class="own" x="' + (H.x - 4) + '" y="' + (H.y - 4) + '" width="' + (H.w + 8) + '" height="' + (H.h + 8) + '" rx="17" fill="none" stroke="#B4553F" stroke-width="5"/>', O(6, '@lost', '6@builds')) + t.tx(992, 340, 'lost', O(6, '@lost', '6@builds'), SM(22, 'bad')) + t.tx(992, 340, 'built again', O(6, '@builds+900'), SM(22, 'ok'));
+    s += p('<rect class="own" x="' + (H.x + 3) + '" y="' + (RY(0) - 16) + '" width="' + (H.w - 6) + '" height="32" rx="7" fill="#F8E4DC" stroke="#B4553F" stroke-width="3"/>' + text(H.x + 12, RY(0) + 7, 'you', SZ(20.5, 'bad')) + text(t.CX - 22, RY(0) + 7, 'lost', SM(21, 'bad')), O(6, '@lost', '6@builds')) + t.tx(992, 340, 'built again', O(6, '@builds+900'), SM(22, 'ok'));
     // below
     s += t.cell(80, 364, 820, 96, 'home list = always ready', O(1, '@home', 2), 'blue', SZ(31, 'blue'));
     s += t.count(80, 364, 262, 76, 'writes', O(2, 0), [[2, 0, '0'], [2, '@writes+700', '1', 'sing', ['5@write']]]) + t.count(359, 364, 262, 76, 'copies', O(2, 0), [[2, 0, '0'], [2, '@gets+900', '1'], [2, '@gets+1070', '2'], [2, '@gets+1240', '3'], [2, '@gets+1410', '4'], [2, '@gets+1640', '200', 'sing', ['5@copies']]]) + t.count(638, 364, 262, 76, 'lookups', O(4, 0), [[4, 0, '0'], [4, '@list+500', '1', 'ok', ['4@one#2']]]);

@@ -22,7 +22,7 @@ Film: "Four times the machine, the same night", 27 steps. Page: `brief/gen/found
 | One shop on two machines? | Its sums must meet: each node sends sums to each other node (step 20). If each shop lives on one node, nobody must send (step 19) |
 | Why does the bank wait for the reports, when the sums are ready after part 1? | It takes the list only together with a report for each shop. The report is made from the sum (step 7) |
 | Who sees that a node stopped? | A program that gives out the pieces and asks each node; it needs a spare too (page, part 7) |
-| The cut wins only half. Is the big night still in time? | Yes: 6.2 / 15.2 x 240 = 97.9 minutes, ready near 2:40, 98 / 60 x 20 cents = about 33 cents (step 16, page part 5) |
+| The cut wins only half. Is the big night still in time? | Yes: 6.2 / 15.2 x 240 = 97.9 minutes, ready near 2:40, 98 / 60 x 20 cents = about 33 cents. Against the night of three hours: 6.2 / 12.8 x 180 = 87 minutes. So the film says thirty to forty minutes more (step 16, page part 5) |
 | A node stops in the night? | Its piece runs again, half sums (the sums of a piece that is not ready) are thrown away (`demos.log`, stop: 45 of 48 shops wrong with them), and the list has a number, so the bank pays once |
 | Why is the data not on the own disk? | The disk of a rented machine is often gone with the machine (step 23) |
 | One good loop in 100 ms, and a night of four hours? | The loop only adds. The check is the long work. So step 25 first asks: is one good worker enough? And the loop of the model has its numbers in memory; the box reads the file and takes the lines apart, so it needs 0.5 to 1 second |
@@ -51,7 +51,7 @@ Film: "Four times the machine, the same night", 27 steps. Page: `brief/gen/found
 | 18 (4 times the payments) | 16 cores, or 4 x 4 | 16 / 16 | 40 + 20 = 60 | 2:00 | - |
 | 19 | 4 nodes with 4 cores | - | - | - | - |
 | 20, 21 | a simulation of a quicker job: 1, 4, 16, 48, 64 nodes | - | 1025.0, 280.3, 99.7, 73.7, 76.2 ms | - | - |
-| 22, 23 (the day of step 18) | 4 nodes with 4 cores; node 3 stops at 1:30, three quarters of piece 3 are done | its piece runs again on node 1 | longer than 60 | before 3:00 | - |
+| 22, 23 (the day of step 18) | 4 nodes with 4 cores; node 3 stops at 1:30, three quarters of piece 3 are done | its piece runs again on node 1 (ready at 2:20), then 12 cores make the reports | 40 + 40 (piece 3 again) + 27 = 107, with full cores | near 2:47 | - |
 
 - One stage from step 5 on: the file left, the machine in the middle, the list and the bank with its clock right, and the time bar under it, always at the same place and with one scale: 1:00 to 5:00, the mark 3:00.
 - Colours: part 1 (checks) blue, part 2 (reports) lilac, in all bars. Talks amber. Start, end and sums of the simulation grey (29 ms).
@@ -77,7 +77,7 @@ In the cloud: Linux x86_64, 4 processors, JDK 21, 2 January 2027. Scripts and lo
 ScalingDemo (100.0, 280.3, 99.7, 73.7, 76.2 ms) and QuorumDemo: `demos.log`. They print the same everywhere.
 
 ## Calculated
-All minutes and prices of the big night; 47 x 0.5 = 23.5; 63 x 0.5 = 31.5; 1,000 / 48 = 20.8; 1,000 / 64 = 15.6; the rest (start, end, sums) 280.3 - 250 - 1.5 = 28.8, 73.7 - 20.8 - 23.5 = 29.4, 76.2 - 15.6 - 31.5 = 29.1; 6.2 / 15.2 x 240 = 97.9; 97.9 / 60 x 20 cents = 32.6; 48 x 47 = 2,256; 4 x 4,800 = 19,200.
+All minutes and prices of the big night; 47 x 0.5 = 23.5; 63 x 0.5 = 31.5; 1,000 / 48 = 20.8; 1,000 / 64 = 15.6; the rest (start, end, sums) 280.3 - 250 - 1.5 = 28.8, 73.7 - 20.8 - 23.5 = 29.4, 76.2 - 15.6 - 31.5 = 29.1; 6.2 / 15.2 x 240 = 97.9; 6.2 / 12.8 x 180 = 87.2; the night with a stopped node: 1:00 + 40 (own piece) + 40 (piece 3) = 2:20, then 4 x 4,800 = 19,200 reports of 1 s on 3 x 4 = 12 cores = 1,600 s = 27 minutes, so 2:47 (with the measured speed it is after 3:00); 97.9 / 60 x 20 cents = 32.6; 48 x 47 = 2,256; 4 x 4,800 = 19,200.
 
 ## From a source, not measured
 | Fact | Source |
@@ -100,7 +100,7 @@ The pages of AWS, the Aurora paper and the COST paper were opened again on 2 Jan
 ## For the Mac
 Close all other programs, then run in the folder `labs`: `bash ../brief/runs/found-05/mac.sh` (about 15 minutes, it writes `mac.log`). And one time `python3 brief/runs/found-05/boxes.py zsh`.
 
-The film does not need these numbers, because it shows the log of the cloud computer. They use measured seconds: step 10 (lines 4 and 5), step 16 (lines 4 and 5), step 25 (line 3); on the page the table and the figure of "One hour, for the same money". The calculation says 14.4, 10.8 and 3.6 seconds. If the Mac comes near to it, the small tables of step 10 and 16 and these sentences can take its numbers, and line 5 ("half, and not a third") and the first sentence of line 6 ("forty minutes more") of step 16 must change, with the signs "2:00 to 2:40" (step 27) and "2:15 to 2:53" (step 25), and the 98 minutes on the page (part 5). The story stays true as long as the left half hardly changes and the right half gets much shorter. With 8 and 16 workers, the checks of the left half must still stay the same.
+The film does not need these numbers, because it shows the log of the cloud computer. They use measured seconds: step 10 (lines 4 and 5), step 16 (lines 4 and 5), step 25 (line 3); on the page the table and the figure of "One hour, for the same money". The calculation says 14.4, 10.8 and 3.6 seconds. If the Mac comes near to it, the small tables of step 10 and 16 and these sentences can take its numbers, and line 5 ("half, and not a third") and the first sentence of line 6 ("thirty to forty minutes more") of step 16 must change, with the signs "2:00 to 2:40" (step 27) and "2:15 to 2:53" (step 25), and the 98 minutes on the page (part 5). The story stays true as long as the left half hardly changes and the right half gets much shorter. With 8 and 16 workers, the checks of the left half must still stay the same.
 
 ## Concepts
 | Concept | Kind | Step of the film | Part of the page |
@@ -124,7 +124,7 @@ The film does not need these numbers, because it shows the log of the cloud comp
 | serverless, microservices | boxes of the page | - | 7, 8 |
 
 ## Readers
-A fresh reader found 43 points, all worked in. A second reader has not looked.
+Two fresh readers found 43 + 23 points, all worked in.
 
 ## To run
 Nothing is left.

@@ -113,9 +113,11 @@ The small night, measured with a real file. It is the middle of seven runs, on a
 
 {TABLE}
 
-Calculated, it is 10.8 seconds before the cut and 3.6 after it. So the real cut wins half of the time, and not two thirds.
+Each number is the middle of its own seven, so checks and reports do not always add up to the last column.
 
-With the speed of this rented machine, the big night is about 98 minutes: ready near 2:40, for about 33 cents. It is still in time.
+Calculated with four workers, checks and reports together take 10.8 seconds before the cut and 3.6 after it. Measured, it is 12.8 and 6.2. So the real cut wins half of the time, and not two thirds.
+
+With the speed of this rented machine, the big night is about 98 minutes: ready near 2:40, for about 33 cents. Measured against the night of three hours, it is 87 minutes (6.2 / 12.8 x 180). It is still in time.
 
 Why? Alone, one worker needs about 11 seconds for the checks on this machine. Four equal programs at the same moment need about 17 seconds each. So the cores slow each other. One possible reason: a rented core is often only half of a real one. Measure on the machine that you will pay for.
 
@@ -131,11 +133,11 @@ To take a bigger machine is to scale up. To take more machines is to scale out. 
 
 | They share | Each node has | They wait |
 |---|---|---|
-| the memory (one big machine) | - | for the same sum or lock |
+| the memory (one big machine) | - | at the same sum |
 | the disk | cores and memory | for the disk, and for each other at a change |
 | nothing | cores, memory and a disk | for messages over the network |
 
-Oracle RAC is a known database with a shared disk. Two nodes must not change the same block of data at the same time. So they send the block to each other over the network.
+Oracle RAC is a known database with a shared disk. Two nodes must not change the same piece of data at the same time. So they send the same piece of data to each other over the network.
 
 With shared nothing, each shop lives on one node. Then a program must know where, and one very large shop makes its node late. The lesson "Splitting data: key ranges, hashes and tenants" builds this.
 
@@ -148,11 +150,11 @@ If the sums of one shop are on several nodes, they must meet. Each node finishes
 
 The box simulates a quicker job. It only adds up 1,000,000 payments, with no check. One talk takes 0.5 milliseconds:
 
-| Nodes | Work | Talks of one node | Start, end, sums | All |
+| Nodes | Work, ms | Talks of one node, ms | Start, end, sums, ms | All, ms |
 |---|---|---|---|---|
-| 4 | 250 ms | 1.5 ms | about 29 ms | 280.3 ms |
-| 48 | 20.8 ms | 23.5 ms | about 29 ms | 73.7 ms |
-| 64 | 15.6 ms | 31.5 ms | about 29 ms | 76.2 ms |
+| 4 | 250 | 1.5 | about 29 | 280.3 |
+| 48 | 20.8 | 23.5 | about 29 | 73.7 |
+| 64 | 15.6 | 31.5 | about 29 | 76.2 |
 
 This is a model with fixed times, so 48 is no number for your system. But the form is general: the work gets smaller, and the talk grows. The Universal Scalability Law adds this to Amdahl's law: α is the serial share, and β is the price of each pair. The lab builds it.
 
@@ -194,7 +196,7 @@ P7 = """Begin with one good worker on one machine, and go up only when a number 
 
 Fernpay needs the second line. If its machine stops at 1:15, a new one can be ready before 3:00. This works only if the file is also on other machines, and if somebody or a program starts the new machine at once. After a later stop, it can be too late: then a second machine must be ready.
 
-How large is "one machine"? AWS rents one with 1,920 cores (it counts half cores, "vCPU") and 32 TB of memory.
+How large is "one machine"? AWS rents one with 1,920 vCPUs and 32 TB of memory. A vCPU is often half of a real core.
 
 A cluster must first win against one good program. In the simulation, one loop on one core adds up 1,000,000 payments in 100.0 milliseconds. A node needs ten times longer for each payment, because each line goes through more programs. So 16 nodes need 99.7 milliseconds: as much as one good loop. The loop of the simulation has its numbers already in memory. The box also reads the file and takes each line apart, so it needs longer.
 
