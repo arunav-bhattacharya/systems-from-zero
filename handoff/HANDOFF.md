@@ -59,7 +59,7 @@ Then update the artifact with `brief/stories/status/index.html`: first read its 
 
 ### Notes of Duet
 
-**State of 2 January 2027, 02:00 (Phoenix). Duet has stopped. The Mac has all lessons and all steps, until the owner says something else.** The last commit of Duet begins with "Handover of Duet, final".
+**State of 2 January 2027, 01:45 (Phoenix). Duet has stopped. The Mac has all lessons and all steps, until the owner says something else.** The last commit of Duet begins with "Handover of Duet, final".
 
 | Lesson | Ready | Left |
 |---|---|---|
