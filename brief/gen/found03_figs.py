@@ -39,11 +39,11 @@ LATE = figure("48 seconds late, and still full work", "One request in the full q
 
 LB = "Bars: requests in one second, at second 100. Three retries at once: 3,200. With a pause: 3,194. The servers can do 1,000. With a budget of ten percent: 880."
 RB = [("3 retries at once", 3200, "3,200", "stone"), ("3 retries, with a pause", 3194, "3,194", "stone"), ("the servers can do", 1000, "1,000", "mint"), ("budget of 10%", 880, "880", "stone")]
-BUDGET = figure("Only the budget makes fewer requests", "Requests in one second, one minute after the fault, and what both servers can do.", bars(RB, 3200, LB, 3), bars(RB, 3200, LB, 3, wide=False), "From `RetryStormDemo` with `retry`, `pause` and `budget`, second 100.")
+BUDGET = figure("A pause does not make fewer requests, and a budget does", "Requests in one second, one minute after the fault, and what both servers can do.", bars(RB, 3200, LB, 3), bars(RB, 3200, LB, 3, wide=False), "From `RetryStormDemo` with `retry`, `pause` and `budget`, second 100.")
 
-LR = "Bars: seconds after the end of the fault until the answers are good again. Budget and old requests thrown away: 0. No retry: 37. Budget alone: 77. Three retries, with or without a pause: not in this run of 160 seconds."
-RR = [("budget + throw away", 0, "0 s", "mint"), ("no retry", 37, "37 s", "stone"), ("budget alone", 77, "77 s", "stone"), ("3 retries, with a pause", 160, "never", "stone"), ("3 retries at once", 160, "never", "stone")]
-RULES = figure("With both cures, all is good when the fault ends", "Seconds from the end of the fault until the answers are good again.", bars(RR, 160, LR, 0), bars(RR, 160, LR, 0, wide=False), "From `RetryStormDemo`. The run ends 160 seconds after the fault; \"never\" means: not in this run.")
+LR = "Bars: seconds after the end of the fault until the answers are good again. Budget and old requests thrown away: 0. Three retries and old requests thrown away: 0. No retry: 37. Budget alone: 77. Three retries, with or without a pause: not in this run of 160 seconds."
+RR = [("budget + throw away", 0, "0 s", "mint"), ("3 retries + throw away", 0, "0 s", "stone"), ("no retry", 37, "37 s", "stone"), ("budget alone", 77, "77 s", "stone"), ("3 retries, with a pause", 160, "never", "stone"), ("3 retries at once", 160, "never", "stone")]
+RULES = figure("Throw old requests away, and all is good at once", "Seconds from the end of the fault until the answers are good again.", bars(RR, 160, LR, 0), bars(RR, 160, LR, 0, wide=False), "From `RetryStormDemo`. A look at an old request is free here. The run ends 160 seconds after the fault; \"never\" means: not in this run.")
 
 WHY = figure("\"Why\" finds a repair, \"who\" finds a person", "The same evening, with two first questions.",
     *two("Two reviews of the same evening. Who did it: a colleague, be more careful, and the next disk starts the same storm. Why was it possible: the retries had no limit, a budget by Max until Friday, and the next fault costs 30 seconds.",

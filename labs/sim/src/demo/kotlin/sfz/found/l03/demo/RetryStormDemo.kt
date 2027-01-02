@@ -60,6 +60,8 @@ data class App(
     val skipOld: Boolean = false,
     /** The price of such a look: a part of the work of one payment. */
     val skipCost: Double = 0.0,
+    /** The work of a request whose payment is already made: 1 is the full work of a payment, 0 is free. */
+    val repeatCost: Double = 1.0,
     /** The queue has an end. A request that finds it full is lost, and its phone waits for nothing. */
     val queueHolds: Int = 50_000,
     /** In these seconds nothing works, and at the end the queue is empty: both servers start again. */
@@ -83,7 +85,7 @@ fun play(app: App, rule: RetryRule, count: Count? = null): List<Row> {
     val clocks = ArrayDeque<Request>()                                   // the phones that wait, the oldest first
     val paused = PriorityQueue<Pair<Int, Request>>(compareBy { it.first })
     val answered = HashSet<Int>()                                        // only the payments of the last seconds
-    val made = HashSet<Int>()                                            // only if somebody counts
+    val made = HashSet<Int>()                                            // only if somebody needs it
     val rows = ArrayList<Row>()
     var next = 0
     var newPart = 0.0
@@ -111,7 +113,7 @@ fun play(app: App, rule: RetryRule, count: Count? = null): List<Row> {
         while (work >= 1.0 && queue.isNotEmpty()) {
             val r = queue.pollFirst()
             if (app.skipOld && now > r.until) { work -= app.skipCost; continue }
-            work -= 1.0
+            work -= if (app.repeatCost < 1.0 && !made.add(r.payment)) app.repeatCost else 1.0
             if (now <= r.until && answered.add(r.payment)) good++ else late++
             if (count != null && made.add(r.payment)) { if (now <= r.until) count.seen++ else count.madeTooLate++ }
         }

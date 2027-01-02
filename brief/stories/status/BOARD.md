@@ -2,14 +2,14 @@
 
 Words = script of the film, page, diagram, notes. Scenes = the pictures of the film. Check = a fresh checker looked at all of it. This file is made by `tools/board.py`.
 
-**Ready of 158: words 21, scenes 21, check 20.** The voices and the films: `python3 tools/filmq.py status`.
+**Ready of 158: words 22, scenes 21, check 20.** The voices and the films: `python3 tools/filmq.py status`.
 
 | Lesson | Words | Scenes | Check | Open |
 |---|---|---|---|---|
 | **What data systems are for** | | | | |
 | found-01 What a data system is: the record and its copies | ready | ready | ready | 4 to run later (notes) |
 | found-02 Latency, percentiles and the tail | ready | ready | ready | 1 to run later (notes) |
-| found-03 Faults, failures and the people who run systems | in work |  |  |  |
+| found-03 Faults, failures and the people who run systems | ready | in work |  | 4 to run later (notes) |
 | found-04 Describing load: the home timeline |  |  |  |  |
 | found-05 Growing past one machine: shared-nothing, shared-disk and the cloud |  |  |  |  |
 | found-06 Systems people can live with: operability, simplicity and change |  |  |  |  |

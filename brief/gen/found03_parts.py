@@ -21,8 +21,8 @@ And this is the evening:
 | Time | What happens |
 |---|---|
 | 21:00 | server 2 gets a new version, and is gone for 30 seconds |
-| 21:20 | Max starts both servers again. It helps for three seconds |
-| 23:00 | Max lets only one of four new payments in. Four minutes later, the app works |
+| 21:20 | Max empties the queue, and starts both servers again. It helps for three seconds |
+| 23:00 | Max lets only one of four new payments in. The others get a clear no. Four minutes later, the app works |
 
 No part was broken after 21:01. The phones themselves kept the app on the ground, because each one asked again.
 
@@ -87,7 +87,7 @@ So "no answer" never means "not paid". A retry is a request that is sent again. 
 
 1. The phone makes the number one time, before the first request.
 2. Each retry carries the same number.
-3. Both servers use one list of paid numbers. A server saves the number and the payment in one step.
+3. Both servers use one list of paid numbers. A server saves the number and the payment in one step. Both need this list, as they need the drive, so the list needs a spare too.
 4. If the number is in the list, the server moves no money. It only answers "paid" again.
 
 The lesson "Partial failure: networks that lose, delay and duplicate" builds this, with all cases.
@@ -109,7 +109,7 @@ after 4 s: 4 x 300 = 1,200 wait
 wait: 1,200 / 500 = 2.4 s
 ```
 
-The phone waits only two seconds. So from now on, the answers come too late, and the phones send retries. In one second, these requests come in:
+The phone waits only two seconds. So a request that comes in now gets its answer too late. About two seconds later, the first phones send retries. Some seconds later, these requests come in each second:
 
 | Who | Requests |
 |---|---|
@@ -119,7 +119,9 @@ The phone waits only two seconds. So from now on, the answers come too late, and
 | phones from 6 seconds ago | 800 |
 | together | 3,200 |
 
-When server 2 comes back, both do 1,000 in a second. But the queue is full with 50,000, so a request waits 50 seconds. The servers answer phones that gave up long ago. The number of good answers in a second is called goodput, and it is zero.
+Here, a retry costs the server as much work as a new payment, also if the payment is already made. In real life, the look into the list can be cheaper. Measured: at a tenth of a payment, the storm stays. At a twentieth, it ends by itself at second 163.
+
+When server 2 comes back, both do 1,000 in a second. But the queue is full with 50,000, so a request waits 50 seconds. A request that finds the queue full gets lost, and its phone waits for nothing. The servers answer phones that gave up long ago. The number of good answers in a second is called goodput, and it is zero.
 
 This state is a retry storm. The general name is metastable failure: a push brings a system into a bad state, and it stays there when the push is over. A study of 22 such failures in real companies found that retries kept more than half of them alive.
 
@@ -130,8 +132,10 @@ What helps in the middle of a storm?
 | You do | Result in the simulation |
 |---|---|
 | wait, two hours | 0 good answers |
-| start both servers again, with an empty queue | good for 3 seconds, then 0 |
+| empty the queue, and start both servers again | good for 3 seconds, then 0 |
 | let in 200 of 800 payments for 5 minutes | the queue gets empty, and then all 800 are good |
+
+The other 600 phones get a clear no at once: please try again in some minutes. They send no retry.
 
 The edge is easy: 1,000 / 4 = 250. Below 250 new payments in a second, the servers win. So let in fewer, and wait until the queue is empty. Only then open again, best in small steps. If you open too early, the storm comes back: after two minutes with 200, it did.
 
@@ -153,6 +157,8 @@ Now the budget. A phone cannot know how many others ask. The program before the 
 1. Each new payment puts 0.1 of a coin into the jar. The jar holds ten coins at most.
 2. Each retry takes one coin.
 3. With less than one coin, the front program says "no, do not ask again" at once.
+
+After this no, the phone shows: we do not know it yet. An older request of this payment can still wait in the queue.
 
 ```text
 800 x 0.1 = 80 retries at most
@@ -190,7 +196,9 @@ The result of all rules, on the same evening:
 | three retries, old ones thrown away | 500 in a second | 40 |
 | budget, and old ones thrown away | 500 in a second | 40 |
 
-The first column is for the steady state. In the first seconds of the fault, all rules give 500.
+In ten minutes, the budget alone still made 81,207 payments too late. With both cures, it was 0.
+
+The column in the middle is for the steady state. In the first seconds of the fault, all rules give 500.
 
 Throwing away is enough here, because a look is free in this simulation. In real life, a server must receive and read a request before it can throw it away.
 
@@ -235,7 +243,7 @@ In the lab, the same storm has shorter times: a timeout of 200 ms, a fault of 5 
 
 Next action: do the box. Then search for the word `retry` in your own code."""
 
-ANALOGY = ("A radio station has one phone line, and the first caller wins a bicycle. A thousand listeners call at the same moment. All but one hear the busy sign, and press redial at once. After a minute, the bicycle is gone, and the line is still busy. Now a woman wants to report an accident, and she cannot get through.\n\n"
+ANALOGY = ("A radio station has one phone line, and the first caller wins a bicycle. A thousand listeners call at the same moment. All but one hear the busy sign, and press redial at once. The bicycle goes after one minute. The radio does not say it, so all still press redial. Now a woman wants to report an accident, and she cannot get through.\n\n"
            "So the line is the servers, the listeners are the phones of the guests, and redial is a retry. The bicycle is the fault: it only starts the storm.\n\n"
            "The picture stops here. A busy line says no at once, and has no more work with you. A server takes each request into its queue, and works on it also when nobody waits any more.")
 

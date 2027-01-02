@@ -67,7 +67,7 @@ TRIES = {
   "code": box(ONE % "ErrorHandlerDemo")},
  "storm": {"title": "Start again, or let fewer in", "minutes": 4,
   "steps": ["`evening() { ... }` makes a small command of its own. `$1` is the word after it, so `evening restart` gives the word `restart` to the demo.",
-            "`restart`: from second 100 to 129, both servers start again. The phones go on with their retries in this time. Look at the seconds 130 to 133.",
+            "`restart`: at second 100, the queue gets empty, and both servers start again until second 129. The phones go on with their retries in this time. Look at the seconds 130 to 133.",
             "`quarter`: from second 100 to 399, only 200 new payments may come in. Look at `waiting`, and find the time when `good` comes back.",
             "Then look at second 400: all 800 payments come again."],
   "code": box(EVENING.strip() + "\nevening restart\nevening quarter")},
@@ -85,7 +85,7 @@ TRIES = {
   "steps": ["Read the three lines in the box. Each one names a person.",
             "Write each line again, so that it says what the system allowed. Invent the details that you need.",
             "Then write one repair for each line. It must change a program, an alarm or a test."],
-  "code": {"lang": "text", "title": "three lines of a review", "src": "1. A developer ran a change\n   on the wrong database.\n2. The person on call was too slow.\n3. The testers did not test\n   the error.\n"}},
+  "code": {"lang": "text", "title": "three lines of a review", "src": "1. A developer ran a change\n   on the wrong database.\n2. The person on call\n   was too slow.\n3. The testers did not test\n   the error.\n"}},
 }
 AFTER = {
  "evening": "The last second with good answers in this table is 15. From second 40 on, the servers do 1,000 in a second, and each answer is late. The simulation has no random part here, so your output is the same.",
@@ -131,7 +131,7 @@ L = {
   {"id": "found-01", "idea": "A key is a name that belongs to one payment only."}
  ],
  "warmup": {
-  "q": "Two servers can do 1,000 requests in a second, and 800 payments come in. One server is gone for 30 seconds. A phone waits 2 seconds, and then it sends up to three retries. Then the server works again. When do good answers come back?",
+  "q": "Two servers can do 1,000 requests in a second, and 800 payments come in. One server is gone for 30 seconds. A phone waits 2 seconds, and then it sends up to three retries. A retry costs as much work as a new request. Then the server works again. When do good answers come back?",
   "options": ["At once, because both servers work again",
               "About 10 seconds later, when the queue is empty",
               "About 30 seconds later, as long as the fault took",
@@ -142,7 +142,7 @@ L = {
  "sections": T.sections(FIGS, TRIES, REFS),
  "analogy": T.ANALOGY,
  "in_your_world": "You have retries that you did not write. Many libraries for the web, for databases and for the cloud send them by themselves. Search for `retry`, and look into the settings of each library that calls another computer.\n\nFor each place, write two numbers: how many requests it can make of one, and how many calls you have in a second. Multiply them, and compare the result with what the other side can do. If it is more, that place needs a budget.",
- "mistake": "The usual mistake is to add a longer pause, and to call the program safe. A pause with a random part is good when a line is cut for one second. But each payment still sends four requests. In the simulation, 3,194 requests came in second 100, against the 1,000 that the servers can do. So count all retries in one place, and give them a limit together.",
+ "mistake": "The usual mistake is to add a longer pause, and to call the program safe. A pause with a random part is good if the line is cut for one second, and each request gets a no at once. But here, each payment still sends four requests. In the simulation, 3,194 requests came in second 100, against the 1,000 that the servers can do. So count all retries in one place, and give them a limit together.",
  "compare": {
   "title": "A phone that decides alone, and one place that counts",
   "a": {"label": "Each phone alone: 3,200 requests", "lang": "kotlin", "title": "Alone.kt",
@@ -154,7 +154,7 @@ L = {
  "worked": {
   "title": "Will it get good again? Four lines to calculate",
   "steps": [
-   {"say": "Take another app. Its servers can do 600 requests in a second, and 400 payments come in. Each program that calls sends up to two retries. First: how many requests does one payment make at most?", "lang": "text",
+   {"say": "Take another app. Its servers can do 600 requests in a second, and 400 payments come in. Each program that calls sends up to two retries, and a retry costs as much work as a new request. First: how many requests does one payment make at most?", "lang": "text",
     "code": "1 + 2 = 3 requests"},
    {"say": "Now the worst second: no answer is good, and all callers ask again.", "lang": "text",
     "code": "400 x 3 = 1,200 requests\n1,200 > 600: a storm can stay"},
@@ -205,7 +205,7 @@ L = {
                "No problem, because the second server is a spare part"],
    "answer": 1,
    "why": "Both servers run, but no customer can buy, so the promise is broken. The database alone can stop everything. A second server does not help against a fault in a part that both need."},
-  {"q": "A server can do 1,000 requests in a second. 300 payments come in, and each caller sends up to four retries. A fault of one minute ends. Can a storm stay?",
+  {"q": "A server can do 1,000 requests in a second. 300 payments come in, and each caller sends up to four retries. A retry costs as much work as a new request. A fault of one minute ends. Can a storm stay?",
    "options": ["No, because 300 is less than 1,000",
                "Yes, because 300 x 5 = 1,500 requests can come in a second",
                "No, because after four retries each caller gives up",
@@ -250,7 +250,7 @@ L = {
  },
  "deeper": {
   "minutes": 6,
-  "body": "Retries multiply when programs call each other in a row. The Google SRE book has an example: three retries in each of four places can make 64 requests to the database from one click. So let only one place send retries: the one directly before the part that does not answer. The others pass the error on.\n\nThe same book tells how to end such a storm: first repair the cause. Then let in much less, sometimes only one percent, until the servers are well. Then let in more, step by step. This is the evening of Max, in better order.\n\nThe front program can also say \"no, do not ask again\". The book gives this answer a name of its own, so that no caller sends a retry after it."
+  "body": "Retries multiply when programs call each other in a row. The Google SRE book has an example: three places in a row, and each one sends up to three retries. Then one click can make 4 x 4 x 4 = 64 requests to the database. So let only one place send retries: the one directly before the part that does not answer. The others pass the error on.\n\nThe same book tells how to end such a storm: first repair the cause. Then let in much less, sometimes only one percent, until the servers are well. Then let in more, step by step. This is the evening of Max, in better order.\n\nThe front program can also say \"no, do not ask again\". The book gives this answer a name of its own, so that no caller sends a retry after it."
  },
  "sources": [
   {"title": "Google SRE book: Addressing Cascading Failures", "url": CASC},

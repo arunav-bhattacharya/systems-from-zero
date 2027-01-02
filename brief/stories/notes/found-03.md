@@ -8,7 +8,8 @@ The words are ready. The film is not drawn, and no voice is recorded.
 - The fault: server 2 of two gets a new version and is gone for 30 seconds. One server alone can do 500, and 800 come in. So the same fault is harmless on Monday (400) and a failure on Friday.
 - The timeout is 2 seconds, and not 200 ms: a phone over a mobile network. So the four groups of a second are easy to count: now, 2, 4 and 6 seconds ago.
 - Why two hours: the same phones do not go on for two hours. Each one gives up after 8 seconds. But each second brings 800 new guests with four requests each. Measured: zero good answers after two simulated hours.
-- How it ends: a new start of both servers helps for three seconds (measured). Then Max lets in one of four new payments, and the queue is empty after about four minutes (measured).
+- How it ends: to empty the queue and start both servers again helps for three seconds (measured, 2,909 good answers). Then Max lets in one of four new payments, the others get a clear no and send no retry, and the queue is empty after about four minutes (measured).
+- The storm needs one rule: a retry costs the server as much work as a new payment, also if the payment is already made. The film says it in step 12. Measured: at a tenth of this work the storm stays, at a twentieth it ends at second 163, and with a free look at second 77.
 - "Nobody can pay" became "no phone shows the word paid": the servers still make most of the payments, far too late (427,243 of 480,000 in ten minutes). So the review also gives money back.
 - The budget alone is slow: good again from second 117, 77 seconds after the fault, because 11,000 old requests wait. No retry at all is quicker (second 77). Only with "throw old requests away" all is good when the fault ends.
 - "Throw away" alone is enough in the demo, because a look is free there. If a look costs half of a payment, the storm stays, and with the budget it ends. So both.
@@ -46,7 +47,9 @@ The words are ready. The film is not drawn, and no voice is recorded.
 | 19 budget, second 39, 60, 100, 120 | 880, 880, 880, 800 | 10,982, 8,462, 3,662, 930 | 0, 0, 0, 1,000 | one, then both |
 | 20 both cures, second 20 | 880 | 1,761 | 500 | server 1 only |
 | 20 both cures, second 40, 60 | 800, 800 | 1,560, 0 | 1,000, 800 | both |
-| 27 | 800, 880, 800 | as in step 20 | 800, 500, 800 | as in step 20 |
+| 27 | 800, 880, 800 | as in step 20 | 800, 500, 1,000 for some seconds, 800 | server 2 only, then both |
+
+- In step 27, server 1 is the one that stops. The third server of step 24 is not there yet ("next month").
 
 - Typed commands: RetryStormDemo with `retry` (step 13) and `budget` (step 19). All others appear.
 
@@ -63,6 +66,8 @@ On the Mac (Apple M2 Max, macOS 27.0.1, JDK 25), 1 January 2027. Scripts and log
 | Monday with 400, and a third server: all answers good in the fault | `demos.log`, NightDemo 8 |
 | 15,000 of 24,000 good answers in the fault with "throw away", 2,669 without | `demos.log`, NightDemo 9 |
 | The line cut for one second: 776 not paid, or none with a pause | `demos.log`, NightDemo 10 |
+| The price of a repeat of a payment that is already made, 0 to 1 | `demos.log`, NightDemo 12 |
+| The full evening in one run: 0 good answers from 21:01 to 23:00, except 2,909 after the new start; all good after 23:05 | `demos.log`, NightDemo 13 |
 | Payments made too late in ten minutes | `demos.log`, NightDemo 11 |
 | Two servers and one drive, one million days: 94 and 1,075 | `demos.log`, TwoServersDemo |
 | The boxes of the page, two times in one console, in zsh and bash; each box alone in a new terminal, and in a wrong folder | `boxes.log`, `boxes-bash.log`, `guards.log` |

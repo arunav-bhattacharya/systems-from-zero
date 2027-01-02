@@ -56,4 +56,12 @@ fun main() {
         val c = Count(); play(a.copy(seconds = 600), r, c)
         println("%-8s %,d payments, %,d saw paid, %,d made too late".format(name, c.payments, c.seen, c.madeTooLate))
     }
+    println("== 12. a request of a payment that is already made costs less work than a new payment")
+    for (cost in listOf(1.0, 0.5, 0.2, 0.1, 0.08, 0.06, 0.05, 0.02, 0.0))
+        line("a repeat costs $cost of a payment, 3 retries", app.copy(seconds = 600, repeatCost = cost), UpTo4())
+    for (cost in listOf(0.1, 0.05)) line("a repeat costs $cost, two hours", app.copy(seconds = 7_200, repeatCost = cost), UpTo4())
+    println("== 13. the full evening: second 1,200 = 21:20 both servers start again, second 7,200 = 23:00 only 200 of 800 for 5 minutes")
+    val evening = play(app.copy(seconds = 7_800, restart = 1_200..1_229, letIn = mapOf(7_200..7_499 to 200)), UpTo4())
+    rows(evening, listOf(9, 60, 1_199, 1_230, 1_231, 1_232, 1_233, 3_600, 7_199, 7_440, 7_460, 7_499, 7_500, 7_799))
+    println("good answers from second 60 to 7,199: %,d".format(evening.filter { it.t in 60..7_199 }.sumOf { it.good }))
 }
