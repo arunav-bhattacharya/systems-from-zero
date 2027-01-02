@@ -47,7 +47,7 @@ The state of each step is in `QUEUE.md`. The eight finished films are on the pre
 
 **Fourth release of 1 January 2027, 17:16 (yes of the owner):** found-01, and one reminder sentence on the page of found-02. Built from the state of `d8bacec`: this is now the **live commit** for `tools/relref.sh`. Live check: 158 lessons, 21 with a film, 0 wrong; both pages play, wide and phone. The version before it in Cloudflare: `4bed7f98-f77a-4c34-b27e-d06324a27e51`.
 
-**Where the work stands (1 January 2027, 17:20; weekly limit at 99 percent):** nothing is in work. Next: found-03 in course order, from the words, and found-04 beside it. Ask the owner before the next release.
+**Where the work stands (1 January 2027, 17:20; weekly limit at 99 percent):** a writer works on the words of found-03; its files on the Mac of the owner can be unfinished, and the top of `brief/stories/notes/found-03.md` says what is done. Next: a fresh reader for found-03, and found-04 beside it. Ask the owner before the next release.
 
 **New title of found-01 (1 January 2027, live):** "What a data system is: the record and its copies", because decision A moved "two kinds of work" to store-11.
 
