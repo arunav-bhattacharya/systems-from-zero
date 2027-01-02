@@ -38,7 +38,8 @@ SPREAD = r"""
   -P main=sfz.found.l04.demo.TimelineCostDemoKt"""
 TRIES = {
  "noon": {"title": "Play the noon of the singer", "minutes": 4,
-  "steps": ["Open a terminal in the folder `labs`. All boxes of this lesson run there. They write nothing outside of this folder, and you can run each one again, in any order.",
+  "steps": ["Open a terminal in the folder `labs`. All boxes of this lesson run there. They change none of your own files, and you can run each one again, in any order.",
+            "The first run can take some minutes, because Gradle loads its parts from the internet.",
             "`if [ ! -x gradlew ]` asks: is the file `gradlew` missing here? `then` prints STOP in this case. `else` begins all other lines, and `fi` ends them.",
             "`./gradlew :sim:demo` starts a demo of the part `sim`. `-P main=` names the program, and `-P args=` gives it one word.",
             "`--console=plain` and `-q` hide the messages of Gradle. The `\\` at the end of a line means: the command goes on in the next line.",
@@ -83,7 +84,7 @@ sed -n '/^class FanOutOnRead/,/^}/p' \
  "own": {"title": "Find the largest one in a list", "minutes": 4,
   "steps": ["`printf '%s\\n'` prints each word in a line of its own. Each word is the customer of one order.",
             "`sort` puts equal names together. `uniq -c` counts equal lines that stand together. `sort -n` puts the smallest number first.",
-            "For your own file, write `cat orders.txt` in place of the `printf` line, if each line of the file is one name.",
+            "For your own file, write `cat orders.txt |` in place of the `printf` line. Keep the sign `|` at the end. The file must be in the folder `labs`, with one name in each line.",
             "Write down two numbers: the one in the middle, and the last one."],
   "code": box(r"""
 printf '%s\n' ana ben cleo ana dan ana eli ana ben ana |
@@ -126,7 +127,7 @@ L = {
   "q": "A social app has 100,000 people. On average, each one has 51 followers. The app copies each new post for each follower, 5,000 copies in a second. Which number decides if each post reaches all its followers in 5 seconds?",
   "options": ["The average of 51 followers", "The number of all people, 100,000", "The followers of the largest account", "The number of people who are online"],
   "answer": 2,
-  "why": "In the small network of this lesson, the average is 51, and the largest account has 67,725 followers. One post of this account needs 67,725 copies: 13.5 seconds. The average and the sum hide this one account."
+  "why": "In the small network of this lesson, the average is 51, and the largest account has 67,725 followers. One post of this account needs 67,725 copies: 13.5 seconds. The average and the number of all people hide this one account."
  },
  "sections": T.sections(FIGS, TRIES, REFS),
  "analogy": T.ANALOGY,
@@ -138,19 +139,19 @@ L = {
         "src": "fun share(author: Int, post: Long) {\n    record(author, post)\n    for (f in followers(author)) {\n        queue.add(Copy(f, post))\n    }\n}"},
   "b": {"label": "With a threshold: 0 copies", "lang": "kotlin", "title": "Hybrid.kt",
         "src": "val threshold = 10_000 * 5\n\nfun share(author: Int, post: Long) {\n    record(author, post)\n    if (count(author) > threshold) {\n        return\n    }\n    for (f in followers(author)) {\n        queue.add(Copy(f, post))\n    }\n}"},
-  "note": "A sketch of the two rules, for the post of the singer. The right one needs a change in the read too: it must look into the rows of the large accounts."
+  "note": "A sketch of the two rules, for the post of the singer. The right one needs a change in the read too: it must look into the rows of the large accounts. In a real app, a list of large accounts decides, and not the count of this moment: see \"A change of the threshold\" below."
  },
  "worked": {
   "title": "Which design? Four lines to calculate",
   "steps": [
-   {"say": "Take another app, for news of schools. 10 messages come in a second, and 500 reads. Each person follows 20 schools, and a school has 400 followers on average. First, the simplest design.", "lang": "text",
+   {"say": "Take another app, for news of schools. In the busiest hour, 10 messages come in a second, and 500 reads. Each person follows 20 schools, and a school has 400 followers on average. First, the simplest design.", "lang": "text",
     "code": "500 x 20 = 10,000 lookups\nin a second"},
    {"say": "Now the copies, and one lookup for each read.", "lang": "text",
     "code": "10 x 400 = 4,000 copies\n4,000 + 500 = 4,500 jobs"},
-   {"say": "The copies are only about two times less work. With one server that can do 20,000 small jobs, both designs are fine. So take the one with no copies.", "lang": "text",
+   {"say": "The copies are only about two times less work. One server can do 20,000 small jobs in a second, so both designs are fine. So take the one with no copies.", "lang": "text",
     "code": "10,000 < 20,000: collect"},
-   {"say": "And the largest school? It has 90,000 followers. With copies, and 5,000 of them in a second, its message needs 18 seconds. To collect has no such problem.", "lang": "text",
-    "code": "90,000 / 5,000 = 18 seconds"}
+   {"say": "And the largest school? It has 400,000 followers. With copies, its message needs 20 seconds, also if the server does nothing else. To collect has no such problem.", "lang": "text",
+    "code": "400,000 / 20,000 = 20 seconds"}
   ]
  },
  "lab": {
@@ -176,7 +177,7 @@ L = {
  "drill": {
   "title": "The read of the hybrid, from memory",
   "minutes": 4,
-  "prompt": "Close the lab. Write `homeTimeline` of the hybrid. You have the ready-made timeline of the user in `timelines[user]`, newest first. The celebrities that the user follows are in `celebritiesFollowed[user]`. The posts of each celebrity are in `celebrityPosts`, oldest first. Count the lookups and return the newest `limit` post ids.",
+  "prompt": "Close the lab, and write `homeTimeline` of the hybrid. You have the ready-made timeline of the user in `timelines[user]`, newest first. The celebrities that the user follows are in `celebritiesFollowed[user]`. The posts of each celebrity are in `celebrityPosts`, oldest first. Here the line never moves, so no post is in both places. Count the lookups and return the newest `limit` post ids.",
   "answer": {"lang": "kotlin", "src": "override fun homeTimeline(user: Int, limit: Int): List<Long> {\n    work.lookups++                                      // the ready-made part\n    val merged = ArrayList<Long>(timelines[user].take(limit))\n    for (celebrity in celebritiesFollowed[user]) {\n        work.lookups++                                  // one list per celebrity followed\n        merged += recent(celebrityPosts[celebrity] ?: emptyList(), limit)\n    }\n    return merged.sortedDescending().take(limit)\n}\n"}
  },
  "recap": [
@@ -194,8 +195,8 @@ L = {
   {"q": "A read waits for the rows of 200 people. One lookup in a hundred is slow. About how many of the reads are slow?",
    "options": ["1 of 100", "2 of 100", "87 of 100", "All of them"],
    "answer": 2, "from": "found-02",
-   "why": "A read is quick only if all 200 lookups are quick: 0.99 x 0.99 x ..., 200 times, is 0.13. So 13 of 100 reads are quick, and 87 wait for a slow lookup."},
-  {"q": "The servers make 400,000 copies in a second. A post must be in all home lists after 5 seconds. From which number of followers on must the app stop to copy?",
+   "why": "A read is quick only if all 200 lookups are quick: 0.99 x 0.99 x ..., 200 times, is 0.13. This is true if they are slow at different moments. So 13 of 100 reads are quick, and 87 wait for a slow lookup."},
+  {"q": "The servers make 400,000 copies in a second. A post must be in all home lists within 5 seconds. With more than how many followers does the app stop to copy?",
    "options": ["80,000", "400,000", "2,000,000", "200, because this is the average"],
    "answer": 2,
    "why": "400,000 x 5 = 2,000,000. 80,000 is 400,000 / 5, and here you must multiply. With the average as the line, half of the work goes back to the reads."},
@@ -220,7 +221,7 @@ L = {
  ],
  "explain_back": {
   "prompt": "A friend asks: if copies are so much less work, why does the app not copy the posts of a singer? Explain it with numbers.",
-  "answer": "A copy for each follower is cheap for a normal account: 200 copies, and then a hundred reads find the list ready. But one post of the singer makes 3,000,000 copies. With 10,000 in a second, this takes 300 seconds, and each post behind it waits too. So the app keeps the post of the singer one time. Each fan collects it with one more lookup."
+  "answer": "A copy for each follower is cheap for a normal account: 200 copies, and then each read is one lookup and not 200. But one post of the singer makes 3,000,000 copies. With 10,000 in a second, this takes 300 seconds, and each post behind it waits too. So the app keeps the post of the singer one time. Each fan collects it with one more lookup."
  },
  "deeper": {
   "minutes": 10,

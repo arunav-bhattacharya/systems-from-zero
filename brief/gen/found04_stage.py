@@ -36,7 +36,7 @@ STAGE = {
          "beats": [
              {"say": "Twenty posts come in a second, and two thousand reads. So each post has one hundred reads.", "mark": ["postly"], "move": [[WP, "req", 0], [RP, "req", 300]], "notes": n(None, None, None, ("20 in a second", S), ("2,000 in a second", S))},
              {"say": "The size counts too. A photo has ten thousand times more bytes than a short text.", "mark": ["posts"], "notes": n(("2,000,000 bytes", S))},
-             {"say": "And followers need three numbers: the middle, p ninety-nine, and the largest.", "mark": ["writer"], "notes": n(None, None, None, ("21, 457, 67,725", M))},
+             {"say": "In a small network, the middle has 21 followers, and the largest account has 67,725.", "voice": "In a small network, the middle has twenty-one followers, and the largest account has over sixty-seven thousand.", "mark": ["writer"], "notes": n(None, None, None, ("21, 457, 67,725", S))},
          ]},
         {"part": 2, "title": "Collect when somebody reads", "show": NOHOME, "links": {PH: "hide"},
          "beats": [
@@ -54,7 +54,7 @@ STAGE = {
          "beats": [
              {"say": "Each test has accounts with ten followers, and the average has two hundred. Both are quick.", "mark": ["writer"], "move": [[PH, "msg", 0]], "notes": n(None, None, None, ("200 on average", S))},
              {"say": "But the singer has three million. One post holds up all others for five minutes.", "mark": ["postly"], "move": [[PH, "heavy", 0]], "notes": n(None, ("5 minutes", D), None, ("3,000,000", D))},
-             {"say": "With a second queue, David is quick. But the servers still make three million copies.", "mark": ["home"], "move": [[PH, "heavy", 0]], "notes": n(None, None, ("3,000,000 copies", D), ("David: at once", M))},
+             {"say": "With a second queue, David is quick. But the servers still make three million copies.", "mark": ["home"], "move": [[PH, "heavy", 0]], "notes": n(None, ("the same work", S), ("3,000,000 copies", D), ("David: at once", M))},
          ]},
         {"part": 5, "title": "Two designs together", "show": ALL,
          "callout": ["insight", "Rule", "Copy the small accounts, and collect the few large ones."],
@@ -67,8 +67,8 @@ STAGE = {
          "callout": ["warn", "Rule", "First count your load, and then choose the design."],
          "beats": [
              {"say": "A read now needs some more lookups, and the code has two ways.", "mark": ["postly"], "move": [[PP, "msg", 0], [PH, "msg", 300, "back"]], "notes": n(None, ("1 + 3 lookups", S))},
-             {"say": "A small app needs none of this. With some thousand people, collect at each read.", "mark": ["posts"], "move": [[PP, "msg", 0]], "notes": n(("no copies", M))},
-             {"say": "So count your own data, and look for the largest customer first.", "mark": ["reader"], "notes": n(None, None, None, None, ("the largest one?", S))},
+             {"say": "A small app needs none of this. With some thousand people, collect at each read.", "mark": ["posts"], "dim": ["home"], "move": [[PP, "msg", 0]], "notes": n(("no copies", M), ("a small app", S))},
+             {"say": "So count your own data, and look for the largest customer first.", "mark": ["reader"], "notes": n(None, ("count first", M), None, None, ("the largest one?", S))},
          ]},
     ],
 }

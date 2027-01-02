@@ -59,9 +59,11 @@ One read costs one lookup for each person that you follow:
 
 This is called fan-out on read: one read opens into many lookups.
 
-The cost is also time. A read is ready when its slowest lookup is ready. Say one lookup in a hundred is slow. Then a read with 200 lookups is quick only if all 200 are quick. This is so for 13 of 100 reads (0.99 x 0.99 x ..., 200 times). The other 87 wait.
+The cost is also time. A read is ready when its slowest lookup is ready. Say one lookup in a hundred is slow. Then a read with 200 lookups is quick only if all 200 are quick. This is so for 13 of 100 reads (0.99 x 0.99 x ..., 200 times), if the lookups are slow at different moments. The other 87 wait.
 
-In a database, this design is one query over two tables, posts and follows. For some thousand people it is enough. Search works in this way too, because nobody can prepare the answer to a question that nobody knows yet.
+Each follow has two sides. So the average person has 200 followers, and also follows 200 people.
+
+For some thousand people, this design is enough. Search works in this way too: nobody can prepare the answer to a question that nobody knows yet.
 
 Next action: read the program in the box, and find the line that counts."""
 
@@ -75,7 +77,12 @@ Each person gets a home list that is ready. A new post goes into the record, and
 | lookups | 2,000 x 200 = 400,000 | 2,000 x 1 = 2,000 |
 | together | 400,000 | 6,000 |
 
-400,000 / 6,000 is about 67. The reason is the hundred reads for each post. An app that writes each second and reads one time in a day has the opposite reason, so there you collect.
+400,000 / 6,000 is about 67. The reason is in one single post, with its hundred reads:
+
+- collect: 100 x 200 = 20,000 lookups
+- copy: 200 copies + 100 lookups = 300 jobs
+
+The app must still get each post and its photo by the number, and we do not count this here. An app that writes each second and reads one time in a day has the opposite reason, so there you collect.
 
 A home list is a copy. If it is lost, build it again from the record. If somebody deletes a post, the app can delete it in the record only, and leave it out when it shows the list.
 
@@ -104,13 +111,13 @@ This is called the celebrity problem. One account is so large that it holds up a
 
 Why 500 seconds in the last column? The servers make 10,000 copies in a second, and 4,000 of them are for new small posts. So 6,000 are left for the singer: 3,000,000 / 6,000 = 500.
 
-A second queue for small posts is a good help, and you can add it in a day. But look at the last line of the table: the work is the same in all three columns.
+A second queue for small posts is a good help. But look at the last line of the table: the work is the same in all three columns.
 
 Next action: run both tries, and compare the lines of David and the singer."""
 
 P5 = """Copy the posts of small accounts, and collect those of the few large ones. This mix is called a hybrid.
 
-A read then has two parts:
+A read then has three steps:
 
 1. Take the home list: one lookup.
 2. Look into the row of each large account that this person follows: one lookup for each.
@@ -119,11 +126,11 @@ A read then has two parts:
 Find the line between the two ways from a promise:
 
 ```text
-copies in a second x seconds that you allow
+copies in a second x seconds
 10,000 x 5 = 50,000 followers
 ```
 
-An account with more followers than this threshold is not copied. Take a smaller number if other copies also wait, or if two such accounts can write in the same second.
+An account with more followers than this threshold is not copied. Take a smaller number if other copies also wait, or if two accounts just under the line can write in the same second.
 
 The box shows both sides of the price, in the small network. There, the servers make only 5,000 copies in a second, so the threshold is 25,000:
 
@@ -133,7 +140,7 @@ The box shows both sides of the price, in the small network. There, the servers 
 | copy at each post | 151 | 13.5 s |
 | hybrid, 25,000 | 359 | 4.7 s |
 
-Only 5 of 100,000 accounts are over the line. The hybrid does a little more work than the copies alone, and it keeps the promise.
+Only 5 of 100,000 accounts are over the line. The hybrid does about two times more work than the copies alone. You pay this, so that no post holds up the others. The hybrid of this demo also leaves out some copies for people who follow more than 2,000 accounts: see the small text above.
 
 Next action: run the box. First the noon of Postly with the hybrid, and then the small network."""
 
@@ -148,9 +155,9 @@ P6 = """Use the sheet of the load to choose, and not the name of a famous design
 
 The hybrid has three costs that the sums do not show:
 
-- Two ways in the code. Say an account grows over the line. Its old posts are in the home lists, and its new ones only in the record. So the list must show each number one time.
+- Two ways in the code. Say an account grows over the line. Its old posts are in the home lists, and its new ones are not. But the record has all of them. So a read finds the old ones two times, and must show each one time.
 - A hot row. All fans read the row of the singer. Keep copies of this one row on several computers. The lesson "Partitioning: consistent hashing and hot keys" builds this.
-- A line that you must watch. A new account can become large in one day, as the singer did.
+- A line that you must watch. A new account can become large in a few days, as the singer did.
 
 The same question comes back in each system with customers: how large is the largest one? One shop with half of all orders does to your job in the night what the singer did to David.
 
@@ -159,7 +166,7 @@ Next action: run the box. It counts a small list, and you can use the same line 
 ASIDE = {"title": "An account that follows very many people",
  "body": "The other end of the same problem is a person who follows 8,000 accounts. Each post of 8,000 people goes into one home list. This one list gets so many copies that its server is busy, and nobody can read so much.\n\nBluesky, a real app, leaves some of these copies out on purpose. Its rule: 2,000 divided by the number of accounts that you follow. With 8,000, this is 2,000 / 8,000 = one of four copies. With 2,000 or fewer, all copies come.\n\nThis is a choice that you must say openly: the list is not complete. The lab builds this rule."}
 
-ANALOGY = ("A newspaper can come to each door, or it can hang on one board on the square. At the door, the newspaper pays for each reader. At the board, the newspaper walks one time, and each reader walks each time. For a letter to five neighbours, you go to five doors. For a paper with three million readers, nobody can.\n\n"
+ANALOGY = ("A newspaper can come to each door, or it can hang on one board on the square. At the door, the newspaper pays for each reader. At the board, the newspaper walks one time, and each reader walks each time. For a letter to five neighbours, you go to five doors. For a paper with three million readers, one person never can.\n\n"
            "So a copy in each home list is a paper at each door, and one post in the record is the board.\n\n"
            "The picture stops here. A paper comes one time in a day. In an app, people read very often and write only sometimes, and this decides which way is cheaper.")
 

@@ -6,7 +6,7 @@ Film: "One post, three million copies", 25 steps. Page: `brief/gen/found04.py`, 
 
 | Question | Answer |
 |---|---|
-| Why did David wait today and not each day? | The singer came to Postly last week. Before, no account was so large (7.3) |
+| Why did David wait today and not each day? | The singer came to Postly last week, and today came the first photo. Before, no account was so large (7.3) |
 | Is one queue for all copies real? | Yes, a pool of servers that takes the oldest job first. The other choices are in step 17: more servers, a second queue |
 | Is 10,000 copies in a second real? | One server here makes 2,500. PostgreSQL saved 3,000 to 3,600 single copies in a second in our run. One large statement is much quicker, see limit 4 and "deeper" of the page |
 | Why not only "small posts first"? | David is quick then, and the work stays: 3,000,000 copies, and the last fan waits 500 seconds |
@@ -29,7 +29,7 @@ Film: "One post, three million copies", 25 steps. Page: `brief/gen/found04.py`, 
 | 9 to 11 | none (the example: 12:01 Ana, 12:03 Ben) | 20 | 0 | 0 | collect |
 | 12, 13 | none | 20 | 4,000 | 0 | copy all |
 | 14 | a day: average, evening, 31 December midnight | 20, 40, 60 | 4,000, 8,000, 10,000 of 12,000 | 0, 0, 2,000 more each second | copy all |
-| 15 | second 0: the singer, 1: David | 20 | 10,000 | 2,994,000 at 1; 2,280,005 at 120; 1,560,005 at 240; David at 299.4 | copy all |
+| 15 | second 0 (12:00:00): the singer, 1 (12:00:01): David | 20 | 10,000 | 2,994,000 at 1; 2,280,005 at 120; 1,560,005 at 240; David at 299.4 | copy all |
 | 17, try 1 | the same noon | 20 | 100,000 | empty at 31; David 29 s | copy all, 40 servers |
 | 17, try 2 | the same noon | 20 | 10,000 | David at once; the last fan 500 s | copy all, small first |
 | 18 to 20 | the same noon | 20 | 4,001 and 4,000 | 0 | hybrid |

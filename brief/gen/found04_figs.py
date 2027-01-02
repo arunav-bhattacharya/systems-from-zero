@@ -1,12 +1,11 @@
 """The five figures of the page found-04. The numbers are from brief/runs/found-04/demos.log."""
-import math
 from fig2 import bars, figure, flow, sequence
 
 SPREAD = [("the average", 50.8, "50.8", "stone"), ("the middle", 21, "21", "stone"), ("p99", 457, "457", "stone"), ("the largest", 67725, "67,725", "acc")]
-ROWS = [(n, math.log10(v), t, h) for n, v, t, h in SPREAD]
-L0 = "Bars: followers in the small network, each step is ten times more. Average 50.8, middle 21, p99 457, largest account 67,725."
-GSPREAD = figure("The average is 51, and the largest account has 67,725", "Followers of 100,000 people. Each step to the right is ten times more.",
-                 bars(ROWS, 5, L0, 3), bars(ROWS, 5, L0, 3, wide=False), "From `TimelineCostDemo`.")
+ROWS = SPREAD
+L0 = "Bars with one true scale: followers in the small network. Average 50.8, middle 21, p99 457, largest account 67,725."
+GSPREAD = figure("The average is 51, and the largest account has 67,725", "Followers of 100,000 people, with one true scale. The three short bars are there, but you can hardly see them.",
+                 bars(ROWS, 67725, L0, 3), bars(ROWS, 67725, L0, 3, wide=False), "From `TimelineCostDemo`.")
 
 
 def read(wide):
