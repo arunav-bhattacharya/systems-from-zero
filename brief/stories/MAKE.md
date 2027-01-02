@@ -84,6 +84,8 @@ For the drawer:
 
 For the drawer (found-01): when the voice speaks of another day, no amount of today stays in the picture. A word that a later step explains does not stand in the opening. A console comes with its first line of output and not empty. An arrow to a position ends exactly at this position. "Fifty lines" are fifty lines, or the picture says what one dash is.
 
+For the voice: a sentence that ends with a number, before a sentence that begins with a number, is a trap ("update zero. Four thousand ..."): the voice runs them together. Begin the next sentence with another word.
+
 For a simulation (found-03): write down each rule of the model that the story needs (what does a repeat cost, what happens when the queue is full, what does a refused phone do?), change it once, and look if the story stays true. Say the rule in the film or in its limits.
 
 For the boxes (found-01): play each box a second time, and in a new terminal. A `cd` that fails must stop the rest, or the next lines write and delete in the folder of the reader. In the first lessons, explain the prompt, and how one gets into the folder "labs".
