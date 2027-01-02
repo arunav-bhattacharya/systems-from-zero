@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """hearnumbers.py ID...: hears each sentence of a film that has a number, alone, and prints where the heard numbers are not the spoken ones (hearfilm.py leaves numbers out).
+A number at the end of a sentence that is not heard often stands at the start of the next one: the cut between the two is at the wrong pause (os-07, step 17). Then record this step again.
 Run it with ~/.cache/afz-redo/asr-venv/bin/python, after voice and time. A hit is a hint: listen to the sentence again with a larger model."""
 import json, pathlib, re, subprocess, sys
 import numpy as np
@@ -34,11 +35,12 @@ for i in sys.argv[1:]:
     m = m or WhisperModel("small.en", device="cpu", compute_type="int8", cpu_threads=4)
     for s in json.loads(p.read_text())["scenes"]:
         for k, l in enumerate(s["lines"], 1):
-            a = total(l["text"]); f = f"build/films/{i}/clip/lines/{l['wav']}"
-            if not a: continue
+            a = total(l["text"]); last = re.findall(r"[a-z]+", l["text"].lower())[-1:]; small = last[0] in U and U[last[0]] < 10 and not a; f = f"build/films/{i}/clip/lines/{l['wav']}"
+            if not a and not small: continue
             x = np.frombuffer(subprocess.run(["ffmpeg", "-v", "error", "-i", f, "-f", "f32le", "-ac", "1", "-ar", "16000", "-"], capture_output=True).stdout, np.float32)
             if x.size < 1600: print(i, "no sound file; the lines went after the render"); break
             h = " ".join(z.text.strip() for z in m.transcribe(x, beam_size=1, language="en")[0]); n += 1
+            if small and re.findall(r"[a-z]+|\d+", h.lower())[-1:] not in ([last[0]], [str(U[last[0]])]): bad += 1; print(f"{i} {s['id']}.{k} ends with {last[0]}, heard: {h}", flush=True)
             if total(h) != a: bad += 1; print(f"{i} {s['id']}.{k} spoken {a}, heard {total(h)}: {h}", flush=True)
         else: continue
         break
