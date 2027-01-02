@@ -1,203 +1,172 @@
 package sfz.found.l03.demo
 
-// This demo carries its own copy of the lab's simulator, including a finished RetryBudget.
-// Do the lab first if you want to write the budget yourself.
+// The night of the lesson as a small simulation. It counts requests, and it does not wait for real:
+// three minutes of the app need less than a second here. It has no connection to the files of the lab,
+// but it has a finished retry budget. Do the lab first if you want to write the budget yourself.
 
 import java.util.ArrayDeque
 import java.util.PriorityQueue
 import kotlin.random.Random
 
-/** Decides whether a client may try again after an attempt times out. */
-interface RetryPolicy {
-    /** Called once for every new request, before its first attempt. */
-    fun onRequest() {}
-
-    /** Called when attempt number [attempt] (1 = the first) times out. True sends another attempt. */
-    fun allowRetry(attempt: Int): Boolean
-
-    /** How long to wait before that retry, in ms. 0 = straight away. */
-    fun delayMs(attempt: Int): Int = 0
+/** Who may send a request again after its wait is over? [number] is the number of the request that got no answer: 1 is the first one. */
+interface RetryRule {
+    fun onPayment() {}
+    fun allow(number: Int): Boolean
+    /** A pause before the retry, in ms. */
+    fun pauseMs(number: Int): Int = 0
 }
 
-/** Never retry. */
-object NoRetries : RetryPolicy {
-    override fun allowRetry(attempt: Int) = false
+/** No retry at all. */
+object None : RetryRule {
+    override fun allow(number: Int) = false
 }
 
-/** Retry every timeout at once, up to [maxAttempts] attempts in all: the default in many clients. */
-class RetryUpTo(private val maxAttempts: Int) : RetryPolicy {
-    override fun allowRetry(attempt: Int) = attempt < maxAttempts
+/** One request and up to three retries, each one at once. */
+open class UpTo4 : RetryRule {
+    override fun allow(number: Int) = number < 4
 }
 
-/**
- * Exponential backoff with full jitter: before retry n, wait a random time between 0 and
- * min(cap, base * 2^n) ms. It spreads retries out in time. It does not reduce how many there are.
- */
-class BackoffRetry(private val maxAttempts: Int, private val baseMs: Int = 50, private val capMs: Int = 2_000, seed: Long = 1) : RetryPolicy {
-    private val rnd = Random(seed)
-    override fun allowRetry(attempt: Int) = attempt < maxAttempts
-    override fun delayMs(attempt: Int) = rnd.nextInt(minOf(capMs, baseMs shl attempt) + 1)
-}
-
-/**
- * A retry budget: retries may add at most [ratio] extra load on top of the first attempts.
- * The policy keeps a bucket of tokens. Every new request adds [ratio] of a token, up to
- * [maxTokens]. Every retry needs one whole token and spends it. With no token in the bucket,
- * the client gives up instead of retrying. It also never goes past [maxAttempts] attempts.
- */
-class RetryBudget(private val ratio: Double = 0.1, private val maxTokens: Double = 10.0, private val maxAttempts: Int = 4) : RetryPolicy {
-    private var tokens = 0.0
-
-    /** Tokens in the bucket now. The tests read it. */
-    val available: Double get() = tokens
-
-    override fun onRequest() {
-        tokens = minOf(maxTokens, tokens + ratio)     // first attempts earn the right to retry
+/** The same four requests, with a pause of 1, 2 and 4 seconds, each one with a random part: between half of it and all of it. */
+class Pause(private val random: Random = Random(1)) : UpTo4() {
+    override fun pauseMs(number: Int): Int {
+        val full = 1_000 shl (number - 1)
+        return full / 2 + random.nextInt(full / 2 + 1)
     }
+}
 
-    override fun allowRetry(attempt: Int): Boolean {
-        if (attempt >= maxAttempts || tokens < 1.0) return false
-        tokens -= 1.0                                 // each retry spends a whole token
+/** One counter for all phones. A payment puts a part of a coin into the jar, and a retry takes a full coin out. */
+class Budget(private val part: Double = 0.1, private val jarHolds: Double = 10.0) : UpTo4() {
+    private var coins = 0.0
+    override fun onPayment() { coins = minOf(jarHolds, coins + part) }
+    override fun allow(number: Int): Boolean {
+        if (!super.allow(number) || coins < 1.0) return false
+        coins -= 1.0
         return true
     }
 }
 
-/** The service and the trigger. Rates are per second; time runs in 1 ms steps. */
-data class StormConfig(
-    val seconds: Int = 60,
-    /** New requests from users per second, whatever the service is doing. */
-    val newPerSecond: Int = 800,
-    /** Requests the server can finish per second. */
-    val capacityPerSecond: Int = 1_000,
-    /** A client gives up on an attempt that has not been answered after this long. */
-    val timeoutMs: Int = 200,
-    /** From [triggerFromSec] to [triggerToSec] the capacity drops to [triggerCapacity]: a slow dependency, a GC storm. */
-    val triggerFromSec: Int = 10,
-    val triggerToSec: Int = 15,
-    val triggerCapacity: Int = 400,
-    /** If true, the server drops an attempt whose client has already given up, without working on it. */
-    val shedExpired: Boolean = false,
+/** The app: two servers, each one can do 500 requests in a second. Times are in seconds, [waitMs] is in ms. */
+data class App(
+    val seconds: Int = 200,
+    val payments: Int = 800,
+    val canDo: Int = 1_000,
+    /** A phone stops waiting after this time. */
+    val waitMs: Int = 2_000,
+    /** One server is gone from second [faultFrom] to second [faultTo]. Then the other one works alone. */
+    val faultFrom: Int = 10,
+    val faultTo: Int = 40,
+    val canDoInFault: Int = 500,
+    /** The server throws a request away if its phone does not wait any more. */
+    val skipOld: Boolean = false,
+    /** The price of such a look: a part of the work of one payment. */
+    val skipCost: Double = 0.0,
+    /** The queue has an end. A request that finds it full is lost, and its phone waits for nothing. */
+    val queueHolds: Int = 50_000,
+    /** In these seconds nothing works, and at the end the queue is empty: both servers start again. */
+    val restart: IntRange = IntRange.EMPTY,
+    /** From second to second: only this many payments may come in. */
+    val letIn: Map<IntRange, Int> = emptyMap(),
+    /** In these ms, each request gets a "no" at once: the line to the app is cut. */
+    val cut: IntRange = IntRange.EMPTY,
 )
 
-/** What happened in one second of the run. */
-data class Second(
-    val t: Int,
-    val newRequests: Int,
-    /** Attempts sent: first attempts plus retries. */
-    val attempts: Int,
-    /** Answers that reached a client that was still waiting: useful work. */
-    val goodput: Int,
-    /** Answers that came too late: work the server did for nobody. */
-    val wasted: Int,
-    /** Attempts waiting in the server's queue at the end of the second. */
-    val queued: Int,
-)
+/** What is left at the end: payments whose phone saw "paid", and payments that were made when nobody waited any more. */
+class Count(var payments: Int = 0, var seen: Int = 0, var madeTooLate: Int = 0)
 
-/**
- * Runs the service for [StormConfig.seconds] seconds, in 1 ms steps, and reports each second (finished).
- *
- * Read it for two lines: a timed-out attempt makes the client send another one, and the server
- * still works on the old one, because it can't see that nobody is waiting for it. Together they
- * turn a few seconds of slowness into an outage that stays.
- */
-fun simulateStorm(config: StormConfig, policy: RetryPolicy): List<Second> {
-    class Attempt(val request: Int, val number: Int, val deadline: Int)
+/** One second of the run. good: answers to a phone that still waits. late: answers that nobody waits for. */
+data class Row(val t: Int, val payments: Int, val requests: Int, val good: Int, val late: Int, val waiting: Int)
 
-    val queue = ArrayDeque<Attempt>()                                    // the server's queue, oldest first
-    val timeouts = PriorityQueue<Attempt>(compareBy { it.deadline })     // client-side timers
-    val retries = PriorityQueue<Pair<Int, Attempt>>(compareBy { it.first }) // (send time, attempt) after a backoff
-    val done = HashSet<Int>()
-    val out = ArrayList<Second>()
-    var nextId = 0
-    var newAcc = 0.0
-    var capAcc = 0.0
-    var newRequests = 0; var attempts = 0; var goodput = 0; var wasted = 0
+fun play(app: App, rule: RetryRule, count: Count? = null): List<Row> {
+    class Request(val payment: Int, val number: Int, val until: Int)
 
-    fun send(request: Int, number: Int, now: Int) {
-        val a = Attempt(request, number, now + config.timeoutMs)
-        queue.addLast(a)
-        timeouts += a
-        attempts++
+    val queue = ArrayDeque<Request>()
+    val clocks = ArrayDeque<Request>()                                   // the phones that wait, the oldest first
+    val paused = PriorityQueue<Pair<Int, Request>>(compareBy { it.first })
+    val answered = HashSet<Int>()                                        // only the payments of the last seconds
+    val made = HashSet<Int>()                                            // only if somebody counts
+    val rows = ArrayList<Row>()
+    var next = 0
+    var newPart = 0.0
+    var work = 0.0
+    var payments = 0; var requests = 0; var good = 0; var late = 0
+
+    fun send(payment: Int, number: Int, now: Int) {
+        requests++
+        if (now in app.cut) { if (rule.allow(number)) paused += (now + 10 + rule.pauseMs(number)) to Request(payment, number + 1, 0); return }
+        val r = Request(payment, number, now + app.waitMs)
+        if (queue.size < app.queueHolds) queue.addLast(r)
+        clocks.addLast(r)
     }
 
-    for (now in 0 until config.seconds * 1_000) {
-        val sec = now / 1_000
-        // 1. users send new requests at a steady rate
-        newAcc += config.newPerSecond / 1_000.0
-        while (newAcc >= 1.0) {
-            newAcc -= 1.0
-            policy.onRequest()
-            send(nextId++, 1, now)
-            newRequests++
+    for (now in 0 until app.seconds * 1_000) {
+        val t = now / 1_000
+        // 1. new payments come, and each one sends its first request
+        newPart += (app.letIn.entries.firstOrNull { t in it.key }?.value ?: app.payments) / 1_000.0
+        while (newPart >= 1.0) { newPart -= 1.0; rule.onPayment(); send(next++, 1, now); payments++ }
+        while (paused.isNotEmpty() && paused.peek().first <= now) { val r = paused.poll().second; send(r.payment, r.number, now) }
+        // 2. the servers take requests from the queue, the oldest first. They cannot see if a phone still waits
+        val off = t in app.restart
+        if (off) queue.clear()
+        work += (if (off) 0 else if (t in app.faultFrom until app.faultTo) app.canDoInFault else app.canDo) / 1_000.0
+        while (work >= 1.0 && queue.isNotEmpty()) {
+            val r = queue.pollFirst()
+            if (app.skipOld && now > r.until) { work -= app.skipCost; continue }
+            work -= 1.0
+            if (now <= r.until && answered.add(r.payment)) good++ else late++
+            if (count != null && made.add(r.payment)) { if (now <= r.until) count.seen++ else count.madeTooLate++ }
         }
-        // 2. retries whose backoff is over go out
-        while (retries.isNotEmpty() && retries.peek().first <= now) {
-            val (_, a) = retries.poll()
-            send(a.request, a.number, now)
-        }
-        // 3. the server works through its queue, oldest first
-        val capacity = if (sec in config.triggerFromSec until config.triggerToSec) config.triggerCapacity else config.capacityPerSecond
-        capAcc += capacity / 1_000.0
-        while (capAcc >= 1.0 && queue.isNotEmpty()) {
-            val a = queue.pollFirst()
-            if (config.shedExpired && now > a.deadline) continue             // nobody is waiting: drop it for free
-            capAcc -= 1.0
-            if (now <= a.deadline && a.request !in done) { done += a.request; goodput++ }
-            else wasted++                                                    // the client gave up long ago
-        }
-        if (queue.isEmpty()) capAcc = minOf(capAcc, 1.0)                    // idle time can't be saved up
-        // 4. clients whose attempt timed out decide whether to try again
-        while (timeouts.isNotEmpty() && timeouts.peek().deadline <= now) {
-            val a = timeouts.poll()
-            if (a.request in done) continue
-            if (policy.allowRetry(a.number)) {
-                val delay = policy.delayMs(a.number)
-                if (delay == 0) send(a.request, a.number + 1, now)
-                else retries += (now + delay) to Attempt(a.request, a.number + 1, 0)
-            }
+        if (queue.isEmpty()) work = minOf(work, 1.0)
+        // 3. a phone whose wait is over sends a retry, or it gives up
+        while (clocks.isNotEmpty() && clocks.peekFirst().until <= now) {
+            val r = clocks.pollFirst()
+            if (answered.remove(r.payment)) continue
+            if (!rule.allow(r.number)) continue
+            val pause = rule.pauseMs(r.number)
+            if (pause == 0) send(r.payment, r.number + 1, now) else paused += (now + pause) to Request(r.payment, r.number + 1, 0)
         }
         if (now % 1_000 == 999) {
-            out += Second(sec, newRequests, attempts, goodput, wasted, queue.size)
-            newRequests = 0; attempts = 0; goodput = 0; wasted = 0
+            rows += Row(t, payments, requests, good, late, queue.size)
+            payments = 0; requests = 0; good = 0; late = 0
         }
     }
-    return out
+    count?.payments = next
+    return rows
+}
+
+/** The first second after the fault from which each later second has at least 95 good answers for 100 payments. */
+fun goodAgain(run: List<Row>, after: Int): Int? {
+    val rest = run.filter { it.t >= after }
+    val bad = rest.indexOfLast { it.good < 0.95 * it.payments }
+    return if (bad == rest.lastIndex) null else rest[bad + 1].t
+}
+
+private val LOOK = listOf(9, 10, 13, 15, 20, 39, 40, 41, 60, 100, 120, 199)
+
+private fun show(name: String, app: App, rule: RetryRule, look: List<Int> = LOOK) {
+    val run = play(app, rule)
+    println("-- $name")
+    println("second  payments  requests   good   late  waiting")
+    for (r in run) if (r.t in look) println("%6d %9d %9d %6d %6d %8d".format(r.t, r.payments, r.requests, r.good, r.late, r.waiting))
+    if (!app.restart.isEmpty() || app.letIn.isNotEmpty()) return
+    println(goodAgain(run, app.faultTo)?.let { "the fault ends at second ${app.faultTo}, good again from second $it" }
+        ?: "the fault ends at second ${app.faultTo}, never good again in this run")
 }
 
 /**
- * The first second, at or after the trigger ended, from which every later second had goodput of
- * at least 95% of new requests. Null if the service never got back.
- */
-fun recoveredAt(run: List<Second>, config: StormConfig): Int? {
-    val after = run.filter { it.t >= config.triggerToSec }
-    val firstBad = after.indexOfLast { it.goodput < 0.95 * it.newRequests }
-    return when {
-        firstBad == -1 -> config.triggerToSec
-        firstBad == after.lastIndex -> null
-        else -> after[firstBad + 1].t
-    }
-}
-
-
-private fun show(name: String, config: StormConfig, policy: RetryPolicy) {
-    val run = simulateStorm(config, policy)
-    println("-- $name: recovered at ${recoveredAt(run, config)?.let { "t=${it}s" } ?: "never"}")
-    println("   t   new  attempts  goodput  wasted  queued")
-    for (s in run) if (s.t in listOf(5, 10, 11, 12, 14, 15, 16, 18, 20, 25, 30, 40, 59)) {
-        println("%4d %5d %9d %8d %7d %7d".format(s.t, s.newRequests, s.attempts, s.goodput, s.wasted, s.queued))
-    }
-}
-
-/**
- * 800 requests a second against a server that can do 1,000. From t=10 s to t=15 s a slow
- * dependency cuts that to 400. Clients give up on an attempt after 200 ms.
+ * 800 payments in a second, and two servers that can do 1,000 together. From second 10 to second 40 one server is
+ * gone. A phone waits 2 seconds for its answer. The word after the command chooses the rule.
  */
 fun main(args: Array<String>) {
-    val which = args.firstOrNull() ?: "all"
-    val c = StormConfig()
-    if (which == "all" || which == "retry") show("retry up to 4 attempts", c, RetryUpTo(4))
-    if (which == "all" || which == "none") show("no retries", c, NoRetries)
-    if (which == "all" || which == "backoff") show("backoff with jitter, 4 attempts", c, BackoffRetry(4))
-    if (which == "all" || which == "budget") show("retry budget, 10%", c, RetryBudget())
-    if (which == "all" || which == "shed") show("retry up to 4, server sheds expired work", c.copy(shedExpired = true), RetryUpTo(4))
+    val app = App()
+    when (val rule = args.firstOrNull() ?: "retry") {
+        "retry" -> show("up to 3 retries, at once", app, UpTo4())
+        "none" -> show("no retry", app, None)
+        "pause" -> show("up to 3 retries, after a pause of 1, 2 and 4 s with a random part", app, Pause())
+        "budget" -> show("1 retry for 10 payments", app, Budget())
+        "skip" -> show("up to 3 retries, and the servers skip old requests", app.copy(skipOld = true), UpTo4())
+        "both" -> show("1 retry for 10 payments, and the servers skip old requests", app.copy(skipOld = true), Budget())
+        "restart" -> show("up to 3 retries, and both servers start again at second 100", app.copy(restart = 100..129), UpTo4(), listOf(99, 100, 129, 130, 131, 132, 133, 134, 140, 199))
+        "quarter" -> show("up to 3 retries, and only 200 payments may come in from second 100 to 399", app.copy(seconds = 500, letIn = mapOf(100..399 to 200)), UpTo4(), listOf(99, 100, 110, 200, 300, 340, 350, 399, 400, 410, 499))
+        else -> println("I do not know the word $rule. Take one of: retry, none, pause, budget, skip, both, restart, quarter")
+    }
 }
