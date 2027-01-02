@@ -1,8 +1,10 @@
 # Which lesson is at which step
 
-Change only the row of your lesson, and only the column of your side. A date, or "no" with a reason.
+Change only the row of your lesson, and only the column of your side. A date, or "no" with a reason. A new lesson gets a new row at the end.
 
-| Lesson | Cloud: words ready | Mac: voice, times | Cloud: drawn and checked | Mac: rendered | Mac: live |
+The words that the other side looks for: "READY words" in the second column, and "drawn, estimated times, N findings worked through, READY scenes" in the fourth column. Then the Mac takes the lesson: voice, real times, record ("record closed"), render, release.
+
+| Lesson | Duet: words | Mac: voice, times | Duet: drawn and checked; Mac: record | Mac: rendered | Mac: live |
 |---|---|---|---|---|---|
 | txn-07 | 2026-12-30 | 2026-12-30 | 2026-12-30 | 2026-12-30 | 2026-12-31, released from commit `a4156de` |
 | sql-03 | 2026-12-31 | 2026-12-31 | 2026-12-31, record closed with the real times | 2026-12-31, looked at, second copy on Mac 2 | 2027-01-01 |

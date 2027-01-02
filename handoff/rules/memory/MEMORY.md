@@ -4,3 +4,5 @@
 - [Concept-video object look](concept-video-object-look.md) — use the AI Engineer engine2 look, approved 2026-12-23
 - [Film form sample](film-form-sample.md) — sample txn-07 approved 2026-12-31; the list of all stories is next, then STOP 2
 - [Commit with noreply address](commit-with-noreply-address.md) — else GitHub refuses the push; set it in each commit command
+- [Lessons in course order](lessons-in-course-order.md) — since 2027-01-01: next lesson in course.json without a new film
+- [Downloads allowed](downloads-allowed.md) — since 2027-01-01 no question for downloads that the course needs; official sources

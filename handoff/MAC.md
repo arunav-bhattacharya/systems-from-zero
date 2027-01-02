@@ -12,6 +12,15 @@ Start each round with `git pull --rebase` on the branch `handoff/systems-from-ze
 4. `bash handoff/scripts/times.sh out <id>`. Commit `handoff/times/<id>/`, `content/stage/<id>/`, and the row. Push.
 
 - After `hearfilm.py`, run `handoff/scripts/hearnumbers.py ID` too: it compares each spoken number (hearfilm leaves numbers out). On found-03 the voice said "two servers can do one" in place of "one thousand". Hear a new take in pieces between its pauses: a listener that knows the full text guesses the missing word. If the recording is right and only the cut is wrong (a number of one sentence stands at the start of the next one), `handoff/scripts/recut.py ID STEP` lists the pauses, and `recut.py ID STEP T1 T2 ...` cuts there; then `filmq.py time`. If the voice runs two sentences together, make a new take.
+## Job 1b: a lesson that Duet has drawn with estimated times (since 1 January 2027, evening)
+
+`git pull --rebase` first. `QUEUE.md` says "drawn, estimated times ... READY scenes". Then, two lessons side by side:
+
+1. `tools/filmq.py voice --far ID`, `tools/stageq.py ID --now`, then `tools/filmq.py time --far ID`. Hear all: `hearstage.py`, `hearfilm.py`, `hearnumbers.py` (in `handoff/scripts/`).
+2. `tools/far.sh ID slides check empty scan`. Look at every slide with its sentence: the moments moved by some tenths of a second. Repair what is late or too early, here on the Mac.
+3. `handoff/scripts/closecheck.sh`, `tools/filmq.py time --far ID` if its mark is missing, `tools/filmq.py render --far ID`, `filmlook.sh`, `flash.py`.
+4. Preview (`relref.sh`, `preview.sh`), tracker, then ask the owner for the release of the group in one message.
+
 ## Job 2: render and release, when `QUEUE.md` says "drawn and checked"
 
 1. The record `videos/films/checks/<id>.txt` must fit the files: the engine refuses the render if not. Then the lesson goes back to the cloud.

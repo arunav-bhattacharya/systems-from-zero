@@ -40,6 +40,8 @@ Rules for the texts:
 
 ## The drawer (a computer with Chrome)
 
+The scenes can come before the voice (the owner, 1 January 2027). The engine then estimates the time of each word. Bind each thing to its word (`@word`), never to a second and never to the length of a sentence, and leave a little room between two things that must not meet. 3D objects: `python3 handoff/scripts/objects.py <words>`.
+
 1. Read `STORYBOARD.md`, `commands.txt`, the notes, and the story in `g*.json` (`picture`, `cure`, `wrong`).
 2. Read the model: all files of `videos/films/txn-07/`.
 3. Draw step by step, and look at each picture: `cv.py videos/films/<id> look N`. Bind each movement to a word (`'@word'`).

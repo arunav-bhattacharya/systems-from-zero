@@ -1,9 +1,55 @@
 # Handoff: the redo of "Systems from zero"
 
-State of 31 December 2026, for a Claude in the cloud that sees only GitHub. Branch: `handoff/systems-from-zero`. It is `redo/film-sample` plus this folder.
-Read in this order: this file, `rules/OWNER-PROMPT.md`, `SKILLS.md`, `../brief/FILM.md`, `../brief/stories/BRIEF.md`.
+State of 1 January 2027, evening, for a Claude in the cloud (Claude Duet) that sees only GitHub. Branch: `handoff/systems-from-zero`.
+Read in this order: this file up to section 1, `rules/OWNER-PROMPT.md`, `briefs/README.md` and the four briefs, `../brief/stories/MAKE.md`, `SKILLS.md`, `QUEUE.md`. The rest when you need it.
 
-## START HERE: the Mac works alone since 31 December 2026, evening
+## START HERE: Claude Duet makes the words and the scenes, the Mac makes voice and film
+
+**The owner, 1 January 2027, evening:** "Maybe Claude Duet can create all the scenes and you can pick up the voice narration and video rendering when the usage is reset." So both sides can work at the same time, each at its own steps:
+
+| Who | Steps of a lesson | Column in `QUEUE.md` |
+|---|---|---|
+| **Duet (cloud)** | 1. Measure the story, write film, page, figures, diagram, notes (`briefs/writer.md`). 2. Fresh reader, repairs, `READY words`. 3. Draw all scenes and signs, with estimated word times (`briefs/drawer.md`). 4. Fresh checker, repairs, `READY scenes` | "words ready" and "drawn" |
+| **Mac (Claude Code)** | 5. Voice of film and diagram, hearing tests, word times. 6. Checks with the real times, small repairs, the record. 7. Render, look, second copy, preview. 8. Release, only with a yes of the owner for these films | "voice, times", "rendered", "live" |
+
+**Draw without waiting for the voice.** Tested on 1 January 2027 with the 27 steps of found-03 in a new clone: with estimated times, `slides check empty scan` ran in 50 seconds (on a Mac), and only 1 of 1,149 objects was at a wrong moment. It works because each thing is bound to its word (`@word`) and not to a second. Keep this rule: no fixed seconds, no fixed lengths of sentences in a scene.
+
+**Who may change what.** A lesson belongs to Duet until its row says "drawn, estimated times". Then it belongs to the Mac. Duet does not touch a lesson that the Mac has, and the other way round. If the Mac finds a fault in the words, it repairs it itself. Commit only with `handoff/scripts/commit.sh "message" path ...`: it takes in the work of the other side first, and stops at private text, `web/`, sound and films.
+
+**The next lessons, in the order of the course** (the rule of the owner: "Try doing the chapters in course order going forward"):
+
+| Lesson | Title |
+|---|---|
+| found-04 | Describing load: the home timeline |
+| found-05 | Growing past one machine: shared-nothing, shared-disk and the cloud |
+| found-06 | Systems people can live with: operability, simplicity and change |
+| net-02 | The link layer: Ethernet, MAC addresses and ARP |
+| net-03 | IP addresses, subnets and NAT |
+| net-04 | Routing, ICMP and traceroute |
+| net-05 | IPv6 for application engineers |
+| net-06 | UDP and the sockets API |
+| net-07 | TCP connections: handshake, states and TIME_WAIT |
+| net-08 | TCP performance: windows, congestion control and Nagle |
+| net-09 | DNS: how a name becomes an address |
+| net-10 | TLS 1.3, certificates and mTLS |
+
+Then on in the order of `content/course.json`, each one with no new film (136 lessons are left). Two or three neighbours can be in work side by side: while one is drawn, the next one is written. found-06 is one of the eight split films (decision A below). sql-10, shard-07 and derive-06 get a second film: leave the second films for later, the tools know only one film for each lesson.
+
+**The models to copy:** found-01 and found-03, the two newest lessons: `brief/gen/found03*.py`, `brief/runs/found-03/`, `brief/stories/notes/found-03.md`, `videos/films/found-03/`. They show the level of language, the depth, and the form of the files.
+
+**How good is good enough:** the fresh readers found 18 to 31 points in each lesson, the fresh checkers 27 to 41. Both steps are never left out, and the coordinator reads the full script and looks at every slide. Speed comes from work side by side, not from fewer checks.
+
+**What Duet does not do:** voice, render, preview, release, `web/`, merge to `main`, deletion, a change of history. The tracker page of the owner is published from the Mac; Duet writes its news into `QUEUE.md`.
+
+**Open at the moment of the hand-over:** found-03 (new) and the repaired films os-07 and dist-05 wait for the yes of the owner. They belong to the Mac. Nothing is half done.
+
+**When Duet stops:** commit and push all, fill in the rows of `QUEUE.md`, and write into the part "Notes of Duet" below what is in work, the last commit and the exact next step.
+
+### Notes of Duet
+
+(Nothing yet.)
+
+## Decisions and releases since 31 December 2026 (the Mac worked alone until 1 January 2027, evening)
 
 **Decided by the owner on 31 December 2026 (evening), for the Mac.** Two points that were open:
 
@@ -24,9 +70,7 @@ B. The seven gaps (field `missing` in `brief/stories/g*.json`) become short boxe
 
 In the stories since 31 December 2026: the second films of sql-10, shard-07 and derive-06 are in the field `second_film` (slugs sql-10b, shard-07b, derive-06b), the boxes in `boxes`. The tools know only one film for each lesson: a second film needs a small change in `tools/` and `site/film/` first.
 
-Also: the release of `txn-07` has a yes, and only this one. Each other film is shown to the owner first. No commit of `web/`.
-
-**Only one side works on this branch at a time.** The owner has paused the cloud (Duet) and gives the work to Claude Code on the Mac. The cloud does not touch the branch until the owner says so. While the Mac works alone, it does both columns of the table in section 0: also the words, the drawings and the checks.
+Each release needs a yes of the owner for its films. No commit of `web/`.
 
 | Lesson | Words | Pictures | Voice, times, record | Render | Release |
 |---|---|---|---|---|---|
@@ -52,9 +96,6 @@ The state of each step is in `QUEUE.md`. The eight finished films are on the pre
 **New title of found-01 (1 January 2027, live):** "What a data system is: the record and its copies", because decision A moved "two kinds of work" to store-11.
 
 **The tracker of the owner:** a private page, made by `tools/board.py` and `tools/tracker.py` from git, the lanes and the live site; tasks, order, open questions and diary stand in `brief/stories/status/now.json`. Update and publish it each time that a film is ready or released.
-
-**Then the next core films, in this order (two side by side):** msg-01, stream-02, derive-03.
-**After them, the eight films of decision A.** The owner decided the split and the seven boxes (see above).
 
 What we learned with eight films:
 - Show a card only when its text comes: `ready.py <id> scenes` stops when a card is empty for about 8 seconds.
@@ -95,12 +136,7 @@ The owner, 31 December 2026: "The voice and video rendering can happen on the 2 
 |---|---|
 | Stories, scripts, pages, words of the diagrams, labs, figures, drawings, signs, all checks of the pictures, the fresh reader and the fresh checker, the record | Voice of film, diagram and page, time of each word, render, listen, second copy of each film, preview and release |
 
-They meet in git, on this branch:
-
-1. The cloud makes the words of a lesson, and marks "words ready" in `QUEUE.md`.
-2. A Mac makes the voice, and commits two small files (85 KB) with the time of each word: `handoff/times/<id>/`.
-3. The cloud runs `bash handoff/scripts/times.sh in <id>`, draws, checks, closes the record, and marks "drawn and checked".
-4. A Mac renders. After the yes to the list it also releases.
+They meet in git, on this branch, in the order of the table at the top of this file: words, scenes with estimated times, then the voice, the real times, the record and the render on the Mac. (Before 1 January 2027 the voice came before the scenes. If the Mac has already committed `handoff/times/<id>/`, run `bash handoff/scripts/times.sh in <id>` and draw with the real times.)
 
 Tested on 31 December 2026 with `txn-07`: with only these two files, the engine makes a `deck.html` that is byte for byte the same as with the full voice. So a check that the cloud closes is good for the render on the Mac.
 Do not wait for the Mac: while it makes the voice of some lessons, write the words of the next ones.
@@ -122,14 +158,12 @@ The course is finished when all 158 lessons have this form live, the core lesson
 
 | What | State |
 |---|---|
-| Lessons in the new form (film, page, diagram) | 1 of 158: `txn-07` "Two-phase commit". Approved by the owner on 31 December 2026. It is live |
-| Films in the new form | 1 of 158: `txn-07`, 29 steps, 16:09 |
+| Lessons in the new form (film, page, diagram) | 21 of 158 live on 1 January 2027, and found-03 is finished and waits for the yes: see `QUEUE.md` |
 | Lessons in the form before it (page, diagram with voice, older videos) | 158 of 158, live since 21 December 2026 |
 | Older videos | 140 lesson videos and 144 story videos, live. They stay |
 | Plan of all stories | 158 of 158 lines: `brief/stories/plan.tsv`. `plancheck.py` prints 0 hints |
 | Full stories | 157 of 157, approved |
-| New films after the sample | 7 with words and pictures, 1 with words. None has a voice yet |
-| Tools | 49 files in `tools/`, most of them copied from DevOps from zero and changed for this course. Tested on `txn-07`. The release was tested only with `--dry` |
+| Tools | `tools/` (checks, lanes, release), `handoff/scripts/` (hearing tests, commit, search for objects), `handoff/briefs/` (the four briefs for helpers) |
 
 Preview of the sample: https://sample-systems-from-zero.ai-arunav.workers.dev/#txn-07
 
@@ -188,7 +222,7 @@ The groups:
 
 ### 3c. The 157 lessons
 
-All ids of the table in 3a, the core lessons first, then the order of the course. For each lesson:
+All ids of the table in 3a, in the order of `content/course.json` (since 1 January 2027). For each lesson:
 
 | Step | What | Group |
 |---|---|---|
@@ -197,8 +231,8 @@ All ids of the table in 3a, the core lessons first, then the order of the course
 | c | A fresh reader who knows only the earlier lessons. Repair. `tools/ready.py <id> words` | A |
 | d | Voice of the film and the time of each word | B: voice model, graphics chip, reference clip |
 | e | Voice of the diagram, sound for "Listen to this lesson" | B: the same |
-| f | Draw: `scenes*.js`, `parts.js`, `signs.txt`, with the real times of `handoff/times/<id>/` | A |
-| g | `slides check empty scan signs`, then the fresh checker and the record | A |
+| f | Draw: `scenes*.js`, `parts.js`, `signs.txt`. Since 1 January 2027 before the voice, with estimated times | A |
+| g | `slides check empty scan signs`, then the fresh checker. The record comes after the voice | A, the record B |
 | h | Render, listen, look at the finished film, publish | B: voice files, large files |
 | i | Second copy of the film on the second Mac, release, compare with the live site | B: sign-in at Cloudflare, films that are not in git |
 
@@ -236,13 +270,13 @@ The most important rules:
 
 The full text: `rules/OWNER-PROMPT.md`.
 
-Ask the owner about: money, Higgsfield credits, a new host or Worker, downloads and installs, deletion, a merge to `main`, a rewrite of the git history, a change of a plugin. Put all questions in one message. All else: decide alone.
+Ask the owner about: money, Higgsfield credits, a new host or Worker, deletion, a merge to `main`, a rewrite of the git history, a change of a plugin. Downloads that the course needs are allowed since 1 January 2027 ("whatever you want to download go ahead and do it"): official sources only, and name them in the report. Put all questions in one message. All else: decide alone.
 
 ## 5. Open questions
 
 | Question | State | Suggested answer |
 |---|---|---|
-| The sample "Two-phase commit" | Answered: yes on 31 December 2026. The yes to the list came too. It is not live yet | Release it now from the Mac, as the first lesson |
+| The sample "Two-phase commit" | Answered: yes on 31 December 2026. Live | – |
 | The list of all stories (STOP 2) | Answered: yes on 31 December 2026 | – |
 | Split eight long films? Seven gaps: short boxes or new lessons? | Answered on 31 December 2026: split, and boxes. The details are at the top of this file | – |
 | Where do the moved parts of store-08 and batch-09 go? | Answered on 1 January 2027: "Go with your suggestion" | In the stories: time in batch-04, places in cache-04, own function in batch-08, Spark Connect in batch-06, VARIANT as a box of batch-05 |
@@ -273,7 +307,7 @@ Ask the owner about: money, Higgsfield credits, a new host or Worker, downloads 
 
 **Helpers.** 4 to 8 lessons each, own files, no git, no release. Their report is not a proof: run the check again.
 
-**Commits.** `git -c user.email=arunav-bhattacharya@users.noreply.github.com commit`. Without this address GitHub refuses the push.
+**Commits.** `handoff/scripts/commit.sh "message" path ...`. It uses the public address; without it GitHub refuses the push.
 
 ## 7. Folder map
 
