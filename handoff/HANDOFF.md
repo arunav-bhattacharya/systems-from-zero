@@ -41,13 +41,15 @@ The state of each step is in `QUEUE.md`. The eight finished films are on the pre
 
 **Second release of 1 January 2027, 09:20:** the six films above, built from the commit `3b28c73` (`SFZ_REF`, `SFZ_NOCOMMIT=yes`). Live check: 158 lessons, 16 with a film, 0 wrong; all six play, wide and phone. The version before it in Cloudflare: `873ebda2-7825-4604-adee-b9c8cb1cbb01` (way back: `npx wrangler rollback <version>`). The owner: "Whichever are ready can go live and you can leverage Mac 2 to get things done faster". So two lessons are in work side by side (`handoff/MAC.md`).
 
-**Third release of 1 January 2027, 14:00:** the four films above and the new test of PostgreSQL 19 on the page of repl-03. Built from the state of `4627c0f`: this is the **live commit** for `tools/relref.sh`. Live check: 158 lessons, 20 with a film, 0 wrong; the four play, wide and phone. The version before it in Cloudflare: `52f28535-2768-4b84-b23d-3e2f2ca4565d`.
+**Third release of 1 January 2027, 14:00:** the four films above and the new test of PostgreSQL 19 on the page of repl-03. Built from the state of `4627c0f`: this was the live commit before the fourth release. Live check: 158 lessons, 20 with a film, 0 wrong; the four play, wide and phone. The version before it in Cloudflare: `52f28535-2768-4b84-b23d-3e2f2ca4565d`.
 
 **The order of the work (the owner, 1 January 2027: "Try doing the chapters in course order going forward"):** from now on, the lessons in the order of `content/course.json`, each one that has no new film yet. So: found-01, found-03, found-04, found-05, found-06, net-02, net-03 and so on. Two or three are in work side by side, as neighbours in this order. The list of core films below is no longer the order; msg-01, stream-02 and derive-03 come at their place in the course.
 
-**Where the work stands (1 January 2027, 16:00; weekly limit at 99 percent):** found-01 is finished: words, voices, pictures (29 findings worked through, record closed), film of 14:40 with a second copy on Mac 2. It is on the preview address and waits for the yes of the owner. For the release: `tools/relref.sh 4627c0f`, then `tools/ship.sh` with found-01 (handoff/MAC.md). Next: found-03 in course order, from the words.
+**Fourth release of 1 January 2027, 17:16 (yes of the owner):** found-01, and one reminder sentence on the page of found-02. Built from the state of `d8bacec`: this is now the **live commit** for `tools/relref.sh`. Live check: 158 lessons, 21 with a film, 0 wrong; both pages play, wide and phone. The version before it in Cloudflare: `4bed7f98-f77a-4c34-b27e-d06324a27e51`.
 
-**New title of found-01 (1 January 2027):** "What a data system is: the record and its copies", because decision A moved "two kinds of work" to store-11. It stands in `content/course.json`, `content/tracks/found.json` and the lesson. `tools/relref.sh` puts back only the lesson and its diagram: if a release comes before found-01 is finished, put the title back in these two files too, or the check stops the build.
+**Where the work stands (1 January 2027, 17:20; weekly limit at 99 percent):** nothing is in work. Next: found-03 in course order, from the words, and found-04 beside it. Ask the owner before the next release.
+
+**New title of found-01 (1 January 2027, live):** "What a data system is: the record and its copies", because decision A moved "two kinds of work" to store-11.
 
 **The tracker of the owner:** a private page, made by `tools/board.py` and `tools/tracker.py` from git, the lanes and the live site; tasks, order, open questions and diary stand in `brief/stories/status/now.json`. Update and publish it each time that a film is ready or released.
 
