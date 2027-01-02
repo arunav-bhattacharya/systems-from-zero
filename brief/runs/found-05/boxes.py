@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run each terminal box of the page of found-05 in one shell, as a reader does. Run: python3 brief/runs/found-05/boxes.py [zsh|bash] [guards]
 The boxes write no file of their own (the demo makes one in the folder for temporary files, and deletes it), and they need only the folder labs.
-All boxes run, and then all of them a second time: both times must print the same, but for the seconds and percents of the real clock. boxes.log has the first time.
+All boxes run, and then all of them a second time: both times must print the same, but for the seconds and percents of the real clock, and the lost additions of `same` (box 4). boxes.log has the first time.
 guards   each box alone in a new terminal: in the folder labs it must work, and in another folder it must print STOP and start nothing"""
 import json, pathlib, re, subprocess, sys, tempfile
 R = pathlib.Path(__file__).resolve().parents[3]; BOX = [s["try"]["code"]["src"] for s in json.loads((R / "content/lessons/found-05.json").read_text())["sections"] if s["try"]["code"]["lang"] == "bash"]; sh = (sys.argv[1:] or ["bash"])[0]
@@ -12,7 +12,7 @@ def run(script, where=R / "labs"):
     return re.sub(r"[ \t]+$", "", re.sub(r"(?m)^Picked up JAVA_TOOL_OPTIONS.*\n", "", p.stdout), flags=re.M).replace(str(f), sh).replace(str(R), "systems-from-zero")
 def form(log):      # the same text without the numbers of the real clock: boxes 1, 2, 5 and 8
     b = re.split(r"(== box \d+\n)", log); clock = {1, 2, 5, 8}
-    return "".join(re.sub(r" *\d+\.\d+|  *\d+%", " T", x) if i and i % 2 == 0 and i // 2 in clock else x for i, x in enumerate(b))
+    return "".join(re.sub(r" *\d+\.\d+|  *\d+%", " T", x) if i and i % 2 == 0 and i // 2 in clock else re.sub(r"(one sum for both:) +[\d,]+", r"\1 N", x) for i, x in enumerate(b))
 if sys.argv[2:] != ["guards"]:
     all_ = "".join(f"echo '== box {i}'\n{b}" for i, b in enumerate(BOX, 1)) + "echo '== end of the boxes'\n"
     one, two, rest = run(all_ + all_).split("== end of the boxes\n")

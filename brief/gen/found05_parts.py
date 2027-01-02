@@ -16,7 +16,7 @@ These are the cores of a small copy of this job, on a machine with four cores:
 
 | | Core 1 | Core 2 | Core 3 | Core 4 | Together |
 |---|---|---|---|---|---|
-| most of the time | {ONE} | {TWO} | {THREE} | {FOUR} | {ALL} |
+| seconds 2 to 10 | {ONE} | {TWO} | {THREE} | {FOUR} | {ALL} |
 
 One full core of four is 25% for the machine. An alarm for "too busy" stays silent, and an alarm for "broken" does too. So 25% on four cores, or 6% on sixteen, often means: one worker is at its limit.
 
@@ -28,7 +28,7 @@ P1 = """Write down two things for each part of a job: how long it takes, and how
 
 A worker does one thing after the other. In code, it is often called a thread. One worker can fill only one core.
 
-The job of Alice is a batch job: it takes all payments of one day together, and no person waits for a single answer. What goes in is one file, and what comes out is one list for the bank.
+The job of Alice is a batch job: it takes all payments of one day together, and no person waits for a single answer. What goes in is one file, and what comes out is one list for the bank. The bank takes this list only together with a report for each shop. A report shows the sum of the shop, with tables and pictures.
 
 | | Part 1: check | Part 2: reports |
 |---|---|---|
@@ -87,7 +87,7 @@ P3 = """Cut the serial part into pieces, if no line needs the answer of the line
 
 Three rules make the cut safe:
 
-1. A line belongs to the piece where it begins. A cut at a number of characters often hits the middle of a line. The worker before the cut reads its last line to the end. The worker behind it skips the rest of this line.
+1. A line belongs to the piece where it begins. A cut at a number of characters often hits the middle of a line. The worker before the cut reads its last line to the end. The worker behind it first looks at the one character before the cut. If this is the end of a line, it skips nothing. If not, it skips the rest of this line.
 2. Each worker has its own sums. If two workers read 100, and one writes 120 and the other one 130, then 20 are lost. In our test, two workers added 1 a million times each, to one sum. Between {LOSTMIN} and {LOSTMAX} of 2,000,000 additions were lost, each time another number. With only one core, the same test lost nothing in eight runs. So a small machine can hide this fault. The lesson "Lost updates: row locks, SKIP LOCKED and job queues" builds other cures.
 3. One worker adds these sums at the end. This is serial, but small: 4 workers x 4,800 shops = 19,200 additions, under a millisecond.
 
@@ -95,9 +95,9 @@ Another way: one worker only reads, and gives packs of 1,000 lines to the others
 
 Next action: run the box. Find the piece that ends in the middle of a line, and look who reads this line."""
 
-P4 = """Check three things after the cut: the time, the cores and the result.
+P4 = """Compare three things after the cut: the time, the cores and the result.
 
-The time of the full night, calculated:
+The time of the full night, calculated with four full cores:
 
 | | Before | After |
 |---|---|---|
@@ -107,7 +107,7 @@ The time of the full night, calculated:
 | ready at | 4:00 | 2:00 |
 | price | 4 x 3 x 5 cents = 60 cents | 4 x 1 x 5 cents = 20 cents |
 
-The old machine cost the same: one core for four hours. So a cut does not make the work smaller. It only ends the wait of the cores that you pay for.
+The old machine cost the same: one core for four hours. A cut does not make the work smaller. It only ends the wait.
 
 The small night, measured with a real file. It is the middle of seven runs, on a cloud computer with four processors:
 
@@ -115,9 +115,11 @@ The small night, measured with a real file. It is the middle of seven runs, on a
 
 Calculated, it is 10.8 seconds before the cut and 3.6 after it. So the real cut wins half of the time, and not two thirds.
 
-Why? Alone, one worker needs about 11 seconds for the checks on this machine. Four equal programs at the same moment need about 17 seconds each. So the cores slow each other: a rented "core" is often only half of a real one. Measure on the machine that you will pay for.
+With the speed of this rented machine, the big night is about 98 minutes: ready near 2:40, for about 33 cents. It is still in time.
 
-You can also make more pieces than workers. A worker that is ready then takes the next free one. Here it won little, because all pieces have the same work. It helps when one piece has more work than the others.
+Why? Alone, one worker needs about 11 seconds for the checks on this machine. Four equal programs at the same moment need about 17 seconds each. So the cores slow each other. One possible reason: a rented core is often only half of a real one. Measure on the machine that you will pay for.
+
+You can also make more pieces than workers. A worker that is ready then takes the next free one. It helps when one piece has more work than the others.
 
 The result must be the same, for each shop. A cut that loses a line gives no error, only a wrong sum. Keep a test for your own job: the old way with one worker, and the new way, on the same file.
 
@@ -137,20 +139,20 @@ Oracle RAC is a known database with a shared disk. Two nodes must not change the
 
 With shared nothing, each shop lives on one node. Then a program must know where, and one very large shop makes its node late. The lesson "Splitting data: key ranges, hashes and tenants" builds this.
 
-If the sums of one shop are on several nodes, they must meet. So each node talks to each other node:
+If the sums of one shop are on several nodes, they must meet. Each node finishes the sums of some shops. So each node sends sums to each other node:
 
 ```text
 4 nodes:   4 x 3   = 12 ways
 48 nodes:  48 x 47 = 2,256 ways
 ```
 
-The box simulates a smaller job, which only adds up 1,000,000 payments. One talk takes 0.5 milliseconds:
+The box simulates a quicker job. It only adds up 1,000,000 payments, with no check. One talk takes 0.5 milliseconds:
 
-| Nodes | Work | Talks of one node | All, with the start |
-|---|---|---|---|
-| 4 | 250 ms | 1.5 ms | 280.3 ms |
-| 48 | 20.8 ms | 23.5 ms | 73.7 ms |
-| 64 | 15.6 ms | 31.5 ms | 76.2 ms |
+| Nodes | Work | Talks of one node | Start, end, sums | All |
+|---|---|---|---|---|
+| 4 | 250 ms | 1.5 ms | about 29 ms | 280.3 ms |
+| 48 | 20.8 ms | 23.5 ms | about 29 ms | 73.7 ms |
+| 64 | 15.6 ms | 31.5 ms | about 29 ms | 76.2 ms |
 
 This is a model with fixed times, so 48 is no number for your system. But the form is general: the work gets smaller, and the talk grows. The Universal Scalability Law adds this to Amdahl's law: α is the serial share, and β is the price of each pair. The lab builds it.
 
@@ -160,8 +162,10 @@ P6 = """Plan for a node that stops: what is lost, and who does its work again?
 
 Only the piece of this node must run again. This is a retry, as in the lesson on faults, and it needs two rules:
 
-- **Full pieces only.** A piece counts when it is finished, and it counts one time. In the box, worker 3 stops after 100 of 238 lines. With its half sums, 1,060 lines are counted, and 45 of 48 shops have a wrong sum.
-- **One list, with its own number.** The list goes to the bank when all pieces are ready. If it is sent two times, the bank sees the same number and pays one time.
+- **Full pieces only.** A piece counts when it is finished, and it counts one time. In the box, worker 3 stops after 100 of 238 lines. Half sums are the sums of a piece that is not ready. With them, 1,060 lines are counted, and 45 of 48 shops have a wrong sum.
+- **One list, with its own number.** The list goes to the bank when all pieces and all reports are ready. If it is sent two times, the bank sees the same number and pays one time.
+
+Who sees that a node stopped? One program gives out the pieces and asks each node again and again: do you still work? If this program stops, nobody gives out work. So it needs a spare too.
 
 And the lines of this piece? If they were only on the disk of the lost node, nobody can read them again. The own disk of a rented machine is often gone when the machine stops: AWS says so for its "instance store".
 
@@ -188,15 +192,15 @@ P7 = """Begin with one good worker on one machine, and go up only when a number 
 | the data does not fit on one machine, or the largest one is too slow | more machines |
 | nobody can wait for a new start | a second machine that is ready |
 
-Fernpay needs the second line. If its machine stops at 1:30, a new one begins again and is ready at 2:30. So even this risk needs no cluster.
+Fernpay needs the second line. If its machine stops at 1:15, a new one can be ready before 3:00. This works only if the file is also on other machines, and if somebody or a program starts the new machine at once. After a later stop, it can be too late: then a second machine must be ready.
 
 How large is "one machine"? AWS rents one with 1,920 cores (it counts half cores, "vCPU") and 32 TB of memory.
 
-A cluster must first win against one good program. In the simulation, one loop on one core adds up 1,000,000 payments in 100.0 milliseconds. A node needs ten times longer for each payment, because each line goes through more programs. So 16 nodes need 99.7 milliseconds: as much as one good loop.
+A cluster must first win against one good program. In the simulation, one loop on one core adds up 1,000,000 payments in 100.0 milliseconds. A node needs ten times longer for each payment, because each line goes through more programs. So 16 nodes need 99.7 milliseconds: as much as one good loop. The loop of the simulation has its numbers already in memory. The box also reads the file and takes each line apart, so it needs longer.
 
 Three researchers measured this with real systems in 2015. They call it COST: how much hardware does a system need before it is faster than one good program on one core? In one of their tests, 128 cores needed 419 seconds, and one core of a laptop 300.
 
-And look at the work itself. If a check takes 1 millisecond and not 10, part 1 takes 16 minutes with one worker. This is better than each cut.
+And look at the work itself. If a check takes 1 millisecond and not 10, part 1 takes 16 minutes with one worker. This is better than the cut into four pieces, which takes 40 minutes.
 
 Next action: run the box. One worker reads and adds 960,000 payments, without the check."""
 
@@ -205,7 +209,7 @@ SERVERLESS = {"title": "Serverless",
 MICRO = {"title": "Microservices",
  "body": "One program becomes several small ones, and each team can release its own. Each one has its own data, and the others ask it over the network.\n\nA call inside a program becomes a call over the network. So it can be slow, or fail, as in the lesson on faults.\n\nIt helps when many teams wait for each other at each release. It does not make the work faster. A job with a serial part is as slow in a small program as in a large one."}
 
-ANALOGY = ("You move house with ten friends. All can pack at the same time, each one in a room, so ten hours become one. But the house has one narrow staircase. To carry the boxes still takes five hours, and nine friends wait. With ten more friends you win half an hour.\n\n"
+ANALOGY = ("Ten friends move house for you. All can pack at the same time, each one in a room, so ten hours become one. But the house has one narrow staircase. To carry the boxes still takes five hours, and nine friends wait. With ten more friends you win half an hour.\n\n"
            "So the friends are the workers, the rooms are the part that can be cut, and the staircase is the serial part.\n\n"
            "The picture stops here. You cannot build a second staircase in one night. In a program, you often can. And friends get tired, but cores do not.")
 

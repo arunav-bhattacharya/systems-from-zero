@@ -21,8 +21,8 @@ assert DEMOS.rstrip().endswith("== end of demos.sh") and NIGHT.rstrip().endswith
 mid = {int(l.split()[0]): l.split()[1:] for l in re.search(r"== the middle.*?\n(.*?)\n==", NIGHT, re.S)[1].split("\n") if re.match(r" +\d", l)}
 lost = [2_000_000 - int(x.replace(",", "")) for x in re.findall(r"same, run \d+\n.*\none sum for both: +([\d,]+)", DEMOS)]; assert len(lost) == 8
 secs = [[int(v[:-1]) for v in re.findall(r"\d+%", l)] for l in re.search(r"== night 1 4.*?\n.*?\n(.*?)\n960", NIGHT, re.S)[1].split("\n")]
-calm = [sorted(c[:4], reverse=True) + [c[4]] for c in secs if c[4] < 40 and max(c[:4]) > 90]; assert len(calm) >= 6, secs
-rng = lambda i: (lambda v: f"{v[1]}% to {v[-2]}%" if v[1] != v[-2] else f"{v[1]}%")(sorted(c[i] for c in calm))
+calm = secs[1:10]; assert all(c[1] == 100 for c in calm), secs      # the seconds 2 to 10: core 2 is full
+rng = lambda i: (lambda v: f"{v[0]}% to {v[-1]}%" if v[0] != v[-1] else f"{v[0]}%")(sorted(c[i] for c in calm))
 FILL = {"LOSTMIN": f"{min(lost):,}", "LOSTMAX": f"{max(lost):,}", **dict(zip(("ONE", "TWO", "THREE", "FOUR", "ALL"), map(rng, range(5)))),
         "TABLE": "| Workers | Checks before | Checks after | All before | All after |\n|---|---|---|---|---|\n" + "\n".join(f"| {n} | " + " | ".join(f"{v[i]} s" for i in (0, 3, 2, 5)) + " |" for n, v in sorted(mid.items()))}
 
@@ -81,22 +81,26 @@ done
 """)},
  "cut": {"title": "Who reads the line on the cut?", "minutes": 3,
   "steps": ["The demo writes a file with four lines into a folder for temporary files. `cut 2` cuts it into two pieces. The sign ` / ` stands for the end of a line.",
-            "Look at the end of piece 1 and the begin of piece 2. What do two careless workers read there?",
-            "Then look at the two lists of sums. Why does Rosa stand in both?"],
-  "code": box(PAY.strip() + "\npayout \"cut 2\"")},
+            "Look at the end of piece 1 and the start of piece 2. What do two careless workers read there?",
+            "Then look at the two lists of sums. Why does Rosa stand in both?",
+            "`same`: two workers add to one sum. Your lost number is another one each time."],
+  "code": box(PAY.strip() + "\npayout \"cut 2\"\npayout same")},
  "table": {"title": "The full table on your computer", "minutes": 5,
   "steps": ["`table` plays the small night six times: with 1, 2 and 4 workers, and each time in both ways.",
+            "First it plays one night more, and compares all sums with it.",
             "The left half has one worker for the checks. In the right half, the file is cut.",
             "With fewer than four cores, your last line is not much better than the one before."],
   "code": box(PAY.strip() + "\npayout table")},
  "scale": {"title": "More nodes, and dearer talks", "minutes": 4,
-  "steps": ["This demo is a simulation: `workers` are its machines. `payments/s` is the number of payments in one second, and `speed-up` is the old time divided by the new time.",
+  "steps": ["`settlement` is this job, `merchants` are the shops, and `one thread` is one worker.",
+            "This demo is a simulation: `workers` are its machines. `payments/s` is the number of payments in one second, and `speed-up` is the old time divided by the new time.",
             "The first word is the price of one talk in milliseconds, the second one is the time of the start. So `2 20` means: a talk takes 2 ms.",
             "In each run, find the line with the smallest time. Where does it stand in the second one?",
             "`USL fit`, `alpha`, `beta` and `COST` are for the lab and for the last part of this page."],
   "code": box(NODES.strip() + "\nnodes \"0.5 20\"\nnodes \"2 20\"")},
  "stop": {"title": "A lost worker, and a lost zone", "minutes": 4,
   "steps": ["`stop` reads a small file with four workers. Worker 3 stops in its piece, and worker 1 reads this piece again. It counts two times: with the half sums, and without them.",
+            "Half sums = the sums of a piece that is not ready.",
             "The second demo tries each way to lose some of six copies. `cases` is the number of ways, `writes ok` and `reads ok` are the ways in which it still works.",
             "`quorum` is the number of copies that must answer. The lesson about a database with no leader builds it."],
   "code": box(PAY.strip() + "\npayout stop\n" + r"""
@@ -110,15 +114,17 @@ done
 }
 AFTER = {
  "cores": "Your seconds are other ones, because this demo has a real clock. But worker 1 is busy for nearly all the time, and the others only for a small part. On the graph, the work can jump from core to core: it is still one worker.",
- "parts": "The checks take about two times as long as the reports, as in the big night: 160 and 80 minutes. The floor is the line of part 1, about ten seconds here.",
+ "parts": "The checks take about two times as long as the reports, as in the big night: 160 and 80 minutes. The floor is the line of part 1, about {TEN} seconds here.",
  "floor": "From 16 to 1,000 cores you win five minutes. With 80 minutes of checks and 160 of reports, it is 240, 160, 120, 90 and 80 minutes. The floor is lower, so the same cores help much more.",
- "cut": "Piece 1 ends after the 2 of Adam, and piece 2 begins with his 0. Worker 1 reads the line to its end, so Adam gets 20 and not 2. Rosa has a payment in each piece, so the last sum is 500 + 40 = 540.",
- "table": "Your seconds are other ones. Look at the form: in the left half, the checks stay the same. In the right half, both parts get shorter. The program stops with an error if the sum of one shop is not the same in each run.",
+ "cut": "Piece 1 ends after the 2 of Adam, and piece 2 begins with his 0. Worker 1 reads the line to its end, so Adam gets 20 and not 2. Rosa has a payment in each piece, so the last sum is 500 + 40 = 540. In `same`, the two workers add 1 cent a million times each. Right is 2,000,000 cents, and only the way with a sum for each gets it.",
+ "table": "Your seconds are other ones. This one run came near to the calculation: {BEFORE} and {NOW} seconds with four workers. In the seven runs above, the middle was 12.8 and 6.2. The speed of a rented machine changes, so measure more than one time.\n\nLook at the form: in the left half, the checks stay the same. In the right half, both parts get shorter. The program stops with an error if the sum of one shop is not the same in each run.",
  "scale": "With 0.5 ms, 48 is the best of these numbers. With 2 ms, it turns much earlier: 24 is the best, and 128 nodes are slower than four. This demo counts, so your numbers are the same.",
  "stop": "With the half sums, 100 lines count two times, and nearly each shop is wrong. Without them, all is right. The storage can lose one zone and still write, and one more copy and still read.",
- "add": "Your seconds are other ones. One worker needs about a second or less. So for this work alone, nobody needs a second machine.",
+ "add": "Your seconds are other ones. One worker needs about a second or less. This is longer than the 100 milliseconds of the simulation, because here it also reads the file and takes each line apart. So for this work alone, nobody needs a second machine.",
 }
 if (RUNS / "boxes.log").exists():
+    b5 = re.search(r"== box 5\n.*?\n +4 (.*?)\n", (RUNS / "boxes.log").read_text(), re.S)[1].split(); AFTER["table"] = AFTER["table"].replace("{BEFORE}", b5[2]).replace("{NOW}", b5[5])
+    AFTER["parts"] = AFTER["parts"].replace("{TEN}", dict(zip(range(8, 21), "eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty".split()))[round(float(re.search(r"== box 2\n.*?checks: .*?([\d.]+) s", (RUNS / "boxes.log").read_text(), re.S)[1]))])
     boxes = re.split(r"== box \d+\n", (RUNS / "boxes.log").read_text())[1:]; assert len(boxes) == len(TRIES)
     for k, o in zip(TRIES, boxes): TRIES[k]["expect"] = "```text\n" + o.replace("== end of the boxes", "").strip("\n") + "\n```\n\n" + AFTER[k]
 for k, t in TRIES.items(): t.setdefault("expect", AFTER[k])
@@ -161,7 +167,7 @@ L = {
  },
  "sections": T.sections(FIGS, TRIES, REFS, FILL),
  "analogy": T.ANALOGY,
- "in_your_world": "You meet this when a slow job of the night gets more threads, a bigger machine or more nodes, and the time hardly changes. Look for the place with one worker. It can be a loop over a file, or one connection to a database. It can also be one step at the end that puts all results together.\n\nMeasure the job with 1, 2 and 4 workers on a small file before you pay for more. If two workers do not take nearly half of the time, write down the time of each part.",
+ "in_your_world": "You meet this when a slow job of the night gets more threads, a bigger machine or more nodes, and the time hardly changes. Look for the place with one worker. It can be a loop over a file, or one connection to a database. It can also be one step at the end that puts all results together.\n\nMeasure the job with 1, 2 and 4 workers on a small file before you pay for more. If two workers still take more than three quarters of the time, write down the time of each part.",
  "mistake": "The usual mistake is to cut first and to compare later, or never. A wrong cut does not stop with an error. It loses the line on the cut, or reads it two times, or two workers write the same sum. The job is quick, and some shops get the wrong money. So run the old way and the new way on the same file, and compare each sum.",
  "compare": {
   "title": "One worker, and one piece for each worker",
@@ -216,7 +222,7 @@ L = {
   "Look at each core and each part of a job. The total hides one worker at its limit.",
   "The part with one worker is the serial part, and it is the floor: time = serial part + rest / cores.",
   "Cut it into pieces if no line needs the answer of the line before. A line belongs to the piece where it begins, and each worker has its own sums.",
-  "After the cut, four cores for one hour cost the same as one core for four hours.",
+  "After the cut, four full cores for one hour cost the same as one core for four hours.",
   "More machines share a disk or nothing, and they wait at the thing that they share. Each new node makes the work smaller and the talk longer.",
   "Count only full pieces, and keep the data apart from the machines that calculate. But first make one worker good."
  ],
@@ -232,7 +238,7 @@ L = {
   {"q": "You cut a file into four pieces at equal numbers of characters. Each worker reads all lines that begin in its piece, and reads its last line to the end. A cut comes exactly between two lines. What happens to the line behind the cut?",
    "options": ["Both workers read it", "Nobody reads it", "Only the worker behind the cut reads it", "Only the worker before the cut reads it"],
    "answer": 2,
-   "why": "The line begins behind the cut, so it belongs to the piece behind it. The worker before the cut stops, because its last line ended exactly at the cut. The rule asks only where a line begins, so each line has one reader, for each place of the cut."},
+   "why": "The line begins behind the cut, so it belongs to the piece behind it. The worker before the cut stops, because its last line ended exactly at the cut. The worker behind looks at the one character before the cut. It is the end of a line, so this worker skips nothing. The rule asks only where a line begins, so each line has one reader, for each place of the cut."},
   {"q": "A cluster gets four times as fast with each four times the nodes, up to 512 cores. With 512 cores, the job takes 10 seconds. One good program on one core takes 60 seconds. How many cores does the cluster need to win against this program?",
    "options": ["86 cores", "512 cores", "6 cores", "1 core, because it grows so well"],
    "answer": 0,
@@ -247,7 +253,7 @@ L = {
   {"term": "Worker", "plain": "A part of a program that does one thing after the other. In code: often a thread."},
   {"term": "Batch job", "plain": "A job that takes a large amount of data together, with no person who waits for a single answer."},
   {"term": "Serial part", "plain": "The part of a job that only one worker does. It is the floor for the time of the job."},
-  {"term": "Amdahl's law", "plain": "The serial part limits how much more workers can help: speed-up = 1 / (s + (1 - s) / N)."},
+  {"term": "Amdahl's law", "plain": "The serial part limits the gain from more workers: speed-up = 1 / (s + (1 - s) / N)."},
   {"term": "Scale up, scale out", "plain": "Take a bigger machine, or take more machines."},
   {"term": "Shared disk, shared nothing", "plain": "All nodes use one disk, or each node has its own disk and sends messages."},
   {"term": "COST", "plain": "The hardware that a system needs before it is faster than one good program on one core."}

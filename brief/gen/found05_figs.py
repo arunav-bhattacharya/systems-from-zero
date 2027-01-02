@@ -51,7 +51,7 @@ def nodes(shared):
         for i, cx in enumerate((x + 56, x + 160, x + 264)):
             s.card(cx - 48, y + 8, 96, 46, f"node {i + 1}", "mint", sub="no disk" if shared else "own disk")
             s.line(cx, y + 58, x + 160 + (i - 1) * 50, y + 95, "ln", True)
-        s.card(x + 60, y + 100, 200, 46, "one disk" if shared else "network", "acc" if shared else "stone", sub="all wait here" if shared else "only messages")
+        s.card(x + 60, y + 100, 200, 46, "one disk" if shared else "network", "acc" if shared else "stone", sub="all read here" if shared else "only messages")
     return draw
 
 

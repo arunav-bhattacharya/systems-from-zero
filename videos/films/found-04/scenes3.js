@@ -8,8 +8,8 @@
     s += t.writers(ON) + t.posts(O(1, '@place', '2@record'), 1) + t.posts(O(2, '@record', 0, ['2@record'])) + t.w1(O(1, '@place')) + t.post(0, O(1, '@row'), 'sun');
     t.write(F, 2, L(2, '@writes'), 1, 'bike', 700); s += t.post(1, O(2, '@writes+700'), 'bike');
     s += t.phones(O(3, '@open', 0, ['3@open']), t.YOU) + t.look([[3, '@open', ['wait', 'idle', 'idle', 'idle', 'idle']], [4, '@order', ['paid', 'idle', 'idle', 'idle', 'idle']]], 1);
-    s += t.lane(0, O(3, '@row', '3@then')) + t.rowLit(0, O(3, '@ana', '3@then+300')) + t.lane(1, O(3, '@row#2', 5)) + t.rowLit(1, O(3, '@ben', 4));
-    t.readP(F, 3, L(3, '@row'), 0, 'sun', 430); t.readP(F, 3, L(3, '@row#2'), 1, 'bike', 430);
+    s += t.lane(0, O(3, '@row', '3@then'), 0, 1) + t.rowLit(0, O(3, '@ana', '3@then+300')) + t.lane(1, O(3, '@row#2', 5), 0, 1) + t.rowLit(1, O(3, '@ben', 4));
+    t.readP(F, 3, L(3, '@row'), 0, 'sun', 430, 1); t.readP(F, 3, L(3, '@row#2'), 1, 'bike', 430, 1);
     // below: the question, the counters, your phone with the list
     s += t.cell(80, 364, 820, 96, 'How do we make the list?', O(1, '@how', 2), 'blue', SZ(31, 'blue')) + t.cell(80, 480, 820, 96, 'one post = one place, in the row of its author', O(1, '@stays', 2), '', SZ(28));
     s += t.count(80, 364, 400, 84, 'writes', O(2, '@ben', 5), [[2, '@ben', '0'], [2, '@writes+700', '1', 'ok', ['2@write']], [5, 0, null]]) + t.count(500, 364, 400, 84, 'lookups', O(3, '@open', 5), [[3, '@open', '0'], [3, '@ana', '1'], [3, '@ben', '2', 'sing', ['5@two']], [5, 0, null]]);
@@ -26,8 +26,8 @@
   S[11] = function () {
     var s = '', i, g = '', F = t.flights('s11'), rn = function (i) { var q = Math.sin(i * 12.9898) * 43758.5453; return 14 + (q - Math.floor(q)) * 44; };
     s += t.writers(ON) + t.posts(ON) + t.w1(ON) + t.post(0, ON, 'sun') + t.post(1, ON, 'bike') + t.phones(ON, t.YOU) + t.look([[0, 0, 'idle'], [2, '@reads', 'wait'], [5, 0, 'idle']], 1) + t.rateW(ON) + t.rateR(O(2, '@thousand', 0, ['2@reads']));
-    s += [0, 1].map(function (i) { return t.lane(i, O(2, '@lookups')); }).join('');
-    for (i = 0; i < 5; i++) { F.add(2, L(2, '@lookups', i * 150), t.qd('blue'), t.lanePath(i), 800); F.add(3, L(3, '@lookups', i * 150), t.qd('blue'), t.lanePath(i), 800); }
+    s += [0, 1].map(function (i) { return t.lane(i, O(2, '@lookups'), 0, 1); }).join('');
+    for (i = 0; i < 5; i++) { F.add(2, L(2, '@lookups', i * 150), t.qd('blue'), t.lanePath(i, 0, 1), 800); F.add(3, L(3, '@lookups', i * 150), t.qd('blue'), t.lanePath(i, 0, 1), 800); }
     s += t.design(460, 600, 'fan-out on read', 'collect at each read', O(0, 0, '3@makes')) + part(t.hl(460, 148, 600, 92) + t.box(460, 148, 600, 92, 'blue', 14) + text(760, 204, '400,000 lookups in a second', SM(31, 'blue')), KP(t.now0(O(3, '@four', 0, ['3@four']))));
     // the two sides of a follow
     s += t.sheet(80, 364, 1120, 276, O(1, 0, 2)) + t.face(220, 540, 1.3, 'cu20', O(1, 0, 2)) + t.face(1060, 540, 1.3, 'cu15', O(1, 0, 2)) + t.arrow('M298,484 H978', 984, 484, 'r', O(1, '@follow', 2), '#2F62C4') + t.tx(330, 462, 'follows', O(1, '@two', 2), SZ(26, 'blue')) + t.tx(950, 462, 'is followed', O(1, '@sides', 2), { a: 'end', s: 'font-size:26px;font-weight:650;fill:#22468F' }) + t.cell(330, 548, 620, 62, 'on average: 200 followers, follows 200', O(1, '@average', 2, ['1@hundred']), 'blue', SZ(27, 'blue'));
@@ -49,12 +49,15 @@
     var wy = function (i) { return 'M' + t.PX + ',' + RY(1) + ' C560,' + RY(1) + ' 760,' + RY(i) + ' ' + t.CX + ',' + RY(i); };
     s += p([0, 1, 2, 3].map(function (i) { return t.path('M414,' + RY(1) + ' C560,' + RY(1) + ' 760,' + RY(i) + ' 904,' + RY(i), '#8FA9D6', 2.4, '3 9'); }).join(''), O(2, '@follower', '5@called')) + p([0, 1, 2, 3].map(function (i) { return t.path('M414,' + RY(1) + ' C560,' + RY(1) + ' 760,' + RY(i) + ' 904,' + RY(i), '#8FA9D6', 2.4, '3 9'); }).join(''), O(6, '@builds'));
     for (i = 0; i < 4; i++) { F.add(2, L(2, '@gets', i * 170), t.pic(0, 0, 40, 27, 'bike'), wy(i), 850); s += p(t.pic(t.CX, RY(i), 38, 25, 'bike'), O(2, '@gets+' + (900 + i * 170), '3@number')) + t.chip(i, O(3, '@number', '6@lost', i ? [] : ['4@list'])); F.add(6, L(6, '@builds', i * 170), t.numC(0, 0, '812'), wy(i), 800); s += t.chip(i, O(6, '@builds+' + (860 + i * 170))); }
+    // the row "you": two posts from the start; the new one comes, the oldest one goes
+    s += p(t.pic(t.CX - 44, RY(0), 38, 25, 'any'), O(1, '@ready', '2@gets+600')) + p(t.pic(t.CX, RY(0), 38, 25, 'sun'), O(1, '@ready', '2@gets+600')) + p(t.pic(t.CX - 44, RY(0), 38, 25, 'sun'), O(2, '@gets+600', '3@number')) + p(t.numC(t.CX - 52, RY(0), '811'), O(3, '@number', '6@lost')) + p(t.numC(t.CX - 52, RY(0), '811'), O(6, '@builds+860'));
+    s += t.cell(548, 272, 224, 36, 'Ben: 200 followers', O(2, '@follower', '5@called'), 'blue', SZ(20.5, 'blue'));
     t.readH(F, 4, L(4, '@needs'), 0, 500);
     s += t.design(450, 420, 'fan-out on write', 'copy at each post', O(5, '@called', '6@builds', ['5@called']));
     s += p('<rect class="own" x="' + (H.x - 4) + '" y="' + (H.y - 4) + '" width="' + (H.w + 8) + '" height="' + (H.h + 8) + '" rx="17" fill="none" stroke="#B4553F" stroke-width="5"/>', O(6, '@lost', '6@builds')) + t.tx(992, 340, 'lost', O(6, '@lost', '6@builds'), SM(22, 'bad')) + t.tx(992, 340, 'built again', O(6, '@builds+900'), SM(22, 'ok'));
     // below
     s += t.cell(80, 364, 820, 96, 'home list = always ready', O(1, '@home', 2), 'blue', SZ(31, 'blue'));
-    s += t.count(80, 364, 262, 76, 'writes', O(2, 0), [[2, 0, '0'], [2, '@writes+700', '1', 'sing', ['5@write']]]) + t.count(359, 364, 262, 76, 'copies', O(2, 0), [[2, 0, '0'], [2, '@gets+900', '1'], [2, '@gets+1070', '2'], [2, '@gets+1240', '3'], [2, '@gets+1410', '4'], [3, 0, '200', 'sing', ['5@copies']]]) + t.count(638, 364, 262, 76, 'lookups', O(4, 0), [[4, 0, '0'], [4, '@list+500', '1', 'ok', ['4@one#2']]]);
+    s += t.count(80, 364, 262, 76, 'writes', O(2, 0), [[2, 0, '0'], [2, '@writes+700', '1', 'sing', ['5@write']]]) + t.count(359, 364, 262, 76, 'copies', O(2, 0), [[2, 0, '0'], [2, '@gets+900', '1'], [2, '@gets+1070', '2'], [2, '@gets+1240', '3'], [2, '@gets+1410', '4'], [2, '@gets+1640', '200', 'sing', ['5@copies']]]) + t.count(638, 364, 262, 76, 'lookups', O(4, 0), [[4, 0, '0'], [4, '@list+500', '1', 'ok', ['4@one#2']]]);
     s += t.panel(80, 456, 541, 184, 0, O(3, 0)) + p(t.pic(200, 548, 190, 132, 'bike'), O(3, '@photo')) + t.tx(316, 506, 'post 812', O(3, '@photo'), SZ(25)) + t.tx(316, 540, '2,000,000 bytes', O(3, '@large', 0, ['3@large']), SZ(23)) + t.tx(316, 574, 'stays in the record', O(3, '@stays'), SZ(23, 'blue'));
     s += t.panel(638, 456, 262, 184, 0, O(3, '@copy')) + p('<g transform="translate(769 528) scale(1.9) translate(-769 -528)">' + t.numC(769, 528, '812') + '</g>', O(3, '@number')) + t.tx(769, 604, 'only a number', O(3, '@number', 0, ['3@number']), SM(24, 'blue'));
     s += yourPhone(ON) + t.tx(1065, 530, '...', O(0, 0, '4@list+1000'), SM(30)) + p(t.item(948, 440, 234, 'Ben', '12:03', 'bike') + t.item(948, 496, 234, 'Ana', '12:01', 'sun'), O(4, '@list+1000'));
@@ -65,7 +68,7 @@
     var s = '', i, j, g = '', E = 5;
     // one true scale: 400,000 is 1,000 wide
     s += t.panel(80, 104, 1120, 240, 'the work in one second, one scale for both', O(0, 0, 7)) + t.tx(104, 182, 'copy at each post', O(0, 0, 7), SZ(23)) + t.bar(104, 196, 38, [[2, '@four', 10, 'blue', ['2@four']], [7, 0, null]]) + p('<rect class="own" x="115" y="196" width="5" height="38" rx="2" fill="#3F8F5F"/>', O(3, '@lookup', 7)) + t.tx(136, 223, '4,000', O(2, '@four', '3@six'), SZ(25, 'blue')) + t.tx(136, 223, '6,000', O(3, '@six', 7, ['3@six']), SZ(25, 'blue'));
-    s += t.tx(104, 276, 'collect at each read', O(4, 0, 7), SZ(23)) + t.bar(104, 290, 38, [[4, '@four', 1000, 'bad', ['4@four']], [7, 0, null]]) + t.tx(1104, 276, '400,000', O(4, '@four', 7), { a: 'end', s: 'font-size:25px;font-weight:650;fill:#8E4636' }) + t.cell(720, 186, 456, 56, 'more than 60 times less', O(4, '@more', 7, ['4@less']), 'ok', SZ(27, 'ok'));
+    s += t.tx(104, 276, 'collect at each read', O(0, 0, 7), SZ(23)) + t.bar(104, 290, 38, [[0, 0, 1000, 'bad', ['4@before']], [7, 0, null]]) + t.tx(1104, 276, '400,000', O(0, 0, 7, ['4@four']), { a: 'end', s: 'font-size:25px;font-weight:650;fill:#8E4636' }) + t.cell(720, 186, 456, 56, 'more than 60 times less', O(4, '@more', 7, ['4@less']), 'ok', SZ(27, 'ok'));
     // the calculation
     s += t.panel(80, 360, 1120, 280, 'Copy at each post: is this less work?', O(1, 0, E), 24) + t.cell(104, 420, 340, 62, '20 posts x 200', O(1, '@twenty', '2@four', ['1@hundred']), '', SZ(27)) + t.cell(104, 420, 540, 62, '20 x 200 = 4,000 copies', O(2, '@four', E, ['2@four']), '', SZ(27)) + t.cell(660, 420, 516, 62, '2,000 x 1 = 2,000 lookups', O(3, '@lookup', E, ['3@thousand']), '', SZ(27)) + t.cell(104, 496, 1072, 62, '4,000 + 2,000 = 6,000', O(3, '@six', E, ['3@six']), 'blue', SZ(29, 'blue')) + t.cell(104, 572, 1072, 54, '400,000 / 6,000 = 67 times', O(4, '@sixty', E, ['4@sixty']), 'ok', SZ(26, 'ok'));
     // the reason, for one post

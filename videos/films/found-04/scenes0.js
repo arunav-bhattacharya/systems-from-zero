@@ -11,8 +11,9 @@
     s += post('pd', y + 4, 'cu8', 'David', '12:00', 'noodles', 'Come, we eat here!', 'to 5 friends');
     s += T.g('fr', T.svg(d.box(x, y - 2, w, 38, 10, '#E8EDF5', 0)) + T.row(x, y - 2, 38, 'phone of a friend', 21, { b: 1, w: w, al: 'center' })) + post('pf', y + 44, 'cu8', 'David', '12:05', 'noodles', 'Come, we eat here!', 'to 5 friends', T.CLAY);
     s += T.g('wk', T.svg(['cu22', 'cu15', 'cu20', 'cu21', 'cu25'].map(function (q, i) { return face(x + 28 + i * (w - 56) / 4, y + 358, .5, q); }).join('')) + T.row(x, y + 362, 30, 'already at another place', 21, { b: 1, c: T.CLAY, w: w, al: 'center' }));
-    s += T.g('ok', T.svg(d.box(x, y + 400, w, 80, 12, '#E7F5EC', 1.3, '#7FB59B') + T.tick(x + 24, y + 420, 10) + T.tick(x + 24, y + 459, 10)) + T.row(x + 44, y + 404, 32, 'all parts work', 21, { b: 1, c: OK })) + T.g('ok2', T.row(x + 44, y + 443, 32, 'no error', 21, { b: 1, c: OK }));
-    s += post('ps', y + 4, 'cu14', 'a singer', '12:00:00', 'singer', 0, 'to 3,000,000 fans') + T.g('pd2', T.svg(d.box(x, y + 288, w, 80, 14, '#FFFFFF', 1.6, '#8EA3C6') + tl.pic(x + 50, y + 328, 76, 52, 'noodles')) + T.row(x + 100, y + 298, 30, 'David', 22, { b: 2 }) + T.row(x + 100, y + 328, 28, '12:00:01', 20.5, { c: T.MUT }));
+    // beside the phone of the friend: Postly itself
+    var ox = x - 262, oy = y + 150; s += T.g('ok', T.svg(d.box(ox, oy, 216, 132, 14, '#E7F5EC', 1.6, '#7FB59B') + T.tick(ox + 26, oy + 67, 10) + T.tick(ox + 26, oy + 105, 10)) + T.row(ox + 16, oy + 10, 34, 'Postly', 24, { b: 2 }) + T.row(ox + 46, oy + 51, 32, 'all parts work', 21, { b: 1, c: OK })) + T.g('ok2', T.row(ox + 46, oy + 89, 32, 'no error', 21, { b: 1, c: OK }));
+    s += post('ps', y + 94, 'cu14', 'a singer', '12:00:00', 'singer', 0, 'to 3,000,000 fans') + T.g('pd2', T.svg(d.box(x, y + 4, w, 80, 14, '#FFFFFF', 1.6, '#8EA3C6') + tl.pic(x + 50, y + 44, 76, 52, 'noodles')) + T.row(x + 100, y + 14, 30, 'David', 22, { b: 2 }) + T.row(x + 100, y + 44, 28, '12:00:01', 20.5, { c: T.MUT }));
     return s;
   };
   var panel = function (B, T) {
@@ -42,6 +43,8 @@
   [0, 1, 2, 3, 4, 5].forEach(function (j) { sc.play('m' + j, { y: -16, o: 0 }, [[5, '@three', { y: 0, o: 1 }, 200, j * -190], [6, '@video', { o: 0 }, 140]]); });
   tw('ml', 5, '@fans', 6, '@video'); on('bd', 6, '@describe'); sc.play('sh', { y: 30, o: 0 }, [[6, '@largest', { y: 0, o: 1 }, 420]]); on('dg', 6, '@decides');
   S[1] = function () {
-    return { bare: 1, go: sc.all(6), s: t.light() + sc.html.replace(/9:41/g, '') + t.name(84, 92, ['One post, three', 'million copies'], ['How to describe the load of an app,', 'and why its largest account decides'], { on: 6, wait: '@video+300' }, '@describe', 72) + t.promise(92, 452, [['Count the work of an app', '@load'], ['Look at the largest account', '@largest']], 6) };
+    // the light comes from the phone of David: it ends when the picture shows the phone of a friend
+    var go = sc.all(6); [3, 4, 5].forEach(function (j) { var old = go[j]; go[j] = function (mv) { old(mv); k.el('f4r1').getAnimations().forEach(function (a) { a.cancel(); }); var me = mv && j === 3; k.ink.fade('f4r1', me ? 1 : 0, me ? Math.max(0, tl.L(3, '@arrives') - 60) : 0, 260, me ? 1 : 0, 0); }; });
+    return { bare: 1, go: go, s: t.light() + sc.html.replace(/9:41/g, '') + t.name(84, 92, ['One post, three', 'million copies'], ['How to describe the load of an app,', 'and why its largest account decides'], { on: 6, wait: '@video+300' }, '@describe', 72) + t.promise(92, 452, [['Count the work of an app', '@load'], ['Look at the largest account', '@largest']], 6) };
   };
 })();
