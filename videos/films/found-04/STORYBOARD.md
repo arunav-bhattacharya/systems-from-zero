@@ -23,7 +23,7 @@
 8. In step 8, the network is random, but the program always begins with the same number, so each run prints the same. It is made so that a few accounts get most of the followers, as in real networks.
 9. In step 9, real apps often put other posts at the top, and not the newest ones. Then a program must also choose, but the two ways to get the posts stay the same.
 10. In step 10, a good program sends the two hundred lookups at the same moment, and not one after the other. So the slowest one decides how long the read takes, and the servers still do all two hundred.
-11. In step 12, the app must still get the posts and the photos by their numbers, and we do not count this. In step 10, the lookup finds the posts themselves, and only the photos are left to load.
+11. In step 12, the app must still get each post by its number. With 20 posts on the first page, this can be 2,000 x 20 = 40,000 more lookups in a second. Then it is 46,000 against 400,000 in step 13, about 9 times less. In step 10, the lookup finds the posts themselves.
 12. In step 13, the writes into the record are left out: 20 in a second, in both designs.
 13. In step 14, 60 x 200 = 12,000. The queue of midnight gets empty again when fewer posts come. The simulation shows it for one minute: then 120,000 copies wait.
 14. In step 15, 9,835 other posts need more than five seconds. The queue is short again after about 500 seconds, because new copies come in all the time: 3,000,000 / (10,000 - 4,000) = 500.
@@ -54,20 +54,20 @@
 | 11 | Four hundred thousand lookups |  | 40 s |
 | 12 | Copy when somebody writes |  | 37 s |
 | 13 | Count again |  | 37 s |
-| 14 | Plan for the highest hour |  | 39 s |
+| 14 | Plan for the highest hour |  | 40 s |
 | 15 | Now the singer |  | 39 s |
 | 16 | Why did no test find it? |  | 32 s |
-| 17 | More servers, or two queues? |  | 32 s |
-| 18 | The singer goes on the board |  | 33 s |
-| 19 | Where is the line? |  | 30 s |
-| 20 | The same noon again |  | 26 s |
+| 17 | More servers, or two queues? |  | 33 s |
+| 18 | The singer goes on the board |  | 38 s |
+| 19 | Where is the line? |  | 29 s |
+| 20 | The same noon again |  | 32 s |
 | 21 | What does it cost? |  | 43 s |
 | 22 | One map |  | 31 s |
 | 23 | When no copy is better |  | 24 s |
 | 24 | Dos and don’ts |  | 32 s |
 | 25 | Another noon, and your turn |  | 30 s |
 
-Total: about 13:53.
+Total: about 14:04.
 
 ### 1. One post, three million copies
 
@@ -128,8 +128,8 @@ Total: about 13:53.
 
 **Picture:** Two lanes, one above the other, each with the sign “20 in a second”. Upper lane: twenty small text cards, “Good morning!”, each “200 bytes”; the calculation 20 x 200 = 4,000 bytes. Lower lane: twenty photo cards, each “2,000,000 bytes”; the calculation 20 x 2,000,000 = 40,000,000 bytes. The upper lane fills a thin pipe, the lower one a pipe that needs the full height. Then 40,000,000 / 4,000 = 10,000. Last, the sheet “Postly: the load” again with a third line “size: 2,000,000 bytes for a photo”, and over the sheet the name “load parameters”, blue.
 
-1. Is the rate enough? One letter of a text is one byte. So a short text has two hundred bytes.
-2. Twenty short texts in a second: this is four thousand bytes. Even an old phone can do this.
+1. Is the rate enough? Look at the size. A computer counts it in bytes: one letter is one byte.
+2. Twenty texts with two hundred letters each: this is four thousand bytes. An old phone can do this.
 3. But a photo has two million bytes. Twenty photos in a second make forty million bytes.
 4. The rate is the same, but the bytes are ten thousand times more. So the size counts too.
 5. All this work together is the load. A number that describes it is called a load parameter.
@@ -209,13 +209,13 @@ Total: about 13:53.
 2. This makes four thousand copies in a second.
 3. Then come two thousand reads, with only one lookup each. Together, this is six thousand.
 4. Before, it was four hundred thousand. So this is more than sixty times less.
-5. Why? Each post comes with a hundred reads. To collect, they need twenty thousand lookups.
+5. Why? To collect, a hundred reads need two hundred lookups each. This is twenty thousand.
 6. To copy, it is two hundred copies for the post, and one hundred lookups for the reads.
 7. If people write often and read rarely, it is the other way round.
 
 ### 14. Plan for the highest hour
 
-**Picture:** The stage. Between the posts and the home lists comes THE QUEUE of the copies, always at this place, and after it the four servers, each one “2,500”, a bracket “10,000 copies in a second”. Beside it a line of time over one day with the posts in a second: 20 as a dashed average, 40 in the evening. At each rate the calculation: 20 x 200 = 4,000, green, under the line 10,000; 40 x 200 = 8,000, green; then a page “31 December, midnight”: 60 x 200 = 12,000, over the line, red. The queue grows: 2,000 after one second, 20,000 after ten (`demos.log`, CopyQueueDemo peak). At the name “peak”, the highest point gets a blue ring. Then the sheet “Postly: the load” gets the line “peak: 60 posts in a second”. Last, a fifth server comes beside the four, the line goes up to 12,500, over the 12,000, green.
+**Picture:** The stage. Between the posts and the home lists comes THE QUEUE of the copies, always at this place, and after it the four servers, each one “2,500”, a bracket “10,000 copies in a second”. Beside it a line of time over one day with the posts in a second: 20 as a dashed average, 40 in the evening. At each rate the calculation: 20 x 200 = 4,000, green, under the line 10,000; 40 x 200 = 8,000, green; then a page “31 December, midnight”: 60 x 200 = 12,000, over the line, red. The queue grows: 2,000 after one second, 20,000 after ten (`demos.log`, CopyQueueDemo peak). At the name “peak”, the highest point gets a blue ring. Then the sheet “Postly: the load” gets the line “peak: 60 posts in a second”. Last, a fifth server comes beside the four, the line goes up to 12,500, “96% busy”, amber; then a sixth one, the line at 15,000, “80% busy”, green.
 
 1. Who makes the copies? Four servers. Together, they can make ten thousand in a second.
 2. Twenty posts in a second need four thousand copies. So the servers have time.
@@ -223,17 +223,17 @@ Total: about 13:53.
 4. And at midnight on New Year, sixty come. This makes twelve thousand copies.
 5. So in each second, two thousand copies more must wait. After ten seconds, it is twenty thousand.
 6. The highest rate is called the peak. Choose your servers for the peak, and not for the average.
-7. Here, five servers are enough: together, they make twelve thousand five hundred copies.
+7. Five servers make twelve thousand five hundred. They get no free time, so Emma takes six.
 
 ### 15. Now the singer
 
-**Picture:** The stage at noon, a clock “12:00:00”, the queue nearly empty. The singer writes: one card into the posts, and then a block of 3,000,000 copies fills the queue and goes out of its frame. The clock 12:00:01: David writes, five small cards lie down at the end of the queue, green border. The servers take from the front. Beside it the console “a simulation on her laptop”, CopyQueueDemo one (`demos.log`, shortened): second 1: 2,994,000 wait; 120: 2,280,005; 240: 1,560,005; then “David, 5 followers: first copy after 299.401 s”. On the clock 12:05, the photo arrives on five phones, and the friends are gone, red. Last, other small posts behind David, “9,835 other posts: more than 5 s”.
+**Picture:** The stage at noon, a clock “12:00:00”, the queue nearly empty. The singer writes: one card into the posts, and then a block of 3,000,000 copies fills the queue and goes out of its frame. The clock 12:00:01: David writes, five small cards lie down at the end of the queue, green border. The servers take from the front. Beside it the console “a simulation on her laptop”, CopyQueueDemo one (`demos.log`, shortened): second 1: 2,994,000 wait; 120: 2,280,005; 240: 1,560,005 (in the queue: 600,000 before David, 5 of David, 960,000 behind him); then “David, 5 followers: first copy after 299.401 s”. On the clock 12:05, the photo arrives on five phones, and the friends are gone, red. Last, other small posts behind David, “9,835 other posts: more than 5 s”.
 
 1. Back to noon. The queue is nearly empty. Then the singer shares a photo.
 2. It is only one post. But it makes three million copies.
 3. One second later, David shares his photo. His five copies go to the end of the queue.
 4. The servers take the oldest copy first. Emma plays this with a small program on her laptop.
-5. After four minutes, one and a half million copies wait. Most of them came after David.
+5. After four minutes, six hundred thousand copies still stand before David. This is one more minute.
 6. David came one second after the singer. So he waits two hundred and ninety-nine seconds.
 7. And he is not alone. Nearly ten thousand other posts need more than five seconds.
 
@@ -252,23 +252,24 @@ Total: about 13:53.
 
 **Picture:** Two tries, one after the other, on the stage. Try 1: forty servers in place of four, “100,000 copies in a second”; 3,000,000 / 100,000 = 30 seconds; David: 29 s (`demos.log`, more); then a bill, ten times as high, and a line of time of one day: the servers are busy for 30 seconds and grey for the rest. Try 2: the queue gets a second lane, “small posts first”; the five cards of David go past the block at once, green, “0.001 s”; the block of the singer stays and gets shorter slowly; the last fan: 500 s, more than eight minutes, red (`demos.log`, small). At the last sentence, many of the three million home lists with a sleeping phone: “not opened today”.
 
-1. First idea: ten times more servers. Then David waits for twenty-nine seconds.
-2. This is still long, and it costs ten times more. For the rest of the day, nobody needs them.
+1. First idea: forty servers, and not four. Then David waits for twenty-nine seconds.
+2. This is still long, and it costs ten times as much. For the rest of the day, nobody needs them.
 3. Next idea: a second queue, and small posts always go first. Now David is quick.
 4. But the singer waits longer, because all new small posts go first: more than eight minutes.
-5. And the servers still make three million copies, also for fans who do not open the app today.
+5. And the servers still make three million copies, also for followers who do not open the app.
 6. Do we need these copies at all?
 
 ### 18. The singer goes on the board
 
-**Picture:** The stage. A small picture of the board on the square comes for one moment and goes into the posts. The singer writes: one card into the posts, “1 write”, and nothing goes into the queue. Then a fan opens the app: arrow 1 to the home list (lookup 1), arrow 2 to the row of the singer in the posts (lookup 2); the two parts lie down in one list, in order: the singer 12:00:00 between two others. The counter: “lookups: 2”. Then David writes: five small cards go through the queue at once, green. The two ways stay in the picture, and over them the name “hybrid”, blue, with “small: copy” and “large: collect”.
+**Picture:** The stage. A small picture of the board on the square comes for one moment and goes into the posts. The singer writes: one card into the posts, “1 write”, and nothing goes into the queue. Then a follower opens the app: arrow 1 to the home list (lookup 1); a small list “large accounts: the singer, ...” lights up; arrow 2 to the row of the singer in the posts (lookup 2); the two parts lie down in one list, in order: the singer 12:00:00 between two others. The counter: “lookups: 2”. Then David writes: five small cards go through the queue at once, green. The two ways stay in the picture, and over them the name “hybrid”, blue, with “small: copy” and “large: collect”.
 
 1. Think of the board on the square. The post of the singer can stay in one place, in the record.
 2. So the singer makes one write, and no copies.
-3. When a fan opens the app, the program takes the home list. This is the first lookup.
-4. Then it looks into the row of the singer. This is one more. It puts both together, in order.
-5. And David? He has five followers, so his post is copied, as before.
-6. Two designs work together here. Such a mix is called a hybrid.
+3. When a follower opens the app, the program takes the home list. This is the first lookup.
+4. The program has a list of the large accounts. So it looks into the row of the singer too.
+5. This is one more lookup. Then it puts both together, the newest first.
+6. And David? He has five followers, so his post is copied, as before.
+7. Two designs work together here. Such a mix is called a hybrid.
 
 ### 19. Where is the line?
 
@@ -279,29 +280,30 @@ Total: about 13:53.
 3. In five seconds, the servers make fifty thousand copies.
 4. An account with more followers than that breaks the promise. So its posts are not copied.
 5. Such a line between two ways is called a threshold.
-6. But two accounts just under this line can write together. So Emma takes a smaller number.
+6. Two accounts just under this line can write together. So a smaller number is safer.
 
 ### 20. The same noon again
 
-**Picture:** The stage with both ways, the clock 12:00:00. The singer writes: one card into the posts, the queue stays flat. 12:00:01: David writes, five cards, and at once they are in five home lists, green. Beside it the console “a simulation on her laptop”, CopyQueueDemo mix, typed; its output (`demos.log`, shortened): second 1: 4,001 copies made, 0 wait; 60: 4,000, 0; “David, 5 followers: last copy after 0.001 s”; “posts of other people that needed more than 5 s: 0”. Then a fan opens the app, two lookups, and the photo of the singer is there. Last, two bars for the longest wait of David, one true scale: before 299 s, now less than 1 s.
+**Picture:** The stage with both ways, the clock 12:00:00. The singer writes: one card into the posts, the queue stays flat. 12:00:01: David writes, five cards, and at once they are in five home lists, green. Beside it the console “a simulation on her laptop”, CopyQueueDemo mix, typed; its output (`demos.log`, shortened): second 1: 4,001 copies made, 0 wait; 60: 4,000, 0; “David, 5 followers: last copy after 0.001 s”; “posts of other people that needed more than 5 s: 0”. Then a fan opens the app, two lookups, and the photo of the singer is there. Then two bars for the wait of David, one true scale: before 299 s, now less than 1 s. Last, a small graph on the screen of Emma, “the oldest copy waits”, a flat line, and a bell at a limit of 5 s.
 
 1. Emma plays the same noon again, now with the hybrid.
 2. The singer shares the photo. It is one write, and the queue stays short.
 3. One second later, David shares his. In the same second, it is in all five home lists.
 4. How many other posts come late? Zero.
-5. And the fans of the singer? They open the app, and the photo is there, with one more lookup.
+5. And the followers of the singer? They open the app, and the photo is there, with one more lookup.
+6. A new graph shows how long the oldest copy waits. So next time, Emma sees a long queue first.
 
 ### 21. What does it cost?
 
-**Picture:** The sheet “in one second” again, with three bars of one true scale: collect 400,000; copy 6,000; hybrid: 2,000 reads x 4 lookups = 8,000, and a few copies under 4,000, together about 12,000. One read close: the home list and three large accounts, 1 + 3 = 4. Then an account that grows: 49,000, 50,001: its old posts are copies and also in the record, its new ones only in the record; a read finds post 900 in both places, and shows it one time. Then one row in the posts, the singer, with arrows of very many phones, and the word “hot key”. A small film card: “Partitioning: consistent hashing and hot keys”.
+**Picture:** The sheet “in one second” again, with three bars of one true scale: collect 400,000; copy 6,000; hybrid: 2,000 reads x 4 lookups = 8,000, and a few copies under 4,000, together about 12,000. One read close: the home list and three large accounts, 1 + 3 = 4. Then a gate “here: 50,000”, and an account that grows: 49,000, 50,001: its old posts are copies and also in the record, its new ones only in the record; a read finds post 900 in both places, and shows it one time. Then one row in the posts, the singer, with arrows of very many phones, and the word “hot key”. A small film card: “Partitioning: consistent hashing and hot keys”.
 
 1. The hybrid has a price. Say each person follows three large accounts on average.
 2. Then one read needs four lookups: one for the home list, and three for the large accounts.
 3. Two thousand reads make eight thousand lookups. This is still far from four hundred thousand.
 4. With the copies, it is about two times the work of copies alone. But nobody waits five minutes.
 5. But now the code has two ways, and an account can grow over the line.
-6. The record has all posts. So a read can find an old one two times, and must show it once.
-7. All fans read one row. Such a busy row is called a hot key, and it has a video of its own.
+6. Its old posts are in the home lists and in the record. So a read must show each one once.
+7. All these followers read one row. This is called a hot key, and it has a video of its own.
 
 ### 22. One map
 
@@ -321,7 +323,7 @@ Total: about 13:53.
 1. Does each app need this? No. A small app with some thousand people can collect at each read.
 2. It has no copies, so no copy can be late or wrong.
 3. A search works like this too. Nobody knows what you will type, so nobody can make the list before.
-4. Copies help when the same question comes again and again, and the answer changes only sometimes.
+4. Copies help when a question comes very often, and each new post changes only a few lists.
 
 ### 24. Dos and don’ts
 

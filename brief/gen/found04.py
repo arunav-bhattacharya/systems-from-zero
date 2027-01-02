@@ -95,7 +95,7 @@ AFTER = {
  "noon": "After 240 seconds, 1,560,005 copies still wait. The 5 at the end are the ones of David. The queue gets shorter by 6,000 in a second, because 4,000 new copies come in.",
  "spread": "The largest account has 67,725 followers, and the average is 50.8. The follows are flat: nearly all follow 50, and only 20 people follow 4,000. The program always begins with the same random number, so your output is the same.",
  "read": "One new post is one write, for each author. For you, one look at the app runs the other line 200 times. Three looks make 600 lookups.",
- "peak": "In the evening, no copy waits. At midnight, 2,000 more wait in each second, so 120,000 after one minute. Half of the posts need more than five seconds.",
+ "peak": "In the evening, no copy waits. At midnight, 2,000 more wait in each second, so 120,000 after one minute. In this minute, 3,600 posts came. 3,000 are finished, and 1,505 of them are late. The other 600 still wait.",
  "tries": "With ten times the servers, all is over after 31 seconds, and David still waits 29. With small posts first, David does not wait, and the last fan waits 500 seconds.",
  "hybrid": "No post of the noon is late. In the small network, only 5 accounts are over the line, and the slowest post needs 4.7 seconds. With 50000, it needs 9.5 seconds, and this is over the promise of 5.",
  "own": "Ana has five of ten orders, and the one in the middle has one. If a job works through the customers one after the other, Ana decides how long it takes.",
@@ -148,7 +148,7 @@ L = {
     "code": "500 x 20 = 10,000 lookups\nin a second"},
    {"say": "Now the copies, and one lookup for each read.", "lang": "text",
     "code": "10 x 400 = 4,000 copies\n4,000 + 500 = 4,500 jobs"},
-   {"say": "The copies are only about two times less work. One server can do 20,000 small jobs in a second, so both designs are fine. So take the one with no copies.", "lang": "text",
+   {"say": "The copies are only about two times less work. Say one server of this app does 20,000 small jobs in a second. Then both designs are fine, so take the one with no copies.", "lang": "text",
     "code": "10,000 < 20,000: collect"},
    {"say": "And the largest school? It has 400,000 followers. With copies, its message needs 20 seconds, also if the server does nothing else. To collect has no such problem.", "lang": "text",
     "code": "400,000 / 20,000 = 20 seconds"}
@@ -199,7 +199,7 @@ L = {
   {"q": "The servers make 400,000 copies in a second. A post must be in all home lists within 5 seconds. With more than how many followers does the app stop to copy?",
    "options": ["80,000", "400,000", "2,000,000", "200, because this is the average"],
    "answer": 2,
-   "why": "400,000 x 5 = 2,000,000. 80,000 is 400,000 / 5, and here you must multiply. With the average as the line, half of the work goes back to the reads."},
+   "why": "400,000 x 5 = 2,000,000. 80,000 is 400,000 / 5, and here you must multiply. With the average as the line, the program must collect most follows again, and the reads get slow."},
   {"q": "An app uses the rule \"2,000 divided by the accounts that you follow\". A person follows 10,000 accounts. What comes into the home list?",
    "options": ["All posts, but later", "About one of five posts", "Only the posts of the 2,000 largest accounts", "About four of five posts"],
    "answer": 1,
@@ -225,7 +225,7 @@ L = {
  },
  "deeper": {
   "minutes": 10,
-  "body": "The price of one job. This lesson counts a copy and a lookup as one job each. In practice, they are not equal. Measure both, and multiply. Then compare posts x followers x price of a copy with reads x follows x price of a lookup.\n\nWho waits? To collect lets the reader wait. To copy lets the post wait in a queue, and nobody looks at a clock. For most apps this is the better place for the wait, as long as the queue stays short.\n\nOne statement or many. On our small cloud computer, one database saved 3,000,000 copies in 6 to 10 seconds with one large statement. One after the other, it saved 3,000 to 3,600 in a second. So a pack of many copies is much cheaper than single ones. But the home lists of many million people are on many computers, and each pack goes to one of them.\n\nA change of the threshold. Write the number of each large account into a small list, and let the read use this list. Move an account over the line in two steps: first the read collects it and removes doubles, and only then the copies stop. In the other order, its newest posts are missing until the read collects them.\n\nBluesky tells the price of one copy in its home lists: about 600 microseconds on average, and up to 15 milliseconds at p99."
+  "body": "The price of one job. This lesson counts a copy and a lookup as one job each. In practice, they are not equal. Measure both, and multiply. Then compare posts x followers x price of a copy with reads x follows x price of a lookup.\n\nWho waits? To collect lets the reader wait. To copy lets the post wait in a queue, and nobody looks at a clock. For most apps this is the better place for the wait, as long as the queue stays short.\n\nOne statement or many. On our small cloud computer, one database saved 3,000,000 copies in 6 to 10 seconds with one large statement. One after the other, it saved 3,000 to 3,600 in a second. So a pack of many copies is much cheaper than single ones. But the home lists of many million people are on many computers, and each pack goes to one of them.\n\nA change of the threshold. Write the number of each large account into a small list, and let the read use this list. Move an account over the line in two steps: first the read collects it and removes doubles, and only then the copies stop. In the other order, its newest posts are missing until the read collects them. On the way back under the line, begin with the copies: new posts, and those since the change. Only then the read stops to collect.\n\nBluesky tells the price of one copy in its home lists: about 600 microseconds on average, and up to 15 milliseconds at p99."
  },
  "sources": [D("High Scalability: The architecture Twitter uses to deal with 150M active users (2013, about a talk of Raffi Krikorian)", HS), D("Jaz: When imperfect systems are good: the home lists of Bluesky (2025)", JAZ)]
 }

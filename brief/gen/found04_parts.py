@@ -82,17 +82,19 @@ Each person gets a home list that is ready. A new post goes into the record, and
 - collect: 100 x 200 = 20,000 lookups
 - copy: 200 copies + 100 lookups = 300 jobs
 
-The app must still get each post and its photo by the number, and we do not count this here. An app that writes each second and reads one time in a day has the opposite reason, so there you collect.
+The app must still get each post by its number. With 20 posts on the first page, this can be 2,000 x 20 = 40,000 more lookups. Then it is 46,000 against 400,000, about 9 times less. An app that writes each second and reads one time in a day has the opposite reason, so there you collect.
 
 A home list is a copy. If it is lost, build it again from the record. If somebody deletes a post, the app can delete it in the record only, and leave it out when it shows the list.
 
-Now choose the servers, and use the peak. A queue forgives a short peak: the copies come late, and no copy is lost. But it must get empty again:
+Now choose the servers for the peak. If a peak is higher than you planned, the queue helps: the copies come late, and no copy is lost. But it must get empty again:
 
 | | Posts in a second | Copies in a second | The queue |
 |---|---|---|---|
 | average | 20 | 4,000 | empty |
 | evening | 40 | 8,000 | empty |
 | New Year, midnight | 60 | 12,000 | 2,000 more in each second |
+
+At midnight, five servers make 12,500 copies, and this leaves no free time. Six make 15,000, so they are busy for 80%.
 
 In 2012, Twitter told such numbers: 5,000 posts in a second on average, 7,000 in the busy hours, and over 12,000 in large events.
 
@@ -140,7 +142,7 @@ The box shows both sides of the price, in the small network. There, the servers 
 | copy at each post | 151 | 13.5 s |
 | hybrid, 25,000 | 359 | 4.7 s |
 
-Only 5 of 100,000 accounts are over the line. The hybrid does about two times more work than the copies alone. You pay this, so that no post holds up the others. The hybrid of this demo also leaves out some copies for people who follow more than 2,000 accounts: see the small text above.
+Only 5 of 100,000 accounts are over the line. The hybrid does 2.4 times the work of the copies alone. You pay this, so that no post holds up the others. The hybrid of this demo also leaves out some copies for people who follow more than 2,000 accounts: see the small text above.
 
 Next action: run the box. First the noon of Postly with the hybrid, and then the small network."""
 
@@ -164,7 +166,7 @@ The same question comes back in each system with customers: how large is the lar
 Next action: run the box. It counts a small list, and you can use the same line for your own file."""
 
 ASIDE = {"title": "An account that follows very many people",
- "body": "The other end of the same problem is a person who follows 8,000 accounts. Each post of 8,000 people goes into one home list. This one list gets so many copies that its server is busy, and nobody can read so much.\n\nBluesky, a real app, leaves some of these copies out on purpose. Its rule: 2,000 divided by the number of accounts that you follow. With 8,000, this is 2,000 / 8,000 = one of four copies. With 2,000 or fewer, all copies come.\n\nThis is a choice that you must say openly: the list is not complete. The lab builds this rule."}
+ "body": "The other end of the same problem is a person who follows 8,000 accounts. Each post of 8,000 people goes into one home list. At Postly, 8,000 people write about 700 posts in a day, and nobody reads so many. Most of these copies are made for nothing. If many people follow so many accounts, their lists also keep the servers busy.\n\nBluesky, a real app, leaves some of these copies out on purpose. Its rule: 2,000 divided by the number of accounts that you follow. With 8,000, this is 2,000 / 8,000 = one of four copies. With 2,000 or fewer, all copies come.\n\nThis is a choice that you must say openly: the list is not complete. The lab builds this rule."}
 
 ANALOGY = ("A newspaper can come to each door, or it can hang on one board on the square. At the door, the newspaper pays for each reader. At the board, the newspaper walks one time, and each reader walks each time. For a letter to five neighbours, you go to five doors. For a paper with three million readers, one person never can.\n\n"
            "So a copy in each home list is a paper at each door, and one post in the record is the board.\n\n"

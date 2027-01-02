@@ -34,7 +34,7 @@ STAGE = {
          ]},
         {"part": 1, "title": "Describe the load", "show": ALL,
          "beats": [
-             {"say": "Twenty posts come in a second, and two thousand reads. So each post has one hundred reads.", "mark": ["postly"], "move": [[WP, "req", 0], [RP, "req", 300]], "notes": n(None, None, None, ("20 in a second", S), ("2,000 in a second", S))},
+             {"say": "Twenty posts come in a second, and two thousand reads. So one hundred reads come with each post.", "mark": ["postly"], "move": [[WP, "req", 0], [RP, "req", 300]], "notes": n(None, None, None, ("20 in a second", S), ("2,000 in a second", S))},
              {"say": "The size counts too. A photo has ten thousand times more bytes than a short text.", "mark": ["posts"], "notes": n(("2,000,000 bytes", S))},
              {"say": "In a small network, the middle has 21 followers, and the largest account has 67,725.", "voice": "In a small network, the middle has twenty-one followers, and the largest account has over sixty-seven thousand.", "mark": ["writer"], "notes": n(None, None, None, ("21, 457, 67,725", S))},
          ]},
@@ -42,7 +42,7 @@ STAGE = {
          "beats": [
              {"say": "The simplest design keeps each post one time. This is the record.", "mark": ["posts"], "move": [[WP, "req", 0], [PP, "req", 900, "back"]], "notes": n(("one time", M), None, None, ("1 write", S))},
              {"say": "Somebody opens the app. Postly looks into one row for each person that the reader follows.", "mark": ["postly"], "move": [[RP, "req", 0], [PP, "msg", 900]], "notes": n(None, ("200 lookups", S), None, None, ("1 read", S))},
-             {"say": "Two thousand reads make four hundred thousand lookups in a second, often for the same list.", "mark": ["postly"], "move": [[PP, "heavy", 0]], "notes": n(("400,000 a second", D), None, None, None, ("2,000 a second", S))},
+             {"say": "Two thousand reads make four hundred thousand lookups in a second.", "mark": ["postly"], "move": [[PP, "heavy", 0]], "notes": n(("400,000 a second", D), None, None, None, ("2,000 a second", S))},
          ]},
         {"part": 3, "title": "Copy when somebody writes", "show": ALL,
          "beats": [
@@ -60,7 +60,7 @@ STAGE = {
          "callout": ["insight", "Rule", "Copy the small accounts, and collect the few large ones."],
          "beats": [
              {"say": "The post of the singer stays in the record, one time. Nothing is copied.", "mark": ["posts"], "move": [[WP, "req", 0], [PP, "req", 900, "back"]], "notes": n(("1 write", M), None, None, ("the singer", S))},
-             {"say": "A fan reads the home list, and then the row of the singer: one more lookup.", "mark": ["reader"], "move": [[PH, "msg", 0, "back"], [PP, "msg", 700]], "notes": n(("1 lookup", M), None, ("1 lookup", M), None, ("1 read", S))},
+             {"say": "A follower reads the home list, and then the row of the singer: one more lookup.", "mark": ["reader"], "move": [[PH, "msg", 0, "back"], [PP, "msg", 700]], "notes": n(("1 lookup", M), None, ("1 lookup", M), None, ("1 read", S))},
              {"say": "The threshold comes from a promise: ten thousand copies in a second, and five seconds.", "mark": ["postly"], "notes": n(None, ("50,000 followers", S))},
          ]},
         {"part": 6, "title": "The price, and the choice", "show": ALL,

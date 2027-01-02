@@ -28,7 +28,7 @@ Film: "One post, three million copies", 25 steps. Page: `brief/gen/found04.py`, 
 | 5 to 8 | none: the sheet of the load | 20 | - | - | - |
 | 9 to 11 | none (the example: 12:01 Ana, 12:03 Ben) | 20 | 0 | 0 | collect |
 | 12, 13 | none | 20 | 4,000 | 0 | copy all |
-| 14 | a day: average, evening, 31 December midnight | 20, 40, 60 | 4,000, 8,000, 10,000 of 12,000 | 0, 0, 2,000 more each second | copy all |
+| 14 | a day: average, evening, 31 December midnight; last, six servers with 15,000 | 20, 40, 60 | 4,000, 8,000, 10,000 of 12,000 | 0, 0, 2,000 more each second | copy all |
 | 15 | second 0 (12:00:00): the singer, 1 (12:00:01): David | 20 | 10,000 | 2,994,000 at 1; 2,280,005 at 120; 1,560,005 at 240; David at 299.4 | copy all |
 | 17, try 1 | the same noon | 20 | 100,000 | empty at 31; David 29 s | copy all, 40 servers |
 | 17, try 2 | the same noon | 20 | 10,000 | David at once; the last fan 500 s | copy all, small first |
@@ -42,7 +42,7 @@ Film: "One post, three million copies", 25 steps. Page: `brief/gen/found04.py`, 
 - Typed commands: 8 (`TimelineCostDemo`) and 20 (`mix`). All others appear with their first line of output.
 
 ## Measured
-In the cloud: Linux x86_64, 4 processors, JDK 21, PostgreSQL 18 in Docker, 1 January 2027. Scripts and logs are in `brief/runs/found-04/`.
+In the cloud: Linux x86_64, 4 processors, JDK 21, PostgreSQL 18 in Docker, 1 January 2027. Scripts and logs are in `brief/runs/found-04/`. Two fresh readers read the words: 43 and 21 points, all worked in.
 
 | Fact | Log |
 |---|---|
@@ -53,7 +53,7 @@ In the cloud: Linux x86_64, 4 processors, JDK 21, PostgreSQL 18 in Docker, 1 Jan
 | The 9 lab tests: all pass with the solution, all fail before | `tests.log` |
 
 ## Calculated
-3,000,000 / 10,000 = 300 s; 2,000 x 200 = 400,000; 20 x 200 + 2,000 = 6,000; 400,000 / 6,000 = 67; 3,000,000 / 6,000 = 500; 10,000 x 5 = 50,000; 0.99 to the power of 200 = 0.13.
+3,000,000 / 10,000 = 300 s; 2,000 x 200 = 400,000; 20 x 200 + 2,000 = 6,000; 400,000 / 6,000 = 67; 3,000,000 / 6,000 = 500; 2,000 x 20 = 40,000 (posts by their number); 12,000 / 15,000 = 80%; 10,000 x 5 = 50,000; 0.99 to the power of 200 = 0.13.
 
 ## From a source, not measured
 | Fact | Source |

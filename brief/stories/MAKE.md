@@ -117,4 +117,6 @@ For each log: look at its last line before you use its numbers. In repl-04 the l
 For the words and the voice together: a sentence that ends with a single letter ("copy A.") before one that begins with "A" gets its pause at the wrong place. Write one of them in another way (repl-03).
 For the opening: look at the picture of the person first. In repl-03 the train already stood there, so "it leaves in two minutes" and not "it comes".
 
+For the numbers (found-04): when two designs are compared, both sides count the same work; what is left out on one side stands in the limits with its size. The reason of a saving is calculated for one single thing (one post: 20,000 lookups against 300 jobs). A cure is checked with the rules of the earlier lessons (found-02: a worker with 96% has no free time). And the end shows what the team sees earlier next time, not only that it works. A word of daily life that sounds like a technical word ("fan" and "fan-out") stays out of the rest of the film.
+
 For the voice: read each line of the hearing test that is a technical word. Spoken forms in the key `say`: `"OFFSET": "offset"`, `"mmap": "M map"`, `"Seq Scan": "seek scan"`, `"ticket-b": "ticket B"`.
