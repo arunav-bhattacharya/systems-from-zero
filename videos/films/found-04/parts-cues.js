@@ -1,0 +1,18 @@
+// signs on the things that the voice explains, made from signs.txt by cv.py DIR signs
+KIT.cues = {"2": [[2, "worked", "good", "all servers worked", 0], [7, "five", "bad", "300 / 60 = 5 minutes", 0]],
+ "3": [[5, "five", "good", "a letter to five neighbours: 5 doors", 0], [6, "million", "bad", "3,000,000 doors", 0], [6, "never", "bad", "never in one morning", 1]],
+ "5": [[1, "nobody", "bad", "a lot / a lot = ?", 0]],
+ "7": [[7, "not", "bad", "where is the singer?", 1]],
+ "11": [[3, "four", "bad", "2,000 x 200 = 400,000 lookups", 0], [4, "slowest", "bad", "the slowest one", 0], [6, "same", "bad", "the same list", 1]],
+ "12": [[1, "ready", "good", "home list = always ready", 0], [6, "builds", "good", "built again", 0]],
+ "13": [[4, "sixty", "good", "more than 60 times less", 0], [5, "twenty", "bad", "100 x 200 = 20,000 lookups", 1], [6, "one", "good", "200 copies + 100 lookups = 300", 1]],
+ "14": [[2, "time", "good", "the servers have time", 0], [3, "fine", "good", "still fine", 0], [4, "twelve", "bad", "12,000 is more than 10,000", 0], [5, "two", "bad", "2,000 more wait in each second", 0], [7, "free", "bad", "96% busy: no free time", 0], [7, "six", "good", "80% busy", 1]],
+ "15": [[2, "three", "bad", "3,000,000 wait", 0], [3, "second", "bad", "2,994,000 wait", 0], [6, "seconds", "bad", "12:05: his friends are gone", 1]],
+ "16": [[4, "nobody", "bad", "nobody", 0]],
+ "17": [[1, "seconds", "bad", "David waits for 29 seconds", 0], [2, "ten", "bad", "10 times the cost", 0], [3, "quick", "good", "David: 0.001 s", 0], [4, "minutes", "bad", "the last fan: 500 s", 0], [5, "open", "bad", "grey: did not open the app today", 1]],
+ "18": [[2, "copies", "good", "0 wait", 0], [6, "before", "good", "so: copy, as before", 0]],
+ "19": [[6, "together", "bad", "ready after 9.8 s", 1]],
+ "20": [[2, "stays", "good", "no copies", 0], [3, "same", "good", "now: less than 1 second", 0], [5, "lookup", "good", "1 + 1 = 2 lookups", 0]],
+ "21": [[4, "nobody", "good", "about 12,000", 0], [5, "ways", "bad", "two ways in one program", 0], [6, "once", "good", "one time", 0]],
+ "23": [[2, "late", "good", "no copy can be late", 0], [3, "before", "bad", "no list before the words", 1], [4, "few", "good", "here, copies help", 1]],
+ "25": [[2, "second", "good", "in 1 second", 0], [2, "friends", "good", "his friends come", 1]]};
