@@ -16,6 +16,7 @@ Start each round with `git pull --rebase` on the branch `handoff/systems-from-ze
 
 `git pull --rebase` first. `QUEUE.md` says "drawn, estimated times ... READY scenes". Then, two lessons side by side:
 
+0. Before the voice: if the notes have the part "## For the Mac", run `brief/runs/ID/mac.sh`, and repair each sentence and picture whose number changed. For found-04, let a fresh reader and a fresh checker look first: it is the first lesson that Duet made in this way.
 1. `tools/filmq.py voice --far ID`, `tools/stageq.py ID --now`, then `tools/filmq.py time --far ID`. Hear all: `hearstage.py`, `hearfilm.py`, `hearnumbers.py` (in `handoff/scripts/`).
 2. `tools/far.sh ID slides check empty scan`. Look at every slide with its sentence: the moments moved by some tenths of a second. Repair what is late or too early, here on the Mac.
 3. `handoff/scripts/closecheck.sh`, `tools/filmq.py time --far ID` if its mark is missing, `tools/filmq.py render --far ID`, `filmlook.sh`, `flash.py`.

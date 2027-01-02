@@ -51,7 +51,7 @@ python3 tools/tracker.py --log "one sentence, with the title of the lesson"
 
 Then update the artifact with `brief/stories/status/index.html`: first read its newest version, and give this version as the base. If the server says that the version is old, the Mac was faster: read the newest version and try again. Never make a second tracker. Commit only `duet.json`, and take the other files back with `git restore brief/stories/status/index.html brief/stories/status/BOARD.md`. If Duet has no tool for artifacts, or may not change this one: commit `duet.json` and say so to the owner; the Mac puts the news on the page.
 
-**The store of 3D objects.** `python3 handoff/scripts/objects.py <words>` finds the 440 objects of this repository. If the owner gave Duet access to the private repository `arunav-bhattacharya/iso-objects`, clone it beside this one and search there too: `python3 iso-objects/plugin/iso.py find <words>`. Copy only the single objects that a film needs into its parts file, never the store.
+**The store of 3D objects.** `python3 handoff/scripts/objects.py <words>` finds the 440 objects of this repository. Duet can also read the private repository `arunav-bhattacharya/iso-objects` (the owner, 1 January 2027, evening): clone it outside this one and search there too, in its folder: `python3 plugin/iso.py find <words>`. Copy only the single objects that a film needs into its parts file, never the store.
 
 **Open at the moment of the hand-over:** found-03 (new) and the repaired films os-07 and dist-05 wait for the yes of the owner. They belong to the Mac. Nothing is half done.
 
