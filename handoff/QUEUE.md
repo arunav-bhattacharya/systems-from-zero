@@ -12,7 +12,7 @@ The words that the other side looks for: "READY words" in the second column, and
 | net-01 | 2026-12-31 | 2026-12-31 | 2026-12-31, record closed with the real times | 2026-12-31, looked at, second copy on Mac 2 | 2027-01-01 |
 | net-12 | 2026-12-31 | 2026-12-31, a second voice for steps 5 to 9 | 2026-12-31, record closed again | 2026-12-31, second render, looked at, second copy on Mac 2 | 2027-01-01 |
 | os-02 | 2026-12-31 | 2026-12-31 | 2026-12-31, record closed with the real times | 2026-12-31, looked at, second copy on Mac 2 | 2027-01-01 |
-| os-07 | 2026-12-31 | 2026-12-31, a second voice for step 10 (mmap) | 2026-12-31, record closed again | 2026-12-31, second render, looked at, second copy on Mac 2 | 2027-01-01 |
+| os-07 | 2026-12-31 | 2026-12-31, a second voice for step 10 (mmap) | 2026-12-31, record closed again | 2026-12-31, second render, looked at, second copy on Mac 2 | 2027-01-01; 2027-01-01, the repaired voice is live |
 | sql-08 | 2026-12-31 | 2026-12-31, a second voice for steps 5, 9, 20, 22 (OFFSET) | 2026-12-31, record closed again | 2026-12-31, second render, looked at, second copy on Mac 2 | 2027-01-01 |
 | sql-09 | 2026-12-31 | 2026-12-31 | 2026-12-31, record closed with the real times | 2026-12-31, looked at, second copy on Mac 2 | 2027-01-01 |
 | store-04 | 2026-12-31 | 2026-12-31, a second voice for step 17 | 2026-12-31, record closed with the real times | 2026-12-31, second render, looked at, second copy on Mac 2 | 2027-01-01 |
@@ -25,6 +25,6 @@ The words that the other side looks for: "READY words" in the second column, and
 | txn-01 | 2027-01-01, 20 points repaired, READY words | 2027-01-01, 15:13 | 2027-01-01, 29 findings repaired, record closed | 2027-01-01, looked at, second copy on Mac 2 | 2027-01-01, live |
 | dist-01 | 2027-01-01, 30 points repaired, READY words | 2027-01-01, 14:52 | 2027-01-01, 27 findings worked through, record closed | 2027-01-01, looked at, second copy on Mac 2 | 2027-01-01, live |
 | txn-02 | 2027-01-01, 28 points repaired, READY words | 2027-01-01, 15:03, each sentence heard | 2027-01-01, 40 findings worked through, record closed | 2027-01-01, looked at, second copy on Mac 2 | 2027-01-01, live |
-| dist-05 | 2027-01-01, 23 points repaired, READY words | 2027-01-01, 14:59, second takes for steps 12, 18 and 20, each sentence heard | 2027-01-01, 36 findings worked through, record closed | 2027-01-01, looked at, second copy on Mac 2 | 2027-01-01, live |
+| dist-05 | 2027-01-01, 23 points repaired, READY words | 2027-01-01, 14:59, second takes for steps 12, 18 and 20, each sentence heard | 2027-01-01, 36 findings worked through, record closed | 2027-01-01, looked at, second copy on Mac 2 | 2027-01-01, live; 2027-01-01, the repaired voice is live |
 | found-01 | 2027-01-01, 30 points repaired, READY words | 2027-01-01, each sentence heard | 2027-01-01, 29 findings worked through, record closed | 2027-01-01, looked at, second copy on Mac 2 | 2027-01-01, live |
-| found-03 | 2027-01-01, 18 points repaired, READY words | 2027-01-01, second takes for steps 5 and 8, each sentence and each number heard | 2027-01-01, 41 findings worked through, record closed | 2027-01-01, looked at, second copy on Mac 2 | on the preview, waits for the yes of the owner |
+| found-03 | 2027-01-01, 18 points repaired, READY words | 2027-01-01, second takes for steps 5 and 8, each sentence and each number heard | 2027-01-01, 41 findings worked through, record closed | 2027-01-01, looked at, second copy on Mac 2 | 2027-01-01, live |

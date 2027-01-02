@@ -53,7 +53,7 @@ Then update the artifact with `brief/stories/status/index.html`: first read its 
 
 **The store of 3D objects.** `python3 handoff/scripts/objects.py <words>` finds the 440 objects of this repository. Duet can also read the private repository `arunav-bhattacharya/iso-objects` (the owner, 1 January 2027, evening): clone it outside this one and search there too, in its folder: `python3 plugin/iso.py find <words>`. Copy only the single objects that a film needs into its parts file, never the store.
 
-**Open at the moment of the hand-over:** found-03 (new) and the repaired films os-07 and dist-05 wait for the yes of the owner. They belong to the Mac. Nothing is half done.
+**State at the hand-over (1 January 2027, evening):** 22 lessons are live. Nothing waits for the owner, and nothing is half done. The next lesson is found-04, and nobody has begun it.
 
 **When Duet stops:** commit and push all, fill in the rows of `QUEUE.md`, and write into the part "Notes of Duet" below what is in work, the last commit and the exact next step.
 
@@ -101,9 +101,9 @@ The state of each step is in `QUEUE.md`. The eight finished films are on the pre
 
 **The order of the work (the owner, 1 January 2027: "Try doing the chapters in course order going forward"):** from now on, the lessons in the order of `content/course.json`, each one that has no new film yet. So: found-01, found-03, found-04, found-05, found-06, net-02, net-03 and so on. Two or three are in work side by side, as neighbours in this order. The list of core films below is no longer the order; msg-01, stream-02 and derive-03 come at their place in the course.
 
-**Fourth release of 1 January 2027, 17:16 (yes of the owner):** found-01, and one reminder sentence on the page of found-02. Built from the state of `d8bacec`: this is now the **live commit** for `tools/relref.sh`. Live check: 158 lessons, 21 with a film, 0 wrong; both pages play, wide and phone. The version before it in Cloudflare: `4bed7f98-f77a-4c34-b27e-d06324a27e51`.
+**Fourth release of 1 January 2027, 17:16 (yes of the owner):** found-01, and one reminder sentence on the page of found-02. Built from the state of `d8bacec`: this was the live commit before the fifth release. Live check: 158 lessons, 21 with a film, 0 wrong; both pages play, wide and phone. The version before it in Cloudflare: `4bed7f98-f77a-4c34-b27e-d06324a27e51`.
 
-**Where the work stands (1 January 2027, 17:20; weekly limit at 99 percent):** found-03 is finished (words, voices, 41 findings worked through, film of 14:39 with a second copy). os-07 and dist-05 are live with a small fault of the voice (a pause inside a number, step 17 and step 28); both are repaired and rendered again. All three wait for the yes of the owner: `tools/relref.sh d8bacec`, then `tools/ship.sh` with found-03 os-07 dist-05. Next: found-04 from the words.
+**Fifth release of 1 January 2027, evening (yes of the owner):** found-03, and the repaired voice of os-07 (step 17) and dist-05 (step 28). Built from the state of `c63cf45`: this is now the **live commit** for `tools/relref.sh`. Live check: 158 lessons, 22 with a film, 0 wrong; the three play, wide and phone. The version before it in Cloudflare: `783cfe20-f411-42e7-b92a-631d942273bc`. For the next release, give `relref.sh` the id of each lesson that Duet has changed and that has no film yet.
 
 **New title of found-01 (1 January 2027, live):** "What a data system is: the record and its copies", because decision A moved "two kinds of work" to store-11.
 
@@ -170,7 +170,7 @@ The course is finished when all 158 lessons have this form live, the core lesson
 
 | What | State |
 |---|---|
-| Lessons in the new form (film, page, diagram) | 21 of 158 live on 1 January 2027, and found-03 is finished and waits for the yes: see `QUEUE.md` |
+| Lessons in the new form (film, page, diagram) | 22 of 158 live on 1 January 2027: see `QUEUE.md` |
 | Lessons in the form before it (page, diagram with voice, older videos) | 158 of 158, live since 21 December 2026 |
 | Older videos | 140 lesson videos and 144 story videos, live. They stay |
 | Plan of all stories | 158 of 158 lines: `brief/stories/plan.tsv`. `plancheck.py` prints 0 hints |
