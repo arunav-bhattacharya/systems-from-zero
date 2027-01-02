@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """board.py [ID=words|scenes|check ...]: writes brief/stories/status/BOARD.md, the state of each lesson, from the files in git. ID=words marks what is in work now, ID= takes the mark away; the marks stay in brief/stories/status/now.json.
-Words: the script, the page and the notes are committed. Scenes: scenes0.js is committed. Check: the notes have the part "## Check"."""
+Words: the script, the page and the notes are committed. Scenes: scenes0.js is committed. A lesson that is marked as in work is not ready, also if its files are there. Check: the notes have the part "## Check"."""
 import json, os, pathlib, re, subprocess, sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent)); from lessons import ROOT as T, need
 G = set(subprocess.run(["git", "ls-files"], cwd=T, capture_output=True, text=True).stdout.split("\n")); W = {}
@@ -17,10 +17,10 @@ for t in C["tracks"]:
     rows.append(f"| **{t['title']}** | | | | |")
     for l in t["lessons"]:
         i = l["id"]; N = T / f"brief/stories/notes/{i}.md"; s = N.read_text() if N.exists() else ""
-        a = f"videos/films/{i}/story.json" in G and f"brief/stories/notes/{i}.md" in G; b = f"videos/films/{i}/scenes0.js" in G; c = "\n## Check" in s and W.get(i) != "check"; n = [n[0] + a, n[1] + b, n[2] + c]
+        a = f"videos/films/{i}/story.json" in G and f"brief/stories/notes/{i}.md" in G and W.get(i) != "words"; b = f"videos/films/{i}/scenes0.js" in G and W.get(i) not in ("words", "scenes", "check"); c = "\n## Check" in s and W.get(i) != "check"; n = [n[0] + a, n[1] + b, n[2] + c]
         r = re.search(r"\n## To run\n(.*?)(?=\n## |\Z)", s, re.S); r = r[1].strip() if r else ""; k = len(re.findall(r"^(?:[-*]|\d+\.|\|) ", r, re.M)); run = "" if not a or re.match(r"[-*]?\s*nothing\b", r, re.I) else f"{max(k, 1)} to run later (notes)"
         st = lambda ok, key: "ready" if ok else "in work" if W.get(i) == key else ""
-        rows.append(f"| {i} {l['title']} | {st(a, 'words')} | {st(b, 'scenes')} | {st(c, 'check')} | {run} |")
+        rows.append(f"| {i} {l['title']} | {st(a, 'words')} | {st(b, 'check' if W.get(i) == 'check' else 'scenes')} | {st(c, 'check')} | {run} |")
 (T / "brief/stories/status/BOARD.md").write_text(f"""# The board: state of each lesson
 
 Words = script of the film, page, diagram, notes. Scenes = the pictures of the film. Check = a fresh checker looked at all of it. This file is made by `tools/board.py`.
