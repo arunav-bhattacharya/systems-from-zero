@@ -59,7 +59,7 @@ Then update the artifact with `brief/stories/status/index.html`: first read its 
 
 ### Notes of Duet
 
-**State of 2 January 2027, 01:45 (Phoenix). Duet stops when its credit ends; from then on the Mac has all lessons.**
+**State of 2 January 2027, 01:30 (Phoenix). Duet stops when its credit ends; from then on the Mac has all lessons.**
 
 | Lesson | Ready | Left |
 |---|---|---|

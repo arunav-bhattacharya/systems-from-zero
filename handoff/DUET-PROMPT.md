@@ -57,8 +57,35 @@ WHEN YOU STOP, or when your limit is near: commit and push all, fill in the rows
 Begin with found-04 "Describing load: the home timeline". When its words are ready, begin found-05 beside it.
 ```
 
-# The prompt for Claude Code on the Mac, after the weekly limit starts again
+# The prompt for Claude Code on the Mac (2 January 2027: it takes over all steps)
 
 ```text
-Claude Duet made words and scenes on the branch handoff/systems-from-zero. Pull the branch. Read the top of handoff/HANDOFF.md with "Notes of Duet", and handoff/QUEUE.md. For each lesson that says "drawn, estimated times ... READY scenes", do Job 1b in handoff/MAC.md: voice, hearing tests, word times, a look at every slide, record, render, preview. Then ask me for the release. Do not change a lesson that Duet has in work.
+Continue my course "Systems from zero" from the point where Claude Duet stopped. From now on you do all steps of a lesson: words, scenes, voice, film. Claude Duet does not work on this branch until I say so.
+
+FOLDER: ~/workspace/claude-code/systems-from-zero
+BRANCH: handoff/systems-from-zero. Work only on this branch.
+
+START
+1. Run git status. If something is not committed, keep it and tell me. Then pull the branch.
+2. Check with git log that you have the last commit of Duet: its message begins with "Handover of Duet".
+3. Read in this order: handoff/HANDOFF.md from the top to section 1, above all "Notes of Duet"; handoff/QUEUE.md; handoff/MAC.md; handoff/rules/OWNER-PROMPT.md; handoff/briefs/README.md with the four briefs; brief/stories/MAKE.md.
+
+STATE
+- "Describing load: the home timeline" (found-04): words and all 25 scenes are ready and checked, with estimated word times. It has no voice and no film.
+- "Growing past one machine" (found-05): words are ready and checked. Its scenes: see "Notes of Duet".
+- "Systems people can live with" (found-06) and all lessons after it: not begun.
+
+WORK, in this order
+1. found-04: do Job 1b in handoff/MAC.md: voice, hearing tests, real word times, all film checks again, a look at every slide, record, render, a look at the film, preview. Run its boxes one time in zsh: python3 brief/runs/found-04/boxes.py zsh
+2. found-05, at the same time on the other Mac if possible: first do "For the Mac" in brief/stories/notes/found-05.md (mac.sh and the boxes in zsh). Draw the scenes that are left (handoff/briefs/drawer.md), then a fresh checker, repairs, READY scenes. Then do Job 1b for it too.
+3. Then the next lessons in the order of the course, from found-06: story measured, words, fresh reader, scenes, fresh checker, voice, film. The list is in handoff/HANDOFF.md.
+
+RULES
+- Quality before speed. A fresh reader and a fresh checker for each lesson. The report of a helper is not a proof: run the checks again, read the full script and look at every slide yourself.
+- The gates: python3 tools/ready.py <id> words and python3 tools/ready.py <id> scenes.
+- Save after each step with handoff/scripts/commit.sh "message" <paths>, and fill in the row in handoff/QUEUE.md. Keep the same tracker page up to date, as the handoff says.
+- No push to main, no merge, no commit of web/, no deletion. No release without my yes for these films: show me the preview and ask.
+- The repo is public: no keys, no passwords, no voice samples, no private text, no link to the tracker.
+- I already chose the looks and the rules. Go on from lesson to lesson without a question. Ask me only about money, a deletion, a release, a merge to main, or a change of a plugin.
+- Write to me in simple English, short, and name a lesson by its title.
 ```
