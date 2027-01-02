@@ -11,6 +11,7 @@ Start each round with `git pull --rebase` on the branch `handoff/systems-from-ze
 3. The voice of the diagram and the sound for "Listen to this lesson": `site/stagevoice.py`, `tools/stageq.py`.
 4. `bash handoff/scripts/times.sh out <id>`. Commit `handoff/times/<id>/`, `content/stage/<id>/`, and the row. Push.
 
+- After `hearfilm.py`, run `handoff/scripts/hearnumbers.py ID` too: it compares each spoken number (hearfilm leaves numbers out). On found-03 the voice said "two servers can do one" in place of "one thousand". Hear a new take in pieces between its pauses: a listener that knows the full text guesses the missing word.
 ## Job 2: render and release, when `QUEUE.md` says "drawn and checked"
 
 1. The record `videos/films/checks/<id>.txt` must fit the files: the engine refuses the render if not. Then the lesson goes back to the cloud.
