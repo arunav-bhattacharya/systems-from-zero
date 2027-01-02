@@ -220,9 +220,9 @@ P6 = """After a failure, ask why it was possible. Then write down one repair for
 
 | Max asks | Answer | Repair | Who, until when |
 |---|---|---|---|
-| Why was one server too few? | 500 is less than 800 | a third server | the team, next month |
+| Why was one server too few? | 500 is less than 800 | a third server | the colleague, next month |
 | Why did it grow? | retries had no limit | budget, and old requests thrown away | Max, until Friday |
-| Why two hours? | no graph showed the requests | one graph: requests beside good answers | Max, until Friday |
+| Why two hours? | no graph showed the requests | one graph: requests beside good answers | the team, until Friday |
 | Who lost money? | payments made too late | find them, and pay back | the help desk, on Monday |
 
 This is a blameless review. It is no kindness only: if people fear blame, they hide what they did, and then the team cannot find the cause. "Be more careful" is no repair, because it changes no program.
