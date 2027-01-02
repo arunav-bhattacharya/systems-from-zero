@@ -1,211 +1,74 @@
-"""The stage of lesson found-04: the lesson in five steps, at the top of the page (see brief/LESSON2.md, "The stage").
+"""The stage of lesson found-04: the map of the page. One step for each part, with the name of the part, and two or three beats for each.
+The things are those of the film (videos/films/found-04): the servers of Postly in the middle, the posts (the record) behind them on the left, the home lists behind them on the right,
+a person who writes in front on the left, and a reader in front on the right. The places are those of found-03, whose stage was checked."""
 
-brief/gen/found04.py reads STAGE and writes it as the key "stage" of the record.
-
-The seven lines of the story:
-1. The place: the mail room of your social app at the morning rush. Each person wants new letters fast.
-2. The people: Cleo, who comes for her mail; Zoe, a sender with 67,725 followers; Ben, who follows 4,000 senders.
-3. The stake: the room is planned for the mean sender (50.8 followers), and Zoe has more than 1,300 times that.
-4. The search: one letter of Zoe on its way to Cleo, from near: count the lookups and the copies.
-5. The first fix: one pile per sender costs 400 million lookups a second; one pigeonhole per person makes a read one
-   lookup, but one post of Zoe keeps the clerks busy for 13.5 seconds, and the mail behind it waits.
-6. The turn: senders above copies a second times the deadline (25,000 followers) put their letters on a table by the
-   door, and each follower takes one on the way out. The slowest delivery drops to 4.7 seconds. The limit: a read
-   costs 3.1 lookups, and the heavy follower Ben still gets a copy of each letter, so he gets half of them.
-7. The return: the next morning, Cleo gets her mail in time, and Zoe posts again. In your code: which key is your Zoe?
-
-The picture is the analogy of the lesson (brief/retrofit/found-04.md): the mail room of the video `home-timeline`.
-One pile per sender is fan-out on read, one pigeonhole per person is fan-out on write (a materialized view), and the
-table by the door is the merge at read time of the hybrid. It breaks at lossy fan-out, and the stage says so.
-Each number of the stage is a number of the lesson text.
-
-Layout: a place is [u, v]. Node (u, v) mirrors node (-v, -u). Zoe stands at the back on the centre line, Cleo at the
-front on the centre line. The pile (left) and the pigeonholes (right) are a mirror pair, with links along u = -7,
-v = -4, v = 7 and u = 4. The table by the door stands in front, right of Cleo, with a link along v = -4. Ben stands where Cleo
-stands, in the last chapter only: he is the other reader.
-"""
-
-A_P, P_C, A_H, H_C, T_C, H_B = "ap", "pc", "ah", "hc", "tc", "hb"
-
-ROOM = ["ana", "pile", "holes", "cleo"]
-HIDE_ALL = {A_P: "hide", P_C: "hide", A_H: "hide", H_C: "hide", T_C: "hide", H_B: "hide"}
+WP, PP, PH, RP = "wp", "pp", "ph", "rp"
+S, M, D = "sand", "mint", "danger"
+n = lambda posts=None, mid=None, home=None, left=None, right=None: [[s, v[0], v[1]] for s, v in (("posts", posts), ("mid", mid), ("home", home), ("left", left), ("right", right)) if v]
+ALL = ["posts", "postly", "home", "writer", "reader"]
+NOHOME = ["posts", "postly", "writer", "reader"]
 
 STAGE = {
-    "labels": ["Which code?", "What occurs?", "What can go wrong?"],
-    "alt": "An isometric mail room. Zoe, a sender, stands at the back. A tray with a pile of letters stands on the "
-           "left, and a rack of pigeonholes stands on the right. Cleo stands at the front. In front of her are a small "
-           "table by a door, with letters on it.",
-    "legend": [["a letter or a copy: a write", "req"], ["a lookup when a person reads", "back"],
-               ["a post with many copies to make", "heavy"]],
-    "view": {"wide": [-350, -176, 700, 354], "phone": [-170, -218, 340, 380]},
-    "slots": {
-        "top": {"wide": [0, -154], "phone": [0, -196]},
-        "left": {"wide": [-218, -86], "phone": [0, 103]},
-        "right": {"wide": [218, -86], "phone": [0, 140]},
-    },
+    "labels": ["", "", ""],
+    "alt": "An isometric floor with the servers of Postly in the middle. The posts lie behind them on the left, and the home lists stand behind them on the right. In front stands a person who writes on the left, and a reader with a phone on the right.",
+    "legend": [["a post or a read", "req"], ["a copy, or an answer", "msg"], ["too many copies", "heavy"]],
+    "view": {"wide": [-350, -176, 700, 410], "phone": [-170, -160, 340, 342]},
+    "slots": {"home": {"wide": [182, -142], "phone": [88, -138]}, "posts": {"wide": [-182, -142], "phone": [-88, -138]}, "mid": {"wide": [0, 70], "phone": [0, 62]},
+              "left": {"wide": [-182, 208], "phone": [-88, 162]}, "right": {"wide": [182, 208], "phone": [88, 162]}},
     "things": {
-        "ana": {"kind": "Person", "at": [-7, 7], "phone": [-7, 7], "name": "Zoe",
-                "opts": {"role": "person", "shirt": "orange", "face": "right", "hold": "none", "skin": "medium",
-                         "hair": "#2b211c"}},
-        "pile": {"kind": "LetterTray", "at": [-7, -4], "phone": [-7, -1], "name": "Piles per sender",
-                 "opts": {"letters": 3}},
-        "holes": {"kind": "Trays", "at": [4, 7], "phone": [1, 7], "name": "Pigeonholes",
-                  "opts": {"bins": [{"n": 1}, {"n": 2}, {"n": 1}, {"n": 2}, {"n": 1}, {"n": 0}]}},
-        "cleo": {"kind": "Person", "at": [4, -4], "phone": [1, -1], "name": "Cleo",
-                 "opts": {"role": "person", "shirt": "green", "face": "left", "hold": "none", "skin": "light",
-                          "hair": "#a0703c", "bun": True}},
-        "ben": {"kind": "Person", "at": [4, -4], "phone": [1, -1], "name": "Ben",
-                "opts": {"role": "person", "shirt": "blue", "face": "left", "hold": "none", "skin": "deep",
-                         "hair": "#1f1a17", "glasses": True}},
-        "table": {"kind": "HallTable", "at": [10, -4], "phone": [5, -1], "name": "Table by the door",
-                  "opts": {"letters": 0}},
+        "posts": {"kind": "Ledger", "at": [-13, 0], "phone": [-8, 0], "name": "Posts", "opts": {"rows": 4, "fresh": False, "scale": 1.15}},
+        "home": {"kind": "Cylinder", "at": [0, 13], "phone": [0, 8], "name": "Home lists", "tag": "over"},
+        "postly": {"kind": "Server", "at": [0, 0], "phone": [0, 0], "name": "Postly", "tag": "over"},
+        "writer": {"kind": "Person", "at": [0, -13], "phone": [0, -8], "name": "Writer",
+                   "opts": {"role": "customer", "shirt": "blue", "face": "right", "hold": "phone", "skin": "tan", "hair": "#3A3A3A", "scale": 1.25}},
+        "reader": {"kind": "Person", "at": [13, 0], "phone": [8, 0], "name": "Reader",
+                   "opts": {"role": "customer", "shirt": "orange", "face": "left", "hold": "phone", "skin": "light", "hair": "#8a5a34", "scale": 1.25}},
     },
-    "links": {
-        A_P: ["ana", "pile", {"heads": "end"}],
-        P_C: ["pile", "cleo", {"heads": "end"}],
-        A_H: ["ana", "holes", {"heads": "end"}],
-        H_C: ["holes", "cleo", {"heads": "end"}],
-        T_C: ["table", "cleo", {"heads": "end"}],
-        H_B: ["holes", "ben", {"heads": "end"}],
-    },
+    "links": {WP: ["writer", "postly", {"heads": "end"}], PP: ["posts", "postly", {"heads": "both"}], PH: ["postly", "home", {"heads": "both"}], RP: ["reader", "postly", {"heads": "both"}]},
     "steps": [
-        {   # chapter 1, part 1: the load parameters, and the stake
-            "part": 0,
-            "title": "The mean sender has 50.8 followers, and Zoe has 67,725",
-            "chips": ["The demo prints followers per account", "Mean 50.8, p50 21, max 67,725",
-                      "The mean hides the key that breaks it"],
-            "show": ROOM,
-            "links": dict(HIDE_ALL),
-            "beats": [
-                {"say": "It is the morning rush in the mail room of your social app. Cleo wants her letters fast.",
-                 "mark": ["cleo"],
-                 "notes": [["top", "the mail room: the home timelines", "sand"]]},
-                {"say": "A rate is not enough, so you count the followers of each sender.",
-                 "mark": ["pile"],
-                 "notes": [["top", "a load parameter: followers per sender", "plain"]]},
-                {"say": "The mean sender has 50.8 followers, and the median sender has 21.",
-                 "voice": "The mean sender has fifty point eight followers, and the median sender has twenty-one.",
-                 "mark": ["pile"],
-                 "notes": [["left", "mean 50.8, p50 21", "plain"]]},
-                {"say": "Then you find Zoe. She has 67,725 followers, more than 1,300 times the mean.",
-                 "voice": "Then you find Zoe. She has about sixty-eight thousand followers, more than thirteen hundred times the mean.",
-                 "mark": ["ana"],
-                 "notes": [["top", "max: Zoe, with 67,725 followers", "danger"]]},
-                {"say": "In the code, that is a count per key, and Zoe is its maximum. So how does Cleo get her mail today?",
-                 "mark": ["ana"]},
-            ],
-        },
-        {   # chapter 2, part 2: fan-out on read, the piles
-            "part": 1,
-            "title": "Cleo's visit costs one lookup for each sender that she follows",
-            "chips": ["`posts` joined with `follows`", "50.8 lookups per read, 4,000 at most",
-                      "400 million lookups a second"],
-            "show": ROOM,
-            "links": {A_H: "hide", H_C: "hide", T_C: "hide", H_B: "hide", A_P: "solid", P_C: "solid"},
-            "beats": [
-                {"say": "The room keeps one pile for each sender. Zoe's letter goes on her own pile.",
-                 "mark": ["pile"], "move": [[A_P, "req", 0]],
-                 "notes": [["left", "one pile per sender", "sand"]]},
-                {"say": "Cleo comes in. A clerk goes through the pile of each sender that she follows.",
-                 "mark": ["cleo"], "move": [[P_C, "back", 0], [P_C, "back", 600], [P_C, "back", 1200]]},
-                {"say": "In the code, the piles are a `posts` table. A read costs 50.8 lookups on average, 4,000 at most.",
-                 "voice": "In the code, the piles are a posts table. A read costs fifty point eight lookups on average, four thousand at most.",
-                 "mark": ["pile"],
-                 "notes": [["top", "fan-out on read: 50.8 lookups per read", "plain"]]},
-                {"say": "Take 2 million reads a second, with 200 follows each: 400 million lookups a second.",
-                 "voice": "Take two million reads a second, with two hundred follows each: four hundred million lookups a second.",
-                 "mark": ["cleo"], "move": [[P_C, "back", 0], [P_C, "back", 400], [P_C, "back", 800]],
-                 "notes": [["top", "2,000,000 x 200 = 400 million lookups", "danger"]]},
-                {"say": "A read waits for its slowest lookup: 87% of reads wait. Can the clerks sort the mail early?",
-                 "voice": "A read waits for its slowest lookup: eighty-seven percent of reads wait. Can the clerks sort the mail early?",
-                 "mark": ["cleo"],
-                 "notes": [["top", "87% of reads wait for a slow lookup", "danger"]]},
-            ],
-        },
-        {   # chapter 3, part 3: fan-out on write, the pigeonholes
-            "part": 2,
-            "title": "Pigeonholes make each read one lookup, and each post costly",
-            "chips": ["A ready-made timeline for each user", "1.16 million writes, 345 times less",
-                      "31 million followers: about 108 s"],
-            "show": ROOM,
-            "links": {A_P: "hide", P_C: "hide", T_C: "hide", H_B: "hide", A_H: "solid", H_C: "solid"},
-            "beats": [
-                {"say": "So each person gets a pigeonhole, and a clerk copies each letter to each follower.",
-                 "mark": ["holes"], "move": [[A_H, "req", 0], [A_H, "req", 500], [A_H, "req", 1000]],
-                 "set": {"holes": {"bins": [{"n": 2}, {"n": 3}, {"n": 2, "hit": True}, {"n": 3}, {"n": 2}, {"n": 1}]}},
-                 "notes": [["right", "one pigeonhole per person", "sand"]]},
-                {"say": "Cleo takes her mail in one move. In the code, the pigeonhole is a materialized view.",
-                 "mark": ["cleo"], "move": [[H_C, "back", 0]],
-                 "notes": [["top", "fan-out on write: 1 lookup per read", "mint"]]},
-                {"say": "The model needs about 1.16 million writes a second: 345 times less work.",
-                 "voice": "The model needs about one point one six million writes a second: three hundred and forty-five times less work.",
-                 "mark": ["holes"]},
-                {"say": "Twitter ran it in 2012: 3.5 seconds at the median to reach 1 million followers.",
-                 "voice": "Twitter ran it in twenty twelve: three and a half seconds at the median to reach one million followers.",
-                 "mark": ["holes"]},
-                {"say": "Then a pop singer with 31 million followers posts: about 108 seconds of copies. Zoe is next.",
-                 "voice": "Then a pop singer with thirty-one million followers posts: about one hundred and eight seconds of copies. Zoe is next.",
-                 "mark": ["ana"], "move": [[A_H, "heavy", 0]],
-                 "notes": [["top", "31 million copies: about 108 s", "danger"]]},
-            ],
-        },
-        {   # chapter 4, part 4: the celebrity, the threshold and the table by the door
-            "part": 3,
-            "title": "Zoe's letters wait on a table by the door, and mail is on time",
-            "chips": ["`celebrityThreshold` = W x d", "Above 25,000 followers: merge at read",
-                      "Each read costs 3.1 lookups"],
-            "callout": ["insight", "Rule", "No sender with more than W x d followers can arrive in time. Merge those at read time."],
-            "show": ROOM + ["table"],
-            "links": {A_P: "hide", P_C: "hide", H_B: "hide", A_H: "solid", H_C: "solid", T_C: "solid"},
-            "set": {"holes": {"bins": [{"n": 2}, {"n": 3}, {"n": 2}, {"n": 3}, {"n": 2}, {"n": 1}]}},
-            "beats": [
-                {"say": "The clerks copy 5,000 letters a second. Zoe's post alone needs 13.5 seconds.",
-                 "voice": "The clerks copy five thousand letters a second. Zoe's post alone needs thirteen and a half seconds.",
-                 "mark": ["ana"], "move": [[A_H, "heavy", 0]],
-                 "notes": [["top", "67,725 / 5,000 = 13.5 s", "danger"]]},
-                {"say": "The letters behind her wait too, so Cleo's mail is late. That is the celebrity problem.",
-                 "mark": ["cleo"]},
-                {"say": "So you draw a line: copies a second times the deadline. That is 25,000 followers.",
-                 "voice": "So you draw a line: copies a second times the deadline. That is twenty-five thousand followers.",
-                 "mark": ["ana"],
-                 "notes": [["top", "the line: W x d = 25,000 followers", "plain"]]},
-                {"say": "Above the line, letters go on the table by the door. Followers take one on the way out.",
-                 "mark": ["table"], "set": {"table": {"letters": 2}}, "move": [[T_C, "back", 700]],
-                 "notes": [["right", "the table by the door: merge at read", "sand"]]},
-                {"say": "The slowest delivery is now 4.7 seconds, and reads cost a bit more. Who gets too many copies now?",
-                 "voice": "The slowest delivery is now four point seven seconds, and reads cost a bit more. Who gets too many copies now?",
-                 "mark": ["cleo"], "move": [[T_C, "back", 0], [H_C, "back", 300]],
-                 "notes": [["top", "slowest delivery: 4.7 s, not 13.5 s", "mint"]]},
-            ],
-        },
-        {   # chapter 5, part 5: the heavy follower, lossy fan-out; back to the first scene
-            "part": 4,
-            "title": "Ben follows 4,000 senders, so he gets half of his copies",
-            "chips": ["`min(2000 / follows, 1)`", "4,000 follows: half of the writes",
-                      "No mail room drops letters"],
-            "show": ["ana", "pile", "holes", "ben", "table"],
-            "links": {A_P: "hide", P_C: "hide", H_C: "hide", A_H: "solid", T_C: "hide", H_B: "solid"},
-            "set": {"table": {"letters": 2}},
-            "beats": [
-                {"say": "Ben follows 4,000 senders. Each of their letters means one more copy for him.",
-                 "voice": "Ben follows four thousand senders. Each of their letters means one more copy for him.",
-                 "mark": ["ben"], "move": [[A_H, "req", 0], [H_B, "req", 300], [H_B, "req", 800]],
-                 "notes": [["top", "Ben: 4,000 follows", "sand"]]},
-                {"say": "Bluesky gives each user a share: `min(2000 / follows, 1)`. Ben gets half of his copies.",
-                 "voice": "Bluesky gives each user a share: two thousand divided by the follows, at most one. Ben gets half of his copies.",
-                 "mark": ["ben"],
-                 "notes": [["top", "min(2000 / follows, 1): Ben gets half", "plain"]]},
-                {"say": "Its fan-out jobs for large accounts took 5 to 10 minutes before, and less than 10 seconds after.",
-                 "voice": "Its fan-out jobs for large accounts took five to ten minutes before, and less than ten seconds after.",
-                 "mark": ["holes"],
-                 "notes": [["top", "5 to 10 minutes, then less than 10 s", "mint"]]},
-                {"say": "Here the picture breaks: no mail room throws letters away. A skipped post costs its reader almost nothing.",
-                 "mark": ["holes"]},
-                {"say": "Next morning, Cleo has her mail in time. In your code, which key is your Zoe?",
-                 "mark": ["cleo"], "remove": ["ben"], "add": ["cleo"],
-                 "links": {H_B: "hide", H_C: "solid", T_C: "solid"},
-                 "notes": [["top", "which key in your code is your Zoe?", "mint"]]},
-            ],
-        },
+        {"part": 0, "title": "One queue for all copies", "show": ALL,
+         "beats": [
+             {"say": "A singer shares a photo. Postly must make three million copies, one for each fan.", "mark": ["postly"], "move": [[WP, "req", 0], [PH, "heavy", 900]], "notes": n(None, ("3,000,000 wait", D), None, ("the singer", S))},
+             {"say": "One second later, David shares a photo for five friends. His five copies wait behind them.", "mark": ["writer"], "move": [[WP, "req", 0]], "notes": n(None, ("3,000,000 + 5 wait", D), None, ("David: 5 copies", S))},
+             {"say": "Ten thousand copies go out in a second. So the friends see the photo after five minutes.", "mark": ["reader"], "move": [[PH, "heavy", 0]], "notes": n(None, ("10,000 in a second", S), None, None, ("5 minutes late", D))},
+         ]},
+        {"part": 1, "title": "Describe the load", "show": ALL,
+         "beats": [
+             {"say": "Twenty posts come in a second, and two thousand reads. So each post has one hundred reads.", "mark": ["postly"], "move": [[WP, "req", 0], [RP, "req", 300]], "notes": n(None, None, None, ("20 in a second", S), ("2,000 in a second", S))},
+             {"say": "The size counts too. A photo has ten thousand times more bytes than a short text.", "mark": ["posts"], "notes": n(("2,000,000 bytes", S))},
+             {"say": "And followers need three numbers: the middle, p ninety-nine, and the largest.", "mark": ["writer"], "notes": n(None, None, None, ("21, 457, 67,725", M))},
+         ]},
+        {"part": 2, "title": "Collect when somebody reads", "show": NOHOME, "links": {PH: "hide"},
+         "beats": [
+             {"say": "The simplest design keeps each post one time. This is the record.", "mark": ["posts"], "move": [[WP, "req", 0], [PP, "req", 900, "back"]], "notes": n(("one time", M), None, None, ("1 write", S))},
+             {"say": "Somebody opens the app. Postly looks into one row for each person that the reader follows.", "mark": ["postly"], "move": [[RP, "req", 0], [PP, "msg", 900]], "notes": n(None, ("200 lookups", S), None, None, ("1 read", S))},
+             {"say": "Two thousand reads make four hundred thousand lookups in a second, often for the same list.", "mark": ["postly"], "move": [[PP, "heavy", 0]], "notes": n(("400,000 a second", D), None, None, None, ("2,000 a second", S))},
+         ]},
+        {"part": 3, "title": "Copy when somebody writes", "show": ALL,
+         "beats": [
+             {"say": "Now each person has a home list that is ready. A new post goes into the list of each follower.", "mark": ["home"], "move": [[WP, "req", 0], [PH, "msg", 900]], "notes": n(None, None, ("200 copies", S), ("1 post", S))},
+             {"say": "So a read is only one lookup.", "mark": ["reader"], "move": [[RP, "req", 0], [PH, "msg", 800, "back"]], "notes": n(None, None, ("1 lookup", M), None, ("1 read", S))},
+             {"say": "Together, this is six thousand small jobs in a second, and not four hundred thousand.", "mark": ["postly"], "notes": n(None, ("6,000 in a second", M))},
+         ]},
+        {"part": 4, "title": "The largest account", "show": ALL,
+         "beats": [
+             {"say": "Each test has accounts with ten followers, and the average has two hundred. Both are quick.", "mark": ["writer"], "move": [[PH, "msg", 0]], "notes": n(None, None, None, ("200 on average", S))},
+             {"say": "But the singer has three million. One post holds up all others for five minutes.", "mark": ["postly"], "move": [[PH, "heavy", 0]], "notes": n(None, ("5 minutes", D), None, ("3,000,000", D))},
+             {"say": "With a second queue, David is quick. But the servers still make three million copies.", "mark": ["home"], "move": [[PH, "heavy", 0]], "notes": n(None, None, ("3,000,000 copies", D), ("David: at once", M))},
+         ]},
+        {"part": 5, "title": "Two designs together", "show": ALL,
+         "callout": ["insight", "Rule", "Copy the small accounts, and collect the few large ones."],
+         "beats": [
+             {"say": "The post of the singer stays in the record, one time. Nothing is copied.", "mark": ["posts"], "move": [[WP, "req", 0], [PP, "req", 900, "back"]], "notes": n(("1 write", M), None, None, ("the singer", S))},
+             {"say": "A fan reads the home list, and then the row of the singer: one more lookup.", "mark": ["reader"], "move": [[PH, "msg", 0, "back"], [PP, "msg", 700]], "notes": n(("1 lookup", M), None, ("1 lookup", M), None, ("1 read", S))},
+             {"say": "The threshold comes from a promise: ten thousand copies in a second, and five seconds.", "mark": ["postly"], "notes": n(None, ("50,000 followers", S))},
+         ]},
+        {"part": 6, "title": "The price, and the choice", "show": ALL,
+         "callout": ["warn", "Rule", "First count your load, and then choose the design."],
+         "beats": [
+             {"say": "A read now needs some more lookups, and the code has two ways.", "mark": ["postly"], "move": [[PP, "msg", 0], [PH, "msg", 300, "back"]], "notes": n(None, ("1 + 3 lookups", S))},
+             {"say": "A small app needs none of this. With some thousand people, collect at each read.", "mark": ["posts"], "move": [[PP, "msg", 0]], "notes": n(("no copies", M))},
+             {"say": "So count your own data, and look for the largest customer first.", "mark": ["reader"], "notes": n(None, None, None, None, ("the largest one?", S))},
+         ]},
     ],
 }
