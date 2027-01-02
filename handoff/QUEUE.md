@@ -28,5 +28,5 @@ The words that the other side looks for: "READY words" in the second column, and
 | dist-05 | 2027-01-01, 23 points repaired, READY words | 2027-01-01, 14:59, second takes for steps 12, 18 and 20, each sentence heard | 2027-01-01, 36 findings worked through, record closed | 2027-01-01, looked at, second copy on Mac 2 | 2027-01-01, live; 2027-01-01, the repaired voice is live |
 | found-01 | 2027-01-01, 30 points repaired, READY words | 2027-01-01, each sentence heard | 2027-01-01, 29 findings worked through, record closed | 2027-01-01, looked at, second copy on Mac 2 | 2027-01-01, live |
 | found-03 | 2027-01-01, 18 points repaired, READY words | 2027-01-01, second takes for steps 5 and 8, each sentence and each number heard | 2027-01-01, 41 findings worked through, record closed | 2027-01-01, looked at, second copy on Mac 2 | 2027-01-01, live |
-| found-04 | 2027-01-01, 43 and 21 points of two fresh readers repaired, READY words | no: waits for the scenes | no: drawn, 45 findings of the fresh checker are in repair at Duet | no | no |
-| found-05 | no: written, 43 findings of the fresh reader are in repair at Duet | no | no | no | no |
+| found-04 | 2027-01-02, 43 and 21 points of two fresh readers repaired, READY words | no: can start now | 2027-01-02, drawn, estimated times, 67 findings of two fresh checkers worked through, READY scenes | no | no |
+| found-05 | 2027-01-02, 43 and 23 points of two fresh readers repaired, READY words | no: waits for the scenes; `mac.sh` can run now | no: in work, see "Notes of Duet" in HANDOFF.md | no | no |

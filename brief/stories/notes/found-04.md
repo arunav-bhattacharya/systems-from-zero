@@ -61,7 +61,14 @@ In the cloud: Linux x86_64, 4 processors, JDK 21, PostgreSQL 18 in Docker, 1 Jan
 | Twitter in 2012: 5,000, 7,000 and 12,000 posts in a second | High Scalability, 2013 |
 | Bluesky: 2,000 divided by the accounts that you follow; 600 microseconds and 15 ms for one copy | Jaz, 2025 |
 
+## Check
+- Two fresh checkers found 48 and 19 points. All are worked in. The coordinator looked at every slide with its sentence.
+- Build, check, empty and scan of the full film: clean, 1,009 objects, 0 too late (estimated word times, 2 January 2027).
+- Step 17, sentence 4: the numbers between 12:04:00 and 12:08:20 on the stage are calculated, a straight line between the measured seconds 240 and 499. They are not in the log.
+
 ## Not tested
+- The real word times: there is no voice yet.
+- Not looked at as movement: steps 10, 18, 20 and 22, where the lookup arrow goes. Steps 11, 12, 17 and 18 (the hybrid) were looked at.
 - The boxes in zsh (this cloud computer has no zsh).
 
 ## For the Mac

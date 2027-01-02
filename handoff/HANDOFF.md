@@ -53,13 +53,29 @@ Then update the artifact with `brief/stories/status/index.html`: first read its 
 
 **The store of 3D objects.** `python3 handoff/scripts/objects.py <words>` finds the 440 objects of this repository. Duet can also read the private repository `arunav-bhattacharya/iso-objects` (the owner, 1 January 2027, evening): clone it outside this one and search there too, in its folder: `python3 plugin/iso.py find <words>`. Copy only the single objects that a film needs into its parts file, never the store.
 
-**State at the hand-over (1 January 2027, evening):** 22 lessons are live. Nothing waits for the owner, and nothing is half done. The next lesson is found-04, and nobody has begun it.
+**State at the hand-over:** see "Notes of Duet" below. 22 lessons are live. found-04 and found-05 are the two open lessons, found-06 is the next one.
 
 **When Duet stops:** commit and push all, fill in the rows of `QUEUE.md`, and write into the part "Notes of Duet" below what is in work, the last commit and the exact next step.
 
 ### Notes of Duet
 
-(Nothing yet.)
+**State of 2 January 2027, 01:45 (Phoenix). Duet stops when its credit ends; from then on the Mac has all lessons.**
+
+| Lesson | Ready | Left |
+|---|---|---|
+| found-04, "Describing load: the home timeline" | READY words, READY scenes: 25 steps, 152 sentences, 2,284 words, 43 signs; 9 of 9 lab tests pass | Voice, real times, record, render, look, preview (Job 1b in `MAC.md`) |
+| found-05, "Growing past one machine: shared-nothing, shared-disk and the cloud" | READY words: 27 steps, 2,450 words (exactly the limit); 7 of 7 lab tests pass | The scenes (see "Exact next step"), a fresh checker, then as above |
+| found-06, "Systems people can live with: operability, simplicity and change" | Nothing | All. "Expand and contract" and "feature flag" do not belong here: they are in enc-03 |
+
+**Exact next step:** found-05, the scenes, with `briefs/drawer.md`, the Picture lines in its STORYBOARD.md and the state table in `brief/stories/notes/found-05.md`. Files and helpers to copy: `videos/films/found-04/` and `found-03/`.
+
+**For found-05 on the Mac, before its voice:** run `mac.sh` (the part "For the Mac" in its notes says which sentences use the numbers), and the boxes in zsh. For found-04 only the boxes in zsh: `python3 brief/runs/found-04/boxes.py zsh`.
+
+**Not tested:** both films have no voice, so all word times are estimates. The 8 and 16 workers of found-05 are only calculated and simulated. The page of found-05 was looked at on the phone, not in the wide dark form.
+
+**Open small point:** each page ends with "Facts checked: December 2026" (`CHECKED` in `site/build.py`), and the facts of the lessons since found-01 are from January 2027. The line is for the full site, so Duet left it.
+
+**Changed in the tools:** `tools/board.py` does not count a lesson as ready while it is marked as in work.
 
 ## Decisions and releases since 31 December 2026 (the Mac worked alone until 1 January 2027, evening)
 
