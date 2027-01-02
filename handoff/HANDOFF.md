@@ -39,7 +39,19 @@ Then on in the order of `content/course.json`, each one with no new film (136 le
 
 **How good is good enough:** the fresh readers found 18 to 31 points in each lesson, the fresh checkers 27 to 41. Both steps are never left out, and the coordinator reads the full script and looks at every slide. Speed comes from work side by side, not from fewer checks.
 
-**What Duet does not do:** voice, render, preview, release, `web/`, merge to `main`, deletion, a change of history. The tracker page of the owner is published from the Mac; Duet writes its news into `QUEUE.md`.
+**What Duet does not do:** voice, render, preview, release, `web/`, merge to `main`, deletion, a change of history. 
+
+**One tracker for both (the owner, 1 January 2027: "can you both share and work on the same artifact tracker for progress ?").** It is a private artifact page; its address comes from the owner and never goes into this public repository. Duet, after each step of a lesson:
+
+```bash
+export SFZ_SIDE=duet                                             # Duet writes only brief/stories/status/duet.json
+python3 tools/board.py found-04=words                            # what is in work: words, scenes or check; "found-04=" takes the mark away
+python3 tools/tracker.py --log "one sentence, with the title of the lesson"
+```
+
+Then update the artifact with `brief/stories/status/index.html`: first read its newest version, and give this version as the base. If the server says that the version is old, the Mac was faster: read the newest version and try again. Never make a second tracker. Commit only `duet.json`, and take the other files back with `git restore brief/stories/status/index.html brief/stories/status/BOARD.md`. If Duet has no tool for artifacts, or may not change this one: commit `duet.json` and say so to the owner; the Mac puts the news on the page.
+
+**The store of 3D objects.** `python3 handoff/scripts/objects.py <words>` finds the 440 objects of this repository. If the owner gave Duet access to the private repository `arunav-bhattacharya/iso-objects`, clone it beside this one and search there too: `python3 iso-objects/plugin/iso.py find <words>`. Copy only the single objects that a film needs into its parts file, never the store.
 
 **Open at the moment of the hand-over:** found-03 (new) and the repaired films os-07 and dist-05 wait for the yes of the owner. They belong to the Mac. Nothing is half done.
 
@@ -95,7 +107,7 @@ The state of each step is in `QUEUE.md`. The eight finished films are on the pre
 
 **New title of found-01 (1 January 2027, live):** "What a data system is: the record and its copies", because decision A moved "two kinds of work" to store-11.
 
-**The tracker of the owner:** a private page, made by `tools/board.py` and `tools/tracker.py` from git, the lanes and the live site; tasks, order, open questions and diary stand in `brief/stories/status/now.json`. Update and publish it each time that a film is ready or released.
+**The tracker of the owner:** a private page, made by `tools/board.py` and `tools/tracker.py` from git, the lanes and the live site; tasks, order, open questions and diary stand in `brief/stories/status/now.json` (the Mac) and `duet.json` (Duet, see the top). On the Mac: `git pull --rebase` first. Update and publish it each time that a film is ready or released.
 
 What we learned with eight films:
 - Show a card only when its text comes: `ready.py <id> scenes` stops when a card is empty for about 8 seconds.

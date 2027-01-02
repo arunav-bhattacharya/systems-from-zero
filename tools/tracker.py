@@ -2,14 +2,19 @@
 """tracker.py [--log "one sentence"]: writes brief/stories/status/index.html, the tracker page of the owner. Run board.py first: the state of each lesson comes from brief/stories/status/BOARD.md, which it makes from the files in git; the voices and films come from tools/films.py.
 Live is asked from the live site (each lesson whose film is rendered); with no network, the last answer in now.json counts.
 brief/stories/status/now.json has the rest: "tasks" ([title, "done" | "now" | "next"]), "order" (the next films, in the order of the work), "waits" (what only the owner can decide: [title, reason]), "facts" (good to know) and "log" ([time, sentence], the newest one first; --log adds one with the time of now).
+Two sides share the page (since 1 January 2027): the Mac writes now.json, Claude Duet writes duet.json (SFZ_SIDE=duet, with "work", "tasks" and "log" of its own), and each side makes the full page from both files. So nobody writes over the news of the other. index.html, BOARD.md and now.json are committed only by the Mac.
+Voice and film come from git too (handoff/times, and "films" in now.json), so the page is right on a computer without the sound and the films.
 The page has no name, no address and no path of a person. Look: Origin (ink on warm paper, one accent)."""
-import datetime, html, json, pathlib, re, sys, urllib.request
+import datetime, html, json, os, pathlib, re, sys, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent)); from films import T, ok, closed, at; from lessons import private
 N = T / "brief/stories/status/now.json"
 if not N.exists() or not N.with_name("BOARD.md").exists(): sys.exit("run tools/board.py first")
 J = json.loads(N.read_text()); now = datetime.datetime.now(); e = html.escape
-if sys.argv[1:2] == ["--log"]: J["log"] = [[now.strftime("%d %B, %H:%M").lstrip("0"), sys.argv[2]], *J["log"]][:40]; N.write_text(json.dumps(J, indent=1, ensure_ascii=False) + "\n")
+DUET = os.environ.get("SFZ_SIDE") == "duet"; M = N.with_name("duet.json"); D = json.loads(M.read_text()) if M.exists() else {"work": {}, "tasks": [], "log": []}
+save = lambda f, x: f.write_text(json.dumps(x, indent=1, ensure_ascii=False) + "\n")
+if sys.argv[1:2] == ["--log"]:
+    X = D if DUET else J; X["log"] = [[now.strftime("%d %B, Duet" if DUET else "%d %B, %H:%M").lstrip("0"), sys.argv[2]], *X["log"]][:40]; save(M if DUET else N, X)      # the clock of the cloud is not the clock of the owner: no hour
 sys.argv = sys.argv[:1]
 LIVE = "https://systems-from-zero.ai-arunav.workers.dev"
 def made(i): return bool(ok(i, "render") or (T / "build/filmstore" / i / "SHA256SUMS").exists() and closed(i))
@@ -18,8 +23,11 @@ def live(i):
     except Exception: return i in J.get("live", [])
 R = [l["id"] for t in json.loads((T / "content/course.json").read_text())["tracks"] for l in t["lessons"] if (T / "web/video/film" / (l["id"] + ".mp4")).exists() or l["id"] in J.get("live", [])]
 with ThreadPoolExecutor(6) as ex: ON = {i for i, x in zip(R, ex.map(live, R)) if x}
-J["live"] = sorted(ON); N.write_text(json.dumps(J, indent=1, ensure_ascii=False) + "\n")
-def state(i, w, c): return [w, "ready" if closed(i) or made(i) else "in work" if c else "", "ready" if ok(i, "voice") or made(i) else "in work" if i in at("voice") else "", "ready" if made(i) else "in work" if i in at("render") else "", "ready" if i in ON else ""]
+J["live"] = sorted(ON); FILMS = set(J.get("films", [])) | ON | {i for i in (x.parent.name for x in (T / "videos/films").glob("*/story.json")) if made(i)}
+if not DUET: J["films"] = sorted(FILMS); save(N, J)
+WORK = {**J.get("work", {}), **D.get("work", {})}
+DRAWN = {m[1] for m in re.finditer(r"^\| ([a-z]+-\d\d) \|.*READY scenes", (T / "handoff/QUEUE.md").read_text(), re.M)}      # drawn and checked with estimated times, by Claude Duet
+def state(i, w, c): return [w, "ready" if closed(i) or i in FILMS or i in DRAWN else "in work" if c else "", "ready" if ok(i, "voice") or i in FILMS or (T / "handoff/times" / i / "timeline.json").exists() else "in work" if i in at("voice") else "", "ready" if i in FILMS else "in work" if i in at("render") else "", "ready" if i in ON else ""]
 G, KIND, run, ALL = [], ("words", "pictures", "voice", "film"), [], {}; cnt = [0] * 5
 for l in (T / "brief/stories/status/BOARD.md").read_text().split("\n"):
     c = [x.strip() for x in l.strip("|").split("|")]
@@ -35,7 +43,8 @@ STEPS = ("Words", "Pictures", "Voice", "Film", "Live")
 def table(t, L): return f'<table><thead><tr><th scope="col">{e(t)}</th>' + "".join(f'<th scope="col">{k}</th>' for k in STEPS) + "</tr></thead><tbody>" + "".join(f'<tr><th scope="row">{e(a)}</th>' + "".join(f"<td>{MARK.get(s, MARK[''])}</td>" for s in st) + "</tr>" for a, st in L) + "</tbody></table>"
 num = lambda L: f"{sum(x[4] == 'ready' for _, x in L)} of {len(L)} live"
 tracks = "".join(f"<details><summary><b>{e(t)}</b><span>{num(L)}</span></summary>{table('Lesson', L)}</details>" for t, L in G); order = [ALL[i] for i in J.get("order", []) if ALL[i][1][4] != "ready"]; onair = "".join(f'<li><a href="{LIVE}/#{i}">{e(ALL[i][0])}</a></li>' for i in ALL if i in ON)
-TS = {"done": "Done", "now": "Now", "next": "Next"}; tasks = "".join(f'<li class="{k}"><b>{TS[k]}</b><span>{e(a)}</span></li>' for a, k in J.get("tasks", []))
+TS = {"done": "Done", "now": "Now", "next": "Next"}; tasks = "".join(f'<li class="{k}"><b>{TS[k]}</b><span>{e(a)}</span></li>' for a, k in sorted([*J.get("tasks", []), *D.get("tasks", [])], key=lambda t: ("now", "next", "done").index(t[1])))
+day = lambda x: datetime.datetime.strptime(" ".join(x[0].split(",")[0].split()[:2]) + f" {now.year}", "%d %B %Y"); LOG = sorted([*D.get("log", []), *J["log"]], key=day, reverse=True)      # the newest day first; on one day first Duet, then the Mac
 waits = "".join(f"<li><strong>{e(a)}</strong> {e(b)}</li>" for a, b in J["waits"]); by = {}
 for t, k in run: by.setdefault(k, []).append(t)
 work = "".join(f"<p><strong>{e(k.capitalize())}:</strong> {e(', '.join(v))}.</p>" for k, v in by.items()) or "<p>Nothing at this moment.</p>"
@@ -94,7 +103,7 @@ tbody tr:nth-child(odd){{background:var(--sheet)}}
 {f'<section><h2>Tasks</h2><ul class="tasks">{tasks}</ul></section>' if tasks else ""}
 <section><h2>Live now</h2><ul class="live">{onair}</ul></section>
 <section class="two"><div><h2>In work now: {len(run)}</h2>{work}</div>
-<div><h2>Diary</h2><dl>{"".join(f"<dt>{e(a)}</dt><dd>{e(b)}</dd>" for a, b in J["log"][:12])}</dl></div></section>
+<div><h2>Diary</h2><dl>{"".join(f"<dt>{e(a)}</dt><dd>{e(b)}</dd>" for a, b in LOG[:12])}</dl></div></section>
 {f'<section class="one"><h2>Next films, in this order</h2>{table("Lesson", order)}</section>' if order else ""}
 <section><h2>All lessons</h2>
 <div class="key"><span>{MARK['ready'].replace('aria-label="ready"', 'aria-hidden="true"')} ready</span><span>{MARK['in work'].replace('aria-label="in work"', 'aria-hidden="true"')} in work</span><span>{MARK[''].replace('aria-label="not started"', 'aria-hidden="true"')} not started</span></div>

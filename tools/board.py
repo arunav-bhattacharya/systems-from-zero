@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """board.py [ID=words|scenes|check ...]: writes brief/stories/status/BOARD.md, the state of each lesson, from the files in git. ID=words marks what is in work now, ID= takes the mark away; the marks stay in brief/stories/status/now.json.
 Words: the script, the page and the notes are committed. Scenes: scenes0.js is committed. Check: the notes have the part "## Check"."""
-import json, pathlib, re, subprocess, sys
+import json, os, pathlib, re, subprocess, sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent)); from lessons import ROOT as T, need
 G = set(subprocess.run(["git", "ls-files"], cwd=T, capture_output=True, text=True).stdout.split("\n")); W = {}
-K = T / "brief/stories/status/now.json"; K.parent.mkdir(parents=True, exist_ok=True); J = json.loads(K.read_text()) if K.exists() else {"waits": [], "facts": [], "log": []}; W = J.setdefault("work", {})
+S = T / "brief/stories/status"; K = S / ("duet.json" if os.environ.get("SFZ_SIDE") == "duet" else "now.json"); K.parent.mkdir(parents=True, exist_ok=True); J = json.loads(K.read_text()) if K.exists() else {"waits": [], "facts": [], "log": []}; W = J.setdefault("work", {})
 for a in sys.argv[1:]:      # the list of the work now stays in now.json: sql-03=words adds one, sql-03= takes it out
     if "=" not in a or a.split("=")[1] not in ("", "words", "scenes", "check"): sys.exit(__doc__)
     i, w = a.split("="); need([i])
     if w: W[i] = w
     else: W.pop(i, None)
 K.write_text(json.dumps(J, indent=1, ensure_ascii=False) + "\n")
+W = {i: w for f in ("now.json", "duet.json") if (S / f).exists() for i, w in json.loads((S / f).read_text()).get("work", {}).items()}      # the work of both sides (tools/tracker.py)
 C = json.loads((T / "content/course.json").read_text()); rows, n = [], [0, 0, 0]
 for t in C["tracks"]:
     rows.append(f"| **{t['title']}** | | | | |")

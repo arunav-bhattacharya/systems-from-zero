@@ -32,6 +32,12 @@ RULES
 - I already chose the looks and the rules. Do not ask me about them again. Go on from lesson to lesson without a question. Ask me only about money, a deletion, a merge to main, or a change of a plugin. Downloads from official sources are allowed.
 - Write to me in simple English, short, and so that each message can be understood alone. Name a lesson by its title.
 
+TRACKER
+We share one progress tracker, a private artifact: <the owner puts the link here>. After each step of a lesson, update this same page as handoff/HANDOFF.md says ("One tracker for both"). Never make a second one, and never write its link into the repo. If you cannot change it, tell me.
+
+3D OBJECTS
+First test if you can open my private repo arunav-bhattacharya/iso-objects. If yes, use it as handoff/HANDOFF.md says. If not, go on with the 440 objects in the course repo.
+
 WHEN YOU STOP, or when your limit is near: commit and push all, fill in the rows of handoff/QUEUE.md, and write into "Notes of Duet" in handoff/HANDOFF.md what is in work, the last commit and the exact next step. Then give me a short prompt for Claude Code on the Mac.
 
 Begin with found-04 "Describing load: the home timeline", and with found-05 beside it.
